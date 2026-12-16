@@ -5,14 +5,13 @@ import {
   Ellipsis,
   Folder,
   MessageSquarePlus,
-  PanelLeft,
   Pencil,
   Plus,
   Settings,
   Trash2,
 } from "lucide-react"
 
-import { BrandIcon, BrandLogo } from "@/components/brand"
+import { BrandIcon } from "@/components/brand"
 import { Button } from "@workspace/ui/components/button"
 import {
   Popover,
@@ -288,7 +287,6 @@ function SectionHeader({
 
 export function Sidebar({
   className,
-  onToggleCollapsed,
   onNewTask,
   onNewSession,
   onEditProject,
@@ -296,7 +294,6 @@ export function Sidebar({
   onOpenSettings,
 }: {
   className?: string
-  onToggleCollapsed: () => void
   /** 开启草稿会话（不落库）：清空项目关联并聚焦输入 */
   onNewTask: () => void
   /** 在指定项目中开启草稿会话（项目带入 composer，发送时才落库） */
@@ -350,34 +347,8 @@ export function Sidebar({
         className
       )}
     >
-      {/* 品牌行：方印 + 名称；折叠按钮独立放在行尾 */}
-      <div className="flex h-14 shrink-0 items-center gap-2.5 px-3">
-        <BrandLogo />
-        <div className="min-w-0 flex-1 leading-tight">
-          <p className="font-heading text-title-sm font-semibold text-text-1">
-            方寸阁
-          </p>
-          <p className="mt-0.5 truncate text-caption tracking-[0.08em] text-text-3">
-            SANCTUM PAVILION · 原型
-          </p>
-        </div>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="折叠侧边栏"
-              onClick={onToggleCollapsed}
-            >
-              <PanelLeft />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>折叠侧边栏 Ctrl+B</TooltipContent>
-        </Tooltip>
-      </div>
-
-      {/* 新建任务（行式操作） */}
-      <div className="shrink-0 px-2 pb-1">
+      {/* 顶部直接是「新建任务」：品牌与折叠开关已收口到顶栏（logo 悬浮即折叠钮） */}
+      <div className="shrink-0 px-2 pt-2 pb-1">
         <button
           type="button"
           onClick={onNewTask}
@@ -493,38 +464,5 @@ export function Sidebar({
         </button>
       </div>
     </aside>
-  )
-}
-
-/** 折叠态的展开按钮：方印外形（侧栏收起后，品牌位与「展开」是同一个按钮） */
-export function CollapseToggle({
-  onToggle,
-  label,
-  ariaLabel,
-}: {
-  onToggle: () => void
-  label: string
-  ariaLabel: string
-}) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          onClick={onToggle}
-          aria-label={ariaLabel}
-          className="relative cursor-pointer rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-1"
-        >
-          <BrandLogo />
-          <span
-            aria-hidden="true"
-            className="absolute inset-0 grid place-items-center rounded-lg bg-surface-hover text-text-1 opacity-0 transition-opacity duration-(--duration-instant) ease-glass hover:opacity-100 focus-visible:opacity-100"
-          >
-            <PanelLeft className="size-4" />
-          </span>
-        </button>
-      </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
-    </Tooltip>
   )
 }

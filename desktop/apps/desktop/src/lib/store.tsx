@@ -25,6 +25,10 @@ import {
 
 /** Composer 全局默认的持久化键（kv 表；原型阶段为 localStorage 同名键） */
 const COMPOSER_KEY = "fangcun-composer"
+/** 窄窗口断点：低于该宽度侧栏自动折叠、展开以悬浮抽屉呈现（store 初始化与工作台共用） */
+export const NARROW_QUERY = "(max-width: 1023px)"
+/** 侧栏折叠偏好的持久化键（localStorage，与主题 / 缩放同类：同步读取、低频直写） */
+const SIDEBAR_KEY = "fangcun-sidebar"
 /** 持久化写盘的 debounce 窗口（ms） */
 const SAVE_DEBOUNCE_MS = 400
 
@@ -177,6 +181,10 @@ type WorkbenchState = {
   selectedSessionId: string | null
   /** 请求直达的设置分区（非空时工作台切入设置页；进入后可清除） */
   settingsSection: SettingsSectionId | null
+  /** 侧栏折叠态：顶栏 logo 折叠钮 / Ctrl+B / 窄窗自动折叠共用入口（持久化于 fangcun-sidebar） */
+  sidebarCollapsed: boolean
+  /** 新建任务请求信号（顶栏入口触发自增计数，工作台消费后进入草稿态） */
+  newTaskRequest: number
 }
 
 type WorkbenchActions = {
@@ -224,6 +232,12 @@ type WorkbenchActions = {
   openSettings: (section: SettingsSectionId) => void
   /** 离开设置页时清除直达请求 */
   closeSettings: () => void
+  /** 折叠 / 展开侧栏（写入 localStorage 偏好） */
+  setSidebarCollapsed: (collapsed: boolean) => void
+  /** 切换侧栏折叠态 */
+  toggleSidebar: () => void
+  /** 从顶栏入口请求新建任务（newTaskRequest 自增，工作台消费进入草稿态） */
+  requestNewTask: () => void
 }
 
 const WorkbenchContext = React.createContext<
@@ -292,6 +306,37 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
 
   const closeSettings = React.useCallback(() => {
     setSettingsSection(null)
+  }, [])
+
+  // 侧栏折叠态：偏好优先（fangcun-sidebar），无记录时窄窗口进入自动折叠；
+  // 折叠变化即写盘（UI 偏好同步键，低频，不占 kv 表）
+  const [sidebarCollapsed, setSidebarCollapsedState] = React.useState<boolean>(
+    () => {
+      const stored = localStorage.getItem(SIDEBAR_KEY)
+      if (stored === "0") {
+        return false
+      }
+      if (stored === "1") {
+        return true
+      }
+      return window.matchMedia(NARROW_QUERY).matches
+    }
+  )
+  React.useEffect(() => {
+    localStorage.setItem(SIDEBAR_KEY, sidebarCollapsed ? "1" : "0")
+  }, [sidebarCollapsed])
+  const setSidebarCollapsed = React.useCallback((collapsed: boolean) => {
+    setSidebarCollapsedState(collapsed)
+  }, [])
+  const toggleSidebar = React.useCallback(() => {
+    setSidebarCollapsedState((current) => !current)
+  }, [])
+
+  // 新建任务请求信号：顶栏「+」与侧栏入口共用工作台既有的 startDraft 链路
+  // （计数自增而非回调引用，避免跨 Provider 传递组件内部 ref）
+  const [newTaskRequest, setNewTaskRequest] = React.useState(0)
+  const requestNewTask = React.useCallback(() => {
+    setNewTaskRequest((current) => current + 1)
   }, [])
 
   const createProject = React.useCallback((input: Omit<Project, "id">) => {
@@ -635,6 +680,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       composer,
       selectedSessionId,
       settingsSection,
+      sidebarCollapsed,
+      newTaskRequest,
       createProject,
       updateProject,
       deleteProject,
@@ -658,6 +705,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       removeModel,
       openSettings,
       closeSettings,
+      setSidebarCollapsed,
+      toggleSidebar,
+      requestNewTask,
     }),
     [
       projects,
@@ -666,6 +716,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       composer,
       selectedSessionId,
       settingsSection,
+      sidebarCollapsed,
+      newTaskRequest,
       createProject,
       updateProject,
       deleteProject,
@@ -689,6 +741,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       removeModel,
       openSettings,
       closeSettings,
+      setSidebarCollapsed,
+      toggleSidebar,
+      requestNewTask,
     ]
   )
 

@@ -1,16 +1,45 @@
 import * as React from "react"
 
 import { getCurrentWindow } from "@tauri-apps/api/window"
-import { Minus, Square, X } from "lucide-react"
+import {
+  ArrowLeft,
+  Minus,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  Settings,
+  Square,
+  X,
+} from "lucide-react"
 
 import { BrandLogo } from "@/components/brand"
+import { useWorkbench } from "@/lib/store"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@workspace/ui/components/tooltip"
+
+/** 顶栏功能钮通用类：与窗口控制钮同族（h-9 轻底 hover，仅宽度收为 36px） */
+const TOP_BUTTON =
+  "grid h-9 w-9 cursor-pointer place-items-center text-text-2 outline-none transition-colors hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
 
 /**
- * 自绘标题栏（decorations: false 的窗口壳）：品牌位 + 拖拽区 + 窗口控制钮。
- * 双击标题栏切换最大化；控制钮均为 24px 最小触达的图标钮。
+ * 自绘标题栏（decorations: false 的窗口壳）：侧栏折叠钮（logo 即按钮）+
+ * 返回主页 / 新建任务 / 设置入口 + 拖拽区 + 窗口控制钮。
+ * 品牌收敛为 logo 一处（侧栏不再有品牌行）；双击标题栏切换最大化。
  */
 export function TitleBar() {
   const [maximized, setMaximized] = React.useState(false)
+  const {
+    sidebarCollapsed,
+    toggleSidebar,
+    selectedSessionId,
+    selectSession,
+    openSettings,
+    closeSettings,
+    requestNewTask,
+  } = useWorkbench()
 
   React.useEffect(() => {
     let unlisten: (() => void) | undefined
@@ -32,10 +61,13 @@ export function TitleBar() {
     void getCurrentWindow().toggleMaximize()
   }
 
+  const sidebarLabel = sidebarCollapsed ? "展开侧边栏" : "折叠侧边栏"
+  const ToggleIcon = sidebarCollapsed ? PanelLeftOpen : PanelLeftClose
+
   return (
     <header
       data-tauri-drag-region
-      className="relative z-70 flex h-9 shrink-0 select-none items-center gap-2 border-b border-border bg-surface-1 pl-3"
+      className="relative z-70 flex h-9 shrink-0 select-none items-center gap-1 border-b border-border bg-surface-1 pl-2"
       onDoubleClick={(event) => {
         // 控制钮上的双击不触发最大化切换
         if (!(event.target as HTMLElement).closest("button")) {
@@ -43,10 +75,78 @@ export function TitleBar() {
         }
       }}
     >
-      <div className="flex items-center gap-2 pr-2">
-        <BrandLogo className="size-[1.125rem]" />
-        <span className="text-label font-semibold text-text-1">方寸阁</span>
-      </div>
+      {/* 侧栏折叠/展开：方印品牌位即按钮，悬浮浮现 PanelLeft 图标（品牌与开关合一） */}
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            aria-label={sidebarLabel}
+            className="relative grid h-9 w-9 cursor-pointer place-items-center rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <BrandLogo className="size-[1.125rem]" />
+            <span
+              aria-hidden="true"
+              className="absolute inset-0 grid place-items-center rounded-lg bg-surface-hover text-text-1 opacity-0 transition-opacity duration-(--duration-instant) ease-glass hover:opacity-100 focus-visible:opacity-100"
+            >
+              <ToggleIcon className="size-4" />
+            </span>
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">{sidebarLabel} Ctrl+B</TooltipContent>
+      </Tooltip>
+      <span
+        aria-hidden="true"
+        className="mx-1 h-4 w-px shrink-0 bg-border-strong"
+      />
+      {selectedSessionId !== null ? (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              aria-label="返回主页"
+              onClick={() => {
+                closeSettings()
+                selectSession(null)
+              }}
+              className={TOP_BUTTON}
+            >
+              <ArrowLeft className="size-4" />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">返回主页</TooltipContent>
+        </Tooltip>
+      ) : null}
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            aria-label="新建任务"
+            onClick={() => {
+              // 设置页打开时先关闭覆盖层，「+」始终回到可用的草稿态
+              closeSettings()
+              requestNewTask()
+            }}
+            className={TOP_BUTTON}
+          >
+            <Plus className="size-4" />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">新建任务 Ctrl+N</TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            aria-label="设置"
+            onClick={() => openSettings("general")}
+            className={TOP_BUTTON}
+          >
+            <Settings className="size-4" />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">设置</TooltipContent>
+      </Tooltip>
       <div data-tauri-drag-region className="min-w-0 flex-1" />
       <div className="flex items-center">
         <button

@@ -1,6 +1,6 @@
 # 架构说明
 
-> 更新：2026-12-16（会话重构为 ZCode 式工具调用循环：单一 while 循环取代两段式编排——模型自主调用 list_files / read_file / write_file / edit_file / run_command / kb_list / kb_search / todo_write / load_skill / exit_plan_mode，工具结果回填同一份对话历史，最终回答 = 最后一个无工具调用模型步的文本；产出页签改用真实写入清单；新增会话级系统提示词；修复 verify 步骤 failed 参数传反）
+> 更新：2026-12-16（会话重构为 ZCode 式工具调用循环：单一 while 循环取代两段式编排——模型自主调用 list_files / read_file / write_file / edit_file / run_command / kb_list / kb_search / todo_write / load_skill / exit_plan_mode，工具结果回填同一份对话历史，最终回答 = 最后一个无工具调用模型步的文本；产出页签改用真实写入清单；新增会话级系统提示词；修复 verify 步骤 failed 参数传反。桌面端窗口布局改版：顶栏承载侧栏折叠钮 / 返回主页 / 新建任务 / 设置入口，侧栏去品牌行、折叠即完全隐藏，见 §6.1）
 
 ## 1. 技术栈
 
@@ -137,7 +137,7 @@ apps/web/src/assets/brand-icons/*.svg
 
 | 层 | 选型 | 职责 |
 | --- | --- | --- |
-| 壳 | Tauri 2.13 | 无边框窗口 + 自绘标题栏（`TitleBar`，decorations: false）；webview 数据目录指向 `<R>/cache/webview`（R 为可迁移的存储根） |
+| 壳 | Tauri 2.13 | 无边框窗口 + 自绘标题栏（`TitleBar`，decorations: false，挂在 Provider 链内以复用 store 与 Tooltip）；**窗口布局（本轮改版）**：品牌收敛为顶栏 logo 一处——logo 即侧栏折叠钮（悬浮浮现 PanelLeftClose/Open 覆盖层，Ctrl+B 等价），其右依次为分隔线、返回主页（仅选中会话时显示，`selectSession(null)` + 关设置覆盖层）、新建任务（store `requestNewTask()` 信号 → 工作台消费 `newTaskRequest` 走 startDraft 链路）、设置（`openSettings("general")`）；侧栏不再有 h-14 品牌行（顶部直接「新建任务」），折叠即完全隐藏（CollapsedRail 窄栏已移除，主区全幅），折叠态收敛于 store（`sidebarCollapsed/toggleSidebar`，持久化 localStorage `fangcun-sidebar`，无记录时窄窗自动折叠）；webview 数据目录指向 `<R>/cache/webview`（R 为可迁移的存储根） |
 | 前端 | React 19 + Vite 8（dev 端口 5183） | 只做 UI 与过程流呈现：组件、状态编排、审批卡片、Markdown 渲染 |
 | 后端 | Rust（`apps/desktop/src-tauri`） | 持久化、检索、供应商 HTTP 的唯一执行者 |
 
@@ -162,7 +162,7 @@ apps/web/src/assets/brand-icons/*.svg
 
 SQLite 存储策略：可查询字段（id / 归属 / 时间 / 状态）提取为真实列 + 完整对象 JSON 存 `data` 列；切片内容、向量等后端自产数据为真实列。全部查询使用参数绑定。表：`projects / sessions / messages / providers / kv / kb_bases / kb_chunk_policies / kb_recall_policies / doc_nodes / doc_chunks / doc_vectors`。
 
-前端镜像协议：projects / providers 全量镜像（debounce 400ms）；sessions 只落「脏」会话（流式期间仅写有变更的会话），消息按 payload 增量 upsert + 差异删除；`deleteSession` 即时调用 `db_delete_session`。composer 偏好、文档处理模型、扩展列表（专家 / 技能 / MCP）在 `kv` 表（键名沿用 `fangcun-*`）。
+前端镜像协议：projects / providers 全量镜像（debounce 400ms）；sessions 只落「脏」会话（流式期间仅写有变更的会话），消息按 payload 增量 upsert + 差异删除；`deleteSession` 即时调用 `db_delete_session`。composer 偏好、文档处理模型、扩展列表（专家 / 技能 / MCP）在 `kv` 表（键名沿用 `fangcun-*`）；纯 UI 偏好（主题 / 界面缩放 / 侧栏折叠 `fangcun-sidebar`）留在 localStorage——属 webview 缓存层（`cache/webview`），迁移存储根时不复制、丢了可接受。
 
 ### 6.3 检索管线（知识大脑）
 

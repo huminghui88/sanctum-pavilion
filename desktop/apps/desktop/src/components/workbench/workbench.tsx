@@ -1,73 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { Plus, Settings } from "lucide-react"
 import { cn } from "cn"
 
 import { ChatView } from "@/components/chat/chat-view"
 import { Composer, type ComposerHandle } from "./composer"
-import { CollapseToggle } from "./sidebar"
 import { Greeting } from "./greeting"
 import { ProjectDialog, type ProjectDialogState } from "./project-dialog"
 import { Sidebar } from "./sidebar"
 import { SettingsPage } from "@/components/settings/settings-page"
 import { useToast } from "@/components/toast"
-import { loadComposerPrefs, useWorkbench } from "@/lib/store"
-import { Button } from "@workspace/ui/components/button"
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@workspace/ui/components/tooltip"
-
-/** 窄窗口断点：低于该宽度时侧栏自动折叠，展开时以悬浮抽屉呈现 */
-const NARROW_QUERY = "(max-width: 1023px)"
-
-/** 侧栏折叠后的左缘窄栏：展开 / 新建任务 / 设置三个入口常驻 */
-function CollapsedRail({
-  onExpand,
-  onNewTask,
-  onOpenSettings,
-}: {
-  onExpand: () => void
-  onNewTask: () => void
-  onOpenSettings: () => void
-}) {
-  return (
-    <div className="flex w-12 flex-none flex-col items-center gap-1 border-r border-border bg-surface-1 py-3">
-      <CollapseToggle
-        onToggle={onExpand}
-        label="展开侧边栏 Ctrl+B"
-        ariaLabel="展开侧边栏"
-      />
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="新建任务"
-            onClick={onNewTask}
-          >
-            <Plus />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent side="right">新建任务 Ctrl+N</TooltipContent>
-      </Tooltip>
-      <div className="flex-1" />
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="设置"
-            onClick={onOpenSettings}
-          >
-            <Settings />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent side="right">设置</TooltipContent>
-      </Tooltip>
-    </div>
-  )
-}
+import { loadComposerPrefs, NARROW_QUERY, useWorkbench } from "@/lib/store"
 
 /** 工作台：主页（问候语 + Composer）/ 会话详情页（真实收发）/ 设置页（覆盖层） */
 export function Workbench() {
@@ -82,16 +23,16 @@ export function Workbench() {
     settingsSection,
     openSettings,
     closeSettings,
+    sidebarCollapsed,
+    toggleSidebar,
+    setSidebarCollapsed,
+    newTaskRequest,
   } = useWorkbench()
   const { toast } = useToast()
   /** 设置页开关直接取 store 的分区请求：侧栏入口与弹层直达共用一条路径 */
   const settingsOpen = settingsSection !== null
-  /** 视口是否处于窄窗口 */
+  /** 视口是否处于窄窗口（折叠态本身收敛到 store：顶栏折叠钮 / Ctrl+B / 窄窗自动折叠共用） */
   const [narrow, setNarrow] = useState(
-    () => window.matchMedia(NARROW_QUERY).matches
-  )
-  /** 侧栏折叠状态：窄窗口进入时自动置为折叠 */
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(
     () => window.matchMedia(NARROW_QUERY).matches
   )
   const [projectDialog, setProjectDialog] = useState<ProjectDialogState | null>(
@@ -155,10 +96,6 @@ export function Workbench() {
     closeSettings()
   }, [closeSettings])
 
-  const toggleSidebar = () => {
-    setSidebarCollapsed((current) => !current)
-  }
-
   // 视口跨越窄窗口断点时：进入窄区自动折叠侧栏
   useEffect(() => {
     const mediaQuery = window.matchMedia(NARROW_QUERY)
@@ -171,7 +108,7 @@ export function Workbench() {
 
     mediaQuery.addEventListener("change", handleChange)
     return () => mediaQuery.removeEventListener("change", handleChange)
-  }, [])
+  }, [setSidebarCollapsed])
 
   // 抽屉模式下 Esc 关闭（Radix 弹层/弹窗打开时交给它们处理）
   useEffect(() => {
@@ -194,7 +131,7 @@ export function Workbench() {
 
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [narrow, sidebarCollapsed])
+  }, [narrow, sidebarCollapsed, setSidebarCollapsed])
 
   /** 开启草稿会话：不落库，项目带入 composer，发送时才创建任务 */
   const startDraft = (projectId: string | null, projectName?: string) => {
@@ -206,6 +143,18 @@ export function Workbench() {
     }
   }
 
+  /** 消费顶栏「新建任务」请求：复用 startDraft 链路（初始渲染跳过，避免启动即抢焦点） */
+  const newTaskRequestRef = useRef(newTaskRequest)
+  useEffect(() => {
+    if (newTaskRequestRef.current === newTaskRequest) {
+      return
+    }
+    newTaskRequestRef.current = newTaskRequest
+    startDraft(null)
+    // startDraft 读取的都是 ref / context 稳定引用，仅随请求信号变化触发
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newTaskRequest])
+
   /** Ctrl+B 切换侧边栏（设置页打开时不响应） */
   useEffect(() => {
     if (settingsOpen) {
@@ -215,16 +164,15 @@ export function Workbench() {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === "b") {
         event.preventDefault()
-        setSidebarCollapsed((current) => !current)
+        toggleSidebar()
       }
     }
 
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [settingsOpen])
+  }, [settingsOpen, toggleSidebar])
 
   const sidebarProps = {
-    onToggleCollapsed: toggleSidebar,
     onNewTask: () => startDraft(null),
     onNewSession: (projectId: string) =>
       startDraft(
@@ -244,6 +192,7 @@ export function Workbench() {
       {/* 主区包装：display:contents 让子元素直接参与 flex 布局；
           设置页打开时整体隐藏 —— 主页 / 会话页组件实例保留，输入草稿与消息流状态不丢失 */}
       <div className={cn("contents min-h-0 min-w-0", settingsOpen && "hidden")}>
+        {/* 折叠即完全隐藏（无窄栏，主区全幅）；展开入口 = 顶栏 logo 折叠钮 / Ctrl+B */}
         {!sidebarCollapsed ? (
           narrow ? (
             <>
@@ -261,15 +210,12 @@ export function Workbench() {
               </div>
             </>
           ) : (
-            <Sidebar {...sidebarProps} />
+            <Sidebar
+              {...sidebarProps}
+              className="animate-in fade-in slide-in-from-left-2 duration-200 ease-glass"
+            />
           )
-        ) : (
-          <CollapsedRail
-            onExpand={toggleSidebar}
-            onNewTask={() => startDraft(null)}
-            onOpenSettings={() => openSettings("general")}
-          />
-        )}
+        ) : null}
 
         {selectedSession ? (
           <ChatView

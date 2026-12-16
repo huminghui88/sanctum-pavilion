@@ -100,25 +100,27 @@ export function App() {
   )
 }
 
-/** 已装载后的工作台壳：标题栏（无边框窗口自绘）+ Provider 组合 + 背景场景 */
+/** 已装载后的工作台壳：标题栏（无边框窗口自绘）+ Provider 组合 + 背景场景。
+ * 标题栏在 TooltipProvider 之内——它承载侧栏折叠 / 新建任务 / 设置入口，
+ * 需要 store 状态与 Tooltip；flex 列结构与 z 序不变 */
 function AppShell() {
   return (
-    <div className="flex h-dvh flex-col overflow-hidden">
-      <TitleBar />
-      <WorkbenchProvider>
-        <ProcessFlowProvider>
-          <ToastProvider>
-            <TooltipProvider>
+    <WorkbenchProvider>
+      <ProcessFlowProvider>
+        <ToastProvider>
+          <TooltipProvider>
+            <div className="flex h-dvh flex-col overflow-hidden">
+              <TitleBar />
               <div className="relative min-h-0 flex-1">
                 <Scene />
                 <div className="relative z-1 h-full">
                   <Workbench />
                 </div>
               </div>
-            </TooltipProvider>
-          </ToastProvider>
-        </ProcessFlowProvider>
-      </WorkbenchProvider>
-    </div>
+            </div>
+          </TooltipProvider>
+        </ToastProvider>
+      </ProcessFlowProvider>
+    </WorkbenchProvider>
   )
 }
