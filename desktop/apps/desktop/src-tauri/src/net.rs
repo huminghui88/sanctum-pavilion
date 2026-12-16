@@ -323,6 +323,7 @@ pub fn turn_text(turn: &Value) -> String {
     if let Some(items) = refs.filter(|items| !items.is_empty()) {
         let kinds = ["attach", "file", "skill", "kb", "command"];
         let mut lines = Vec::new();
+        let mut has_file = false;
         for kind in kinds {
             let names: Vec<&str> = items
                 .iter()
@@ -330,11 +331,22 @@ pub fn turn_text(turn: &Value) -> String {
                 .filter_map(|r| r.get("name").and_then(|v| v.as_str()))
                 .collect();
             if !names.is_empty() {
+                if kind == "file" {
+                    has_file = true;
+                }
                 lines.push(format!("- {}：{}", ref_label(kind), names.join("、")));
             }
         }
         if !lines.is_empty() {
-            sections.push(format!("【本轮上下文】\n{}", lines.join("\n")));
+            let mut section = format!("【本轮上下文】\n{}", lines.join("\n"));
+            // @ 文件是路径引用（对齐 ZCode：不内联正文）：明确告知模型自行读取，
+            // 否则模型常把引用当装饰、答非所问
+            if has_file {
+                section.push_str(
+                    "\n（引用的文件 / 目录位于工作区内：文件请用 read_file 按需读取内容；目录以 / 结尾，可先用 list_files 或 glob 枚举）",
+                );
+            }
+            sections.push(section);
         }
     }
     if let Some(items) = ops.filter(|items| !items.is_empty()) {
@@ -1112,6 +1124,8 @@ mod tests {
         assert!(text.starts_with("继续"), "{text}");
         assert!(text.contains("【本轮上下文】"), "{text}");
         assert!(text.contains("引用文件：README.md"), "{text}");
+        // file 引用附带读取指引（路径引用不内联，模型自行 read_file）
+        assert!(text.contains("read_file"), "{text}");
         assert!(text.contains("【此前已完成的操作】"), "{text}");
         assert!(text.contains("写入 index.html（新建，+938）"), "{text}");
         // 无附加信息时原样返回

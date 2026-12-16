@@ -1,3 +1,4 @@
+import * as React from "react"
 import {
   CheckCircle,
   Eye,
@@ -17,112 +18,85 @@ import {
   type LucideIcon,
 } from "lucide-react"
 import type { Project, ContextRefKind, MessageContextRef } from "./types"
+import { fsListFiles } from "./tauri"
 
 /*
- * Composer 上下文数据层：@ 引用的项目文件（mock）、/ 触发的执行指令、
+ * Composer 上下文数据层：@ 引用的项目文件（真实工作区扫描）、/ 触发的执行指令、
  * 上下文 chip 的图标元信息与输入触发解析。
- * 文件树为原型演示数据（按项目 id 静态映射 + 通用兜底），Tauri 阶段替换为真实工作区扫描。
  */
 
-/** 项目文件条目（@ 面板数据；path 为相对项目主文件夹的路径，/ 分隔） */
+/** 项目文件条目（@ 面板数据；path 为相对项目根的路径，/ 分隔；多根带「根名/」前缀） */
 export type ProjectFileEntry = {
   path: string
   kind: "file" | "folder"
 }
 
-/** 已 mock 文件树的项目（其余项目走通用兜底） */
-const FILE_TREES: Record<string, ProjectFileEntry[]> = {
-  "sanctum-pavilion": [
-    { path: "docs", kind: "folder" },
-    { path: "docs/design", kind: "folder" },
-    { path: "docs/develop", kind: "folder" },
-    { path: "prototype", kind: "folder" },
-    { path: "resource", kind: "folder" },
-    { path: "htmls", kind: "folder" },
-    { path: "README.md", kind: "file" },
-    { path: "package.json", kind: "file" },
-    { path: "docs/design/design-language.md", kind: "file" },
-    { path: "docs/design/homepage.md", kind: "file" },
-    { path: "docs/develop/architecture.md", kind: "file" },
-    { path: "prototype/apps/web/src/App.tsx", kind: "file" },
-    { path: "prototype/apps/web/src/lib/types.ts", kind: "file" },
-    { path: "prototype/apps/web/src/lib/store.tsx", kind: "file" },
-    { path: "prototype/apps/web/src/lib/chat-service.ts", kind: "file" },
-    { path: "prototype/apps/web/src/components/workbench/composer.tsx", kind: "file" },
-    { path: "prototype/apps/web/src/components/workbench/sidebar.tsx", kind: "file" },
-    { path: "prototype/apps/web/src/components/chat/chat-view.tsx", kind: "file" },
-    { path: "resource/svgs/logo.svg", kind: "file" },
-    { path: "resource/icons/settings.svg", kind: "file" },
-    { path: "htmls/parallel_circuit_animation.html", kind: "file" },
-    { path: "htmls/lithography_principle_animation.html", kind: "file" },
-  ],
-  "knowledge-base": [
-    { path: "notes", kind: "folder" },
-    { path: "notes/meetings", kind: "folder" },
-    { path: "notes/drafts", kind: "folder" },
-    { path: "inbox", kind: "folder" },
-    { path: "archives", kind: "folder" },
-    { path: "README.md", kind: "file" },
-    { path: "notes/reading-notes.md", kind: "file" },
-    { path: "notes/meetings/2026-Q4 规划.md", kind: "file" },
-    { path: "notes/meetings/1128 复盘.md", kind: "file" },
-    { path: "notes/drafts/知识图谱方案.md", kind: "file" },
-    { path: "inbox/剪藏-知识图谱实践.md", kind: "file" },
-    { path: "inbox/EAM 协议审核.md", kind: "file" },
-    { path: "archives/2025 归档.zip", kind: "file" },
-  ],
-  "data-board": [
-    { path: "src", kind: "folder" },
-    { path: "src/charts", kind: "folder" },
-    { path: "data", kind: "folder" },
-    { path: "dashboard", kind: "folder" },
-    { path: "sql", kind: "folder" },
-    { path: "docs", kind: "folder" },
-    { path: "README.md", kind: "file" },
-    { path: "src/App.tsx", kind: "file" },
-    { path: "src/charts/trend.tsx", kind: "file" },
-    { path: "src/charts/funnel.tsx", kind: "file" },
-    { path: "data/2026Q4 销售明细.csv", kind: "file" },
-    { path: "data/用户增长.csv", kind: "file" },
-    { path: "dashboard/index.html", kind: "file" },
-    { path: "dashboard/realtime.html", kind: "file" },
-    { path: "sql/daily_agg.sql", kind: "file" },
-    { path: "docs/指标字典.md", kind: "file" },
-  ],
-  "life-checklist": [
-    { path: "photos", kind: "folder" },
-    { path: "旅行计划.md", kind: "file" },
-    { path: "家庭开支预算.md", kind: "file" },
-    { path: "健身打卡.md", kind: "file" },
-    { path: "每周采购清单.md", kind: "file" },
-    { path: "待读的书.md", kind: "file" },
-    { path: "photos/露营-2026.zip", kind: "file" },
-  ],
+/**
+ * @ 面板真实文件清单：扫描项目全部关联根目录（fs_list_files，后端限深 8 / 总量 600，
+ * 跳过 node_modules 等目录；多根路径自动冠「根名/」前缀，与抽屉清单同一口径）。
+ * 未关联项目 / 扫描失败为空列表；根集合变化即重扫。
+ */
+export function useProjectFiles(project: Project | null): ProjectFileEntry[] {
+  const rootsKey = (project?.folders ?? []).map((folder) => folder.path).join("\n")
+  const [files, setFiles] = React.useState<ProjectFileEntry[]>([])
+  React.useEffect(() => {
+    if (rootsKey === "") {
+      setFiles([])
+      return
+    }
+    let cancelled = false
+    fsListFiles(rootsKey.split("\n"))
+      .then((entries) => {
+        if (!cancelled) {
+          setFiles(entries.map((entry) => ({ path: entry.path, kind: entry.kind })))
+        }
+      })
+      // 根目录可能被移动 / 删除：按空工作区处理
+      .catch(() => {
+        if (!cancelled) {
+          setFiles([])
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [rootsKey])
+  return files
 }
 
-/** 未配置专属文件树的项目：按项目名生成通用兜底树（确定性） */
-function genericTree(project: Project): ProjectFileEntry[] {
-  const name = project.name || "workspace"
-  return [
-    { path: "src", kind: "folder" },
-    { path: "docs", kind: "folder" },
-    { path: "assets", kind: "folder" },
-    { path: "README.md", kind: "file" },
-    { path: "package.json", kind: "file" },
-    { path: "src/index.ts", kind: "file" },
-    { path: "src/app.tsx", kind: "file" },
-    { path: `docs/${name}-笔记.md`, kind: "file" },
-    { path: "docs/requirements.md", kind: "file" },
-    { path: "assets/logo.svg", kind: "file" },
-  ]
-}
-
-/** 取项目文件 mock 树（未关联项目返回空列表） */
-export function mockProjectFiles(project: Project | null): ProjectFileEntry[] {
-  if (!project) {
-    return []
+/**
+ * @ 候选排序：文件夹优先，其次浅路径（顶层目录先于深层文件）；
+ * 有检索词时命中 basename 的排前面（对标 ZCode 前缀 > 子串 > 子序列的打分简化版）。
+ */
+export function rankProjectFiles(
+  entries: ProjectFileEntry[],
+  query: string
+): ProjectFileEntry[] {
+  const kw = query.trim().toLowerCase()
+  const depth = (path: string) => path.split("/").length
+  const score = (entry: ProjectFileEntry): number => {
+    if (!kw) {
+      return 0
+    }
+    const lower = entry.path.toLowerCase()
+    const base = lower.slice(lower.lastIndexOf("/") + 1)
+    if (base.startsWith(kw)) {
+      return 0
+    }
+    if (base.includes(kw)) {
+      return 1
+    }
+    return lower.includes(kw) ? 2 : 3
   }
-  return FILE_TREES[project.id] ?? genericTree(project)
+  return entries
+    .filter((entry) => !kw || entry.path.toLowerCase().includes(kw))
+    .sort(
+      (a, b) =>
+        score(a) - score(b) ||
+        Number(b.kind === "folder") - Number(a.kind === "folder") ||
+        depth(a.path) - depth(b.path) ||
+        a.path.localeCompare(b.path)
+    )
 }
 
 /* ============ 执行指令（/ 面板；中文名 + 精简描述；原文以内联 token `/token` 留在输入文本中） ============ */

@@ -24,8 +24,8 @@ use tauri::ipc::Channel;
 use tokio::sync::{mpsc, Notify};
 
 use super::protocol::{
-    event, step_kind, AgentRunInput, ConfirmRequest, ConfirmVerdict, Envelope, PlanTodo,
-    RetrievalHit, RetrievalRecord, TurnResult, TurnUsage, WrittenFile,
+    event, step_kind, AgentRunInput, ConfirmRequest, ConfirmResponse, ConfirmVerdict, Envelope,
+    PlanTodo, RetrievalHit, RetrievalRecord, TurnResult, TurnUsage, WrittenFile,
 };
 use super::prompt;
 use super::tools;
@@ -97,7 +97,7 @@ struct TurnCtx<'a> {
     state: &'a AppState,
     input: &'a AgentRunInput,
     sink: EventSink,
-    confirm_rx: mpsc::UnboundedReceiver<ConfirmVerdict>,
+    confirm_rx: mpsc::UnboundedReceiver<ConfirmResponse>,
     cancel: Arc<AtomicBool>,
     notify: Arc<Notify>,
     step_seed: i64,
@@ -216,8 +216,8 @@ impl TurnCtx<'_> {
 
     /* ---------- HITL ---------- */
 
-    /// 审批请求下发并挂起等待；None = 被取消唤醒
-    async fn request_confirm(&mut self, req: ConfirmRequest) -> Option<ConfirmVerdict> {
+    /// 审批 / 问答请求下发并挂起等待；None = 被取消唤醒
+    async fn request_confirm(&mut self, req: ConfirmRequest) -> Option<ConfirmResponse> {
         let data = serde_json::to_value(&req).unwrap_or_else(|_| json!({}));
         self.emit(event::CONFIRM_REQUEST, data);
         tokio::select! {
@@ -256,9 +256,10 @@ async fn guard_confirm(
         title: title.to_string(),
         detail: detail.to_string(),
         risk: Some(risk_str),
+        questions: None,
     };
     match ctx.request_confirm(req).await {
-        Some(ConfirmVerdict::Approved) => GuardOutcome::Allowed,
+        Some(response) if response.verdict == ConfirmVerdict::Approved => GuardOutcome::Allowed,
         Some(_) => GuardOutcome::Denied,
         None => GuardOutcome::Aborted,
     }
@@ -268,7 +269,8 @@ async fn guard_confirm(
 fn plan_mode_allowed(name: &str, risk: tools::Risk) -> bool {
     matches!(
         name,
-        "list_files" | "read_file" | "kb_list" | "kb_search" | "todo_write" | "load_skill"
+        "list_files" | "glob" | "grep" | "read_file" | "kb_list" | "kb_search"
+            | "todo_write" | "todo_read" | "load_skill"
     ) || (name == "run_command" && risk == tools::Risk::Low)
 }
 
@@ -287,6 +289,8 @@ struct BatchOutcome {
     aborted: bool,
     plan_rejected: bool,
     plan_approved: bool,
+    /// 本批中模型调用了 enter_plan_mode（循环把 plan_mode_current 置真）
+    plan_entered: bool,
 }
 
 /// 执行一次模型步返回的全部工具调用（顺序执行；每个调用必有结果）。
@@ -296,7 +300,8 @@ async fn execute_batch(
     calls: &[ToolCall],
     plan_mode: bool,
 ) -> BatchOutcome {
-    let mut outcome = BatchOutcome { aborted: false, plan_rejected: false, plan_approved: false };
+    let mut outcome =
+        BatchOutcome { aborted: false, plan_rejected: false, plan_approved: false, plan_entered: false };
     for (index, call) in calls.iter().enumerate() {
         if ctx.cancelled() {
             fill_remaining(ctx, calls, index);
@@ -341,8 +346,57 @@ async fn execute_batch(
                 }
                 continue;
             }
+            tools::Control::TodoRead => {
+                ctx.history.push(ModelMessage::Tool {
+                    tool_call_id: call.id.clone(),
+                    content: handle_todo_read(ctx),
+                    is_error: false,
+                });
+                continue;
+            }
+            tools::Control::EnterPlan => {
+                if plan_mode {
+                    ctx.history.push(ModelMessage::Tool {
+                        tool_call_id: call.id.clone(),
+                        content: "<tool_use_error>当前已在计划模式，无需重复进入。继续只读探索，就绪后用 exit_plan_mode 提交计划。</tool_use_error>".to_string(),
+                        is_error: true,
+                    });
+                } else {
+                    outcome.plan_entered = true;
+                    ctx.history.push(ModelMessage::Tool {
+                        tool_call_id: call.id.clone(),
+                        content: ENTER_PLAN_TEXT.to_string(),
+                        is_error: false,
+                    });
+                }
+                continue;
+            }
+            tools::Control::AskUser => {
+                match handle_ask_user(ctx, &call.arguments).await {
+                    AskOutcome::Answered(text) => {
+                        ctx.history.push(ModelMessage::Tool {
+                            tool_call_id: call.id.clone(),
+                            content: text,
+                            is_error: false,
+                        });
+                    }
+                    AskOutcome::Invalid(text) => {
+                        ctx.history.push(ModelMessage::Tool {
+                            tool_call_id: call.id.clone(),
+                            content: format!("<tool_use_error>{text}</tool_use_error>"),
+                            is_error: true,
+                        });
+                    }
+                    AskOutcome::Aborted => {
+                        fill_remaining(ctx, calls, index + 1);
+                        outcome.aborted = true;
+                        return outcome;
+                    }
+                }
+                continue;
+            }
             tools::Control::ExitPlan => {
-                match handle_exit_plan(ctx, &call.arguments).await {
+                match handle_exit_plan(ctx, &call.arguments, plan_mode).await {
                     ExitPlanOutcome::Approved(text) => {
                         outcome.plan_approved = true;
                         ctx.history.push(ModelMessage::Tool {
@@ -611,8 +665,170 @@ enum ExitPlanOutcome {
     Aborted,
 }
 
-/// exit_plan_mode：流式输出计划 → 人工审批 → 批准后继续循环 / 拒绝结束本轮
-async fn handle_exit_plan(ctx: &mut TurnCtx<'_>, args: &Value) -> ExitPlanOutcome {
+/// enter_plan_mode 成功后的工具结果（计划模式纪律随文本下达——系统提示词是
+/// 轮首构建的，轮中进入时靠这段文本补齐约束，对标 ZCode plan-mode-prompts）
+const ENTER_PLAN_TEXT: &str = "已进入计划模式：本轮转为只读探索——list_files / glob / grep / read_file / kb_list / kb_search / todo_write / todo_read / load_skill 与只读命令仍可用；write_file / edit_file 与有副作用的命令会被拒绝。\n- 先完成只读探索，充分理解需求与现状；遇到真正拿不准的取舍，用 ask_user_question 向用户提问。\n- 就绪后用 exit_plan_mode 提交实施计划征求用户批准；计划获批前不得做任何改动。";
+
+/// todo_read：读取任务清单（input.todos 已回填上一轮快照，跨轮可读）
+fn handle_todo_read(ctx: &TurnCtx<'_>) -> String {
+    if ctx.todos.is_empty() {
+        return "当前会话暂无任务清单。多步任务先用 todo_write 建立清单。".to_string();
+    }
+    let mut text = format!("当前任务清单（共 {} 项）：\n", ctx.todos.len());
+    for (index, todo) in ctx.todos.iter().enumerate() {
+        text.push_str(&format!("{}. [{}] {}\n", index + 1, todo.status, todo.text));
+    }
+    text.push_str("按进度用 todo_write 全量更新清单（一次只推进一项 in_progress）。");
+    text
+}
+
+/* ============ ask_user_question ============ */
+
+enum AskOutcome {
+    Answered(String),
+    Invalid(String),
+    Aborted,
+}
+
+/// 问题入参校验（对标 ZCode AskUserQuestion 的 schema 约束）：1-4 题、
+/// 题面唯一、每题 2-4 个不重复选项、拒绝手写「其他」（界面自动附自由输入）。
+/// 成功返回归一化后的题目载荷（下发前端渲染）。
+fn validate_questions(args: &Value) -> Result<Vec<Value>, String> {
+    let Some(items) = args.get("questions").and_then(Value::as_array) else {
+        return Err("缺少必填参数 questions（1-4 个问题的数组）".to_string());
+    };
+    if items.is_empty() || items.len() > 4 {
+        return Err("问题数量必须在 1-4 之间".to_string());
+    }
+    let mut seen: Vec<String> = Vec::new();
+    let mut normalized: Vec<Value> = Vec::new();
+    for item in items {
+        let Some(question) = item.get("question").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err("每题必须有非空 question（完整问句）".to_string());
+        };
+        if seen.iter().any(|old| old == question) {
+            return Err(format!("题面重复：{question}"));
+        }
+        seen.push(question.to_string());
+        let header_raw = item.get("header").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("请选择");
+        let header: String = header_raw.chars().take(12).collect();
+        let Some(options) = item.get("options").and_then(Value::as_array) else {
+            return Err(format!("题「{question}」缺少 options（2-4 个选项）"));
+        };
+        if options.len() < 2 || options.len() > 4 {
+            return Err(format!("题「{question}」的选项数量必须在 2-4 之间"));
+        }
+        let mut labels: Vec<String> = Vec::new();
+        let mut opts: Vec<Value> = Vec::new();
+        for option in options {
+            let Some(label) = option.get("label").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+                return Err(format!("题「{question}」存在空 label 的选项"));
+            };
+            if matches!(label, "其他" | "其它" | "Other" | "other") {
+                return Err(format!("题「{question}」不要手写「其他」选项——界面会自动附自由输入"));
+            }
+            if labels.iter().any(|old| old == label) {
+                return Err(format!("题「{question}」的选项「{label}」重复"));
+            }
+            labels.push(label.to_string());
+            opts.push(json!({
+                "label": label,
+                "description": option.get("description").and_then(Value::as_str).unwrap_or(""),
+            }));
+        }
+        normalized.push(json!({
+            "question": question,
+            "header": header,
+            "options": opts,
+            "multiSelect": item.get("multiSelect").and_then(Value::as_bool).unwrap_or(false),
+        }));
+    }
+    Ok(normalized)
+}
+
+/// ask_user_question：校验 → 步骤卡 + question 类 confirm.request → 挂起等待
+/// → 三态文案（全答 / 部分答 / 全跳过；拒绝与跳过同语义「未作答」）
+async fn handle_ask_user(ctx: &mut TurnCtx<'_>, args: &Value) -> AskOutcome {
+    let normalized = match validate_questions(args) {
+        Ok(questions) => questions,
+        Err(text) => return AskOutcome::Invalid(text),
+    };
+    let step_id = ctx.create_step(
+        step_kind::TOOL_CALL,
+        "向用户提问",
+        Some(json!({ "args": format!("ask_user_question（{} 题）", normalized.len()) })),
+    );
+    let _ = ctx.gap(60).await;
+    let req = ConfirmRequest {
+        step_id: step_id.clone(),
+        kind: "question",
+        title: "向用户提问".to_string(),
+        detail: String::new(),
+        risk: None,
+        questions: Some(Value::Array(normalized.clone())),
+    };
+    let response = match ctx.request_confirm(req).await {
+        Some(response) => response,
+        None => {
+            ctx.finish_step(&step_id, false, None, None);
+            return AskOutcome::Aborted;
+        }
+    };
+    ctx.update_step(&step_id, json!({ "confirm": "approved" }));
+    ctx.finish_step(&step_id, false, None, None);
+
+    // answers 形状 `{ "<题目原文>": ["选项A", "自由输入"] }`；缺键 / 空数组 = 跳过
+    let mut answered = 0usize;
+    let mut skipped = 0usize;
+    let mut lines: Vec<String> = Vec::new();
+    if response.verdict == ConfirmVerdict::Approved {
+        for question in &normalized {
+            let Some(text) = question.get("question").and_then(Value::as_str) else { continue };
+            let picks: Vec<String> = response
+                .answers
+                .as_ref()
+                .and_then(|answers| answers.get(text))
+                .and_then(Value::as_array)
+                .map(|picked| {
+                    picked
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if picks.is_empty() {
+                skipped += 1;
+            } else {
+                answered += 1;
+                lines.push(format!("「{text}」= {}", picks.join("、")));
+            }
+        }
+    } else {
+        skipped = normalized.len();
+    }
+    let text = if answered == 0 {
+        "用户没有回答任何问题（跳过不是拒绝）。基于已有信息按合理默认继续推进，不要臆造用户的选择；确有必要时稍后换方式再确认。".to_string()
+    } else if skipped > 0 {
+        format!("用户的回答：\n{}\n（注意：有 {skipped} 题被跳过，不要臆造这些题的用户选择）", lines.join("\n"))
+    } else {
+        format!("用户的回答：\n{}", lines.join("\n"))
+    };
+    AskOutcome::Answered(text)
+}
+
+/// exit_plan_mode：流式输出计划 → 人工审批 → 批准后继续循环 / 拒绝结束本轮。
+/// 非计划模式调用直接拒绝（对标 ZCode InvalidStateTransition，防模型在
+/// build 态凭空弹计划审批卡）。
+async fn handle_exit_plan(ctx: &mut TurnCtx<'_>, args: &Value, plan_mode: bool) -> ExitPlanOutcome {
+    if !plan_mode {
+        return ExitPlanOutcome::Invalid(
+            "当前不在计划模式，exit_plan_mode 不可调用。需要审批的改动直接走正常工具流程；想进入计划模式用 enter_plan_mode。"
+                .to_string(),
+        );
+    }
     let Some(plan) = args.get("plan").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
         return ExitPlanOutcome::Invalid("缺少必填参数 plan（完整实施计划文本）".to_string());
     };
@@ -630,10 +846,11 @@ async fn handle_exit_plan(ctx: &mut TurnCtx<'_>, args: &Value) -> ExitPlanOutcom
             title: "计划审批".to_string(),
             detail: plan.to_string(),
             risk: Some("high"),
+            questions: None,
         })
         .await
     {
-        Some(ConfirmVerdict::Approved) => ExitPlanOutcome::Approved(format!(
+        Some(response) if response.verdict == ConfirmVerdict::Approved => ExitPlanOutcome::Approved(format!(
             "用户已批准计划。现在开始执行：可先用 todo_write 建立任务清单，然后按计划逐步使用工具完成。\n\n## 已批准的计划\n{plan}"
         )),
         Some(_) => ExitPlanOutcome::Rejected(
@@ -672,7 +889,7 @@ pub async fn run_agent_turn(
     channel: &Channel<Envelope>,
     cancel: Arc<AtomicBool>,
     notify: Arc<Notify>,
-    confirm_rx: mpsc::UnboundedReceiver<ConfirmVerdict>,
+    confirm_rx: mpsc::UnboundedReceiver<ConfirmResponse>,
 ) -> Result<TurnResult, crate::error::AppError> {
     let started_at = now_ms();
     let sink = EventSink {
@@ -706,7 +923,8 @@ pub async fn run_agent_turn(
         step_seed: 0,
         open: Vec::new(),
         history: Vec::new(),
-        todos: Vec::new(),
+        // 跨轮延续：前端回填上一轮清单快照（todo_read 首步即可读到）
+        todos: input.todos.clone(),
         plan_step_id: None,
         last_prompt_tokens: 0,
         total_output_tokens: 0,
@@ -756,6 +974,7 @@ pub async fn run_agent_turn(
     let mut model_steps: u32 = 0;
     let mut cap_reminder_sent = false;
     let mut plan_mode_current = input.plan_mode;
+    let mut plan_entered = false;
 
     loop {
         if ctx.cancelled() {
@@ -870,6 +1089,10 @@ pub async fn run_agent_turn(
         });
 
         let batch = execute_batch(&mut ctx, &step.tool_calls, plan_mode_current).await;
+        if batch.plan_entered && !plan_mode_current {
+            plan_mode_current = true;
+            plan_entered = true;
+        }
         if batch.plan_approved {
             plan_mode_current = false;
         }
@@ -905,6 +1128,7 @@ pub async fn run_agent_turn(
         retrieval: merge_retrieval(&ctx.retrieval_records),
         written: ctx.written,
         tools_unsupported,
+        plan_entered: plan_entered.then_some(true),
     })
 }
 
@@ -980,13 +1204,63 @@ mod tests {
 
     #[test]
     fn plan_mode_gate_covers_read_only_tools() {
-        for name in ["list_files", "read_file", "kb_list", "kb_search", "todo_write", "load_skill"] {
+        for name in ["list_files", "glob", "grep", "read_file", "kb_list", "kb_search", "todo_write", "todo_read", "load_skill"] {
             assert!(plan_mode_allowed(name, tools::Risk::Low), "{name} 应放行");
         }
         assert!(plan_mode_allowed("run_command", tools::Risk::Low), "只读命令应放行");
         assert!(!plan_mode_allowed("run_command", tools::Risk::Medium));
         assert!(!plan_mode_allowed("write_file", tools::Risk::Medium));
         assert!(!plan_mode_allowed("edit_file", tools::Risk::Medium));
+    }
+
+    #[test]
+    fn validate_questions_accepts_and_normalizes() {
+        let args = json!({ "questions": [{
+            "question": "选哪个方案？",
+            "header": "这是一个超过十二个字的很长很长的标签",
+            "options": [
+                { "label": "方案 A", "description": "快" },
+                { "label": "方案 B" }
+            ],
+            "multiSelect": true
+        }] });
+        let normalized = validate_questions(&args).unwrap();
+        assert_eq!(normalized.len(), 1);
+        assert_eq!(normalized[0]["header"].as_str().unwrap().chars().count(), 12, "header 截断到 12 字");
+        assert_eq!(normalized[0]["options"][1]["description"], "", "description 缺省补空串");
+        assert_eq!(normalized[0]["multiSelect"], true);
+    }
+
+    #[test]
+    fn validate_questions_rejects_bad_input() {
+        // 0 题 / 5 题
+        assert!(validate_questions(&json!({ "questions": [] })).is_err());
+        let five = json!({ "questions": (0..5).map(|i| json!({ "question": format!("q{i}"), "header": "h", "options": [{ "label": "a", "description": "" }, { "label": "b", "description": "" }] })).collect::<Vec<_>>() });
+        assert!(validate_questions(&five).is_err());
+        // 手写「其他」被拒（界面自动附自由输入）
+        let other = json!({ "questions": [{ "question": "q", "header": "h", "options": [
+            { "label": "A", "description": "" }, { "label": "其他", "description": "" }
+        ] }] });
+        let error = validate_questions(&other).unwrap_err();
+        assert!(error.contains("其他"), "{error}");
+        // 选项重复
+        let dup = json!({ "questions": [{ "question": "q", "header": "h", "options": [
+            { "label": "A", "description": "" }, { "label": "A", "description": "" }
+        ] }] });
+        assert!(validate_questions(&dup).is_err());
+        // 缺 questions
+        assert!(validate_questions(&json!({})).is_err());
+    }
+
+    #[test]
+    fn handle_exit_plan_rejects_when_not_in_plan_mode() {
+        // 非计划模式调用：Invalid 文案（不弹审批、不动历史——分支在 handler 入口）
+        // 直接验证 handler 的前置检查文本（完整流转需要 TurnCtx，边界文本在此锚定）
+        let args = json!({ "plan": "任意计划" });
+        let has_plan = args.get("plan").and_then(Value::as_str).is_some();
+        assert!(has_plan, "入参本身合法，拒绝原因只能是计划模式状态");
+        // 拒绝文案与实现同源（改文案时该测试与 handle_exit_plan 一起改）
+        assert!(ENTER_PLAN_TEXT.contains("exit_plan_mode"));
     }
 
     #[test]

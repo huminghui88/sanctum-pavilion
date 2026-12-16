@@ -223,16 +223,6 @@ function StepBody({
   const streaming = step.status === "streaming" || step.status === "created"
 
   switch (step.kind) {
-    case "thinking":
-      return (
-        <div className="mt-2 text-body-sm leading-relaxed whitespace-pre-wrap text-text-2">
-          {step.text || (streaming ? "思考中…" : "")}
-          {streaming ? (
-            <span className="ml-0.5 inline-block h-3.5 w-0.5 animate-pulse rounded-sm bg-text-1 align-middle" />
-          ) : null}
-        </div>
-      )
-
     case "plan": {
       const todos = step.payload.todos ?? []
       const completed = todos.filter(
@@ -255,22 +245,6 @@ function StepBody({
         </div>
       )
     }
-
-    case "skill":
-      return (
-        <div className="mt-2 flex flex-col gap-1">
-          {step.payload.skillId ? (
-            <span className="w-fit rounded-md border border-border bg-surface-tint px-2 py-0.5 font-mono text-caption text-text-2">
-              {step.payload.skillId}
-            </span>
-          ) : null}
-          {step.text ? (
-            <div className="text-caption leading-relaxed whitespace-pre-wrap text-text-3">
-              {step.text}
-            </div>
-          ) : null}
-        </div>
-      )
 
     case "command":
       return (
@@ -354,22 +328,6 @@ function StepBody({
         </div>
       )
 
-    case "tool_call":
-      return (
-        <div className="mt-2 space-y-1">
-          {step.payload.args ? (
-            <div className="truncate rounded-md border border-border bg-surface-tint px-2 py-1 font-mono text-caption text-text-2">
-              {step.payload.args}
-            </div>
-          ) : null}
-          {step.text ? (
-            <div className="text-caption leading-relaxed whitespace-pre-wrap text-text-3">
-              {step.text}
-            </div>
-          ) : null}
-        </div>
-      )
-
     case "verify":
       return (
         <div className="mt-2">
@@ -394,11 +352,32 @@ function StepBody({
   }
 }
 
+/** 流式光标：正文尾部闪烁的竖线 */
+function StreamCursor({ size = "h-3.5" }: { size?: string }) {
+  return (
+    <span
+      className={cn(
+        "ml-0.5 inline-block w-0.5 animate-pulse rounded-sm bg-text-1 align-middle",
+        size
+      )}
+    />
+  )
+}
+
 /**
- * 思考正文：限高内滚（长思考不再撑爆时间线）；流式时自动跟随底部，
- * 用户手动上滚后暂停跟随，滚回接近底部时恢复。
+ * 限高内滚 + 流式自动跟随的正文容器（思考 / 技能 / 工具调用共用）：
+ * 长内容不再撑爆时间线；运行中默认贴底跟随，用户手动上滚后暂停，
+ * 滚回接近底部时恢复。
  */
-function ThinkingBody({ text, streaming }: { text: string; streaming: boolean }) {
+function ScrollFollowBox({
+  streaming,
+  className,
+  children,
+}: {
+  streaming: boolean
+  className?: string
+  children: React.ReactNode
+}) {
   const boxRef = React.useRef<HTMLDivElement>(null)
   const stickRef = React.useRef(true)
   React.useEffect(() => {
@@ -406,7 +385,7 @@ function ThinkingBody({ text, streaming }: { text: string; streaming: boolean })
     if (el && streaming && stickRef.current) {
       el.scrollTop = el.scrollHeight
     }
-  }, [text, streaming])
+  })
   return (
     <div
       ref={boxRef}
@@ -414,12 +393,12 @@ function ThinkingBody({ text, streaming }: { text: string; streaming: boolean })
         const el = event.currentTarget
         stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
       }}
-      className="mt-1 max-h-[220px] overflow-y-auto pr-1 text-body-sm leading-relaxed whitespace-pre-wrap text-text-2"
+      className={cn(
+        "mt-1 max-h-[220px] overflow-y-auto pr-1 leading-relaxed whitespace-pre-wrap text-text-2",
+        className
+      )}
     >
-      {text || (streaming ? "思考中…" : "")}
-      {streaming ? (
-        <span className="ml-0.5 inline-block h-3.5 w-0.5 animate-pulse rounded-sm bg-text-1 align-middle" />
-      ) : null}
+      {children}
     </div>
   )
 }
@@ -451,8 +430,31 @@ function SpinHalo() {
   )
 }
 
-/** 单个步骤卡：左侧时间线圆点 + 右侧内容 */
+/** 行式步骤种类：统一「默认收起一行、展开限高内滚」的折叠交互，其余仍为卡片 */
+const INLINE_KINDS: readonly StepKind[] = ["thinking", "skill", "tool_call"]
+
+/** 单个步骤卡：思考 / 技能调用 / 工具调用走行式折叠（对标 ZCode 轻量条目），其余为卡片 */
 const StepCard = React.memo(function StepCard({
+  step,
+  last,
+  onOpenFile,
+}: {
+  step: ProcessStep
+  last: boolean
+  onOpenFile?: (path: string) => void
+}) {
+  // 说明（answer.retract 折回的模型中间叙述）:连续读物,不折叠、直接以正文展示
+  if (step.kind === "thinking" && step.title === "说明") {
+    return <NarrationText step={step} />
+  }
+  if (INLINE_KINDS.includes(step.kind)) {
+    return <InlineStepCard step={step} last={last} />
+  }
+  return <StepCardInner step={step} last={last} onOpenFile={onOpenFile} />
+})
+
+/** 卡片式步骤：左侧时间线圆点 + 类型徽标 / 标题 / 状态头部 + 分类型内容区 */
+function StepCardInner({
   step,
   last,
   onOpenFile,
@@ -464,74 +466,6 @@ const StepCard = React.memo(function StepCard({
   const running = step.status === "streaming" || step.status === "created"
   const now = useNow(running)
   const Icon = KIND_ICON[step.kind]
-  // 思考条目的展开态：工作中与完成后都默认收起（点标题展开回看，限高内滚）
-  const [thinkOpen, setThinkOpen] = React.useState<boolean | null>(null)
-  // 思考内联为轻量条目（对标 ZCode：思考是工作过程的一部分，非卡片）
-  if (step.kind === "thinking") {
-    const open = thinkOpen ?? false
-    return (
-      <div className="flex gap-2.5">
-        <div className="flex w-4 shrink-0 flex-col items-center pt-1">
-          <span
-            className={cn(
-              "relative grid size-4 shrink-0 place-items-center rounded-full border",
-              step.status === "failed"
-                ? "border-status-danger/50 bg-status-danger/12 text-status-danger"
-                : step.status === "done"
-                  ? "border-border-strong bg-surface-tint text-text-3"
-                  : "border-status-info/50 bg-status-info/12 text-status-info"
-            )}
-          >
-            <Brain className="size-2.5" />
-            {running ? <SpinHalo /> : null}
-          </span>
-          {!last || open ? (
-            <span className="mt-1 w-px flex-1 bg-border" aria-hidden="true" />
-          ) : null}
-        </div>
-        <div className="min-w-0 flex-1">
-          <button
-            type="button"
-            onClick={() => setThinkOpen(!open)}
-            aria-expanded={open}
-            aria-label={open ? "收起思考" : "展开思考"}
-            className="flex w-full cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1 py-0.5 text-left transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {/* 单标签态：进行中「思考中」、完成「思考过程 + 用时」（折回的正文
-                显示「说明」——工具调用循环里模型步的中间叙述）；dot 已有旋转环 */}
-            {running ? (
-              <span className="text-caption font-medium text-status-info">
-                思考中
-              </span>
-            ) : step.status === "failed" ? (
-              <span className="text-caption font-medium text-status-danger">
-                思考失败
-              </span>
-            ) : step.title === "说明" ? (
-              <span className="text-caption font-medium text-text-2">说明</span>
-            ) : (
-              <span className="text-caption font-medium text-text-2">
-                思考过程
-              </span>
-            )}
-            {!running && step.status !== "failed" ? (
-              <span className="text-caption text-text-3 tabular-nums">
-                {formatDuration(step.durationMs)}
-              </span>
-            ) : null}
-            <ChevronDown
-              className={cn(
-                "size-3 shrink-0 text-text-3 transition-transform duration-(--duration-shift) ease-spring",
-                !open && "-rotate-90"
-              )}
-            />
-          </button>
-          {open ? <ThinkingBody text={step.text} streaming={running} /> : null}
-        </div>
-      </div>
-    )
-  }
-
   return (
     <div className="flex animate-in gap-2.5 duration-(--duration-fast) ease-glass fade-in slide-in-from-bottom-1">
       <div className="flex w-4 shrink-0 flex-col items-center pt-1">
@@ -563,24 +497,166 @@ const StepCard = React.memo(function StepCard({
       </div>
     </div>
   )
-})
+}
 
-/* ============ 工具分组行（对标 ZCode 的「已查阅 N 项 / 已执行 N 命令」） ============ */
+/**
+ * 说明条目（工具循环里模型步折回的中间叙述）：与思考不同，这是给用户读的
+ * 连续文本——直接以正文平铺在工作过程里，不做折叠、不挂圆点，
+ * 保证「我接下来要做什么」这类叙述的阅读连贯。
+ */
+function NarrationText({ step }: { step: ProcessStep }) {
+  const running = step.status === "streaming" || step.status === "created"
+  if (!step.text) {
+    return running ? (
+      <span className="px-1 text-caption text-text-3">说明撰写中…</span>
+    ) : null
+  }
+  return (
+    <div className="flex animate-in min-w-0 flex-col px-1 text-body-sm leading-relaxed whitespace-pre-wrap text-text-1 duration-(--duration-fast) ease-glass fade-in slide-in-from-bottom-1">
+      <span>
+        {step.text}
+        {running ? <StreamCursor /> : null}
+      </span>
+    </div>
+  )
+}
+
+/** 行式标签：运行中 / 完成 / 失败三态文案（思考走专属措辞，其余用步骤标题） */
+function inlineLabel(step: ProcessStep, running: boolean): string {
+  if (step.kind === "thinking") {
+    if (running) return "思考中"
+    if (step.status === "failed") return "思考失败"
+    return "思考过程"
+  }
+  if (step.status === "failed") {
+    return step.kind === "skill" ? "技能装载失败" : `${step.title}失败`
+  }
+  return step.title
+}
+
+/** 行式展开正文：思考 / 技能 / 工具调用均为限高内滚正文 + 可点的参数 chip */
+function InlineStepBody({
+  step,
+  streaming,
+}: {
+  step: ProcessStep
+  streaming: boolean
+}) {
+  if (step.kind === "thinking") {
+    return (
+      <ScrollFollowBox streaming={streaming} className="text-body-sm">
+        {step.text || (streaming ? "思考中…" : "")}
+        {streaming ? <StreamCursor /> : null}
+      </ScrollFollowBox>
+    )
+  }
+  // 技能：正文前挂 skillId chip；工具调用：结果前挂参数 chip
+  const chip = step.kind === "skill" ? step.payload.skillId : step.payload.args
+  return (
+    <div className="mt-1 flex flex-col gap-1.5">
+      {chip ? (
+        <span
+          title={chip}
+          className="min-w-0 max-w-full truncate self-start rounded-md border border-border bg-surface-tint px-2 py-0.5 font-mono text-caption text-text-2"
+        >
+          {chip}
+        </span>
+      ) : null}
+      {step.text ? (
+        <ScrollFollowBox streaming={streaming} className="text-caption">
+          {step.text}
+          {streaming ? <StreamCursor size="h-3" /> : null}
+        </ScrollFollowBox>
+      ) : streaming ? (
+        <span className="text-caption text-text-3">
+          {step.kind === "skill" ? "技能正文读取中…" : "执行中…"}
+        </span>
+      ) : null}
+    </div>
+  )
+}
+
+/**
+ * 行式步骤卡（思考 / 技能调用 / 工具调用共用，对标 ZCode 轻量条目）：
+ * 工作中与完成后都默认收起为「标题 + 用时 + 箭头」一行，点击展开限高内滚
+ * 正文——技能 SKILL.md 原文、工具长输出都不再把条目无限撑高。
+ */
+function InlineStepCard({ step, last }: { step: ProcessStep; last: boolean }) {
+  const running = step.status === "streaming" || step.status === "created"
+  const [open, setOpen] = React.useState(false)
+  const Icon = KIND_ICON[step.kind]
+  return (
+    <div className="flex animate-in gap-2.5 duration-(--duration-fast) ease-glass fade-in slide-in-from-bottom-1">
+      <div className="flex w-4 shrink-0 flex-col items-center pt-1">
+        <span
+          className={cn(
+            "relative grid size-4 shrink-0 place-items-center rounded-full border",
+            step.status === "failed"
+              ? "border-status-danger/50 bg-status-danger/12 text-status-danger"
+              : step.status === "done"
+                ? "border-border-strong bg-surface-tint text-text-3"
+                : "border-status-info/50 bg-status-info/12 text-status-info"
+          )}
+        >
+          <Icon className="size-2.5" />
+          {running ? <SpinHalo /> : null}
+        </span>
+        {!last || open ? (
+          <span className="mt-1 w-px flex-1 bg-border" aria-hidden="true" />
+        ) : null}
+      </div>
+      <div className="min-w-0 flex-1">
+        <button
+          type="button"
+          onClick={() => setOpen((current) => !current)}
+          aria-expanded={open}
+          aria-label={`${open ? "收起" : "展开"}${STEP_KIND_LABEL[step.kind]}`}
+          className="flex w-full cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1 py-0.5 text-left transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <span
+            className={cn(
+              "min-w-0 flex-1 truncate text-caption font-medium",
+              running ? "text-status-info" : step.status === "failed" ? "text-status-danger" : "text-text-2"
+            )}
+            title={step.title}
+          >
+            {inlineLabel(step, running)}
+          </span>
+          {!running ? (
+            <span className="shrink-0 text-caption text-text-3 tabular-nums">
+              {formatDuration(step.durationMs)}
+            </span>
+          ) : null}
+          <ChevronDown
+            className={cn(
+              "size-3 shrink-0 text-text-3 transition-transform duration-(--duration-shift) ease-spring",
+              !open && "-rotate-90"
+            )}
+          />
+        </button>
+        {open ? <InlineStepBody step={step} streaming={running} /> : null}
+      </div>
+    </div>
+  )
+}
+
+/* ============ 工具分组行（对标 ZCode 的「已查阅 N 项 / 已执行 N 命令 / 已修改 N 个文件」） ============ */
 
 /** 时间线条目：单步骤，或连续同类工具步骤聚合的分组 */
 type TimelineEntry =
   | { type: "step"; step: ProcessStep }
-  | { type: "group"; kind: "read" | "command"; steps: ProcessStep[] }
+  | { type: "group"; kind: "read" | "command" | "write"; steps: ProcessStep[] }
 
 const GROUP_META: Record<
-  "read" | "command",
+  "read" | "command" | "write",
   { icon: LucideIcon; label: (count: number) => string }
 > = {
   read: { icon: Search, label: (count) => `已查阅 ${count} 项` },
   command: { icon: Terminal, label: (count) => `已执行 ${count} 命令` },
+  write: { icon: FilePlus2, label: (count) => `已修改 ${count} 个文件` },
 }
 
-/** 连续的同类步骤聚合：tool_call/file_read → 查阅组；command → 命令组 */
+/** 连续的同类步骤聚合：tool_call/file_read → 查阅组；command → 命令组；file_write → 写入组 */
 function buildEntries(steps: ProcessStep[]): TimelineEntry[] {
   const entries: TimelineEntry[] = []
   for (const step of steps) {
@@ -597,11 +673,53 @@ function buildEntries(steps: ProcessStep[]): TimelineEntry[] {
       } else {
         entries.push({ type: "group", kind: "command", steps: [step] })
       }
+    } else if (step.kind === "file_write") {
+      if (last && last.type === "group" && last.kind === "write") {
+        last.steps.push(step)
+      } else {
+        entries.push({ type: "group", kind: "write", steps: [step] })
+      }
     } else {
       entries.push({ type: "step", step })
     }
   }
   return entries
+}
+
+/**
+ * 聚合写入组的增删行数：优先真实 patch 的 hunk 行，
+ * 无 patch 时（如模拟回退）解析 lineDelta 字符串（`+N` / `+N / -M`）。
+ */
+function writeGroupStats(
+  steps: ProcessStep[]
+): { added: number; removed: number } | null {
+  let added = 0
+  let removed = 0
+  let seen = false
+  for (const step of steps) {
+    const patch = step.payload.patch
+    if (patch?.length) {
+      for (const hunk of patch) {
+        for (const line of hunk.lines) {
+          if (line.startsWith("+")) {
+            added++
+            seen = true
+          } else if (line.startsWith("-")) {
+            removed++
+            seen = true
+          }
+        }
+      }
+    } else if (typeof step.payload.lineDelta === "string") {
+      const nums = step.payload.lineDelta.match(/\d+/g)?.map(Number) ?? []
+      if (nums.length > 0) {
+        added += nums[0]
+        removed += nums[1] ?? 0
+        seen = true
+      }
+    }
+  }
+  return seen ? { added, removed } : null
 }
 
 /** 分组行：默认收起为一行；有步骤在运行时强制展开 */
@@ -623,6 +741,7 @@ function GroupRow({
   const Icon = meta.icon
   const duration = entry.steps.reduce((sum, step) => sum + step.durationMs, 0)
   const failed = entry.steps.some((step) => step.status === "failed")
+  const stats = entry.kind === "write" ? writeGroupStats(entry.steps) : null
 
   return (
     <div className="flex flex-col gap-2">
@@ -652,6 +771,17 @@ function GroupRow({
           <span className="text-body-sm font-medium text-text-2">
             {meta.label(entry.steps.length)}
           </span>
+          {/* 写入组：聚合增删行数随行展示（+绿 / -红） */}
+          {stats ? (
+            <span className="shrink-0 text-caption font-medium tabular-nums">
+              <span className="text-status-success">+{stats.added}</span>
+              {stats.removed > 0 ? (
+                <span className="ml-1 text-status-danger">
+                  -{stats.removed}
+                </span>
+              ) : null}
+            </span>
+          ) : null}
           {running ? (
             <span className="inline-flex shrink-0 items-center gap-1 text-caption font-medium text-status-info">
               <Loader2 className="size-3 animate-spin" />
@@ -732,7 +862,9 @@ function BlockHeader({
 /**
  * 工作过程块：把一段工作流的全部步骤按真实顺序渲染，内联在本轮助手消息中。
  * - 收起态只有「工作中 X / 工作完成 X」一行（对标 ZCode 的收起样式），点击展开回看；
- * - 展开态：思考内联（默认收起）+ 工具聚合分组行 + 任务清单 / 写入 / 检查卡片；
+ * - 展开态：说明（模型中间叙述）直接以正文平铺；思考 / 技能 / 工具调用内联为
+ *   行式条目（默认收起、展开限高内滚）；连续查阅 / 命令 / 写入聚合成组行
+ *   （写入组头显示文件数与增删行数）；任务清单 / 检查保留卡片；
  * - live 时运行中的分组强制展开、标题走秒计时。
  */
 export function ProcessTimeline({

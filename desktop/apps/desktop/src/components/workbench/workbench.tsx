@@ -2,6 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { cn } from "cn"
 
 import { ChatView } from "@/components/chat/chat-view"
+import {
+  nextDrawerTabId,
+  SessionDrawer,
+  type DrawerTab,
+  type DrawerTool,
+  type FilePreviewRef,
+} from "@/components/chat/session-drawer"
 import { Composer, type ComposerHandle } from "./composer"
 import { Greeting } from "./greeting"
 import { ProjectDialog, type ProjectDialogState } from "./project-dialog"
@@ -9,6 +16,8 @@ import { Sidebar } from "./sidebar"
 import { SettingsPage } from "@/components/settings/settings-page"
 import { useToast } from "@/components/toast"
 import { loadComposerPrefs, NARROW_QUERY, useWorkbench } from "@/lib/store"
+import { fsPreviewFile } from "@/lib/tauri"
+import type { Project } from "@/lib/types"
 
 /** 工作台：主页（问候语 + Composer）/ 会话详情页（真实收发）/ 设置页（覆盖层） */
 export function Workbench() {
@@ -27,6 +36,7 @@ export function Workbench() {
     toggleSidebar,
     setSidebarCollapsed,
     newTaskRequest,
+    requestFilesDrawer,
   } = useWorkbench()
   const { toast } = useToast()
   /** 设置页开关直接取 store 的分区请求：侧栏入口与弹层直达共用一条路径 */
@@ -38,6 +48,12 @@ export function Workbench() {
   const [projectDialog, setProjectDialog] = useState<ProjectDialogState | null>(
     null
   )
+  /** 「查看源文件夹」右侧边栏：与会话抽屉同一 SessionDrawer——文件树页签 +
+   *  预览按分页（页签）打开，不再用弹窗 */
+  const [filesProject, setFilesProject] = useState<Project | null>(null)
+  const [filesTabs, setFilesTabs] = useState<DrawerTab[]>([])
+  const [filesActiveTabId, setFilesActiveTabId] = useState<string | null>(null)
+  const [filesFull, setFilesFull] = useState(false)
   const composerRef = useRef<ComposerHandle>(null)
 
   const selectedSession = sessions.find((item) => item.id === selectedSessionId) ?? null
@@ -172,6 +188,196 @@ export function Workbench() {
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [settingsOpen, toggleSidebar])
 
+  /* ============ 「查看源文件夹」右侧边栏 ============ */
+
+  const filesRoots = (filesProject?.folders ?? []).map((folder) => folder.path)
+
+  const closeFilesDrawer = () => {
+    setFilesProject(null)
+    setFilesTabs([])
+    setFilesActiveTabId(null)
+    setFilesFull(false)
+  }
+
+  // 进入会话即收起主页文件抽屉：右侧边栏全局只允许一个实例
+  useEffect(() => {
+    if (selectedSessionId !== null) {
+      closeFilesDrawer()
+    }
+    // 仅在会话切换时刻生效；closeFilesDrawer 幂等
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedSessionId])
+
+  /**
+   * 打开 / 聚焦文件树页签（单实例语义，对标 ZCode 已开则定位）：
+   * - 会话中 → 交给 ChatView 开自己抽屉的 files 页签（store 信号）；
+   * - 主页 → 复用自身抽屉：已有 files 页签则切 roots 聚焦，不重置其他页签。
+   */
+  const showProjectFiles = (project: Project) => {
+    if (selectedSessionId !== null) {
+      closeFilesDrawer()
+      requestFilesDrawer(project.id)
+      return
+    }
+    const tabRoots = project.folders.map((folder) => folder.path)
+    const existing = filesTabs.find((tab) => tab.tool === "files")
+    if (existing) {
+      // 切项目清空旧预览（旧 path 在新 roots 下不存在），其余页签保留
+      setFilesTabs((current) =>
+        current.map((tab) =>
+          tab.tool === "files"
+            ? { ...tab, roots: tabRoots, file: undefined }
+            : tab
+        )
+      )
+      setFilesActiveTabId(existing.id)
+    } else {
+      const id = nextDrawerTabId()
+      setFilesTabs((current) => [
+        ...current,
+        { id, tool: "files", roots: tabRoots },
+      ])
+      setFilesActiveTabId(id)
+    }
+    setFilesProject(project)
+  }
+
+  /** 抽屉内开工具页签（开始页卡片 / 「+」弹层） */
+  const openFilesTool = (tool: DrawerTool) => {
+    const existing = filesTabs.find((tab) => tab.tool === tool)
+    if (existing) {
+      setFilesActiveTabId(existing.id)
+      return
+    }
+    const id = nextDrawerTabId()
+    setFilesTabs((current) => [...current, { id, tool }])
+    setFilesActiveTabId(id)
+  }
+
+  /**
+   * 文件页签树点击 = 原地更新该页签预览（对标 ZCode navigateFileManagerSidePane：
+   * 不新建页签、不改 id、不切激活）；pending 占位 → fs_preview_file 原位刷新。
+   */
+  const navigateFilesTab = (
+    tabId: string,
+    relPath: string,
+    roots: string[]
+  ) => {
+    const normalized = relPath.replace(/\\/g, "/")
+    const key = `fs:${normalized}`
+    const name = normalized.split("/").pop() ?? normalized
+    const language = name.includes(".") ? name.split(".").pop() ?? "" : ""
+    const pending: FilePreviewRef = { key, name, language, code: "", path: normalized, pending: true }
+    setFilesTabs((current) =>
+      current.map((tab) => (tab.id === tabId ? { ...tab, file: pending } : tab))
+    )
+    void fsPreviewFile(roots, relPath)
+      .then((payload) => {
+        const file: FilePreviewRef =
+          payload.mode === "text"
+            ? {
+                key,
+                name: payload.content.name || name,
+                language,
+                path: normalized,
+                code:
+                  payload.content.content +
+                  (payload.content.truncated
+                    ? "\n\n…（内容超过 256KB，已截断预览）"
+                    : ""),
+              }
+            : payload.mode === "doc"
+              ? { key, name, language, path: normalized, code: "", doc: payload.doc }
+              : { key, name, language, path: normalized, code: "", unsupportedReason: payload.reason }
+        setFilesTabs((current) =>
+          current.map((tab) => (tab.id === tabId ? { ...tab, file } : tab))
+        )
+      })
+      .catch((error: unknown) => {
+        setFilesTabs((current) =>
+          current.map((tab) =>
+            tab.id === tabId
+              ? {
+                  ...tab,
+                  file: {
+                    ...pending,
+                    pending: false,
+                    unsupportedReason:
+                      error instanceof Error ? error.message : "无法读取该文件",
+                  },
+                }
+              : tab
+          )
+        )
+      })
+  }
+
+  /**
+   * 文件点击 = 新开 / 聚焦「文件」页签（分页预览，对标 ZCode 顶部页签条）：
+   * 先开 pending 占位页签，fs_preview_file 解析完成后原位刷新内容。
+   */
+  const openWorkspaceFile = (relPath: string) => {
+    if (filesRoots.length === 0) {
+      return
+    }
+    const normalized = relPath.replace(/\\/g, "/")
+    const key = `fs:${normalized}`
+    const name = normalized.split("/").pop() ?? normalized
+    const language = name.includes(".") ? name.split(".").pop() ?? "" : ""
+    const existing = filesTabs.find((tab) => tab.file?.key === key)
+    const id = existing?.id ?? nextDrawerTabId()
+    const pending: FilePreviewRef = { key, name, language, code: "", path: normalized, pending: true }
+    setFilesTabs((current) => {
+      const hit = current.find((tab) => tab.file?.key === key)
+      if (hit) {
+        return current.map((tab) =>
+          tab.id === hit.id ? { ...tab, file: pending } : tab
+        )
+      }
+      return [...current, { id, tool: "file", file: pending }]
+    })
+    setFilesActiveTabId(id)
+    void fsPreviewFile(filesRoots, relPath)
+      .then((payload) => {
+        const file: FilePreviewRef =
+          payload.mode === "text"
+            ? {
+                key,
+                name: payload.content.name || name,
+                language,
+                path: normalized,
+                code:
+                  payload.content.content +
+                  (payload.content.truncated
+                    ? "\n\n…（内容超过 256KB，已截断预览）"
+                    : ""),
+              }
+            : payload.mode === "doc"
+              ? { key, name, language, path: normalized, code: "", doc: payload.doc }
+              : { key, name, language, path: normalized, code: "", unsupportedReason: payload.reason }
+        setFilesTabs((current) =>
+          current.map((tab) => (tab.id === id ? { ...tab, file } : tab))
+        )
+      })
+      .catch((error: unknown) => {
+        setFilesTabs((current) =>
+          current.map((tab) =>
+            tab.id === id
+              ? {
+                  ...tab,
+                  file: {
+                    ...pending,
+                    pending: false,
+                    unsupportedReason:
+                      error instanceof Error ? error.message : "无法读取该文件",
+                  },
+                }
+              : tab
+          )
+        )
+      })
+  }
+
   const sidebarProps = {
     onNewTask: () => startDraft(null),
     onNewSession: (projectId: string) =>
@@ -183,6 +389,7 @@ export function Workbench() {
       setProjectDialog({ type: "edit", projectId }),
     onCreateProject: () => setProjectDialog({ type: "create" }),
     onOpenSettings: () => openSettings("general"),
+    onShowProjectFiles: showProjectFiles,
   }
 
   return (
@@ -247,6 +454,62 @@ export function Workbench() {
             </div>
           </main>
         )}
+
+        {/* 「查看源文件夹」右侧边栏：文件树 + 分页预览（与会话抽屉同一组件） */}
+        {filesProject ? (
+          filesFull ? (
+            <div className="relative flex min-w-0 flex-1">
+              <SessionDrawer
+                project={filesProject}
+                tabs={filesTabs}
+                activeTabId={filesActiveTabId}
+                full
+                workspaceRoots={filesRoots}
+                onOpenWorkspaceFile={openWorkspaceFile}
+                onNavigateFiles={navigateFilesTab}
+                onOpenTool={openFilesTool}
+                onCloseTab={(id) => {
+                  setFilesTabs((current) => {
+                    const next = current.filter((tab) => tab.id !== id)
+                    if (filesActiveTabId === id) {
+                      setFilesActiveTabId(next[next.length - 1]?.id ?? null)
+                    }
+                    return next
+                  })
+                }}
+                onSelectTab={setFilesActiveTabId}
+                onToggleFull={() => setFilesFull((full) => !full)}
+                onClose={closeFilesDrawer}
+                className="h-full w-full"
+              />
+            </div>
+          ) : (
+            <div className="flex w-[26rem] max-w-[60vw] flex-none animate-in fade-in slide-in-from-right-2 duration-200 ease-glass">
+              <SessionDrawer
+                project={filesProject}
+                tabs={filesTabs}
+                activeTabId={filesActiveTabId}
+                workspaceRoots={filesRoots}
+                onOpenWorkspaceFile={openWorkspaceFile}
+                onNavigateFiles={navigateFilesTab}
+                onOpenTool={openFilesTool}
+                onCloseTab={(id) => {
+                  setFilesTabs((current) => {
+                    const next = current.filter((tab) => tab.id !== id)
+                    if (filesActiveTabId === id) {
+                      setFilesActiveTabId(next[next.length - 1]?.id ?? null)
+                    }
+                    return next
+                  })
+                }}
+                onSelectTab={setFilesActiveTabId}
+                onToggleFull={() => setFilesFull((full) => !full)}
+                onClose={closeFilesDrawer}
+                className="h-full w-full"
+              />
+            </div>
+          )
+        ) : null}
       </div>
 
       {/* 设置页覆盖层。Esc capture 拦截：设置页内无 Radix 弹层时不再放行到

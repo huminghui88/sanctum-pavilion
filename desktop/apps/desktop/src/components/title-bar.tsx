@@ -7,7 +7,6 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
-  Settings,
   Square,
   X,
 } from "lucide-react"
@@ -26,7 +25,7 @@ const TOP_BUTTON =
 
 /**
  * 自绘标题栏（decorations: false 的窗口壳）：侧栏折叠钮（logo 即按钮）+
- * 返回主页 / 新建任务 / 设置入口 + 拖拽区 + 窗口控制钮。
+ * 返回主页 / 新建任务 + 拖拽区 + 窗口控制钮。
  * 品牌收敛为 logo 一处（侧栏不再有品牌行）；双击标题栏切换最大化。
  */
 export function TitleBar() {
@@ -36,7 +35,6 @@ export function TitleBar() {
     toggleSidebar,
     selectedSessionId,
     selectSession,
-    openSettings,
     closeSettings,
     requestNewTask,
   } = useWorkbench()
@@ -133,19 +131,6 @@ export function TitleBar() {
           </button>
         </TooltipTrigger>
         <TooltipContent side="bottom">新建任务 Ctrl+N</TooltipContent>
-      </Tooltip>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            aria-label="设置"
-            onClick={() => openSettings("general")}
-            className={TOP_BUTTON}
-          >
-            <Settings className="size-4" />
-          </button>
-        </TooltipTrigger>
-        <TooltipContent side="bottom">设置</TooltipContent>
       </Tooltip>
       <div data-tauri-drag-region className="min-w-0 flex-1" />
       <div className="flex items-center">

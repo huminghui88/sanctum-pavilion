@@ -34,9 +34,10 @@ import {
   detectTrigger,
   entryIcon,
   EXEC_COMMANDS,
-  mockProjectFiles,
   parseContextTokens,
+  rankProjectFiles,
   removeContextToken,
+  useProjectFiles,
   type ComposerTrigger,
 } from "@/lib/composer-context"
 import { COMPACT_THRESHOLD } from "@/lib/context-usage"
@@ -45,7 +46,6 @@ import { readStored } from "@/lib/local-store"
 import { useWorkbench } from "@/lib/store"
 import { useKnowledgeBases } from "@/lib/use-knowledge"
 import type { ContextUsageInfo, MessageContextRef, Skill } from "@/lib/types"
-import { HUB_SKILLS } from "@/lib/extensions-data"
 import { ComposerEditor, type ComposerEditorHandle } from "./composer-editor"
 import { ProjectPickerTrigger } from "./project-picker"
 import { ModePicker } from "./mode-picker"
@@ -115,7 +115,7 @@ function ContextUsageChip({
         <button
           type="button"
           aria-label={`上下文已用 ${percent}%，查看明细`}
-          className="flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-label font-medium text-text-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 aria-expanded:bg-surface-hover"
+          className="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-label font-medium text-text-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 aria-expanded:bg-surface-hover"
         >
           <ContextRing ratio={ratio} />
           {approxMark}
@@ -220,26 +220,36 @@ function ContextUsageChip({
 /** 上下文引用在文本中的 token 键（用于「+」菜单勾选态比对） */
 const refKey = (ref: MessageContextRef) => `${ref.kind}:${ref.id ?? ref.name}`
 
-/** 可引用的技能（安装启用优先；无安装数据时回退广场目录用于原型演示） */
+/** 可引用的技能（已启用且有 SKILL.md 正文——与会话轮首装配同口径，选中必可 load_skill） */
 type SkillOption = { id: string; name: string; description: string }
 
 function useComposerSkills(): SkillOption[] {
-  return React.useMemo(() => {
-    const stored = readStored("fangcun-skills")
-    const installed = Array.isArray(stored)
-      ? (stored as Skill[])
-          .filter((skill) => skill.enabled)
-          .map((skill) => ({ id: skill.id, name: skill.name, description: skill.description }))
-      : []
-    if (installed.length > 0) {
-      return installed
+  // 技能列表持久化在 SQLite kv（async 读取）；设置浮层关闭后重新拉取，
+  // 保证在设置页里的导入 / 启停立即反映到 @ 列表与「+」菜单
+  const settingsSection = useWorkbench().settingsSection
+  const [options, setOptions] = React.useState<SkillOption[]>([])
+  React.useEffect(() => {
+    let alive = true
+    void readStored("fangcun-skills").then((stored) => {
+      if (!alive) {
+        return
+      }
+      const installed = Array.isArray(stored)
+        ? (stored as Skill[])
+            .filter((skill) => skill.enabled && skill.content)
+            .map((skill) => ({
+              id: skill.id,
+              name: skill.name,
+              description: skill.description,
+            }))
+        : []
+      setOptions(installed)
+    })
+    return () => {
+      alive = false
     }
-    return HUB_SKILLS.slice(0, 4).map((skill) => ({
-      id: `hub-${skill.id}`,
-      name: skill.name,
-      description: skill.description,
-    }))
-  }, [])
+  }, [settingsSection])
+  return options
 }
 
 /* ============ + 附加菜单（L2 玻璃面板；技能 / 知识库为二级视图） ============ */
@@ -388,14 +398,15 @@ function TriggerPanel({
   trigger,
   items,
   activeIndex,
-  hasProject,
+  projectState,
   onHover,
   onPick,
 }: {
   trigger: ComposerTrigger
   items: TriggerItem[]
   activeIndex: number
-  hasProject: boolean
+  /** @ 空态细分：未关联项目 / 项目未绑定文件夹 / 就绪（真实扫描结果） */
+  projectState: "none" | "no-folders" | "ready"
   onHover: (index: number) => void
   onPick: (item: TriggerItem) => void
 }) {
@@ -419,7 +430,11 @@ function TriggerPanel({
           <>
             <Paperclip className="size-3.5" />
             引用项目文件
-            {hasProject ? null : <span className="ml-auto">未关联项目</span>}
+            {projectState === "ready" ? null : (
+              <span className="ml-auto">
+                {projectState === "none" ? "未关联项目" : "未绑定文件夹"}
+              </span>
+            )}
           </>
         ) : (
           <>
@@ -432,9 +447,11 @@ function TriggerPanel({
         {items.length === 0 ? (
           <p className="px-2.5 py-5 text-center text-label leading-relaxed text-text-3">
             {trigger.kind === "@"
-              ? hasProject
-                ? "没有匹配的文件"
-                : "先在上方选择项目，再输入 @ 引用项目文件"
+              ? projectState === "none"
+                ? "先在上方选择项目，再输入 @ 引用项目文件"
+                : projectState === "no-folders"
+                  ? "该项目还未绑定源文件夹，可在项目编辑中添加"
+                  : "没有匹配的文件"
               : "没有匹配的技能或指令"}
           </p>
         ) : (
@@ -545,15 +562,13 @@ export const Composer = React.forwardRef<ComposerHandle, {
   const skills = useComposerSkills()
   const [knowledgeBaseList] = useKnowledgeBases()
 
-  /** @ 列表数据源：会话模式取会话项目，主页草稿态取 composer 关联项目 */
+  /** @ 列表数据源：会话模式取会话项目，主页草稿态取 composer 关联项目；
+   *  真实工作区扫描（fs_list_files），未关联项目为空 */
   const activeProjectId = projectId ?? composer.projectId
   const activeProject = activeProjectId
     ? (projects.find((item) => item.id === activeProjectId) ?? null)
     : null
-  const projectFiles = React.useMemo(
-    () => mockProjectFiles(activeProject),
-    [activeProject]
-  )
+  const projectFiles = useProjectFiles(activeProject)
 
   /** 在光标处插入 token 原文（可附带替换 [from, caret) 区间）。
    * focus=false 时不抢焦点：「+」菜单里连续勾选多项时保持弹层打开。 */
@@ -585,10 +600,8 @@ export const Composer = React.forwardRef<ComposerHandle, {
     }
     const kw = trigger.query.trim().toLowerCase()
     if (trigger.kind === "@") {
-      const matched = projectFiles
-        .filter((entry) => !kw || entry.path.toLowerCase().includes(kw))
-        .sort((a, b) => Number(b.kind === "folder") - Number(a.kind === "folder"))
-        .slice(0, 40)
+      // 真实工作区清单 + 打分排序（basename 命中 > 路径子串；文件夹、浅路径优先）
+      const matched = rankProjectFiles(projectFiles, trigger.query).slice(0, 40)
       return matched.map((entry) => {
         const { Icon, color } = entryIcon(entry.path, entry.kind === "folder")
         const slash = entry.path.lastIndexOf("/")
@@ -733,7 +746,13 @@ export const Composer = React.forwardRef<ComposerHandle, {
             trigger={trigger}
             items={triggerItems}
             activeIndex={Math.min(triggerIndex, Math.max(0, triggerItems.length - 1))}
-            hasProject={Boolean(activeProject)}
+            projectState={
+              activeProject
+                ? activeProject.folders.length > 0
+                  ? "ready"
+                  : "no-folders"
+                : "none"
+            }
             onHover={setTriggerIndex}
             onPick={pickTriggerItem}
           />
@@ -835,59 +854,61 @@ export const Composer = React.forwardRef<ComposerHandle, {
         }}
       />
 
-      {/* 底行：附加(+) / 模式 / …… / 上下文 / 模型 / 发送或停止。
-          flex-wrap 兜底：极窄窗口下标签行换行而不是横向溢出 */}
+      {/* 底行：左组（附加 + / 模式）+ 右组（上下文 / 模型 / 发送或停止）。
+          两段式 + ml-auto：单行时右组靠右；窄容器整组换行后仍右对齐，
+          不再用 flex-1 占位（占位在换行后吞掉一行，右组掉行错乱） */}
       <div className="flex flex-wrap items-center gap-1 gap-y-1 px-2.5 pt-1 pb-2">
-        <Popover open={addOpen} onOpenChange={setAddOpen}>
-          <PopoverTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="添加附件、技能与知识库"
-              className="text-text-2"
-            >
-              <Plus
-                className={cn(
-                  "transition-transform duration-(--duration-fast) ease-spring",
-                  addOpen && "rotate-45"
-                )}
+        <div className="flex shrink-0 items-center gap-1">
+          <Popover open={addOpen} onOpenChange={setAddOpen}>
+            <PopoverTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="添加附件、技能与知识库"
+                className="text-text-2"
+              >
+                <Plus
+                  className={cn(
+                    "transition-transform duration-(--duration-fast) ease-spring",
+                    addOpen && "rotate-45"
+                  )}
+                />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent side="top" align="start" className="w-72">
+              <AddMenu
+                skills={skills}
+                bases={knowledgeBaseList.map((base) => ({
+                  id: base.id,
+                  name: base.name,
+                  desc: base.desc,
+                }))}
+                refs={refs}
+                onToggleRef={toggleRef}
+                onPickAttachment={() => fileInputRef.current?.click()}
+                onManage={(kind) => {
+                  setAddOpen(false)
+                  openSettings(kind === "skill" ? "skills" : "knowledge-bases")
+                }}
               />
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent side="top" align="start" className="w-72">
-            <AddMenu
-              skills={skills}
-              bases={knowledgeBaseList.map((base) => ({
-                id: base.id,
-                name: base.name,
-                desc: base.desc,
-              }))}
-              refs={refs}
-              onToggleRef={toggleRef}
-              onPickAttachment={() => fileInputRef.current?.click()}
-              onManage={(kind) => {
-                setAddOpen(false)
-                openSettings(kind === "skill" ? "skills" : "knowledge-bases")
-              }}
+            </PopoverContent>
+          </Popover>
+
+          <ModePicker />
+        </div>
+
+        <div className="ml-auto flex shrink-0 items-center justify-end gap-1">
+          {/* 上下文统计在模型选择左侧 */}
+          {contextInfo ? (
+            <ContextUsageChip
+              contextInfo={contextInfo}
+              onCompact={onCompactContext}
+              autoCompact={autoCompact}
+              onAutoCompactChange={onAutoCompactChange}
             />
-          </PopoverContent>
-        </Popover>
+          ) : null}
 
-        <ModePicker />
-
-        <div className="flex-1" />
-
-        {/* 上下文统计在模型选择左侧 */}
-        {contextInfo ? (
-          <ContextUsageChip
-            contextInfo={contextInfo}
-            onCompact={onCompactContext}
-            autoCompact={autoCompact}
-            onAutoCompactChange={onAutoCompactChange}
-          />
-        ) : null}
-
-        <ModelPicker />
+          <ModelPicker />
 
         {busy ? (
           <Tooltip>
@@ -897,7 +918,7 @@ export const Composer = React.forwardRef<ComposerHandle, {
                 size="icon-sm"
                 aria-label="停止生成"
                 onClick={onStop}
-                className="ml-1 rounded-lg border border-status-danger/45 bg-status-danger/12 text-status-danger hover:bg-status-danger/20 hover:text-status-danger"
+                className="shrink-0 rounded-lg border border-status-danger/45 bg-status-danger/12 text-status-danger hover:bg-status-danger/20 hover:text-status-danger"
               >
                 <Square className="size-3" fill="currentColor" />
               </Button>
@@ -914,7 +935,7 @@ export const Composer = React.forwardRef<ComposerHandle, {
                 onClick={send}
                 // 朱砂实底；空输入时转为中性。按下有「落印」式的下沉回弹
                 className={cn(
-                  "ml-1 rounded-lg active:scale-90",
+                  "shrink-0 rounded-lg active:scale-90",
                   !value.trim() &&
                     "disabled:bg-surface-selected disabled:text-text-3 disabled:opacity-100"
                 )}
@@ -925,6 +946,7 @@ export const Composer = React.forwardRef<ComposerHandle, {
             <TooltipContent>发送（Enter）</TooltipContent>
           </Tooltip>
         )}
+        </div>
       </div>
     </div>
   )

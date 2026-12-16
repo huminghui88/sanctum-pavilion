@@ -2,7 +2,9 @@ import * as React from "react"
 import { applyEvent, createRafDispatcher } from "./reducer"
 import {
   createProcessState,
+  type ConfirmAnswers,
   type ConfirmRequest,
+  type ConfirmResolution,
   type ConfirmVerdict,
   type ProcessEnvelope,
   type ProcessState,
@@ -33,9 +35,9 @@ type ProcessFlowContextValue = {
   /** 当前挂起的审批请求（confirm 档；按会话存续） */
   pendingConfirm: SessionConfirmRequest | null
   /** 发起一条审批请求（confirm 档；Promise 在用户操作或中断时落定） */
-  requestSessionConfirm: (sessionId: string, req: ConfirmRequest) => Promise<ConfirmVerdict>
-  /** 落定当前审批请求（允许 / 跳过） */
-  resolveSessionConfirm: (verdict: ConfirmVerdict) => void
+  requestSessionConfirm: (sessionId: string, req: ConfirmRequest) => Promise<ConfirmResolution>
+  /** 落定当前审批请求（允许 / 跳过 / 拒绝；question 类附带答案） */
+  resolveSessionConfirm: (verdict: ConfirmVerdict, answers?: ConfirmAnswers) => void
   /** 清除某会话的审批请求（轮次结束兜底；未决时按「跳过」落定） */
   clearSessionConfirm: (sessionId: string) => void
   /** 统一事件入口（去重/缓冲/聚合/流转） */
@@ -70,7 +72,7 @@ export function ProcessFlowProvider({ children }: { children: React.ReactNode })
   const [generatingSessionId, setGeneratingSessionId] = React.useState<string | null>(null)
   /** confirm 档的挂起审批（挂在发起会话上；resolver 存 ref 以便落定 Promise） */
   const [pendingConfirm, setPendingConfirm] = React.useState<SessionConfirmRequest | null>(null)
-  const confirmResolveRef = React.useRef<((verdict: ConfirmVerdict) => void) | null>(null)
+  const confirmResolveRef = React.useRef<((resolution: ConfirmResolution) => void) | null>(null)
   /** 同步真值：事件先落到这里（可同步读取快照），再镜像给 React 渲染 */
   const statesRef = React.useRef<Record<string, ProcessState>>({})
   const reconnectRef = React.useRef<ReconnectFn | null>(null)
@@ -80,7 +82,7 @@ export function ProcessFlowProvider({ children }: { children: React.ReactNode })
   /** 发起审批：同一条 Promise 在 resolveSessionConfirm / clearSessionConfirm 时落定 */
   const requestSessionConfirm = React.useCallback(
     (sessionId: string, req: ConfirmRequest) => {
-      return new Promise<ConfirmVerdict>((resolve) => {
+      return new Promise<ConfirmResolution>((resolve) => {
         confirmResolveRef.current = resolve
         setPendingConfirm({ sessionId, req })
       })
@@ -88,18 +90,21 @@ export function ProcessFlowProvider({ children }: { children: React.ReactNode })
     []
   )
 
-  const resolveSessionConfirm = React.useCallback((verdict: ConfirmVerdict) => {
-    setPendingConfirm(null)
-    const resolve = confirmResolveRef.current
-    confirmResolveRef.current = null
-    resolve?.(verdict)
-  }, [])
+  const resolveSessionConfirm = React.useCallback(
+    (verdict: ConfirmVerdict, answers?: ConfirmAnswers) => {
+      setPendingConfirm(null)
+      const resolve = confirmResolveRef.current
+      confirmResolveRef.current = null
+      resolve?.({ verdict, answers })
+    },
+    []
+  )
 
   const clearSessionConfirm = React.useCallback((sessionId: string) => {
     setPendingConfirm((current) => (current?.sessionId === sessionId ? null : current))
     const resolve = confirmResolveRef.current
     confirmResolveRef.current = null
-    resolve?.("skipped")
+    resolve?.({ verdict: "skipped" })
   }, [])
 
   const getDispatcher = React.useCallback(

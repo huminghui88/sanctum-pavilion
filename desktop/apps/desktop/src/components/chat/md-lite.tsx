@@ -200,9 +200,23 @@ function BlockHeader({
   )
 }
 
-/** 复制按钮（块头部通用操作；侧边栏 HTML 面板复用） */
-export function CopyAction({ code }: { code: string }) {
+/** 复制按钮（块头部通用操作；侧边栏面板头部复用，iconOnly 用于窄宽头部行） */
+export function CopyAction({ code, iconOnly = false }: { code: string; iconOnly?: boolean }) {
   const { copied, copy } = useCopyToClipboard()
+  const label = copied ? "已复制" : "复制"
+  if (iconOnly) {
+    return (
+      <button
+        type="button"
+        onClick={() => void copy(code)}
+        aria-label={label}
+        title={label}
+        className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {copied ? <Check className="size-3.5 text-status-success" /> : <Copy className="size-3.5" />}
+      </button>
+    )
+  }
   return (
     <button
       type="button"
@@ -210,13 +224,34 @@ export function CopyAction({ code }: { code: string }) {
       className="flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-caption font-medium text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
     >
       {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
-      {copied ? "已复制" : "复制"}
+      {label}
     </button>
   )
 }
 
-/** 下载按钮（HTML 块专用：另存为 .html 文件） */
-export function DownloadAction({ code, title }: { code: string; title: string }) {
+/** 下载按钮（HTML 块专用：另存为 .html 文件；iconOnly 用于窄宽头部行） */
+export function DownloadAction({
+  code,
+  title,
+  iconOnly = false,
+}: {
+  code: string
+  title: string
+  iconOnly?: boolean
+}) {
+  if (iconOnly) {
+    return (
+      <button
+        type="button"
+        onClick={() => downloadHtml(code, title)}
+        aria-label="下载"
+        title="下载"
+        className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <Download className="size-3.5" />
+      </button>
+    )
+  }
   return (
     <button
       type="button"
@@ -811,10 +846,11 @@ function MermaidExportAction({ svg }: { svg: string }) {
       <PopoverTrigger asChild>
         <button
           type="button"
-          className="flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-caption font-medium text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+          aria-label="导出图表"
+          title="导出图表"
+          className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <Download className="size-3" />
-          导出
+          <Download className="size-3.5" />
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-44">
@@ -1105,31 +1141,36 @@ export function MermaidPanel({ mermaid }: { mermaid: MermaidBlockRef }) {
         <span className="min-w-0 flex-1 truncate text-body-sm font-semibold text-text-1">
           Mermaid 图
         </span>
+        {/* 头部操作统一纯图标（含义走悬浮提示），与 FilePanel / HtmlPanel 一致 */}
         <div
           role="group"
           aria-label="切换源码与预览"
           className="flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-surface-tint p-0.5"
         >
-          {(["preview", "source"] as const).map((mode) => (
-            <button
-              key={mode}
-              type="button"
-              aria-pressed={view === mode}
-              onClick={() => setView(mode)}
-              className={cn(
-                "flex h-[1.375rem] cursor-pointer items-center gap-1 rounded px-2.5 text-caption font-semibold transition-colors duration-(--duration-instant) ease-glass outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                view === mode
-                  ? "bg-surface-selected text-text-1 shadow-sm"
-                  : "text-text-3 hover:text-text-1"
-              )}
-            >
-              {mode === "preview" ? <Eye className="size-3" /> : <FileCode className="size-3" />}
-              {mode === "preview" ? "预览" : "源码"}
-            </button>
-          ))}
+          {(["preview", "source"] as const).map((mode) => {
+            const label = mode === "preview" ? "预览" : "源码"
+            return (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={view === mode}
+                aria-label={label}
+                title={label}
+                onClick={() => setView(mode)}
+                className={cn(
+                  "flex size-[1.375rem] cursor-pointer items-center justify-center rounded text-caption font-semibold transition-colors duration-(--duration-instant) ease-glass outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  view === mode
+                    ? "bg-surface-selected text-text-1 shadow-sm"
+                    : "text-text-3 hover:text-text-1"
+                )}
+              >
+                {mode === "preview" ? <Eye className="size-3" /> : <FileCode className="size-3" />}
+              </button>
+            )
+          })}
         </div>
         <span className="h-4 w-px shrink-0 bg-border" aria-hidden="true" />
-        <CopyAction code={mermaid.code} />
+        <CopyAction code={mermaid.code} iconOnly />
         {svg ? <MermaidExportAction svg={svg} /> : null}
       </div>
       {view === "source" ? (

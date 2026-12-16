@@ -41,13 +41,15 @@ export async function runAgentFlow(input: AgentFlowInput): Promise<TurnResult> {
         const req = envelope.data as ConfirmRequest
         // 仍转发给 reducer（未知类型仅推进 lastSeq，无副作用）
         input.emit(envelope.type, envelope.data)
-        // 审批落定（用户操作 / 本轮不再询问 / 中断兜底）后回包给后端循环
+        // 审批落定（用户操作 / 本轮不再询问 / 中断兜底）后回包给后端循环；
+        // question 类请求附带答案（{ 题目: [选项...] }）
         input
           .requestConfirm(req)
-          .then((verdict) => {
+          .then((resolution) => {
             void invoke("agent_confirm", {
               sessionId: input.sessionId,
-              verdict,
+              verdict: resolution.verdict,
+              answers: resolution.answers ?? null,
             }).catch(() => {
               // 循环可能已自然结束或被中断清理；回包尽力而为
             })
@@ -103,6 +105,7 @@ export async function runAgentFlow(input: AgentFlowInput): Promise<TurnResult> {
         reasoningLevelMappings: input.reasoningLevelMappings ?? null,
         turns: input.turns,
         skills: input.skills,
+        todos: input.todos ?? [],
       },
       onEvent: channel,
     })

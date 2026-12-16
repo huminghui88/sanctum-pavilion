@@ -1,6 +1,4 @@
 import type {
-  BuiltinToolMeta,
-  HubSkill,
   McpImportEntry,
   McpImportResult,
   McpToolMeta,
@@ -8,55 +6,9 @@ import type {
 } from "./types"
 
 /**
- * 扩展功能的静态数据：技能广场目录（原型 mock，下载即保存 SKILL.md）、
- * MCP 工具列表的确定性推导（原型阶段无法真实握手 MCP 协议）、外部 MCP 配置解析、系统内置工具元数据。
+ * 扩展功能的静态数据：MCP 工具列表的确定性推导（原型阶段无法真实握手 MCP 协议）
+ * 与外部 MCP 配置解析。技能已收口为手动导入（SKILL.md / zip），不再有内置广场目录。
  */
-
-/** 技能广场目录（Agent Skills 风格：name + description 的 SKILL.md） */
-export const HUB_SKILLS: HubSkill[] = [
-  {
-    id: "hub-mermaid-diagram",
-    name: "mermaid-diagram",
-    description: "把流程描述渲染为 Mermaid 图（流程图、时序图、架构图），用于方案讲解与文档配图。",
-    author: "sanctum",
-    content: "---\nname: mermaid-diagram\ndescription: 把流程描述渲染为 Mermaid 图（流程图、时序图、架构图）\n---\n\n# Mermaid 图生成\n\n1. 从用户描述中提取参与者、步骤与分支条件。\n2. 选择最合适的图类型：流程（graph）、时序（sequence）、状态（state）。\n3. 输出代码块，语言标记为 mermaid，节点 id 使用英文，标签使用中文。\n4. 分支超过 5 个时建议拆分为多张图。",
-  },
-  {
-    id: "hub-code-review",
-    name: "code-review",
-    description: "按团队规范审查代码：命名、边界条件、错误处理与测试覆盖，输出分级建议。",
-    author: "sanctum",
-    content: "---\nname: code-review\ndescription: 按团队规范审查代码并输出分级建议\n---\n\n# 代码审查\n\n按优先级输出问题清单（P0 阻断 / P1 应修 / P2 建议），每条包含：位置、问题、修改建议与示例片段。",
-  },
-  {
-    id: "hub-docs-outline",
-    name: "docs-outline",
-    description: "根据主题生成技术文档大纲：背景、术语、架构、接口、边界与 FAQ。",
-    author: "sanctum",
-    content: "---\nname: docs-outline\ndescription: 生成技术文档大纲\n---\n\n# 文档大纲生成\n\n固定章节：背景与目标、术语表、整体架构、接口说明、边界与限制、FAQ。按主题填充要点。",
-  },
-  {
-    id: "hub-sql-explain",
-    name: "sql-explain",
-    description: "解释 SQL 的执行计划与索引命中情况，并给出改写建议。",
-    author: "sanctum",
-    content: "---\nname: sql-explain\ndescription: 解释 SQL 执行计划并给出改写建议\n---\n\n# SQL 解释\n\n1. 识别查询模式（点查 / 范围 / 聚合 / 连接）。\n2. 指出可能的索引命中与全表扫描风险。\n3. 输出改写建议与预期收益。",
-  },
-  {
-    id: "hub-meeting-notes",
-    name: "meeting-notes",
-    description: "把会议记录整理为结论、待办与风险三段式，自动标注负责人与截止时间。",
-    author: "sanctum",
-    content: "---\nname: meeting-notes\ndescription: 会议记录整理为结论 / 待办 / 风险\n---\n\n# 会议纪要\n\n输出三段：结论（一致同意的决策）、待办（负责人 + 截止）、风险（未达成一致或外部依赖）。",
-  },
-  {
-    id: "hub-i18n-check",
-    name: "i18n-check",
-    description: "检查文案中的硬编码字符串并输出多语言 key 命名建议。",
-    author: "sanctum",
-    content: "---\nname: i18n-check\ndescription: 检查硬编码文案并给出 i18n key 建议\n---\n\n# 文案国际化检查\n\n扫描组件中的中文与英文提示文案，输出 key 命名（模块.位置.语义）与默认翻译。",
-  },
-]
 
 let mcpSeedBase = 0
 
@@ -151,49 +103,3 @@ export function parseMcpConfig(text: string): McpImportResult {
   }
   return { ok: true, entries, skipped }
 }
-
-/** 系统内置工具元数据（只读预览；试用执行见工具页的 TRIAL 实现） */
-export const BUILTIN_TOOLS: BuiltinToolMeta[] = [
-  {
-    id: "current-time",
-    name: "当前时间",
-    description: "获取当前本地日期时间与星期，支持指定 UTC 偏移。",
-    inputs: [
-      {
-        name: "tzOffset",
-        type: "number",
-        required: false,
-        desc: "UTC 偏移小时数，如 8（缺省使用本机时区）",
-      },
-    ],
-    output: "格式化日期时间（YYYY-MM-DD HH:mm:ss · 星期X）",
-  },
-  {
-    id: "token-estimate",
-    name: "Token 估算",
-    description: "按 CJK 与字符混合规则估算文本 token 数，与会话统计使用同一实现。",
-    inputs: [{ name: "text", type: "string", required: true, desc: "待估算的文本" }],
-    output: "估算 token 数（整数）",
-  },
-  {
-    id: "text-stats",
-    name: "文本统计",
-    description: "统计文本的字符数、词数与行数。",
-    inputs: [{ name: "text", type: "string", required: true, desc: "待统计的文本" }],
-    output: "字符数 / 词数 / 行数 汇总",
-  },
-  {
-    id: "session-search",
-    name: "任务检索",
-    description: "在本地任务列表中按关键词检索标题与消息内容。",
-    inputs: [{ name: "keyword", type: "string", required: true, desc: "检索关键词" }],
-    output: "匹配的任务标题列表",
-  },
-  {
-    id: "project-overview",
-    name: "项目概览",
-    description: "汇总所有项目及其下的任务数量。",
-    inputs: [],
-    output: "「项目名 → 任务数」列表",
-  },
-]

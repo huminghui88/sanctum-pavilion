@@ -6,6 +6,7 @@
 
 pub mod command;
 pub mod kb;
+pub mod search;
 pub mod workspace;
 
 use serde_json::{json, Value};
@@ -39,6 +40,9 @@ impl Risk {
 pub enum Control {
     None,
     TodoWrite,
+    TodoRead,
+    EnterPlan,
+    AskUser,
     ExitPlan,
 }
 
@@ -174,6 +178,41 @@ pub fn registry(
                 "required": ["path", "old_string", "new_string"]
             }),
         ),
+        tool(
+            "glob",
+            "按 glob 模式快速查找工作区文件（如 **/*.tsx、src/**/*.ts；不含 / 的模式按文件名匹配任意层级），返回按修改时间降序的相对路径，上限 100。比 list_files 更适合按名字定位文件。入参：pattern（必填）、path（可选，限定子目录；缺省搜索全部工作区根）。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "pattern": { "type": "string", "description": "glob 模式（如 **/*.md）" },
+                    "path": { "type": "string", "description": "限定搜索的子目录（工作区相对路径，可选）" }
+                },
+                "required": ["pattern"]
+            }),
+        ),
+        tool(
+            "grep",
+            "用正则在文件内容中搜索（ripgrep 引擎；Rust regex 语法：不支持环视与反向引用）。找名字用 glob，找内容用本工具，不要用 run_command 搜索。入参：pattern（必填）、path（可选，文件或目录）、glob（可选，逗号分隔的文件名过滤如 \"*.rs,*.md\"）、type（可选文件类型：rust ts py json md 等）、output_mode（content | files_with_matches | count，默认 files_with_matches）、-i（忽略大小写）、-n（content 模式显示行号，默认 true）、-A/-B/-C（content 模式上下文行数）、multiline（跨行匹配）、head_limit（输出行上限，默认 250，0 不限）、offset（先跳过前 N 行再截断）。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "pattern": { "type": "string", "description": "正则表达式（Rust regex 语法）" },
+                    "path": { "type": "string", "description": "搜索的文件或目录（工作区相对路径，可选）" },
+                    "glob": { "type": "string", "description": "文件名过滤，逗号分隔（如 *.rs,*.md）" },
+                    "type": { "type": "string", "description": "文件类型（rust/js/ts/py/java/go/cpp/json/yaml/md 等）" },
+                    "output_mode": { "type": "string", "enum": ["content", "files_with_matches", "count"], "description": "输出模式（默认 files_with_matches）" },
+                    "-i": { "type": "boolean", "description": "忽略大小写" },
+                    "-n": { "type": "boolean", "description": "content 模式显示行号（默认 true）" },
+                    "-A": { "type": "integer", "description": "命中行之后的上下文行数（content 模式）" },
+                    "-B": { "type": "integer", "description": "命中行之前的上下文行数（content 模式）" },
+                    "-C": { "type": "integer", "description": "命中行两侧上下文行数（-A/-B 未给时的统配）" },
+                    "multiline": { "type": "boolean", "description": "允许 . 匹配换行等跨行语义" },
+                    "head_limit": { "type": "integer", "description": "输出行上限（默认 250，0 为不限）" },
+                    "offset": { "type": "integer", "description": "先跳过前 N 行再截断（默认 0）" }
+                },
+                "required": ["pattern"]
+            }),
+        ),
         ]);
     }
     specs.push(tool(
@@ -196,6 +235,51 @@ pub fn registry(
                 }
             },
             "required": ["todos"]
+        }),
+    ));
+    specs.push(tool(
+        "todo_read",
+        "读取当前任务清单（含上一轮延续的）：输出逐项「状态 + 内容」。继续多步任务前先用它确认进度，不要凭记忆重建清单。",
+        json!({ "type": "object", "properties": {}, "required": [] }),
+    ));
+    specs.push(tool(
+        "enter_plan_mode",
+        "进入计划模式：本轮转为只读探索，写文件 / 有副作用的命令会被拒绝。当任务较大、方向有多个合理分叉、或需要改动多处而用户尚未明确拍板时使用；进入后先探索，再用 exit_plan_mode 提交实施计划征求批准。已在计划模式时调用会被拒绝。",
+        json!({ "type": "object", "properties": {}, "required": [] }),
+    ));
+    specs.push(tool(
+        "ask_user_question",
+        "向用户提出结构化问题（1-4 题，每题 2-4 个选项）收集决策。只在真正需要用户拍板时用：方向有多个合理选择且影响后续工作、缺少只有用户知道的信息；能合理默认的不要问。入参：questions=[{question（完整问句）, header（≤12 字短标签）, options（[{label 1-5 词, description 说明取舍}]，不要手写「其他」选项——界面会自动附加自由输入）, multiSelect（允许多选，默认 false）}]。",
+        json!({
+            "type": "object",
+            "properties": {
+                "questions": {
+                    "type": "array",
+                    "description": "要问用户的问题（1-4 题）",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "question": { "type": "string", "description": "完整问句" },
+                            "header": { "type": "string", "description": "短标签（≤12 字）" },
+                            "options": {
+                                "type": "array",
+                                "description": "选项（2-4 个）",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "label": { "type": "string", "description": "选项标签（1-5 词）" },
+                                        "description": { "type": "string", "description": "该选项意味着什么 / 取舍" }
+                                    },
+                                    "required": ["label", "description"]
+                                }
+                            },
+                            "multiSelect": { "type": "boolean", "description": "允许多选（默认 false）" }
+                        },
+                        "required": ["question", "header", "options"]
+                    }
+                }
+            },
+            "required": ["questions"]
         }),
     ));
     if has_workspace {
@@ -300,6 +384,27 @@ pub fn describe(name: &str, args: &Value, roots: &[String]) -> Option<Descriptor
             risk: Risk::Low,
             control: Control::None,
         },
+        "glob" => {
+            let pattern = args.get("pattern").and_then(Value::as_str).unwrap_or("");
+            Descriptor {
+                kind: crate::agent::protocol::step_kind::TOOL_CALL,
+                title: format!("查找文件 {pattern}"),
+                payload: json!({ "args": format!("glob {pattern}") }),
+                risk: Risk::Low,
+                control: Control::None,
+            }
+        }
+        "grep" => {
+            let pattern = args.get("pattern").and_then(Value::as_str).unwrap_or("");
+            let mode = args.get("output_mode").and_then(Value::as_str).unwrap_or("files_with_matches");
+            Descriptor {
+                kind: crate::agent::protocol::step_kind::TOOL_CALL,
+                title: format!("搜索内容 {pattern}"),
+                payload: json!({ "args": format!("grep {pattern}（{mode}）") }),
+                risk: Risk::Low,
+                control: Control::None,
+            }
+        }
         "read_file" => {
             let path = args.get("path").and_then(Value::as_str).unwrap_or("");
             Descriptor {
@@ -362,6 +467,27 @@ pub fn describe(name: &str, args: &Value, roots: &[String]) -> Option<Descriptor
             payload: Value::Null,
             risk: Risk::Low,
             control: Control::TodoWrite,
+        },
+        "todo_read" => Descriptor {
+            kind: crate::agent::protocol::step_kind::TOOL_CALL,
+            title: "读取任务清单".to_string(),
+            payload: Value::Null,
+            risk: Risk::Low,
+            control: Control::TodoRead,
+        },
+        "enter_plan_mode" => Descriptor {
+            kind: crate::agent::protocol::step_kind::TOOL_CALL,
+            title: "进入计划模式".to_string(),
+            payload: Value::Null,
+            risk: Risk::Low,
+            control: Control::EnterPlan,
+        },
+        "ask_user_question" => Descriptor {
+            kind: crate::agent::protocol::step_kind::TOOL_CALL,
+            title: "向用户提问".to_string(),
+            payload: Value::Null,
+            risk: Risk::Low,
+            control: Control::AskUser,
         },
         "load_skill" => {
             let name = args.get("name").and_then(Value::as_str).unwrap_or("");
@@ -428,6 +554,8 @@ pub async fn execute(state: &AppState, input: &AgentRunInput, call: &ToolCall) -
     }
     match call.name.as_str() {
         "list_files" => workspace::list_files(&input.workspace_roots, args),
+        "glob" => search::glob_tool(input.workspace_roots.clone(), args.clone()).await,
+        "grep" => search::grep_tool(input.workspace_roots.clone(), args.clone()).await,
         "read_file" => workspace::read_file(&input.workspace_roots, args),
         "write_file" => workspace::write_file(&input.workspace_roots, args),
         "edit_file" => workspace::edit_file(&input.workspace_roots, args),
@@ -554,7 +682,8 @@ mod tests {
         let full = registry(true, true, true, true);
         let names: Vec<&str> = full.iter().map(|t| t.name.as_str()).collect();
         for expected in [
-            "list_files", "read_file", "write_file", "edit_file", "todo_write",
+            "list_files", "glob", "grep", "read_file", "write_file", "edit_file",
+            "todo_write", "todo_read", "enter_plan_mode", "ask_user_question",
             "run_command", "kb_list", "kb_search", "load_skill", "exit_plan_mode",
         ] {
             assert!(names.contains(&expected), "缺工具 {expected}：{names:?}");
@@ -589,6 +718,15 @@ mod tests {
 
         let desc = describe("todo_write", &json!({ "todos": [] }), &roots).unwrap();
         assert_eq!(desc.control, Control::TodoWrite);
+
+        let desc = describe("todo_read", &json!({}), &roots).unwrap();
+        assert_eq!(desc.control, Control::TodoRead);
+
+        let desc = describe("enter_plan_mode", &json!({}), &roots).unwrap();
+        assert_eq!(desc.control, Control::EnterPlan);
+
+        let desc = describe("ask_user_question", &json!({ "questions": [] }), &roots).unwrap();
+        assert_eq!(desc.control, Control::AskUser);
 
         let desc = describe("exit_plan_mode", &json!({ "plan": "x" }), &roots).unwrap();
         assert_eq!(desc.control, Control::ExitPlan);

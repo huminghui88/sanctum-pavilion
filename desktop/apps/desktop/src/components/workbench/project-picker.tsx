@@ -30,11 +30,11 @@ export function ProjectPickerTrigger({ onCreateProject }: { onCreateProject: () 
           )}
         >
           {project ? (
-            <BrandIcon id={project.icon} className="size-4" />
+            <BrandIcon id={project.icon} className="size-4 shrink-0" />
           ) : (
-            <Folder className="size-4 text-text-3" />
+            <Folder className="size-4 shrink-0 text-text-3" />
           )}
-          <span className="truncate">{project ? project.name : "选择项目"}</span>
+          <span className="min-w-0 truncate">{project ? project.name : "选择项目"}</span>
         </PopoverTrigger>
         <PopoverContent className="w-80 p-0">
           <ProjectPickerBody

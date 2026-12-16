@@ -25,14 +25,12 @@ import {
   Scissors,
   Settings2,
   Trash2,
-  Wrench,
   X,
   Zap,
 } from "lucide-react"
 
 import { ExpertsPanel } from "@/components/settings/extension/experts-panel"
 import { SkillsPanel } from "@/components/settings/extension/skills-panel"
-import { ToolsPanel } from "@/components/settings/extension/tools-panel"
 import { KnowledgeBasesPanel } from "@/components/settings/knowledge/knowledge-bases-panel"
 import { KnowledgeDocsPanel } from "@/components/settings/knowledge/knowledge-docs-panel"
 import { ChunkPoliciesPanel } from "@/components/settings/knowledge/chunk-policies-panel"
@@ -105,7 +103,6 @@ const SECTIONS: {
     items: [
       { id: "experts", name: "专家", icon: Bot },
       { id: "skills", name: "技能", icon: Blocks },
-      { id: "tools", name: "工具", icon: Wrench },
     ],
   },
   {
@@ -223,7 +220,6 @@ export function SettingsPage({
           {active === "recall-policies" ? <RecallPoliciesPanel /> : null}
           {active === "experts" ? <ExpertsPanel /> : null}
           {active === "skills" ? <SkillsPanel /> : null}
-          {active === "tools" ? <ToolsPanel /> : null}
           {active === "about" ? <AboutPanel /> : null}
         </div>
       </main>

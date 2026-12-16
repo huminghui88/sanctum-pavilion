@@ -292,6 +292,7 @@ export function Sidebar({
   onEditProject,
   onCreateProject,
   onOpenSettings,
+  onShowProjectFiles,
 }: {
   className?: string
   /** 开启草稿会话（不落库）：清空项目关联并聚焦输入 */
@@ -301,9 +302,10 @@ export function Sidebar({
   onEditProject: (projectId: string) => void
   onCreateProject: () => void
   onOpenSettings: () => void
+  /** 查看源文件夹：右侧边栏打开文件树（多根先选根；预览走页签） */
+  onShowProjectFiles: (project: Project) => void
 }) {
   const { projects, sessions } = useWorkbench()
-  const { toast } = useToast()
   const [projectsOpen, setProjectsOpen] = useState(true)
   const [tasksOpen, setTasksOpen] = useState(true)
 
@@ -331,13 +333,12 @@ export function Sidebar({
     [projects, sessions]
   )
 
+  // 查看源文件夹：交给工作台在右侧边栏打开（文件树 + 页签预览）
   const handleShowFiles = (projectId: string) => {
     const project = projects.find((item) => item.id === projectId)
-    toast(
-      "info",
-      `「${project?.name ?? "项目"}」的源文件夹`,
-      project?.folders.map((folder) => folder.path).join("\n") ?? "暂未关联文件夹"
-    )
+    if (project) {
+      onShowProjectFiles(project)
+    }
   }
 
   return (

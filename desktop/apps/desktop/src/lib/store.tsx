@@ -185,6 +185,9 @@ type WorkbenchState = {
   sidebarCollapsed: boolean
   /** 新建任务请求信号（顶栏入口触发自增计数，工作台消费后进入草稿态） */
   newTaskRequest: number
+  /** 「查看源文件夹」请求信号（侧栏入口发出；会话中由 ChatView 开自己抽屉的
+   *  files 页签，主页由工作台开右侧抽屉——seq 自增支持同项目重复请求触发） */
+  filesRequest: { projectId: string; seq: number } | null
 }
 
 type WorkbenchActions = {
@@ -238,6 +241,9 @@ type WorkbenchActions = {
   toggleSidebar: () => void
   /** 从顶栏入口请求新建任务（newTaskRequest 自增，工作台消费进入草稿态） */
   requestNewTask: () => void
+  /** 请求打开「查看源文件夹」右侧边栏（filesRequest 自增；会话中 ChatView
+   *  消费开自己抽屉的 files 页签，主页工作台消费开自身抽屉） */
+  requestFilesDrawer: (projectId: string) => void
 }
 
 const WorkbenchContext = React.createContext<
@@ -255,7 +261,6 @@ export type SettingsSectionId =
   | "recall-policies"
   | "experts"
   | "skills"
-  | "tools"
   | "about"
 
 export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
@@ -337,6 +342,16 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [newTaskRequest, setNewTaskRequest] = React.useState(0)
   const requestNewTask = React.useCallback(() => {
     setNewTaskRequest((current) => current + 1)
+  }, [])
+
+  // 「查看源文件夹」请求信号：与 newTaskRequest 同款自增模式（seq 保证同项目
+  // 重复点击也能触发消费方 effect）
+  const [filesRequest, setFilesRequest] = React.useState<{
+    projectId: string
+    seq: number
+  } | null>(null)
+  const requestFilesDrawer = React.useCallback((projectId: string) => {
+    setFilesRequest((current) => ({ projectId, seq: (current?.seq ?? 0) + 1 }))
   }, [])
 
   const createProject = React.useCallback((input: Omit<Project, "id">) => {
@@ -682,6 +697,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       settingsSection,
       sidebarCollapsed,
       newTaskRequest,
+      filesRequest,
       createProject,
       updateProject,
       deleteProject,
@@ -708,6 +724,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setSidebarCollapsed,
       toggleSidebar,
       requestNewTask,
+      requestFilesDrawer,
     }),
     [
       projects,
@@ -718,6 +735,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       settingsSection,
       sidebarCollapsed,
       newTaskRequest,
+      filesRequest,
       createProject,
       updateProject,
       deleteProject,
@@ -744,6 +762,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setSidebarCollapsed,
       toggleSidebar,
       requestNewTask,
+      requestFilesDrawer,
     ]
   )
 

@@ -2,8 +2,6 @@ import { useRef, useState } from "react"
 import { cn } from "cn"
 import {
   AlertTriangle,
-  Check,
-  CloudDownload,
   Eye,
   FileArchive,
   FileJson,
@@ -13,7 +11,6 @@ import {
   Pencil,
   Plus,
   RefreshCw,
-  Search,
   Server,
   Trash2,
   Upload,
@@ -39,10 +36,9 @@ import {
 import { Input } from "@workspace/ui/components/input"
 import { Switch } from "@workspace/ui/components/switch"
 import { Textarea } from "@workspace/ui/components/textarea"
-import { deriveMcpTools, HUB_SKILLS, parseMcpConfig } from "@/lib/extensions-data"
+import { deriveMcpTools, parseMcpConfig } from "@/lib/extensions-data"
 import { pickSkillZip } from "@/lib/tauri"
 import type {
-  HubSkill,
   McpImportEntry,
   McpServer,
   McpToolMeta,
@@ -52,7 +48,7 @@ import type {
 import { PanelTitle } from "../settings-page"
 import { nextExtensionId, nowStamp, useLocalList } from "./extension-panel"
 
-/** 技能页：技能（技能广场 / 本地上传 / 管理）与外部 MCP（接入外部 MCP 服务器并同步其工具） */
+/** 技能页：技能（仅手动导入：SKILL.md / zip 技能包 + 管理）与外部 MCP（接入外部 MCP 服务器并同步其工具） */
 export function SkillsPanel() {
   const [subTab, setSubTab] = useState<"skill" | "mcp">("skill")
 
@@ -98,8 +94,8 @@ export function SkillsPanel() {
 
 /* ============ SKILL ============ */
 
-const SOURCE_LABELS: Record<Skill["source"], string> = {
-  hub: "技能广场",
+/** 来源标签；技能广场已下线，存量 hub 数据查不到标签时兜底「导入技能」 */
+const SOURCE_LABELS: Record<string, string> = {
   "local-md": "本地 SKILL.md",
   "local-zip": "本地技能包",
 }
@@ -129,37 +125,10 @@ function parseSkillMd(
 function SkillSection() {
   const { toast } = useToast()
   const [skills, setSkills] = useLocalList<Skill>("fangcun-skills")
-  const [keyword, setKeyword] = useState("")
   const [viewSkill, setViewSkill] = useState<Skill | null>(null)
   const [editTarget, setEditTarget] = useState<Skill | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Skill | null>(null)
   const mdInputRef = useRef<HTMLInputElement>(null)
-
-  const lowered = keyword.trim().toLowerCase()
-  const hubMatches = HUB_SKILLS.filter(
-    (hub) =>
-      !lowered ||
-      hub.name.toLowerCase().includes(lowered) ||
-      hub.description.toLowerCase().includes(lowered)
-  )
-  const installedHubIds = new Set(
-    skills.filter((skill) => skill.source === "hub").map((skill) => skill.hubId)
-  )
-
-  const installFromHub = (hub: HubSkill) => {
-    const skill: Skill = {
-      id: nextExtensionId("skill"),
-      name: hub.name,
-      description: hub.description,
-      source: "hub",
-      content: hub.content,
-      hubId: hub.id,
-      enabled: true,
-      installedAt: nowStamp(),
-    }
-    setSkills((current) => [...current, skill])
-    toast("success", "技能已下载", `「${hub.name}」已加入本地技能`)
-  }
 
   const handlePickMd = async (file: File | undefined) => {
     if (!file) {
@@ -211,66 +180,7 @@ function SkillSection() {
 
   return (
     <div className="flex flex-col gap-5">
-      {/* 技能广场（Hub 搜索 + 下载） */}
-      <section className="flex flex-col gap-2">
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-          <h2 className="text-title-sm font-semibold text-text-1">
-            技能广场
-          </h2>
-          <div className="field-surface flex h-8 w-56 max-w-full items-center gap-1.5 rounded-full px-3">
-            <Search className="size-3.5 shrink-0 text-text-3" />
-            <input
-              value={keyword}
-              onChange={(event) => setKeyword(event.target.value)}
-              placeholder="搜索技能…"
-              aria-label="搜索技能广场"
-              className="min-w-0 flex-1 border-none bg-transparent text-label text-text-1 outline-none placeholder:text-text-3"
-            />
-          </div>
-        </div>
-        <div className="grid grid-cols-2 gap-2">
-          {hubMatches.length === 0 ? (
-            <p className="col-span-2 py-4 text-center text-body-sm text-text-3">
-              未找到匹配的技能。
-            </p>
-          ) : (
-            hubMatches.map((hub) => {
-              const installed = installedHubIds.has(hub.id)
-              return (
-                <div key={hub.id} className="lite flex flex-col gap-1.5 rounded-xl p-3">
-                  <div className="flex items-center gap-1.5">
-                    <CloudDownload className="size-3.5 shrink-0 text-accent" />
-                    <p className="min-w-0 flex-1 truncate text-body-sm font-semibold text-text-1">
-                      {hub.name}
-                    </p>
-                    <span className="shrink-0 text-caption text-text-3">
-                      {hub.author}
-                    </span>
-                  </div>
-                  <p className="line-clamp-2 text-caption leading-relaxed text-text-3">
-                    {hub.description}
-                  </p>
-                  <div className="flex justify-end">
-                    {installed ? (
-                      <span className="flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-caption font-semibold text-status-success">
-                        <Check className="size-3" />
-                        已安装
-                      </span>
-                    ) : (
-                      <Button variant="secondary" size="xs" onClick={() => installFromHub(hub)}>
-                        <CloudDownload className="size-3" />
-                        下载
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              )
-            })
-          )}
-        </div>
-      </section>
-
-      {/* 本地导入 + 已安装列表 */}
+      {/* 手动导入 + 已安装列表 */}
       <section className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           <h2 className="text-title-sm font-semibold text-text-1">
@@ -301,7 +211,7 @@ function SkillSection() {
         {skills.length === 0 ? (
           <div className="lite flex items-center gap-2 rounded-lg px-3.5 py-3 text-body-sm text-text-3">
             <Info className="size-3.5 shrink-0" />
-            暂无已安装技能；可从技能广场下载，或上传 SKILL.md / zip 技能包。
+            暂无已安装技能；请上传 SKILL.md 或导入 zip 技能包。
           </div>
         ) : (
           <div className="flex flex-col gap-1.5">
@@ -320,7 +230,7 @@ function SkillSection() {
                     <span className="truncate text-body-sm font-semibold text-text-1">
                       {skill.name}
                     </span>
-                    <Badge>{SOURCE_LABELS[skill.source]}</Badge>
+                    <Badge>{SOURCE_LABELS[skill.source] ?? "导入技能"}</Badge>
                     {skill.enabled ? <Badge variant="brand">使用中</Badge> : null}
                   </div>
                   {skill.description ? (

@@ -107,6 +107,7 @@ pub fn run() {
             commands::fs_write_file,
             commands::fs_edit_file,
             commands::fs_delete_file,
+            commands::fs_reveal_file,
             commands::fs_preview_file,
             commands::doc_preview_doc,
         ])
@@ -116,7 +117,8 @@ pub fn run() {
                 tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
                     .title("方寸阁 · 个人工作台")
                     .inner_size(1280.0, 800.0)
-                    .min_inner_size(900.0, 600.0)
+                    // 最小宽 930 = 会话页保底 610 + 侧边栏抽屉下限 320（窄区侧栏本就悬浮折叠）
+                    .min_inner_size(930.0, 600.0)
                     .decorations(false)
                     .center();
             builder = builder.data_directory(webview_dir);

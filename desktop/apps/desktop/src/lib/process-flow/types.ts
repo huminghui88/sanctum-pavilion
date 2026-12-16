@@ -264,8 +264,33 @@ export function toMessageProcess(state: ProcessState, interrupted = false): Mess
 /** 审批结论：允许 / 跳过（中断或本轮不再询问的变更类操作）/ 拒绝（计划审批） */
 export type ConfirmVerdict = "approved" | "skipped" | "rejected"
 
-/** 审批请求类型：change = 变更前确认（写文件 / 命令），plan = 计划模式产出计划后的批准 */
-export type ConfirmKind = "change" | "plan"
+/** 审批请求类型：change = 变更前确认（写文件 / 命令），plan = 计划批准，
+ *  question = ask_user_question 的结构化追问（答案经 answers 回传） */
+export type ConfirmKind = "change" | "plan" | "question"
+
+/** ask_user_question 的选项（与 Rust validate_questions 归一化输出对齐） */
+export type AskOption = {
+  label: string
+  description: string
+}
+
+/** ask_user_question 的一道题（confirm.request 载荷；界面自动附自由输入，模型不得手写「其他」） */
+export type AskQuestion = {
+  question: string
+  /** 短标签（≤12 字，chip 展示） */
+  header: string
+  options: AskOption[]
+  multiSelect?: boolean
+}
+
+/** 问答回包：题目原文 → 选中的选项（含自由输入文本）；缺键 / 空数组 = 该题跳过 */
+export type ConfirmAnswers = Record<string, string[]>
+
+/** 确认通道的一次落定：verdict + question 类请求附带的答案 */
+export type ConfirmResolution = {
+  verdict: ConfirmVerdict
+  answers?: ConfirmAnswers
+}
 
 /** 审批通道的一条请求（confirm.request 事件的 data 载荷；与 Rust ConfirmRequest 对齐） */
 export type ConfirmRequest = {
@@ -275,13 +300,16 @@ export type ConfirmRequest = {
   detail: string
   /** 操作风险分级（change 类请求携带；计划审批固定为 high 语义，由卡片文案体现） */
   risk?: RiskLevel
+  /** question 类请求的问题载荷（1-4 题，后端已校验归一化） */
+  questions?: AskQuestion[]
 }
 
 /* ============ agent_run IPC 契约（与 Rust AgentRunInput / TurnResult 对齐） ============ */
 
-/** 已启用技能（SKILL.md 原文随行，load_skill 工具消费） */
+/** 已启用技能（SKILL.md 原文随行，load_skill 工具消费；description 进系统提示词清单） */
 export type SkillRef = {
   name: string
+  description?: string
   content?: string
 }
 
@@ -340,11 +368,13 @@ export type AgentFlowInput = {
   turns: ChatTurn[]
   /** 已启用技能（SKILL.md 原文随行） */
   skills: SkillRef[]
+  /** 上一轮任务清单快照（todo_read 的跨轮数据源；无清单时省略） */
+  todos?: PlanTodo[]
   /** 过程流事件出口（seq 由调用方维护；桥接层负责 confirm.request 分发） */
   emit: (type: ProcessEventType, data: unknown) => void
   signal: AbortSignal
-  /** 审批通道（confirm / auto 的风险操作；实现方负责「本轮不再询问」记忆） */
-  requestConfirm: (req: ConfirmRequest) => Promise<ConfirmVerdict>
+  /** 审批通道（confirm / auto 的风险操作；实现方负责「本轮不再询问」记忆；question 类落定附带答案） */
+  requestConfirm: (req: ConfirmRequest) => Promise<ConfirmResolution>
   /** 模型思考增量（message.reasoning 累积 + 「思考」条目展示） */
   onReasoning: (chunk: string) => void
   /** 模型正文增量（最终回答或工具步前的说明；流式写入消息正文） */
@@ -372,4 +402,6 @@ export type TurnResult = {
   written: WrittenFile[]
   /** 端点不支持工具调用，已降级为纯对话 */
   toolsUnsupported: boolean
+  /** 本轮模型自主进入计划模式（enter_plan_mode）；前端据此同步会话计划开关 */
+  planEntered?: boolean
 }

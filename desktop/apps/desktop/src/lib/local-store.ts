@@ -8,6 +8,10 @@ import { kvGet, kvSet } from "./tauri"
  *
  * 注意：与原型一致，各组件持有同一键的独立状态副本，仅在自己的数据变化时写回。
  * hook 在完成异步装载前不回写（防止空值覆盖已存数据）。
+ *
+ * 「装载中」标记不做成独立 state：数据与「已装载的 key」合并为单一 state，
+ * hydrated 由 loaded.key === key 派生——key 切换时无需（也不应）在 effect 里
+ * 同步 setState 复位标记（级联渲染；react-hooks/set-state-in-effect）。
  */
 
 /** 读取 kv 中该键的 JSON（缺失或解析失败时返回 null；异步，仅迁移场景使用） */
@@ -22,31 +26,36 @@ export async function readStored(key: string): Promise<unknown> {
 
 /** kv 持久化的列表状态（异步装载；装载完成前不回写） */
 export function useLocalList<T>(key: string) {
-  const [items, setItems] = React.useState<T[]>([])
-  const [hydrated, setHydrated] = React.useState(false)
+  const [loaded, setLoaded] = React.useState<{ key: string; items: T[] }>(() => ({
+    key,
+    items: [],
+  }))
+  const hydrated = loaded.key === key
+  const items = loaded.items
   React.useEffect(() => {
     let cancelled = false
-    setHydrated(false)
     kvGet(key)
       .then((stored) => {
         if (cancelled) {
           return
         }
+        let parsed: T[] | null = null
         if (stored) {
           try {
-            const parsed = JSON.parse(stored) as unknown
-            if (Array.isArray(parsed)) {
-              setItems(parsed as T[])
+            const value = JSON.parse(stored) as unknown
+            if (Array.isArray(value)) {
+              parsed = value as T[]
             }
           } catch {
             // 解析失败按空列表处理
           }
         }
-        setHydrated(true)
+        // 解析失败/无存量时保留当前值（与原实现一致：只翻装载标记，不动数据）
+        setLoaded((prev) => ({ key, items: parsed ?? prev.items }))
       })
       .catch(() => {
         if (!cancelled) {
-          setHydrated(true)
+          setLoaded((prev) => ({ key, items: prev.items }))
         }
       })
     return () => {
@@ -62,33 +71,49 @@ export function useLocalList<T>(key: string) {
     }, 250)
     return () => clearTimeout(timer)
   }, [key, items, hydrated])
+  const setItems = React.useCallback(
+    (updater: React.SetStateAction<T[]>) => {
+      setLoaded((prev) => ({
+        key,
+        items: typeof updater === "function" ? updater(prev.items) : updater,
+      }))
+    },
+    [key]
+  )
   return [items, setItems] as const
 }
 
 /** kv 持久化的单个状态（异步装载；无有效数据时取初始值） */
 export function useLocalState<T>(key: string, initial: T) {
-  const [value, setValue] = React.useState<T>(initial)
-  const [hydrated, setHydrated] = React.useState(false)
+  const [loaded, setLoaded] = React.useState<{ key: string; value: T }>(() => ({
+    key,
+    value: initial,
+  }))
+  const hydrated = loaded.key === key
+  const value = loaded.value
   React.useEffect(() => {
     let cancelled = false
-    setHydrated(false)
     kvGet(key)
       .then((stored) => {
         if (cancelled) {
           return
         }
+        // 用包装对象区分「解析出 null」与「解析失败」，与原实现 setValue(parse) 语义一致
+        let parsed: { value: T } | null = null
         if (stored) {
           try {
-            setValue(JSON.parse(stored) as T)
+            parsed = { value: JSON.parse(stored) as T }
           } catch {
             // 解析失败保持初始值
           }
         }
-        setHydrated(true)
+        setLoaded((prev) =>
+          parsed ? { key, value: parsed.value } : { key, value: prev.value }
+        )
       })
       .catch(() => {
         if (!cancelled) {
-          setHydrated(true)
+          setLoaded((prev) => ({ key, value: prev.value }))
         }
       })
     return () => {
@@ -104,6 +129,18 @@ export function useLocalState<T>(key: string, initial: T) {
     }, 250)
     return () => clearTimeout(timer)
   }, [key, value, hydrated])
+  const setValue = React.useCallback(
+    (updater: React.SetStateAction<T>) => {
+      setLoaded((prev) => ({
+        key,
+        value:
+          typeof updater === "function"
+            ? (updater as (current: T) => T)(prev.value)
+            : updater,
+      }))
+    },
+    [key]
+  )
   return [value, setValue] as const
 }
 
@@ -112,28 +149,38 @@ export function useLocalState<T>(key: string, initial: T) {
  * 用于需要在读取时做格式迁移的数据。
  */
 export function useLocalStateWith<T>(key: string, load: (stored: unknown) => T) {
-  const [value, setValue] = React.useState<T>(() => load(null))
-  const [hydrated, setHydrated] = React.useState(false)
+  const [loaded, setLoaded] = React.useState<{ key: string; value: T }>(() => ({
+    key,
+    value: load(null),
+  }))
+  const hydrated = loaded.key === key
+  const value = loaded.value
+  // latest-ref：装载 promise 回调里用最新的 load，不把 load 放进装载 effect 的
+  // deps（否则每次渲染都重读 kv）。渲染期不写 ref，提交后同步。
   const loadRef = React.useRef(load)
-  loadRef.current = load
+  React.useEffect(() => {
+    loadRef.current = load
+  })
   React.useEffect(() => {
     let cancelled = false
-    setHydrated(false)
     kvGet(key)
       .then((stored) => {
         if (cancelled) {
           return
         }
         try {
-          setValue(loadRef.current(stored ? (JSON.parse(stored) as unknown) : null))
+          setLoaded({
+            key,
+            value: loadRef.current(stored ? (JSON.parse(stored) as unknown) : null),
+          })
         } catch {
-          // load 失败保持初始值
+          // load 失败保持现值，仅结束装载（与原实现一致）
+          setLoaded((prev) => ({ key, value: prev.value }))
         }
-        setHydrated(true)
       })
       .catch(() => {
         if (!cancelled) {
-          setHydrated(true)
+          setLoaded((prev) => ({ key, value: prev.value }))
         }
       })
     return () => {
@@ -149,6 +196,18 @@ export function useLocalStateWith<T>(key: string, load: (stored: unknown) => T) 
     }, 250)
     return () => clearTimeout(timer)
   }, [key, value, hydrated])
+  const setValue = React.useCallback(
+    (updater: React.SetStateAction<T>) => {
+      setLoaded((prev) => ({
+        key,
+        value:
+          typeof updater === "function"
+            ? (updater as (current: T) => T)(prev.value)
+            : updater,
+      }))
+    },
+    [key]
+  )
   return [value, setValue] as const
 }
 

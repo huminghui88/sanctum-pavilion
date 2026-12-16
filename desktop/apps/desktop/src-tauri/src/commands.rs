@@ -928,7 +928,7 @@ pub struct FsEntry {
 }
 
 /// 扫描跳过目录：依赖 / 构建 / 缓存产物不属于工作区源码
-const FS_SKIP_DIRS: [&str; 12] = [
+pub(crate) const FS_SKIP_DIRS: [&str; 12] = [
     "node_modules",
     "target",
     "dist",
@@ -1190,6 +1190,36 @@ pub fn fs_delete_file(roots: Vec<String>, rel_path: String) -> AppResult<()> {
     crate::fsops::delete_file(&roots, &rel_path)
 }
 
+/// 在系统文件管理器中定位文件（对标 ZCode shell.showItemInFolder：Windows 资源管理器
+/// /select 选中态、macOS Finder -R 揭示、Linux 打开所在目录）。路径经工作区包含校验。
+#[tauri::command]
+pub fn fs_reveal_file(roots: Vec<String>, rel_path: String) -> AppResult<()> {
+    let rel = normalize_rel(&rel_path)?;
+    let canonical = resolve_workspace_file(&roots, &rel)?;
+    let spawned = if cfg!(windows) {
+        // explorer 的 /select 需整参传入（含空格路径由 Command 自动加引号）；
+        // 其退出码不可靠（委托后仍可能非零），spawn 后即视为成功，不 wait
+        std::process::Command::new("explorer")
+            .arg(format!("/select,{}", canonical.display()))
+            .spawn()
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg("-R").arg(&canonical).spawn()
+    } else {
+        std::process::Command::new("xdg-open")
+            .arg(
+                canonical
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| canonical.clone()),
+            )
+            .spawn()
+    };
+    match spawned {
+        Ok(_child) => Ok(()),
+        Err(error) => Err(AppError::msg(format!("打开文件管理器失败：{error}"))),
+    }
+}
+
 /// 知识库文档预览：读 data/docs/<doc_id>/ 原始副本（原文件可能已被移动）
 #[tauri::command]
 pub fn doc_preview_doc(state: State<'_, AppState>, doc_id: String) -> AppResult<PreviewPayload> {
@@ -1248,16 +1278,18 @@ pub async fn agent_run(
     agent::r#loop::run_agent_turn(state.inner(), &input, &on_event, cancel, notify, confirm_rx).await
 }
 
-/// 落定一轮工作流挂起的 HITL 审批（允许 / 跳过 / 拒绝）
+/// 落定一轮工作流挂起的 HITL 审批（允许 / 跳过 / 拒绝）；
+/// ask_user_question 的问答请求经 answers 携带答案（`{ 题目: [选项...] }`）
 #[tauri::command]
 pub fn agent_confirm(
     state: State<'_, AppState>,
     session_id: String,
     verdict: agent::protocol::ConfirmVerdict,
+    answers: Option<serde_json::Value>,
 ) -> AppResult<()> {
     let entry = state.agents.lock().get(&session_id).cloned();
     if let Some(entry) = entry {
-        let _ = entry.confirm_tx.send(verdict);
+        let _ = entry.confirm_tx.send(agent::protocol::ConfirmResponse { verdict, answers });
     }
     Ok(())
 }

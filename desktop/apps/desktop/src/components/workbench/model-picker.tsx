@@ -51,7 +51,7 @@ export function ModelPicker() {
       }}
     >
       <PopoverTrigger
-        className="group/chip flex h-7 max-w-[15rem] cursor-pointer items-center gap-1.5 rounded-md px-2 text-label font-medium text-text-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 aria-expanded:bg-surface-hover aria-expanded:text-text-1"
+        className="group/chip flex h-7 max-w-[min(15rem,100%)] cursor-pointer items-center gap-1.5 rounded-md px-2 text-label font-medium text-text-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 aria-expanded:bg-surface-hover aria-expanded:text-text-1"
         aria-label="选择模型"
       >
         <span
@@ -62,7 +62,7 @@ export function ModelPicker() {
               "var(--text-3)",
           }}
         />
-        <span className="truncate">{model ? model.modelId : "选择模型"}</span>
+        <span className="min-w-0 truncate">{model ? model.modelId : "选择模型"}</span>
         {composer.thinking ? (
           <span className="shrink-0 text-text-3">
             {thinkingLabel(composer.thinking)}

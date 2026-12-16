@@ -518,6 +518,10 @@
     ::-webkit-scrollbar-track {
         background: transparent;
     }
+    /* 横竖滚动条交角：不定制时 WebView2 会画默认浅灰方块，深色主题下突兀 */
+    ::-webkit-scrollbar-corner {
+        background: transparent;
+    }
 
     /* 不支持 ::-webkit-scrollbar 的引擎（Firefox） */
     @supports not selector(::-webkit-scrollbar) {

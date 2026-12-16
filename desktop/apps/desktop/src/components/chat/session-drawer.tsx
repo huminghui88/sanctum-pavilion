@@ -2,7 +2,10 @@ import * as React from "react"
 import {
   ArrowLeft,
   ArrowRight,
+  Check,
+  ChevronDown,
   Compass,
+  Ellipsis,
   ExternalLink,
   Eye,
   FileArchive,
@@ -12,11 +15,14 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  FolderSearch,
   Globe,
   Loader2,
   Maximize2,
   Minimize2,
   PanelRightClose,
+  PanelLeft,
+  PanelLeftClose,
   Plus,
   RefreshCw,
   Search,
@@ -43,6 +49,10 @@ import {
   type MermaidBlockRef,
 } from "./md-lite"
 import { docSummary, docToMarkdown, type Block, type DocContent, type Sheet, type Slide } from "@/lib/doc-view"
+import { WorkspaceFileBrowser } from "@/components/workbench/workspace-tree"
+import { useResponsiveMode } from "./panel-header"
+import { useToast } from "@/components/toast"
+import { fsRevealFile } from "@/lib/tauri"
 import type { Project } from "@/lib/types"
 
 /**
@@ -62,6 +72,8 @@ export type FilePreviewRef = {
   name: string
   language: string
   code: string
+  /** 工作区相对路径（真实文件才有；驱动「在资源管理器查看」定位） */
+  path?: string
   /** 后端 doc 解析核心的结构化文档（存在时按真实数据渲染） */
   doc?: DocContent
   /** 不可预览原因（占位卡展示；如二进制拒绝、旧版 Office、图片超限） */
@@ -77,6 +89,8 @@ export type DrawerTab = {
   html?: HtmlBlockRef
   mermaid?: MermaidBlockRef
   file?: FilePreviewRef
+  /** files 页签绑定的工作区根（跨项目浏览时覆盖会话默认 roots） */
+  roots?: string[]
 }
 
 let drawerTabSeed = 0
@@ -162,6 +176,10 @@ function tabLabel(tab: DrawerTab): string {
   if (tab.tool === "file") {
     return tab.file?.name || TOOL_META.file.tabLabel
   }
+  // 文件页签：树内原地预览后标题变文件名（对标 ZCode getSidePaneTabTitle）
+  if (tab.tool === "files") {
+    return tab.file?.name || TOOL_META.files.tabLabel
+  }
   return TOOL_META[tab.tool].tabLabel
 }
 
@@ -232,16 +250,85 @@ function DrawerHome({ onOpenTool }: { onOpenTool: (tool: DrawerTool) => void }) 
  */
 function FilesPanel({
   path,
+  roots,
   entries: realEntries,
+  file,
   onOpenFile,
+  onNavigate,
 }: {
   path: string | null
+  /** 项目关联根目录（桌面端）：非空走文件树（多根先选根，对标 ZCode） */
+  roots?: string[]
   entries?: WorkspaceEntry[]
+  /** 树内原地预览的文件（files 页签的 tab.file） */
+  file?: FilePreviewRef
   onOpenFile?: (path: string) => void
+  /** 树点击原地导航（对标 ZCode navigateFileManagerSidePane：宿主更新 tab.file） */
+  onNavigate?: (relPath: string, roots: string[]) => void
 }) {
+  // 桌面端真实工作区：左树右预览双栏（对标 ZCode FileManagerPane）；
+  // 原型省略 roots 时回退 mock 平铺列表
+  // （hooks 先行、分支后置，避免条件 return 打乱 hook 顺序）
   const [searchOpen, setSearchOpen] = React.useState(false)
   const [keyword, setKeyword] = React.useState("")
   const [spinning, setSpinning] = React.useState(false)
+  const [navVisible, setNavVisible] = React.useState(true)
+  if (roots && roots.length > 0) {
+    const navToggle = (
+      <button
+        type="button"
+        aria-label={navVisible ? "收起文件导航" : "显示文件导航"}
+        title={navVisible ? "收起文件导航" : "显示文件导航"}
+        onClick={() => setNavVisible((current) => !current)}
+        className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {navVisible ? (
+          <PanelLeftClose className="size-3.5" />
+        ) : (
+          <PanelLeft className="size-3.5" />
+        )}
+      </button>
+    )
+    return (
+      <div className="flex min-h-0 flex-1">
+        {navVisible ? (
+          <div className="flex w-[13rem] shrink-0 flex-col border-r border-border">
+            <WorkspaceFileBrowser
+              roots={roots}
+              activePath={file?.path}
+              onOpenFile={
+                onNavigate ? (relPath) => onNavigate(relPath, roots) : onOpenFile
+              }
+              className="min-h-0 flex-1"
+            />
+          </div>
+        ) : null}
+        <div className="flex min-w-0 flex-1 flex-col">
+          {file ? (
+            <FilePanel
+              key={`${file.key}:${file.pending ? "p" : "d"}`}
+              file={file}
+              roots={roots}
+              leading={navToggle}
+            />
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-3">
+                {navToggle}
+                <span className="min-w-0 flex-1 truncate text-body-sm font-semibold text-text-2">
+                  工作区文件
+                </span>
+              </div>
+              <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 text-text-3">
+                <FolderOpen className="size-6" aria-hidden="true" />
+                <span className="text-body-sm">从目录中选择一个文件</span>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    )
+  }
   const entries = (realEntries ?? MOCK_WORKSPACE_ENTRIES).filter((entry) =>
     keyword ? entry.name.toLowerCase().includes(keyword.toLowerCase()) : true
   )
@@ -544,29 +631,8 @@ function HtmlPanel({ html }: { html: HtmlBlockRef }) {
         >
           {html.title || "未命名页面"}
         </span>
-        <div
-          role="group"
-          aria-label="切换源码与预览"
-          className="flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-surface-tint p-0.5"
-        >
-          {(["preview", "source"] as const).map((mode) => (
-            <button
-              key={mode}
-              type="button"
-              aria-pressed={view === mode}
-              onClick={() => setView(mode)}
-              className={cn(
-                "flex h-[1.375rem] cursor-pointer items-center gap-1 rounded px-2.5 text-caption font-semibold transition-colors duration-(--duration-instant) ease-glass outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                view === mode
-                  ? "bg-surface-selected text-text-1 shadow-sm"
-                  : "text-text-3 hover:text-text-1"
-              )}
-            >
-              {mode === "preview" ? <Eye className="size-3" /> : <FileCode className="size-3" />}
-              {mode === "preview" ? "预览" : "源码"}
-            </button>
-          ))}
-        </div>
+        {/* 头部操作统一纯图标（含义走悬浮提示） */}
+        <PreviewToggle view={view} onChange={setView} previewLabel="预览" />
         {view === "preview" ? (
           <Button
             variant="ghost"
@@ -579,8 +645,8 @@ function HtmlPanel({ html }: { html: HtmlBlockRef }) {
           </Button>
         ) : null}
         <span className="h-4 w-px shrink-0 bg-border" aria-hidden="true" />
-        <CopyAction code={html.code} />
-        <DownloadAction code={html.code} title={html.title} />
+        <CopyAction code={html.code} iconOnly />
+        <DownloadAction code={html.code} title={html.title} iconOnly />
       </div>
       {view === "preview" ? (
         <iframe
@@ -983,7 +1049,7 @@ function PlaceholderPanel({
   )
 }
 
-/** 预览 / 源码分段切换（html / markdown / svg 用） */
+/** 预览 / 源码分段切换（html / markdown / svg 用）：纯图标段，含义走悬浮提示 */
 function PreviewToggle({
   view,
   onChange,
@@ -999,24 +1065,61 @@ function PreviewToggle({
       aria-label="切换预览与源码"
       className="flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-surface-tint p-0.5"
     >
-      {(["preview", "source"] as const).map((mode) => (
-        <button
-          key={mode}
-          type="button"
-          aria-pressed={view === mode}
-          onClick={() => onChange(mode)}
-          className={cn(
-            "flex h-[1.375rem] cursor-pointer items-center gap-1 rounded px-2.5 text-caption font-semibold transition-colors duration-(--duration-instant) ease-glass outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            view === mode
-              ? "bg-surface-selected text-text-1 shadow-sm"
-              : "text-text-3 hover:text-text-1"
-          )}
-        >
-          {mode === "preview" ? <Eye className="size-3" /> : <FileCode className="size-3" />}
-          {mode === "preview" ? previewLabel : "源码"}
-        </button>
-      ))}
+      {(["preview", "source"] as const).map((mode) => {
+        const label = mode === "preview" ? previewLabel : "源码"
+        return (
+          <button
+            key={mode}
+            type="button"
+            aria-pressed={view === mode}
+            aria-label={label}
+            title={label}
+            onClick={() => onChange(mode)}
+            className={cn(
+              "flex size-[1.375rem] cursor-pointer items-center justify-center rounded text-caption font-semibold transition-colors duration-(--duration-instant) ease-glass outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              view === mode
+                ? "bg-surface-selected text-text-1 shadow-sm"
+                : "text-text-3 hover:text-text-1"
+            )}
+          >
+            {mode === "preview" ? <Eye className="size-3" /> : <FileCode className="size-3" />}
+          </button>
+        )
+      })}
     </div>
+  )
+}
+
+/** reveal 处理复用：头部按钮与 ⋯ 悬浮窗菜单项同一逻辑 */
+function useRevealHandler(roots: string[] | undefined, path: string | undefined) {
+  const { toast } = useToast()
+  return React.useCallback(() => {
+    if (!roots || !path) {
+      return
+    }
+    void fsRevealFile(roots, path).catch((error: unknown) =>
+      toast(
+        "danger",
+        "打开文件管理器失败",
+        error instanceof Error ? error.message : String(error)
+      )
+    )
+  }, [roots, path, toast])
+}
+
+/** 在资源管理器查看（对标 ZCode reveal 项：仅工作区真实文件可用）：纯图标，含义走悬浮提示 */
+function RevealAction({ roots, path }: { roots: string[]; path: string }) {
+  const reveal = useRevealHandler(roots, path)
+  return (
+    <button
+      type="button"
+      aria-label="在资源管理器查看"
+      title="在资源管理器查看"
+      onClick={reveal}
+      className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <FolderSearch className="size-3.5" />
+    </button>
   )
 }
 
@@ -1024,7 +1127,16 @@ function PreviewToggle({
  *  查看器（可渲染类型支持预览 / 源码切换）。
  *  挂载处以 file.key 为 React key —— 页签内容更换时组件重挂载，
  *  view / sheet 等内部状态自然重置。 */
-function FilePanel({ file }: { file: FilePreviewRef }) {
+function FilePanel({
+  file,
+  roots,
+  leading,
+}: {
+  file: FilePreviewRef
+  roots?: string[]
+  /** 头部最前的附加操作（文件页签双栏时注入导航显隐 toggle） */
+  leading?: React.ReactNode
+}) {
   const kind = detectFileViewer(file.name, file.language)
   const doc = file.doc
   const [view, setView] = React.useState<"preview" | "source">("preview")
@@ -1095,9 +1207,11 @@ function FilePanel({ file }: { file: FilePreviewRef }) {
     content = <LineCodeView code={file.code} />
   }
 
+  const revealable = Boolean(file.path && roots && roots.length > 0 && !file.pending)
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-3">
+        {leading}
         <FileCode2 className="size-3.5 shrink-0 text-[#b07df6]" />
         <span
           className="min-w-0 flex-1 truncate text-body-sm font-semibold text-text-1"
@@ -1105,10 +1219,15 @@ function FilePanel({ file }: { file: FilePreviewRef }) {
         >
           {file.name}
         </span>
+        {/* 头部操作统一纯图标（含义走悬浮提示），窄宽下由文件名 truncate 让位 */}
         {toggleable ? <PreviewToggle view={view} onChange={setView} previewLabel={previewLabel} /> : null}
         <span className="h-4 w-px shrink-0 bg-border" aria-hidden="true" />
-        <CopyAction code={textBody} />
-        <DownloadAction code={textBody} title={file.name} />
+        <CopyAction code={textBody} iconOnly />
+        <DownloadAction code={textBody} title={file.name} iconOnly />
+        {/* 真实工作区文件：单级 reveal 按钮（替代 ZCode 的多级「打开」菜单） */}
+        {revealable && roots && file.path ? (
+          <RevealAction roots={roots} path={file.path} />
+        ) : null}
       </div>
       {content}
       {/* 行数 / 摘要信息放在 footer，避免与切换按钮争挤 */}
@@ -1125,14 +1244,22 @@ function FilePanel({ file }: { file: FilePreviewRef }) {
 }
 
 /** 会话右侧抽屉：顶栏（开始 / 工具页签 + 新建 + 全屏 + 收起）+ 内容区 */
+/* ============ 顶栏响应式分档（阈值特化，机制见 panel-header.tsx） ============ */
+
+/** 顶栏档位断点宽度（px）：常规 / 图标化 / 收组 */
+const BAR_COMPACT_WIDTH = 360
+const BAR_GROUPED_WIDTH = 280
+
 export function SessionDrawer({
   project,
   tabs,
   activeTabId,
   full = false,
   className,
+  workspaceRoots,
   workspaceEntries,
   onOpenWorkspaceFile,
+  onNavigateFiles,
   onOpenTool,
   onCloseTab,
   onSelectTab,
@@ -1146,10 +1273,14 @@ export function SessionDrawer({
   full?: boolean
   /** 外层容器控制宽度（常规 w-full / 全屏 h-full w-full） */
   className?: string
+  /** 项目关联根目录（桌面端）：文件页签走文件树（多根先选根）；省略时回退 mock 平铺 */
+  workspaceRoots?: string[]
   /** 真实工作区条目（桌面端扫描结果；省略时 FilesPanel 回退 mock） */
   workspaceEntries?: WorkspaceEntry[]
-  /** 文件点击预览回调 */
+  /** 文件点击预览回调（消息文件卡片等独立页签通道） */
   onOpenWorkspaceFile?: (path: string) => void
+  /** 文件页签树点击：原地更新该页签的预览（对标 ZCode navigateFileManagerSidePane） */
+  onNavigateFiles?: (tabId: string, relPath: string, roots: string[]) => void
   onOpenTool: (tool: DrawerTool) => void
   onCloseTab: (id: string) => void
   onSelectTab: (id: string) => void
@@ -1162,70 +1293,181 @@ export function SessionDrawer({
     project?.folders.find((folder) => folder.primary)?.path ??
     project?.folders[0]?.path ??
     null
+  const asideRef = React.useRef<HTMLElement>(null)
+  const barMode = useResponsiveMode(asideRef, BAR_COMPACT_WIDTH, BAR_GROUPED_WIDTH)
 
   return (
     <aside
+      ref={asideRef}
       aria-label="会话侧边栏"
       className={cn(
         "flex min-w-0 flex-none flex-col border-l border-border bg-surface-1",
         className
       )}
     >
-      {/* 顶栏：页签条。页签数量不可控（每个 HTML 预览各占一个）：超出时横向滚动，
-          右侧操作区保持可见 */}
+      {/* 顶栏：页签条 + 操作区。按抽屉宽度三档响应（full / compact / grouped）：
+          文字页签 → 仅图标页签 → 页签与操作各收进分组按钮（悬浮窗承载），
+          窄宽度下按钮不再互相挤压；[+] 工具入口移到固定操作区，不随页签滚动 */}
       <div className="flex h-12 shrink-0 items-center gap-1 border-b border-border px-2.5">
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {tabs.length === 0 ? (
-            <span className="flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border-strong bg-surface-selected px-2.5 text-body-sm font-semibold text-text-1">
-              <Compass className="size-3.5" />
-              开始
-            </span>
-          ) : (
-            tabs.map((tab) => {
-              const active = tab.id === activeTabId
-              return (
-                <span
-                  key={tab.id}
-                  className={cn(
-                    "flex h-7 shrink-0 items-center gap-1 rounded-md border pl-2.5 pr-1 text-body-sm font-medium transition-colors duration-(--duration-instant) ease-glass",
-                    active
-                      ? "border-border-strong bg-surface-selected text-text-1"
-                      : "border-transparent text-text-2 hover:bg-surface-hover"
-                  )}
-                >
-                  <button
-                    type="button"
-                    onClick={() => onSelectTab(tab.id)}
-                    aria-pressed={active}
-                    className="flex cursor-pointer items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        {barMode === "grouped" ? (
+          <Popover>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                aria-label="页签列表"
+                title={activeTab ? tabLabel(activeTab) : "页签列表"}
+                className="flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border-strong bg-surface-selected px-2 text-body-sm font-medium text-text-1 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {activeTab ? (
+                  <ToolIcon tool={activeTab.tool} className="size-3.5" />
+                ) : (
+                  <Compass className="size-3.5" />
+                )}
+                <ChevronDown className="size-3 text-text-3" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent align="start" className="w-56">
+              {tabs.length === 0 ? (
+                <p className="px-2 py-3 text-center text-label text-text-3">
+                  还没有打开的页签
+                </p>
+              ) : (
+                <div className="flex flex-col gap-0.5">
+                  {tabs.map((tab) => {
+                    const active = tab.id === activeTabId
+                    return (
+                      <div
+                        key={tab.id}
+                        className={cn(
+                          "flex items-center gap-1 rounded-md pr-1 transition-colors duration-(--duration-instant) ease-glass",
+                          active ? "bg-surface-selected" : "hover:bg-surface-hover"
+                        )}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onSelectTab(tab.id)}
+                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm text-text-1 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <ToolIcon tool={tab.tool} className="size-3.5 shrink-0" />
+                          <span className="min-w-0 flex-1 truncate">
+                            {tabLabel(tab)}
+                          </span>
+                          {active ? (
+                            <Check className="size-3.5 shrink-0 text-status-success" />
+                          ) : null}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`关闭 ${TOOL_META[tab.tool].label} 页签`}
+                          onClick={() => onCloseTab(tab.id)}
+                          className="grid size-5 shrink-0 cursor-pointer place-items-center rounded text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <X className="size-3" />
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </PopoverContent>
+          </Popover>
+        ) : (
+          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {tabs.length === 0 ? (
+              <span className="flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border-strong bg-surface-selected px-2.5 text-body-sm font-semibold text-text-1">
+                <Compass className="size-3.5" />
+                {barMode === "full" ? "开始" : null}
+              </span>
+            ) : (
+              tabs.map((tab) => {
+                const active = tab.id === activeTabId
+                if (barMode === "compact") {
+                  // 图标页签：名称进 title 悬浮提示；仅激活页签带关闭钮省宽度
+                  return (
+                    <span
+                      key={tab.id}
+                      title={tabLabel(tab)}
+                      className={cn(
+                        "flex h-7 shrink-0 items-center gap-0.5 rounded-md border pl-1.5 pr-1 transition-colors duration-(--duration-instant) ease-glass",
+                        active
+                          ? "border-border-strong bg-surface-selected text-text-1"
+                          : "border-transparent text-text-2 hover:bg-surface-hover"
+                      )}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onSelectTab(tab.id)}
+                        aria-label={tabLabel(tab)}
+                        aria-pressed={active}
+                        className="grid size-[1.125rem] cursor-pointer place-items-center rounded outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <ToolIcon tool={tab.tool} className="size-3.5" />
+                      </button>
+                      {active ? (
+                        <button
+                          type="button"
+                          aria-label={`关闭 ${TOOL_META[tab.tool].label} 页签`}
+                          onClick={() => onCloseTab(tab.id)}
+                          className="grid size-4 cursor-pointer place-items-center rounded text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <X className="size-3" />
+                        </button>
+                      ) : null}
+                    </span>
+                  )
+                }
+                return (
+                  <span
+                    key={tab.id}
+                    className={cn(
+                      "flex h-7 shrink-0 items-center gap-1 rounded-md border pl-2.5 pr-1 text-body-sm font-medium transition-colors duration-(--duration-instant) ease-glass",
+                      active
+                        ? "border-border-strong bg-surface-selected text-text-1"
+                        : "border-transparent text-text-2 hover:bg-surface-hover"
+                    )}
                   >
-                    <ToolIcon tool={tab.tool} className="size-3.5" />
-                    <span className="max-w-[7rem] truncate">{tabLabel(tab)}</span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`关闭 ${TOOL_META[tab.tool].label} 页签`}
-                    onClick={() => onCloseTab(tab.id)}
-                    className="grid size-4 cursor-pointer place-items-center rounded text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <X className="size-3" />
-                  </button>
-                </span>
-              )
-            })
+                    <button
+                      type="button"
+                      onClick={() => onSelectTab(tab.id)}
+                      aria-pressed={active}
+                      className="flex cursor-pointer items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <ToolIcon tool={tab.tool} className="size-3.5" />
+                      <span className="max-w-[7rem] truncate">{tabLabel(tab)}</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`关闭 ${TOOL_META[tab.tool].label} 页签`}
+                      onClick={() => onCloseTab(tab.id)}
+                      className="grid size-4 cursor-pointer place-items-center rounded text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <X className="size-3" />
+                    </button>
+                  </span>
+                )
+              })
+            )}
+          </div>
+        )}
+        {/* 固定操作区：[+] 始终可见；grouped 档全屏 / 收起收进 ⋯ 分组悬浮窗 */}
+        <div
+          className={cn(
+            "flex shrink-0 items-center gap-1 py-1",
+            barMode === "grouped" && "ml-auto"
           )}
+        >
           <Popover>
             <PopoverTrigger asChild>
               <Button
                 variant="ghost"
                 size="icon-xs"
                 aria-label="打开工具页签"
-                className="shrink-0 text-text-3"
+                className="text-text-3"
               >
                 <Plus className="size-4" />
               </Button>
             </PopoverTrigger>
-            <PopoverContent align="start" className="w-44">
+            <PopoverContent align="end" className="w-44">
               <div className="flex flex-col gap-0.5">
                 {TOOL_ORDER.map((tool) => (
                   <button
@@ -1241,36 +1483,78 @@ export function SessionDrawer({
               </div>
             </PopoverContent>
           </Popover>
+          {barMode === "grouped" ? (
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label="更多操作"
+                  className="text-text-3"
+                >
+                  <Ellipsis className="size-4" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-44">
+                <div className="flex flex-col gap-0.5">
+                  {onToggleFull ? (
+                    <button
+                      type="button"
+                      onClick={onToggleFull}
+                      className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm text-text-1 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {full ? (
+                        <Minimize2 className="size-3.5" />
+                      ) : (
+                        <Maximize2 className="size-3.5" />
+                      )}
+                      {full ? "退出侧边栏全屏" : "侧边栏全屏"}
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm text-text-1 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <PanelRightClose className="size-3.5" />
+                    收起侧边栏
+                  </button>
+                </div>
+              </PopoverContent>
+            </Popover>
+          ) : (
+            <>
+              {onToggleFull ? (
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={full ? "退出侧边栏全屏" : "侧边栏全屏"}
+                  aria-pressed={full}
+                  onClick={onToggleFull}
+                  className={cn(
+                    "text-text-2",
+                    full && "bg-surface-selected text-text-1"
+                  )}
+                >
+                  {full ? (
+                    <Minimize2 className="size-4" />
+                  ) : (
+                    <Maximize2 className="size-4" />
+                  )}
+                </Button>
+              ) : null}
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label="收起侧边栏"
+                onClick={onClose}
+                className="text-text-2"
+              >
+                <PanelRightClose className="size-4" />
+              </Button>
+            </>
+          )}
         </div>
-        {/* 右上角操作区：全屏切换（收起按钮左侧）+ 收起（与头部展开按钮同组 PanelRight 图标） */}
-        {onToggleFull ? (
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label={full ? "退出侧边栏全屏" : "侧边栏全屏"}
-            aria-pressed={full}
-            onClick={onToggleFull}
-            className={cn(
-              "text-text-2",
-              full && "bg-surface-selected text-text-1"
-            )}
-          >
-            {full ? (
-              <Minimize2 className="size-4" />
-            ) : (
-              <Maximize2 className="size-4" />
-            )}
-          </Button>
-        ) : null}
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label="收起侧边栏"
-          onClick={onClose}
-          className="text-text-2"
-        >
-          <PanelRightClose className="size-4" />
-        </Button>
       </div>
 
       {/* 内容区：开始页 / 工具面板 */}
@@ -1279,8 +1563,15 @@ export function SessionDrawer({
       ) : activeTab.tool === "files" ? (
         <FilesPanel
           path={workspacePath}
+          roots={activeTab.roots ?? workspaceRoots}
           entries={workspaceEntries}
+          file={activeTab.file}
           onOpenFile={onOpenWorkspaceFile}
+          onNavigate={
+            onNavigateFiles
+              ? (relPath, roots) => onNavigateFiles(activeTab.id, relPath, roots)
+              : undefined
+          }
         />
       ) : activeTab.tool === "terminal" ? (
         <TerminalPanel path={workspacePath} />
@@ -1292,6 +1583,7 @@ export function SessionDrawer({
         <FilePanel
           key={`${activeTab.file.key}:${activeTab.file.pending ? "p" : "d"}`}
           file={activeTab.file}
+          roots={workspaceRoots}
         />
       ) : (
         <BrowserPanel />

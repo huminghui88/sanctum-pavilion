@@ -86,8 +86,8 @@ export function ModePicker() {
           )}
           aria-label="会话权限模式"
         >
-          <CurrentIcon className="size-4" />
-          <span>{current.name}</span>
+          <CurrentIcon className="size-4 shrink-0" />
+          <span className="shrink-0 whitespace-nowrap">{current.name}</span>
           <ChevronDown
             className={cn(
               "size-3.5 opacity-70 transition-transform duration-(--duration-fast) ease-spring group-data-[state=open]/chip:rotate-180",

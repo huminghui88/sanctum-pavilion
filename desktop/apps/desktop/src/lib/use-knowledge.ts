@@ -15,8 +15,9 @@ import type {
 
 type Setter<T> = (value: T | ((current: T) => T)) => void
 
-/** 生成绑定 kb-store 某一字段的 [value, setter] 对（兼容面板既有的 setState 用法） */
-function bindSlice<K extends keyof KbStore, T extends KbStore[K]>(
+/** 生成绑定 kb-store 某一字段的 [value, setter] 对（兼容面板既有的 setState 用法）。
+ * 本质是 hook（内部调 useKb），仅供本文件的 use* hooks 调用 */
+function useKbSlice<K extends keyof KbStore, T extends KbStore[K]>(
   slice: K
 ): [T, Setter<T>] {
   const kb = useKb()
@@ -30,33 +31,33 @@ function bindSlice<K extends keyof KbStore, T extends KbStore[K]>(
 }
 
 export function useKnowledgeBases() {
-  return bindSlice<"bases", KnowledgeBase[]>("bases")
+  return useKbSlice<"bases", KnowledgeBase[]>("bases")
 }
 
 export function useDocNodes() {
-  return bindSlice<"docNodes", DocNode[]>("docNodes")
+  return useKbSlice<"docNodes", DocNode[]>("docNodes")
 }
 
 /** 文档切片（含内容；内容为后端自产，前端仅镜像启停状态） */
 export function useDocChunks() {
-  return bindSlice<"docChunks", DocChunk[]>("docChunks")
+  return useKbSlice<"docChunks", DocChunk[]>("docChunks")
 }
 
 /** 文档分段（父子切片的父级；检索命中子切片后注入的是分段全文） */
 export function useDocSegments() {
-  return bindSlice<"docSegments", DocSegment[]>("docSegments")
+  return useKbSlice<"docSegments", DocSegment[]>("docSegments")
 }
 
 export function useChunkPolicies() {
-  return bindSlice<"chunkPolicies", ChunkPolicy[]>("chunkPolicies")
+  return useKbSlice<"chunkPolicies", ChunkPolicy[]>("chunkPolicies")
 }
 
 export function useRecallPolicies() {
-  return bindSlice<"recallPolicies", RecallPolicy[]>("recallPolicies")
+  return useKbSlice<"recallPolicies", RecallPolicy[]>("recallPolicies")
 }
 
 export function useDocModelSettings() {
-  return bindSlice<"docModels", DocModelSettings>("docModels")
+  return useKbSlice<"docModels", DocModelSettings>("docModels")
 }
 
 /** 文档处理步骤条状态（docId → 步骤列表 / 运行中 / 展开态） */

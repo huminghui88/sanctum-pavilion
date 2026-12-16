@@ -298,8 +298,8 @@ export type Expert = {
   createdAt: number
 }
 
-/** 技能来源：技能广场下载 / 本地上传 SKILL.md / 本地上传 zip 包 */
-export type SkillSource = "hub" | "local-md" | "local-zip"
+/** 技能来源：本地上传 SKILL.md / 本地上传 zip 包（技能广场已下线；存量 "hub" 数据在 UI 兜底为「导入技能」） */
+export type SkillSource = "local-md" | "local-zip"
 
 /** 已安装技能（Agent Skills；SKILL.md 为唯一事实来源） */
 export type Skill = {
@@ -307,24 +307,12 @@ export type Skill = {
   name: string
   description: string
   source: SkillSource
-  /** SKILL.md 原文（hub 下载 / 本地 .md 上传 / zip 技能包解压时保存） */
+  /** SKILL.md 原文（本地 .md 上传 / zip 技能包解压时保存） */
   content?: string
   /** 本地 zip 包的原始文件名（导入时后端已解出 SKILL.md，存于 content） */
   fileName?: string
-  /** 技能广场来源的目录 id（判重） */
-  hubId?: string
   enabled: boolean
   installedAt: number
-}
-
-/** 技能广场目录项（可搜索、可下载） */
-export type HubSkill = {
-  id: string
-  name: string
-  description: string
-  author: string
-  /** SKILL.md 正文 */
-  content: string
 }
 
 /** MCP 传输方式 */
@@ -363,16 +351,6 @@ export type McpImportResult =
   | { ok: true; entries: McpImportEntry[]; /** 缺少启动命令或服务地址而跳过的条目数 */ skipped: number }
   | { ok: false; error: string }
 
-/** 系统内置工具元数据（只读预览 + 试用；执行实现见工具页） */
-export type BuiltinToolMeta = {
-  id: string
-  name: string
-  description: string
-  /** 入参（名称 / 类型 / 是否必填 / 说明） */
-  inputs: { name: string; type: string; required: boolean; desc: string }[]
-  /** 出参说明 */
-  output: string
-}
 
 /* ============ 知识大脑（知识库 / 知识文档 / 切片策略 / 召回策略） ============ */
 

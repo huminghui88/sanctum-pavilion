@@ -48,6 +48,7 @@ import {
   nextDrawerTabId,
   type DrawerTab,
   type DrawerTool,
+  type FilePreviewRef,
   type FileViewerKind,
 } from "./session-drawer"
 import { useToast } from "@/components/toast"
@@ -73,7 +74,9 @@ import { resolveAutoThinking, THINKING_AUTO } from "@/lib/model-thinking"
 import { runAgentFlow } from "@/lib/process-flow/agent-ipc"
 import { useProcessFlow } from "@/lib/process-flow/store"
 import type {
+  ConfirmAnswers,
   ConfirmRequest,
+  ConfirmResolution,
   MessageProcess,
   ProcessEnvelope,
   ProcessState,
@@ -82,7 +85,7 @@ import type {
 } from "@/lib/process-flow/types"
 import { toMessageProcess } from "@/lib/process-flow/types"
 import { ProcessTimeline } from "./process-timeline"
-import { useSelectedModel, useWorkbench, loadComposerPrefs } from "@/lib/store"
+import { useSelectedModel, useWorkbench, loadComposerPrefs, NARROW_QUERY } from "@/lib/store"
 import { useCopyToClipboard } from "@/lib/use-clipboard"
 import { useKnowledgeBases } from "@/lib/use-knowledge"
 import type {
@@ -138,7 +141,7 @@ function UsageChip({ message }: { message: ChatMessage }) {
         <button
           type="button"
           aria-label={`查看消息用量明细，共 ${total} tokens`}
-          className="mt-0.5 flex cursor-pointer items-center gap-1.5 rounded-md border border-transparent px-2 py-1 text-label font-medium text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring aria-expanded:border-border aria-expanded:bg-surface-selected aria-expanded:text-text-1"
+          className="mt-0.5 flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-transparent px-2 py-1 text-label font-medium text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring aria-expanded:border-border aria-expanded:bg-surface-selected aria-expanded:text-text-1"
         >
           <Database className="size-3" />
           用量 {formatTokensCompact(total)} tok
@@ -205,7 +208,12 @@ function MessageFooter({
   const [confirmOpen, setConfirmOpen] = React.useState(false)
   const isUser = message.role === "user"
   return (
-    <div className={cn("mt-0.5 flex items-center gap-0.5", isUser && "justify-end")}>
+    <div
+      className={cn(
+        "mt-0.5 flex flex-wrap items-center gap-x-0.5 gap-y-0.5",
+        isUser && "justify-end"
+      )}
+    >
       <Button
         variant="ghost"
         size="icon-xs"
@@ -254,11 +262,11 @@ function MessageFooter({
         </PopoverContent>
       </Popover>
       {!isUser && message.stats ? <UsageChip message={message} /> : null}
-      <span className="mx-1.5 text-label text-text-3">
+      <span className="mx-1.5 shrink-0 whitespace-nowrap text-label text-text-3">
         {formatMessageTime(message.createdAt)}
       </span>
       {copied ? (
-        <span className="text-label text-status-success">已复制</span>
+        <span className="shrink-0 whitespace-nowrap text-label text-status-success">已复制</span>
       ) : null}
     </div>
   )
@@ -635,6 +643,8 @@ type ActiveConfirm = ConfirmRequest & {
   onSkip: () => void
   /** 拒绝（计划审批专用：拒绝后本轮结束） */
   onReject: () => void
+  /** 问答卡片提交（approved + 答案；未答题不在答案里） */
+  onAnswer: (answers: ConfirmAnswers) => void
 }
 
 /** 计划审批卡片（计划模式）：展示实施计划，批准后才进入执行（不受权限模式影响） */
@@ -698,8 +708,132 @@ function ChangeConfirmCard({ req }: { req: ActiveConfirm }) {
   )
 }
 
-/** 审批卡片分发：计划审批（info 色）与变更前确认（警告色）视觉区分 */
+/** 结构化问答卡片（ask_user_question）：1-4 题，每题 2-4 选项（单选/多选），
+ *  每题自动附「其他」自由输入（对标 ZCode：自由输入由客户端提供，模型不得手写）；
+ *  允许部分跳过，全部未答时提交键禁用、用「全部跳过」显式落定 */
+function QuestionConfirmCard({ req }: { req: ActiveConfirm }) {
+  const questions = req.questions ?? []
+  const [picked, setPicked] = React.useState<Record<number, string[]>>({})
+  const [other, setOther] = React.useState<Record<number, string>>({})
+
+  const toggle = (index: number, label: string, multi: boolean) => {
+    setPicked((current) => {
+      const list = current[index] ?? []
+      if (multi) {
+        return {
+          ...current,
+          [index]: list.includes(label) ? list.filter((item) => item !== label) : [...list, label],
+        }
+      }
+      return { ...current, [index]: list.includes(label) ? [] : [label] }
+    })
+  }
+  const otherText = (index: number) => (other[index] ?? "").trim()
+  const answeredCount = questions.filter(
+    (_, index) => (picked[index]?.length ?? 0) > 0 || otherText(index) !== ""
+  ).length
+
+  const submit = () => {
+    const answers: ConfirmAnswers = {}
+    questions.forEach((question, index) => {
+      const values = [...(picked[index] ?? [])]
+      const free = otherText(index)
+      if (free) {
+        values.push(free)
+      }
+      if (values.length > 0) {
+        answers[question.question] = values
+      }
+    })
+    req.onAnswer(answers)
+  }
+
+  return (
+    <div className="rounded-xl border border-status-info/40 bg-status-info/8 p-3 animate-in fade-in slide-in-from-bottom-1 duration-(--duration-fast) ease-glass">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <FileQuestion className="size-4 shrink-0 text-status-info" />
+        <span className="font-heading text-body-sm font-semibold text-text-1">请确认</span>
+        <span className="text-label text-text-3">
+          {answeredCount}/{questions.length} 题已作答，未答题将按跳过处理
+        </span>
+      </div>
+      <div className="mt-2 flex max-h-[52dvh] flex-col gap-3 overflow-y-auto pr-1">
+        {questions.map((question, index) => {
+          const selected = picked[index] ?? []
+          return (
+            <div key={index} className="flex flex-col gap-1.5">
+              <div className="flex flex-wrap items-center gap-x-2">
+                <span className="rounded-md border border-border-strong bg-surface-sunken px-1.5 py-0.5 text-caption font-medium text-text-2">
+                  {question.header}
+                </span>
+                <span className="text-body-sm font-medium text-text-1">{question.question}</span>
+                {question.multiSelect ? (
+                  <span className="text-caption text-text-3">可多选</span>
+                ) : null}
+              </div>
+              <div className="flex flex-col gap-1">
+                {question.options.map((option) => {
+                  const active = selected.includes(option.label)
+                  return (
+                    <button
+                      key={option.label}
+                      type="button"
+                      onClick={() => toggle(index, option.label, Boolean(question.multiSelect))}
+                      aria-pressed={active}
+                      className={cn(
+                        "flex cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors duration-(--duration-instant) ease-glass",
+                        active
+                          ? "border-accent/60 bg-surface-selected"
+                          : "border-border bg-surface-sunken hover:bg-surface-hover"
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "mt-0.5 flex size-3.5 shrink-0 items-center justify-center rounded-full border",
+                          active ? "border-accent bg-accent-fill text-[var(--on-accent)]" : "border-border-strong"
+                        )}
+                      >
+                        {active ? <Check className="size-2.5" /> : null}
+                      </span>
+                      <span className="flex flex-col">
+                        <span className="text-body-sm font-medium text-text-1">{option.label}</span>
+                        {option.description ? (
+                          <span className="text-label leading-relaxed text-text-3">{option.description}</span>
+                        ) : null}
+                      </span>
+                    </button>
+                  )
+                })}
+                <input
+                  value={other[index] ?? ""}
+                  onChange={(event) => setOther((current) => ({ ...current, [index]: event.target.value }))}
+                  placeholder="其他：补充说明（可选）"
+                  className="field-surface h-8 rounded-lg px-2.5 text-body-sm text-text-1 outline-none placeholder:text-text-3"
+                />
+              </div>
+            </div>
+          )
+        })}
+      </div>
+      <div className="mt-2 flex items-center gap-1.5">
+        <Button variant="default" size="xs" onClick={submit} disabled={answeredCount === 0}>
+          <Check className="size-3" />
+          提交回答
+        </Button>
+        <Button variant="ghost" size="xs" onClick={req.onSkip}>
+          全部跳过
+        </Button>
+        <span className="ml-1 text-caption text-text-3">助手会按你的选择继续；跳过不等于拒绝</span>
+      </div>
+    </div>
+  )
+}
+
+/** 审批卡片分发：计划审批（info 色）、结构化问答（info 色）与变更前确认（警告色）视觉区分 */
 function ConfirmCard({ req }: { req: ActiveConfirm }) {
+  if (req.kind === "question") {
+    return <QuestionConfirmCard req={req} />
+  }
   return req.kind === "plan" ? (
     <PlanApprovalCard req={req} />
   ) : (
@@ -722,8 +856,30 @@ const DRAWER_WIDTH_DEFAULT = 608
 const DRAWER_WIDTH_MIN = 320
 const DRAWER_WIDTH_MAX = 760
 
-const clampDrawerWidth = (value: number) =>
-  Math.min(DRAWER_WIDTH_MAX, Math.max(DRAWER_WIDTH_MIN, Math.round(value)))
+/** 会话页（main 区）最小宽度：抽屉动态上限与窗口最小尺寸共同保底 */
+const CHAT_MIN_WIDTH = 610
+/** 侧栏展开占宽（与 workbench sidebar w-[17rem] 对齐；窄窗侧栏悬浮不占宽） */
+const SIDEBAR_WIDTH = 272
+
+/** 侧栏当前是否实际占据布局宽度 */
+const sidebarOccupiesWidth = (collapsed: boolean) =>
+  !window.matchMedia(NARROW_QUERY).matches && !collapsed
+
+/**
+ * 宽度收口：静态范围 + 动态上限。
+ * 动态上限 = 窗口宽 − 侧栏占位 − 会话页最小宽（610），保证主区永不被抽屉挤穿；
+ * 窗口极窄（可用 < 抽屉下限）时退回下限，优先会话页（窗口 min 930 已兜底）。
+ */
+const fitDrawerWidth = (value: number, sidebarOccupied: boolean) => {
+  const max = Math.max(
+    DRAWER_WIDTH_MIN,
+    Math.min(
+      DRAWER_WIDTH_MAX,
+      window.innerWidth - (sidebarOccupied ? SIDEBAR_WIDTH : 0) - CHAT_MIN_WIDTH
+    )
+  )
+  return Math.min(Math.max(value, DRAWER_WIDTH_MIN), max)
+}
 
 /** 进行中生成的中断控制器（按会话索引；切走再切回仍可停止） */
 const abortControllers = new Map<string, AbortController>()
@@ -1120,6 +1276,9 @@ export function ChatView({
     setSessionModel,
     setSessionComposer,
     clearAutoStart,
+    filesRequest,
+    sidebarCollapsed,
+    setSidebarCollapsed,
   } = useWorkbench()
   const {
     states: processStates,
@@ -1164,14 +1323,17 @@ export function ChatView({
   // 抽屉页签的同步镜像：openFilePreview 被 openWorkspaceFile 的 useCallback 缓存，
   // 若直接读渲染闭包里的 drawerTabs 会拿到陈旧快照——「先开 pending 页签、解析完成
   // 再原位刷新」的第二笔更新查不到刚开的页签，结果开出第二个页签（一个卡加载中）。
+  // 渲染期不写 ref（react-hooks/refs）：提交后镜像最新页签；读取方全部是事件回调
+  // 链路（点击 / IPC 解析回填），必晚于本 effect 执行，读到的都是最新值。
   const drawerTabsRef = React.useRef<DrawerTab[]>([])
-  drawerTabsRef.current = drawerTabs
-  /** 抽屉宽度（左缘手柄拖拽调整，localStorage 持久化） */
+  React.useEffect(() => {
+    drawerTabsRef.current = drawerTabs
+  }, [drawerTabs])
+  /** 抽屉宽度（左缘手柄拖拽调整，localStorage 持久化；动态上限保住会话页 ≥610） */
   const [drawerWidth, setDrawerWidth] = React.useState(() => {
     const stored = Number(localStorage.getItem(DRAWER_WIDTH_KEY))
-    return Number.isFinite(stored) && stored > 0
-      ? clampDrawerWidth(stored)
-      : DRAWER_WIDTH_DEFAULT
+    const base = Number.isFinite(stored) && stored > 0 ? stored : DRAWER_WIDTH_DEFAULT
+    return fitDrawerWidth(base, sidebarOccupiesWidth(sidebarCollapsed))
   })
   /** 抽屉全屏：占掉会话页 */
   const [drawerFull, setDrawerFull] = React.useState(false)
@@ -1179,10 +1341,54 @@ export function ChatView({
   const dragWidthRef = React.useRef(drawerWidth)
   /** 抽屉宽度容器：拖拽期间直接改其 style.width，绕开 React 重渲染 */
   const drawerBoxRef = React.useRef<HTMLDivElement>(null)
-  /** 拖拽进行中标记：重渲染时 style.width 取 dragWidthRef 实时值，避免被打回旧 state */
+  /** 拖拽进行中标记：期间宽度由手柄 pointermove 直写 DOM，状态同步 layout effect 让位 */
   const drawerResizingRef = React.useRef(false)
   /** 拖拽 rAF 句柄：合并同一帧内的多次 pointermove，避免布局抖动 */
   const resizeRafRef = React.useRef(0)
+  /** 宽度不进 React 受控 style（渲染期读 ref 会与拖拽打架，react-hooks/refs）：
+   *  非拖拽时由本 layout effect 把 state 同步到 DOM（paint 前执行，首帧无闪烁）；
+   *  拖拽中容器重渲染不再触碰 style.width，从根上消除打回。
+   *  deps 含 drawerOpen/drawerFull：非全屏容器随分支重新挂载时 ref 是新节点需重放宽度 */
+  React.useLayoutEffect(() => {
+    if (drawerResizingRef.current) {
+      return
+    }
+    const box = drawerBoxRef.current
+    if (box) {
+      box.style.width = `${drawerWidth}px`
+    }
+  }, [drawerWidth, drawerOpen, drawerFull])
+
+  // 会话页最小宽 610 保障 ①：打开抽屉时若侧栏展开会让主区跌破 610（窗口太窄），
+  // 自动折叠侧栏让位（窄窗侧栏本就悬浮不占宽，无需处理）
+  React.useEffect(() => {
+    if (!drawerOpen || drawerFull) {
+      return
+    }
+    if (
+      sidebarOccupiesWidth(sidebarCollapsed) &&
+      window.innerWidth - SIDEBAR_WIDTH - CHAT_MIN_WIDTH < DRAWER_WIDTH_MIN
+    ) {
+      setSidebarCollapsed(true)
+    }
+  }, [drawerOpen, drawerFull, sidebarCollapsed, setSidebarCollapsed])
+
+  // 会话页最小宽 610 保障 ②：窗口变窄时重适配抽屉宽度（拖拽中让位给 DOM 直写）
+  React.useEffect(() => {
+    if (!drawerOpen || drawerFull) {
+      return undefined
+    }
+    const onResize = () => {
+      if (drawerResizingRef.current) {
+        return
+      }
+      setDrawerWidth((current) =>
+        fitDrawerWidth(current, sidebarOccupiesWidth(sidebarCollapsed))
+      )
+    }
+    window.addEventListener("resize", onResize)
+    return () => window.removeEventListener("resize", onResize)
+  }, [drawerOpen, drawerFull, sidebarCollapsed])
   /** 「本轮不再询问」记忆（每轮生成开始时重置） */
   const allowAllRef = React.useRef(false)
   const scrollRef = React.useRef<HTMLDivElement>(null)
@@ -1384,6 +1590,7 @@ export function ChatView({
           },
           onSkip: () => resolveSessionConfirm("skipped"),
           onReject: () => resolveSessionConfirm("rejected"),
+          onAnswer: (answers) => resolveSessionConfirm("approved", answers),
         }
       : null
   React.useEffect(() => {
@@ -1465,7 +1672,8 @@ export function ChatView({
   >([])
   React.useEffect(() => {
     if (workspaceRoots.length === 0) {
-      setWorkspaceEntries([])
+      // 无根目录时消费方（drawerWorkspaceEntries）同样按空处理；
+      // 不在 effect 里同步清空 state（级联渲染，react-hooks/set-state-in-effect）
       return
     }
     let cancelled = false
@@ -1606,21 +1814,28 @@ export function ChatView({
     // confirm 模式的审批通道：请求挂到全局（按会话存续，切走再切回卡片仍在）；
     // 「本轮不再询问」的记忆每轮重置（不覆盖高风险操作）；中断时按「跳过」落定
     allowAllRef.current = false
-    const requestConfirm = (req: ConfirmRequest) => {
-      if (allowAllRef.current && req.risk !== "high") {
-        return Promise.resolve("approved" as const)
+    // 本轮内计划审批已获批（exit_plan_mode 批准自动关闭计划模式）——
+    // 轮末不再回写 enter_plan_mode 的计划开关（同轮先进后批时以最终态为准）
+    let planApprovedThisRun = false
+    const requestConfirm = (req: ConfirmRequest): Promise<ConfirmResolution> => {
+      // question 类是结构化问答，不属于「本轮不再询问」可豁免的权限询问
+      if (allowAllRef.current && req.risk !== "high" && req.kind !== "question") {
+        return Promise.resolve({ verdict: "approved" as const })
       }
-      return new Promise<"approved" | "skipped" | "rejected">((resolve) => {
+      return new Promise<ConfirmResolution>((resolve) => {
         const onAbort = () => resolveSessionConfirm("skipped")
         controller.signal.addEventListener("abort", onAbort, { once: true })
-        requestSessionConfirm(sessionId, req).then((verdict) => {
+        requestSessionConfirm(sessionId, req).then((resolution) => {
           controller.signal.removeEventListener("abort", onAbort)
           // 计划批准后进入执行、拒绝后本轮终止 —— 两种落定都自动关闭计划模式，
           // 下一轮默认回到常规流程（经会话回写同步持久化，需计划时再显式开启）
-          if (req.kind === "plan" && (verdict === "approved" || verdict === "rejected")) {
+          if (req.kind === "plan" && (resolution.verdict === "approved" || resolution.verdict === "rejected")) {
             setComposer({ plan: false })
+            if (resolution.verdict === "approved") {
+              planApprovedThisRun = true
+            }
           }
-          resolve(verdict)
+          resolve(resolution)
         })
       })
     }
@@ -1660,11 +1875,33 @@ export function ChatView({
       // —— 智能体轮次循环（后端 Rust 工具调用循环，见 src-tauri/src/agent）——
       // 已启用技能（SKILL.md 原文随行）：模型经 load_skill 工具按需装载
       const storedSkills = (await readStored("fangcun-skills")) as
-        | { name: string; enabled: boolean; content?: string }[]
+        | { name: string; description?: string; enabled: boolean; content?: string }[]
         | null
       const enabledSkills: SkillRef[] = (storedSkills ?? [])
         .filter((skill) => skill.enabled && skill.content)
-        .map((skill) => ({ name: skill.name, content: skill.content }))
+        .map((skill) => ({
+          name: skill.name,
+          description: skill.description ?? "",
+          content: skill.content,
+        }))
+
+      // 任务清单跨轮延续：取最近一条带过程流消息的最后一个 plan 步骤
+      //（后端 todo_read 的跨轮数据源；无过程流或无清单时为 undefined）
+      const lastTodos = (() => {
+        for (let index = messages.length - 1; index >= 0; index -= 1) {
+          const steps = messages[index].process?.steps
+          if (!steps) {
+            continue
+          }
+          for (let stepIndex = steps.length - 1; stepIndex >= 0; stepIndex -= 1) {
+            const step = steps[stepIndex]
+            if (step.kind === "plan" && step.payload.todos && step.payload.todos.length > 0) {
+              return step.payload.todos
+            }
+          }
+        }
+        return undefined
+      })()
 
       const turn: TurnResult = await runAgentFlow({
         sessionId,
@@ -1682,6 +1919,7 @@ export function ChatView({
         reasoningLevelMappings: model.reasoningLevelMappings,
         turns,
         skills: enabledSkills,
+        todos: lastTodos,
         emit: liveEvent,
         signal: controller.signal,
         requestConfirm,
@@ -1745,6 +1983,13 @@ export function ChatView({
           "该模型端点不支持工具调用",
           "本轮已降级为纯对话回答：无法自动读写文件、执行命令或检索知识库"
         )
+      }
+
+      // 模型自主进入计划模式（enter_plan_mode）：同步会话 composer 的计划开关
+      //（会话回写 effect 随之持久化）；同轮内计划已获批则不回填（以最终态为准）
+      if (turn.planEntered && !planApprovedThisRun) {
+        setComposer({ plan: true })
+        toast("info", "已进入计划模式", "本轮转为只读探索，模型将提交实施计划征求批准")
       }
 
       // —— 计划模式：计划被用户拒绝，本轮结束 ——
@@ -1929,8 +2174,10 @@ export function ChatView({
       modelProvider: provider.name,
     })
     const turns = buildTurns(history)
-    // 首轮自动开跑前复位吸底（跨会话复用时 refs 可能残留上一会话的上滚态）
-    forceStickToBottom()
+    // 首轮自动开跑前复位吸底（跨会话复用时 refs 可能残留上一会话的上滚态）。
+    // 微任务里执行：forceStickToBottom 内含 setShowScrollToBottom，effect 体内同步
+    // 调用即「effect 内同步 setState」；排在下方 runStream 之前入队，起流前贴底就绪
+    queueMicrotask(forceStickToBottom)
     appendMessage(session.id, assistantMsg)
     // 启动延后一个微任务：runStream 会同步置 busy / 改写消息状态，在 effect 体内
     // 直接调用即为「effect 内同步 setState」（react-hooks/set-state-in-effect）。
@@ -1941,6 +2188,168 @@ export function ChatView({
     // 发送链路的闭包均在本组件体稳定声明（effect 之前），仅响应会话切换与运行态变化
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.id, session?.autoStart, anyGenerating])
+
+  /* ———— 以下 hook（useEffect / useCallback / useMemo）及其依赖函数必须先于下方
+     `if (!session)` 早退声明：session 缺失时早退会跳过后面的 hook，两种渲染的
+     hook 数量不一致，React 状态槽位错位（react-hooks/rules-of-hooks 真实缺陷）。
+     函数体只消费组件顶部的 state/ref，不触碰 session，空会话下空转无害。 ———— */
+
+  const handleScroll = () => {
+    const el = scrollRef.current
+    if (el) {
+      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+      if (nearBottom) {
+        // 滚回底部附近：恢复自动跟随
+        userScrolledRef.current = false
+        stickToBottomRef.current = true
+      } else if (userScrolledRef.current) {
+        // 用户主动离开底部：停止自动跟随
+        stickToBottomRef.current = false
+      }
+      // userScrolled=false 且不在底部：内容增长（含 scroll anchoring）触发的
+      // scroll 事件，不改变吸底状态 —— 生成过程不会被误打断
+      scrollTopRef.current = el.scrollTop
+      setShowScrollToBottom(el.scrollHeight - el.scrollTop - el.clientHeight >= 80)
+      // 轮次导航高亮：贴底即末轮；否则取顶部越过视口上沿 96px 的最后一轮
+      if (rounds.length > 1) {
+        let current: string | null = rounds[0]?.key ?? null
+        if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) {
+          current = rounds[rounds.length - 1]?.key ?? current
+        } else {
+          const top = el.getBoundingClientRect().top
+          for (const round of rounds) {
+            const node = roundRefs.current.get(round.key)
+            if (!node) {
+              continue
+            }
+            if (node.getBoundingClientRect().top - top <= 96) {
+              current = round.key
+            } else {
+              break
+            }
+          }
+        }
+        setActiveRoundKey((prev) => (prev === current ? prev : current))
+      }
+    }
+  }
+
+  // 轮次增删后刷新一次导航高亮（首屏未滚动时也点亮当前轮）
+  React.useEffect(() => {
+    const frame = requestAnimationFrame(handleScroll)
+    return () => cancelAnimationFrame(frame)
+    // handleScroll 为渲染体内函数，仅在轮次数变化时补一次测量
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rounds.length])
+
+  /** 打开（或聚焦已打开的）产出文件卡片的侧边栏预览页签；重复点击聚焦并刷新内容 */
+  const openFilePreview = (artifact: CodeArtifact) => {
+    // 读同步镜像而非渲染闭包：openWorkspaceFile（useCallback 缓存）链路里，
+    // pending 占位与解析完成的两笔更新之间渲染可能尚未提交，闭包快照会漏查重
+    const existing = drawerTabsRef.current.find((tab) => tab.file?.key === artifact.id)
+    const file = {
+      key: artifact.id,
+      name: artifact.name,
+      language: artifact.language,
+      code: artifact.code,
+      path: artifact.workspacePath,
+      doc: artifact.doc,
+      unsupportedReason: artifact.unsupportedReason,
+      pending: artifact.pending,
+    }
+    if (existing) {
+      setDrawerTabs((current) =>
+        current.map((tab) => (tab.id === existing.id ? { ...tab, file } : tab))
+      )
+      setActiveDrawerTabId(existing.id)
+    } else {
+      const tab: DrawerTab = { id: nextDrawerTabId(), tool: "file", file }
+      setDrawerTabs((current) => [...current, tab])
+      setActiveDrawerTabId(tab.id)
+    }
+    setDrawerOpen(true)
+  }
+
+  /**
+   * 过程文件 / 工作区文件点击预览：后端 doc 解析核心分发（docx/xlsx/pptx/pdf/图片
+   * 返回结构化载荷，其余按文本读取，不可预览给原因）；页签先开、解析中占位，
+   * 完成后原位刷新内容。
+   */
+  const openWorkspaceFile = React.useCallback(
+    (relPath: string) => {
+      if (workspaceRoots.length === 0) {
+        toast(
+          "warning",
+          "未关联项目工作区",
+          "在项目中关联文件夹后，即可预览过程涉及的文件"
+        )
+        return
+      }
+      const normalized = relPath.replace(/\\/g, "/")
+      const id = `fs:${normalized}`
+      const name = normalized.split("/").pop() ?? normalized
+      const language = name.includes(".") ? name.split(".").pop() ?? "" : ""
+      openFilePreview({ id, name, language, code: "", lines: 0, workspacePath: normalized, pending: true })
+      void fsPreviewFile(workspaceRoots, relPath)
+        .then((payload) => {
+          if (payload.mode === "text") {
+            const file = payload.content
+            openFilePreview({
+              id,
+              name: file.name || name,
+              language,
+              code:
+                file.content +
+                (file.truncated ? "\n\n…（内容超过 256KB，已截断预览）" : ""),
+              lines: file.content.split("\n").length,
+              workspacePath: normalized,
+            })
+          } else if (payload.mode === "doc") {
+            openFilePreview({ id, name, language, code: "", lines: 0, workspacePath: normalized, doc: payload.doc })
+          } else {
+            openFilePreview({
+              id,
+              name,
+              language,
+              code: "",
+              lines: 0,
+              workspacePath: normalized,
+              unsupportedReason: payload.reason,
+            })
+          }
+        })
+        .catch((error: unknown) => {
+          openFilePreview({
+            id,
+            name,
+            language,
+            code: "",
+            lines: 0,
+            workspacePath: normalized,
+            unsupportedReason:
+              error instanceof Error ? error.message : "无法读取该文件",
+          })
+        })
+    },
+    // openFilePreview 是渲染体内函数，依赖取 roots 变化即可
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rootsKey, toast]
+  )
+
+  /** 抽屉「工作区文件」页签的真实条目（有项目根时用扫描结果，空则显示空态） */
+  const drawerWorkspaceEntries = React.useMemo(
+    () =>
+      workspaceRoots.length === 0
+        ? undefined
+        : workspaceEntries.map((entry) => ({
+            name: entry.path,
+            kind:
+              entry.kind === "folder"
+                ? ("folder" as const)
+                : workspaceEntryKind(entry.path),
+          })),
+    [workspaceEntries, workspaceRoots.length]
+  )
 
   if (!session) {
     return (
@@ -2052,46 +2461,6 @@ export function ChatView({
     void runStream(assistantMsg.id, turns, plan)
   }
 
-  const handleScroll = () => {
-    const el = scrollRef.current
-    if (el) {
-      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-      if (nearBottom) {
-        // 滚回底部附近：恢复自动跟随
-        userScrolledRef.current = false
-        stickToBottomRef.current = true
-      } else if (userScrolledRef.current) {
-        // 用户主动离开底部：停止自动跟随
-        stickToBottomRef.current = false
-      }
-      // userScrolled=false 且不在底部：内容增长（含 scroll anchoring）触发的
-      // scroll 事件，不改变吸底状态 —— 生成过程不会被误打断
-      scrollTopRef.current = el.scrollTop
-      setShowScrollToBottom(el.scrollHeight - el.scrollTop - el.clientHeight >= 80)
-      // 轮次导航高亮：贴底即末轮；否则取顶部越过视口上沿 96px 的最后一轮
-      if (rounds.length > 1) {
-        let current: string | null = rounds[0]?.key ?? null
-        if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) {
-          current = rounds[rounds.length - 1]?.key ?? current
-        } else {
-          const top = el.getBoundingClientRect().top
-          for (const round of rounds) {
-            const node = roundRefs.current.get(round.key)
-            if (!node) {
-              continue
-            }
-            if (node.getBoundingClientRect().top - top <= 96) {
-              current = round.key
-            } else {
-              break
-            }
-          }
-        }
-        setActiveRoundKey((prev) => (prev === current ? prev : current))
-      }
-    }
-  }
-
   /** 用户主动滚动（滚轮上滚 / 触摸 / 滚动条拖动）：离开底部后停止自动跟随 */
   const handleUserScroll = (
     event: React.WheelEvent<HTMLDivElement> | React.TouchEvent<HTMLDivElement> | React.PointerEvent<HTMLDivElement>
@@ -2139,14 +2508,6 @@ export function ChatView({
     container.scrollTo({ top, behavior: "smooth" })
   }
 
-  // 轮次增删后刷新一次导航高亮（首屏未滚动时也点亮当前轮）
-  React.useEffect(() => {
-    const frame = requestAnimationFrame(handleScroll)
-    return () => cancelAnimationFrame(frame)
-    // handleScroll 为渲染体内函数，仅在轮次数变化时补一次测量
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rounds.length])
-
   /** 删除单轮（消息 footer 的删除按钮）：一次删除该轮全部消息 */
   const deleteRound = (round: MessageRound) => {
     if (busy) {
@@ -2184,6 +2545,82 @@ export function ChatView({
     }
     setDrawerOpen(true)
   }
+
+  /**
+   * 文件页签树点击 = 原地更新该页签的预览（对标 ZCode navigateFileManagerSidePane：
+   * 不新建页签、不改 id、不切激活）；先置 pending 占位，fs_preview_file 完成后原位刷新。
+   */
+  const navigateFilesTab = (tabId: string, relPath: string, roots: string[]) => {
+    const normalized = relPath.replace(/\\/g, "/")
+    const key = `fs:${normalized}`
+    const name = normalized.split("/").pop() ?? normalized
+    const language = name.includes(".") ? name.split(".").pop() ?? "" : ""
+    const pending: FilePreviewRef = { key, name, language, code: "", path: normalized, pending: true }
+    setDrawerTabs((current) =>
+      current.map((tab) => (tab.id === tabId ? { ...tab, file: pending } : tab))
+    )
+    void fsPreviewFile(roots, relPath)
+      .then((payload) => {
+        const file: FilePreviewRef =
+          payload.mode === "text"
+            ? {
+                key,
+                name: payload.content.name || name,
+                language,
+                path: normalized,
+                code:
+                  payload.content.content +
+                  (payload.content.truncated
+                    ? "\n\n…（内容超过 256KB，已截断预览）"
+                    : ""),
+              }
+            : payload.mode === "doc"
+              ? { key, name, language, path: normalized, code: "", doc: payload.doc }
+              : { key, name, language, path: normalized, code: "", unsupportedReason: payload.reason }
+        setDrawerTabs((current) =>
+          current.map((tab) => (tab.id === tabId ? { ...tab, file } : tab))
+        )
+      })
+      .catch((error: unknown) => {
+        setDrawerTabs((current) =>
+          current.map((tab) =>
+            tab.id === tabId
+              ? {
+                  ...tab,
+                  file: {
+                    ...pending,
+                    pending: false,
+                    unsupportedReason:
+                      error instanceof Error ? error.message : "无法读取该文件",
+                  },
+                }
+              : tab
+          )
+        )
+      })
+  }
+
+  // 侧栏「查看源文件夹」请求（会话内）：开 / 聚焦本会话抽屉的文件页签；
+  // 请求项目 ≠ 会话项目时把该项目 roots 写入页签（跨项目浏览，预览/reveal 随 tab roots）
+  const filesRequestSeqRef = React.useRef(0)
+  React.useEffect(() => {
+    if (!filesRequest || filesRequest.seq === filesRequestSeqRef.current) {
+      return
+    }
+    filesRequestSeqRef.current = filesRequest.seq
+    openDrawerTool("files")
+    const project = projects.find((item) => item.id === filesRequest.projectId)
+    if (project && project.id !== projectId) {
+      const tabRoots = project.folders.map((folder) => folder.path)
+      setDrawerTabs((current) =>
+        current.map((tab) =>
+          tab.tool === "files" ? { ...tab, roots: tabRoots } : tab
+        )
+      )
+    }
+    // 仅在请求信号推进时消费；openDrawerTool / projects 为渲染期稳定引用
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filesRequest?.seq])
 
   /** 打开（或聚焦已打开的）会话 HTML 块的侧边栏预览页签；再次点击会刷新页签内容 */
   const openHtmlPreview = (messageId: string, html: HtmlBlockRef) => {
@@ -2225,96 +2662,6 @@ export function ChatView({
     }
     setDrawerOpen(true)
   }
-
-  /** 打开（或聚焦已打开的）产出文件卡片的侧边栏预览页签；重复点击聚焦并刷新内容 */
-  const openFilePreview = (artifact: CodeArtifact) => {
-    // 读同步镜像而非渲染闭包：openWorkspaceFile（useCallback 缓存）链路里，
-    // pending 占位与解析完成的两笔更新之间渲染可能尚未提交，闭包快照会漏查重
-    const existing = drawerTabsRef.current.find((tab) => tab.file?.key === artifact.id)
-    const file = {
-      key: artifact.id,
-      name: artifact.name,
-      language: artifact.language,
-      code: artifact.code,
-      doc: artifact.doc,
-      unsupportedReason: artifact.unsupportedReason,
-      pending: artifact.pending,
-    }
-    if (existing) {
-      setDrawerTabs((current) =>
-        current.map((tab) => (tab.id === existing.id ? { ...tab, file } : tab))
-      )
-      setActiveDrawerTabId(existing.id)
-    } else {
-      const tab: DrawerTab = { id: nextDrawerTabId(), tool: "file", file }
-      setDrawerTabs((current) => [...current, tab])
-      setActiveDrawerTabId(tab.id)
-    }
-    setDrawerOpen(true)
-  }
-
-  /**
-   * 过程文件 / 工作区文件点击预览：后端 doc 解析核心分发（docx/xlsx/pptx/pdf/图片
-   * 返回结构化载荷，其余按文本读取，不可预览给原因）；页签先开、解析中占位，
-   * 完成后原位刷新内容。
-   */
-  const openWorkspaceFile = React.useCallback(
-    (relPath: string) => {
-      if (workspaceRoots.length === 0) {
-        toast(
-          "warning",
-          "未关联项目工作区",
-          "在项目中关联文件夹后，即可预览过程涉及的文件"
-        )
-        return
-      }
-      const normalized = relPath.replace(/\\/g, "/")
-      const id = `fs:${normalized}`
-      const name = normalized.split("/").pop() ?? normalized
-      const language = name.includes(".") ? name.split(".").pop() ?? "" : ""
-      openFilePreview({ id, name, language, code: "", lines: 0, pending: true })
-      void fsPreviewFile(workspaceRoots, relPath)
-        .then((payload) => {
-          if (payload.mode === "text") {
-            const file = payload.content
-            openFilePreview({
-              id,
-              name: file.name || name,
-              language,
-              code:
-                file.content +
-                (file.truncated ? "\n\n…（内容超过 256KB，已截断预览）" : ""),
-              lines: file.content.split("\n").length,
-            })
-          } else if (payload.mode === "doc") {
-            openFilePreview({ id, name, language, code: "", lines: 0, doc: payload.doc })
-          } else {
-            openFilePreview({
-              id,
-              name,
-              language,
-              code: "",
-              lines: 0,
-              unsupportedReason: payload.reason,
-            })
-          }
-        })
-        .catch((error: unknown) => {
-          openFilePreview({
-            id,
-            name,
-            language,
-            code: "",
-            lines: 0,
-            unsupportedReason:
-              error instanceof Error ? error.message : "无法读取该文件",
-          })
-        })
-    },
-    // openFilePreview 是渲染体内函数，依赖取 roots 变化即可
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rootsKey, toast]
-  )
 
   /**
    * 证据来源分段点击：分段原文（摄入切块即 Markdown 文本）直接装入预览页签，
@@ -2383,21 +2730,6 @@ export function ChatView({
       })
   }
 
-  /** 抽屉「工作区文件」页签的真实条目（有项目根时用扫描结果，空则显示空态） */
-  const drawerWorkspaceEntries = React.useMemo(
-    () =>
-      workspaceRoots.length === 0
-        ? undefined
-        : workspaceEntries.map((entry) => ({
-            name: entry.path,
-            kind:
-              entry.kind === "folder"
-                ? ("folder" as const)
-                : workspaceEntryKind(entry.path),
-          })),
-    [workspaceEntries, workspaceRoots.length]
-  )
-
   /** 关闭抽屉页签；关闭的是当前页签时切换到相邻页签 */
   const closeDrawerTab = (id: string) => {
     const index = drawerTabs.findIndex((tab) => tab.id === id)
@@ -2430,8 +2762,11 @@ export function ChatView({
     document.body.classList.add("drawer-resizing")
     drawerResizingRef.current = true
     const onMove = (moveEvent: PointerEvent) => {
-      // 手柄在左缘：向左拖 = 变宽
-      dragWidthRef.current = clampDrawerWidth(startWidth + (startX - moveEvent.clientX))
+      // 手柄在左缘：向左拖 = 变宽；动态上限保证会话页 ≥610
+      dragWidthRef.current = fitDrawerWidth(
+        startWidth + (startX - moveEvent.clientX),
+        sidebarOccupiesWidth(sidebarCollapsed)
+      )
       if (resizeRafRef.current === 0) {
         resizeRafRef.current = requestAnimationFrame(() => {
           resizeRafRef.current = 0
@@ -2460,8 +2795,9 @@ export function ChatView({
   }
 
   const resetDrawerWidth = () => {
-    setDrawerWidth(DRAWER_WIDTH_DEFAULT)
-    localStorage.setItem(DRAWER_WIDTH_KEY, String(DRAWER_WIDTH_DEFAULT))
+    const next = fitDrawerWidth(DRAWER_WIDTH_DEFAULT, sidebarOccupiesWidth(sidebarCollapsed))
+    setDrawerWidth(next)
+    localStorage.setItem(DRAWER_WIDTH_KEY, String(next))
   }
 
   const toggleRound = (key: string) => {
@@ -2492,6 +2828,7 @@ export function ChatView({
     <div className="flex min-w-0 flex-1">
       {/* 抽屉全屏时占掉会话页（display:none 保留消息流 DOM，退出时恢复滚动位置） */}
       <main
+        style={{ minWidth: CHAT_MIN_WIDTH }}
         className={cn(
           "relative flex min-w-0 flex-1 flex-col",
           drawerFull && "hidden"
@@ -2529,12 +2866,12 @@ export function ChatView({
             {session.title}
           </h2>
           {project ? (
-            <span className="flex shrink-0 items-center gap-1 rounded-md border border-border bg-surface-tint px-2 py-0.5 text-label font-medium text-text-2">
-              <Folder className="size-3" />
+            <span className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-border bg-surface-tint px-2 py-0.5 text-label font-medium text-text-2">
+              <Folder className="size-3 shrink-0" />
               <span className="max-w-[8rem] truncate">{project.name}</span>
             </span>
           ) : null}
-          <span className="shrink-0 rounded-md border border-border bg-surface-tint px-2 py-0.5 text-label font-medium text-text-2">
+          <span className="shrink-0 whitespace-nowrap rounded-md border border-border bg-surface-tint px-2 py-0.5 text-label font-medium text-text-2">
             {rounds.length} 轮对话
           </span>
           <Button
@@ -2794,8 +3131,10 @@ export function ChatView({
               tabs={drawerTabs}
               activeTabId={activeDrawerTabId}
               full
+              workspaceRoots={workspaceRoots}
               workspaceEntries={drawerWorkspaceEntries}
               onOpenWorkspaceFile={openWorkspaceFile}
+              onNavigateFiles={navigateFilesTab}
               onOpenTool={openDrawerTool}
               onCloseTab={closeDrawerTab}
               onSelectTab={setActiveDrawerTabId}
@@ -2805,19 +3144,15 @@ export function ChatView({
             />
           </div>
         ) : (
-          <div
-            ref={drawerBoxRef}
-            className="relative max-w-[60vw] flex-none"
-            style={{
-              width: drawerResizingRef.current ? dragWidthRef.current : drawerWidth,
-            }}
-          >
+          <div ref={drawerBoxRef} className="relative max-w-[60vw] flex-none">
             <SessionDrawer
               project={project}
               tabs={drawerTabs}
               activeTabId={activeDrawerTabId}
+              workspaceRoots={workspaceRoots}
               workspaceEntries={drawerWorkspaceEntries}
               onOpenWorkspaceFile={openWorkspaceFile}
+              onNavigateFiles={navigateFilesTab}
               onOpenTool={openDrawerTool}
               onCloseTab={closeDrawerTab}
               onSelectTab={setActiveDrawerTabId}

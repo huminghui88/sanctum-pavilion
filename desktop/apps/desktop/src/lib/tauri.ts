@@ -10,13 +10,13 @@ import type { DocFile, DocProcessEvent } from "./types"
  * （doc 核心：docx / xlsx / pptx / pdf / 图片）。
  */
 
-/** 统一 invoke：错误对象带 { code, message }，展平为 Error(message) */
+/** 统一 invoke：错误对象带 { code, message }，展平为 Error(message)（原始错误挂 cause 保留 code 供排查） */
 export async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   try {
     return await tauriInvoke<T>(command, args)
   } catch (error) {
     if (error && typeof error === "object" && "message" in error) {
-      throw new Error(String((error as { message: unknown }).message))
+      throw new Error(String((error as { message: unknown }).message), { cause: error })
     }
     throw error
   }
@@ -256,6 +256,11 @@ export function fsEditFile(
 /** 删除工作区文件（仅普通文件；高风险操作，调用方需走审批） */
 export function fsDeleteFile(roots: string[], relPath: string): Promise<void> {
   return invoke<void>("fs_delete_file", { roots, relPath })
+}
+
+/** 在系统文件管理器中定位文件（对标 ZCode reveal：资源管理器 / Finder 选中态） */
+export function fsRevealFile(roots: string[], relPath: string): Promise<void> {
+  return invoke<void>("fs_reveal_file", { roots, relPath })
 }
 
 /** 工作区文件预览：文档格式走后端解析核心返回结构化载荷，其余按文本返回 */

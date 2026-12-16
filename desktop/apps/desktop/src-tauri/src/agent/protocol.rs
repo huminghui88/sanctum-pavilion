@@ -64,6 +64,14 @@ pub enum ConfirmVerdict {
     Rejected,
 }
 
+/// 确认通道的一次回包：verdict + 可选答案（ask_user_question 的 question 类请求携带）。
+/// answers 形状：`{ "<题目原文>": ["选项A", "自由输入"] }`，缺键 / 空数组 = 该题跳过。
+#[derive(Debug, Clone)]
+pub struct ConfirmResponse {
+    pub verdict: ConfirmVerdict,
+    pub answers: Option<Value>,
+}
+
 /// 任务清单条目（plan 步骤；对标 TodoWrite）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,13 +86,16 @@ pub struct PlanTodo {
 #[serde(rename_all = "camelCase")]
 pub struct ConfirmRequest {
     pub step_id: String,
-    /// "change"（写文件 / 命令）| "plan"（计划审批）
+    /// "change"（写文件 / 命令）| "plan"（计划审批）| "question"（结构化追问）
     pub kind: &'static str,
     pub title: String,
     pub detail: String,
     /// change 类请求携带风险分级；计划审批固定 high
     #[serde(skip_serializing_if = "Option::is_none")]
     pub risk: Option<&'static str>,
+    /// question 类请求的问题载荷（ask_user_question 校验后的 questions 数组）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub questions: Option<Value>,
 }
 
 /* ============ 检索记录（与 lib/types.ts Retrieval* 对齐） ============ */
@@ -122,11 +133,15 @@ pub struct RetrievalRecord {
 
 /* ============ agent_run 输入 / 输出契约 ============ */
 
-/// 已启用技能（load_skill 工具消费 SKILL.md 原文）
+/// 已启用技能（load_skill 工具消费 SKILL.md 原文；description 进系统提示词清单，
+/// 供模型自主判断任务与技能是否匹配）
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillRef {
     pub name: String,
+    /// 技能一句话描述（旧输入可能缺省为空串）
+    #[serde(default)]
+    pub description: String,
     #[serde(default)]
     pub content: Option<String>,
 }
@@ -188,6 +203,9 @@ pub struct AgentRunInput {
     /// 已启用技能（SKILL.md 原文随行）
     #[serde(default)]
     pub skills: Vec<SkillRef>,
+    /// 上一轮任务清单快照（前端从最近一条带过程流的消息回填；todo_read 的跨轮数据源）
+    #[serde(default)]
+    pub todos: Vec<PlanTodo>,
 }
 
 /// 本轮真实写入的文件（产出页签与跨轮操作摘要的数据源）
@@ -237,6 +255,9 @@ pub struct TurnResult {
     pub written: Vec<WrittenFile>,
     /// 端点不支持工具调用，已降级为纯对话
     pub tools_unsupported: bool,
+    /// 本轮模型自主调用了 enter_plan_mode（前端据此把会话计划开关置真）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_entered: Option<bool>,
 }
 
 /// 空结果（进入前已中断等异常兜底；serde 形状单测亦复用）
@@ -258,6 +279,7 @@ pub fn idle_turn_result() -> TurnResult {
         retrieval: None,
         written: Vec::new(),
         tools_unsupported: false,
+        plan_entered: None,
     }
 }
 
@@ -300,6 +322,7 @@ mod tests {
             title: "执行命令".into(),
             detail: "rm -rf dist".into(),
             risk: Some("high"),
+            questions: None,
         };
         assert_eq!(
             serde_json::to_value(&req).unwrap(),
@@ -311,10 +334,21 @@ mod tests {
                 "risk": "high",
             })
         );
-        // risk 缺省时键不出现在 JSON 里（与 JSON.stringify 的 undefined 行为一致）
-        let req = ConfirmRequest { step_id: "x".into(), kind: "plan", title: "计划审批".into(), detail: String::new(), risk: None };
+        // risk / questions 缺省时键不出现在 JSON 里（与 JSON.stringify 的 undefined 行为一致）
+        let req = ConfirmRequest { step_id: "x".into(), kind: "plan", title: "计划审批".into(), detail: String::new(), risk: None, questions: None };
         let value = serde_json::to_value(&req).unwrap();
-        assert!(value.get("risk").is_none());
+        assert!(value.get("risk").is_none() && value.get("questions").is_none());
+        // question 类请求携带问题载荷（前端 QuestionConfirmCard 消费）
+        let req = ConfirmRequest {
+            step_id: "t-1".into(),
+            kind: "question",
+            title: "向用户提问".into(),
+            detail: String::new(),
+            risk: None,
+            questions: Some(json!([{ "question": "选哪个方案？", "header": "方案", "options": [{ "label": "A", "description": "" }], "multiSelect": false }])),
+        };
+        let value = serde_json::to_value(&req).unwrap();
+        assert_eq!(value["questions"][0]["header"], "方案");
     }
 
     #[test]
@@ -344,6 +378,7 @@ mod tests {
         assert_eq!(input.thinking, "high");
         assert!(input.max_output.is_none());
         assert_eq!(input.used_tokens, 1234);
+        assert!(input.todos.is_empty(), "todos 缺省为空（旧输入兼容）");
     }
 
     #[test]
@@ -368,6 +403,7 @@ mod tests {
                 line_delta: "+938".into(),
             }],
             tools_unsupported: false,
+            plan_entered: None,
         };
         let value = serde_json::to_value(&result).unwrap();
         assert_eq!(value["content"], "已完成");
@@ -377,6 +413,7 @@ mod tests {
         assert_eq!(value["written"][0]["lineDelta"], "+938");
         assert!(value.get("planRejected").is_none());
         assert!(value.get("retrieval").is_none());
+        assert!(value.get("planEntered").is_none(), "未进入计划模式时不产生 planEntered 键");
 
         // planRejected = Some(true) 时键必须出现（前端按真值分支）
         let rejected = TurnResult {
