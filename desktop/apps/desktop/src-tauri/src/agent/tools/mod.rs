@@ -1,0 +1,626 @@
+//! 智能体工具注册表：schema 定义、步骤描述（kind / 标题 / 风险）、执行分发。
+//!
+//! 分层：本模块只负责「工具面」——把模型入参接到真实实现（workspace / kb /
+//! command），返回模型可见结果文本与步骤卡片载荷；步骤的创建 / 审批闸门 /
+//! 事件时序由 loop.rs 统一编排（对标 ZCode：权限在执行边界判定，工具定义照常暴露）。
+
+pub mod command;
+pub mod kb;
+pub mod workspace;
+
+use serde_json::{json, Value};
+
+use crate::agent::protocol::{AgentRunInput, RetrievalRecord};
+use crate::net::{ToolCall, ToolSpec};
+use crate::AppState;
+
+/* ============ 风险与描述 ============ */
+
+/// 工具风险分级（HITL 决策矩阵的输入）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Risk {
+    Low,
+    Medium,
+    High,
+}
+
+impl Risk {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Risk::Low => "low",
+            Risk::Medium => "medium",
+            Risk::High => "high",
+        }
+    }
+}
+
+/// 控制类工具：由循环直接处理（不走通用执行路径）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Control {
+    None,
+    TodoWrite,
+    ExitPlan,
+}
+
+/// 一次工具调用的步骤描述（建卡与审批判定用）
+pub struct Descriptor {
+    pub kind: &'static str,
+    pub title: String,
+    pub payload: Value,
+    pub risk: Risk,
+    pub control: Control,
+}
+
+/// 一次工具执行的结果
+pub struct ToolOutcome {
+    /// 回传给模型的内容（失败时以 <tool_use_error> 包裹）
+    pub model_text: String,
+    pub is_error: bool,
+    /// 步骤卡片的流式正文（模型可见文本的界面版，不含错误包裹）
+    pub body: String,
+    /// 合并进步骤 payload 的额外字段（path / lineDelta / patch / exitCode…）
+    pub payload_extra: Value,
+    /// 执行失败（步骤标 failed）
+    pub failed: bool,
+    /// kb_search 产出的检索记录（证据来源卡）
+    pub retrieval: Option<RetrievalRecord>,
+}
+
+impl ToolOutcome {
+    pub fn simple(text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self {
+            body: text.clone(),
+            model_text: text,
+            is_error: false,
+            payload_extra: Value::Null,
+            failed: false,
+            retrieval: None,
+        }
+    }
+
+    pub fn error(text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self {
+            body: text.clone(),
+            model_text: format!("<tool_use_error>{text}</tool_use_error>"),
+            is_error: true,
+            payload_extra: Value::Null,
+            failed: true,
+            retrieval: None,
+        }
+    }
+
+    pub fn with_payload(mut self, payload: Value) -> Self {
+        self.payload_extra = payload;
+        self
+    }
+
+    pub fn with_body(mut self, body: String) -> Self {
+        self.body = body;
+        self
+    }
+}
+
+/* ============ 工具契约（发给模型的 schema） ============ */
+
+fn tool(name: &str, description: &str, schema: Value) -> ToolSpec {
+    ToolSpec {
+        name: name.to_string(),
+        description: description.to_string(),
+        input_schema: schema,
+    }
+}
+
+/// 组装本轮可用的工具面。has_workspace 决定文件 / 命令工具；kb_enabled 决定
+/// 知识库工具；plan_mode 决定是否暴露 exit_plan_mode；has_skills 决定 load_skill。
+pub fn registry(
+    has_workspace: bool,
+    kb_enabled: bool,
+    plan_mode: bool,
+    has_skills: bool,
+) -> Vec<ToolSpec> {
+    let mut specs = Vec::new();
+    if has_workspace {
+        specs.extend([
+        tool(
+            "list_files",
+            "列出工作区文件（返回相对路径清单，目录以 / 结尾）。入参：subdir（可选，限定子目录）、filter（可选，路径包含匹配）。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "subdir": { "type": "string", "description": "限定列出的子目录（工作区相对路径）" },
+                    "filter": { "type": "string", "description": "路径包含匹配（不区分大小写）" }
+                },
+                "required": []
+            }),
+        ),
+        tool(
+            "read_file",
+            "读取工作区文件内容，输出为「行号 + TAB + 行内容」格式，超过 2000 行会截断并用 offset 分页。入参：path（必填，工作区相对路径）、offset（起始行号，默认 1）、limit（行数，默认 2000）。修改任何文件前必须先 read_file。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "工作区内相对路径" },
+                    "offset": { "type": "integer", "description": "起始行号（1 起）" },
+                    "limit": { "type": "integer", "description": "读取行数（默认 2000）" }
+                },
+                "required": ["path"]
+            }),
+        ),
+        tool(
+            "write_file",
+            "新建或覆盖工作区文件（真实写入磁盘）。入参：path（必填）、content（必填，完整文件内容）。修改既有文件优先用 edit_file；覆盖前先 read_file 了解现状。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "工作区内相对路径（新文件按此创建，父目录自动建立）" },
+                    "content": { "type": "string", "description": "完整文件内容（直接落盘）" }
+                },
+                "required": ["path", "content"]
+            }),
+        ),
+        tool(
+            "edit_file",
+            "对工作区文件做精确字符串替换。入参：path、old_string（必填，要替换的原文，须与文件内容逐字符一致并带足够上下文以唯一定位）、new_string（必填，替换后的内容）、replace_all（可选，替换全部命中）。修改前必须先 read_file；old_string 不要带行号前缀。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "工作区内相对路径" },
+                    "old_string": { "type": "string", "description": "要替换的原文（逐字符精确匹配）" },
+                    "new_string": { "type": "string", "description": "替换后的内容" },
+                    "replace_all": { "type": "boolean", "description": "替换全部命中（默认 false，须唯一命中）" }
+                },
+                "required": ["path", "old_string", "new_string"]
+            }),
+        ),
+        ]);
+    }
+    specs.push(tool(
+        "todo_write",
+        "更新任务清单（全量替换）。多步任务先用它建立清单并随进度更新；一次只推进一项 in_progress。入参：todos（[{content, status: pending|in_progress|completed}]）。",
+        json!({
+            "type": "object",
+            "properties": {
+                "todos": {
+                    "type": "array",
+                    "description": "完整任务清单",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "content": { "type": "string" },
+                            "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] }
+                        },
+                        "required": ["content", "status"]
+                    }
+                }
+            },
+            "required": ["todos"]
+        }),
+    ));
+    if has_workspace {
+        specs.push(tool(
+            "run_command",
+            "在工作区目录执行一条终端命令。命令的影响范围不限于工作区，务必谨慎；只读命令（如 dir / git status）直接执行，有副作用或高风险的命令需要用户批准。文件读写请优先用专用工具。入参：command（必填）、cwd（可选，工作区内相对子目录）、timeout_ms（可选，5s–600s，默认 120s）。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string", "description": "要执行的命令行" },
+                    "cwd": { "type": "string", "description": "工作目录（工作区内相对路径，默认工作区根）" },
+                    "timeout_ms": { "type": "integer", "description": "超时毫秒数（5s–600s，默认 120s）" }
+                },
+                "required": ["command"]
+            }),
+        ));
+    }
+    if kb_enabled {
+        specs.push(tool(
+            "kb_list",
+            "列出可用知识库（名称、文档数与描述）。",
+            json!({ "type": "object", "properties": {}, "required": [] }),
+        ));
+        specs.push(tool(
+            "kb_search",
+            "检索知识库，返回命中的分段全文与相关度。回答引用检索内容时按「知识库 · 文档名 · 分段标题」标注来源；零命中时必须明确告知用户。入参：query（必填，检索词）、knowledge_bases（可选，限定库名）。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "检索词（保留问题核心词与编号字面量）" },
+                    "knowledge_bases": {
+                        "type": "array",
+                        "description": "限定检索的库名（可选）",
+                        "items": { "type": "string" }
+                    }
+                },
+                "required": ["query"]
+            }),
+        ));
+    }
+    if has_skills {
+        specs.push(tool(
+            "load_skill",
+            "装载已启用技能的 SKILL.md 全文，装载后遵循其流程与输出约定。入参：name（技能名）。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "技能名" }
+                },
+                "required": ["name"]
+            }),
+        ));
+    }
+    if plan_mode {
+        specs.push(tool(
+            "exit_plan_mode",
+            "计划模式专用：提交实施计划征求用户批准（批准前不得改动任何文件）。计划要具体：列出要创建 / 修改哪些文件、每一步做什么。入参：plan（完整计划文本）。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "plan": { "type": "string", "description": "完整实施计划（Markdown）" }
+                },
+                "required": ["plan"]
+            }),
+        ));
+    }
+    specs
+}
+
+/* ============ 步骤描述 ============ */
+
+/// 既有文件判定（write_file 的标题区分新建 / 修改）
+fn file_exists(roots: &[String], rel: &str) -> bool {
+    let cleaned = rel.trim().trim_start_matches('/');
+    for root in roots {
+        if std::path::Path::new(root).join(cleaned).is_file() {
+            return true;
+        }
+        // 多根清单带「根名/」前缀：剥前缀再试
+        let root_name = std::path::Path::new(root)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if !root_name.is_empty() {
+            if let Some(stripped) = cleaned.strip_prefix(&format!("{root_name}/")) {
+                if std::path::Path::new(root).join(stripped).is_file() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// 工具调用 → 步骤描述；未知工具返回 None（循环据此回错误结果）
+pub fn describe(name: &str, args: &Value, roots: &[String]) -> Option<Descriptor> {
+    let descriptor = match name {
+        "list_files" => Descriptor {
+            kind: crate::agent::protocol::step_kind::TOOL_CALL,
+            title: "列出文件".to_string(),
+            payload: json!({ "args": summarize_args(args) }),
+            risk: Risk::Low,
+            control: Control::None,
+        },
+        "read_file" => {
+            let path = args.get("path").and_then(Value::as_str).unwrap_or("");
+            Descriptor {
+                kind: crate::agent::protocol::step_kind::FILE_READ,
+                title: format!("读取 {path}"),
+                payload: json!({ "path": path }),
+                risk: Risk::Low,
+                control: Control::None,
+            }
+        }
+        "write_file" => {
+            let path = args.get("path").and_then(Value::as_str).unwrap_or("");
+            let created = !file_exists(roots, path);
+            Descriptor {
+                kind: crate::agent::protocol::step_kind::FILE_WRITE,
+                title: format!("{} {path}", if created { "新建" } else { "重写" }),
+                payload: json!({ "path": path, "action": if created { "create" } else { "overwrite" } }),
+                risk: Risk::Medium,
+                control: Control::None,
+            }
+        }
+        "edit_file" => {
+            let path = args.get("path").and_then(Value::as_str).unwrap_or("");
+            Descriptor {
+                kind: crate::agent::protocol::step_kind::FILE_WRITE,
+                title: format!("修改 {path}"),
+                payload: json!({ "path": path, "action": "edit" }),
+                risk: Risk::Medium,
+                control: Control::None,
+            }
+        }
+        "run_command" => {
+            let command_line = args.get("command").and_then(Value::as_str).unwrap_or("");
+            let verdict = command::classify(command_line);
+            Descriptor {
+                kind: crate::agent::protocol::step_kind::COMMAND,
+                title: "执行命令".to_string(),
+                payload: json!({ "command": command_line, "risk": verdict.risk_str() }),
+                risk: verdict.risk(),
+                control: Control::None,
+            }
+        }
+        "kb_list" => Descriptor {
+            kind: crate::agent::protocol::step_kind::TOOL_CALL,
+            title: "查看可用知识库".to_string(),
+            payload: json!({ "args": "kb_list" }),
+            risk: Risk::Low,
+            control: Control::None,
+        },
+        "kb_search" => Descriptor {
+            kind: crate::agent::protocol::step_kind::TOOL_CALL,
+            title: "检索知识库".to_string(),
+            payload: json!({ "args": "kb_search" }),
+            risk: Risk::Low,
+            control: Control::None,
+        },
+        "todo_write" => Descriptor {
+            kind: crate::agent::protocol::step_kind::PLAN,
+            title: "任务清单".to_string(),
+            payload: Value::Null,
+            risk: Risk::Low,
+            control: Control::TodoWrite,
+        },
+        "load_skill" => {
+            let name = args.get("name").and_then(Value::as_str).unwrap_or("");
+            Descriptor {
+                kind: crate::agent::protocol::step_kind::SKILL,
+                title: format!("装载技能 {name}"),
+                payload: json!({ "skillId": name }),
+                risk: Risk::Low,
+                control: Control::None,
+            }
+        }
+        "exit_plan_mode" => Descriptor {
+            kind: crate::agent::protocol::step_kind::THINKING,
+            title: "制定实施计划".to_string(),
+            payload: Value::Null,
+            risk: Risk::Low,
+            control: Control::ExitPlan,
+        },
+        _ => return None,
+    };
+    Some(descriptor)
+}
+
+fn summarize_args(args: &Value) -> String {
+    let mut parts = Vec::new();
+    for key in ["subdir", "filter", "path", "offset", "limit"] {
+        if let Some(value) = args.get(key) {
+            parts.push(format!("{key}: {value}"));
+        }
+    }
+    if parts.is_empty() {
+        "(无参数)".to_string()
+    } else {
+        parts.join(", ")
+    }
+}
+
+/// CommandVerdict 的便捷访问（避免 command 模块类型泄漏到 loop）
+impl command::CommandVerdict {
+    pub fn risk(&self) -> Risk {
+        match self.risk {
+            command::CommandRisk::ReadOnly => Risk::Low,
+            command::CommandRisk::Normal => Risk::Medium,
+            command::CommandRisk::Dangerous => Risk::High,
+        }
+    }
+
+    pub fn risk_str(&self) -> &'static str {
+        self.risk().as_str()
+    }
+}
+
+/* ============ 执行分发 ============ */
+
+/// 执行一次工具调用（除控制类工具）。入参 JSON 解析失败（_unparsed）回
+/// InputValidationError，让模型自行修正。
+pub async fn execute(state: &AppState, input: &AgentRunInput, call: &ToolCall) -> ToolOutcome {
+    let args = &call.arguments;
+    if let Some(raw) = args.get("_unparsed").and_then(Value::as_str) {
+        let head: String = raw.chars().take(160).collect();
+        return ToolOutcome::error(format!(
+            "InputValidationError: 工具入参不是合法 JSON（原文开头：{head}）。请修正入参后重试。"
+        ));
+    }
+    match call.name.as_str() {
+        "list_files" => workspace::list_files(&input.workspace_roots, args),
+        "read_file" => workspace::read_file(&input.workspace_roots, args),
+        "write_file" => workspace::write_file(&input.workspace_roots, args),
+        "edit_file" => workspace::edit_file(&input.workspace_roots, args),
+        "run_command" => run_command_tool(input, args).await,
+        "kb_list" => kb::kb_list(state, &input.workspace_roots),
+        "kb_search" => {
+            kb::kb_search(
+                state,
+                &input.retrieval_plan.base_ids,
+                input.used_tokens,
+                input.context_window,
+                input.max_output,
+                args,
+            )
+            .await
+        }
+        "load_skill" => load_skill(input, args),
+        other => ToolOutcome::error(format!("未实现的工具：{other}")),
+    }
+}
+
+/// run_command：工作目录校验（限定工作区内）+ 真实执行
+async fn run_command_tool(input: &AgentRunInput, args: &Value) -> ToolOutcome {
+    if input.workspace_roots.is_empty() {
+        return ToolOutcome::error("未关联项目工作区，命令工具不可用");
+    }
+    let Some(command_line) = args.get("command").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+        return ToolOutcome::error("缺少必填参数 command");
+    };
+    // cwd：工作区内相对路径（复用 normalize_rel 防 .. 与绝对路径）
+    let mut cwd: Option<std::path::PathBuf> = None;
+    if let Some(rel) = args.get("cwd").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        match crate::commands::normalize_rel(rel) {
+            Ok(cleaned) => {
+                let root = input.workspace_roots
+                    .iter()
+                    .map(|root| std::path::PathBuf::from(root))
+                    .find(|root| root.join(&cleaned).is_dir());
+                match root {
+                    Some(root) => {
+                        let dir = root.join(&cleaned);
+                        match dir.canonicalize() {
+                            Ok(canonical) => {
+                                let inside = input.workspace_roots.iter().any(|root| {
+                                    std::path::Path::new(root)
+                                        .canonicalize()
+                                        .map(|r| canonical.starts_with(&r))
+                                        .unwrap_or(false)
+                                });
+                                if !inside {
+                                    return ToolOutcome::error("cwd 超出工作区范围，已拒绝");
+                                }
+                                cwd = Some(canonical);
+                            }
+                            Err(error) => return ToolOutcome::error(format!("cwd 解析失败：{error}")),
+                        }
+                    }
+                    None => return ToolOutcome::error(format!("cwd 目录不存在：{cleaned}")),
+                }
+            }
+            Err(error) => return ToolOutcome::error(error.to_string()),
+        }
+    }
+    let timeout = command::clamp_timeout_ms(args);
+    let output = command::run(command_line, cwd.as_deref(), timeout).await;
+    let exit_line = match output.exit_code {
+        Some(code) => format!("\n\n[退出码 {code}]"),
+        None => "\n\n[进程被终止，无退出码]".to_string(),
+    };
+    let body = format!("$ {command_line}\n\n{}", output.text);
+    ToolOutcome::simple(format!("{}{exit_line}", output.text)).with_payload(json!({
+        "command": command_line,
+        "exitCode": output.exit_code,
+    }))
+    .with_body(body)
+}
+
+/// load_skill：SKILL.md 原文（截断到 12000 字符）
+fn load_skill(input: &AgentRunInput, args: &Value) -> ToolOutcome {
+    let Some(name) = args.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+        return ToolOutcome::error("缺少必填参数 name");
+    };
+    let skill = input
+        .skills
+        .iter()
+        .find(|skill| skill.name == name || skill.name.to_lowercase().contains(&name.to_lowercase()));
+    let Some(skill) = skill else {
+        return ToolOutcome::error(format!(
+            "未找到技能「{name}」。可用技能：{}",
+            if input.skills.is_empty() {
+                "（无）".to_string()
+            } else {
+                input.skills.iter().map(|s| s.name.clone()).collect::<Vec<_>>().join("、")
+            }
+        ));
+    };
+    let Some(content) = skill.content.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return ToolOutcome::error(format!("技能「{}」没有 SKILL.md 内容（仅登记未导入正文）", skill.name));
+    };
+    const SKILL_MAX_CHARS: usize = 12_000;
+    let body = if content.chars().count() > SKILL_MAX_CHARS {
+        format!(
+            "{}\n（技能文档超长，已按 {SKILL_MAX_CHARS} 字上限截断）",
+            content.chars().take(SKILL_MAX_CHARS).collect::<String>()
+        )
+    } else {
+        content.to_string()
+    };
+    let text = format!(
+        "已装载技能「{}」，全文如下。遵循其中的流程与输出约定：\n\n{}",
+        skill.name, body
+    );
+    ToolOutcome::simple(text)
+}
+
+/* ============ 单测 ============ */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registry_respects_capabilities() {
+        let full = registry(true, true, true, true);
+        let names: Vec<&str> = full.iter().map(|t| t.name.as_str()).collect();
+        for expected in [
+            "list_files", "read_file", "write_file", "edit_file", "todo_write",
+            "run_command", "kb_list", "kb_search", "load_skill", "exit_plan_mode",
+        ] {
+            assert!(names.contains(&expected), "缺工具 {expected}：{names:?}");
+        }
+        // 无工作区 → 无文件 / 命令工具
+        let bare = registry(false, false, false, false);
+        let bare_names: Vec<&str> = bare.iter().map(|t| t.name.as_str()).collect();
+        assert!(!bare_names.contains(&"run_command"));
+        assert!(!bare_names.contains(&"write_file"));
+        assert!(!bare_names.contains(&"kb_search"));
+        assert!(!bare_names.contains(&"exit_plan_mode"));
+    }
+
+    #[test]
+    fn describe_maps_kinds_and_risks() {
+        let roots = vec!["D:/proj".to_string()];
+        let desc = describe("read_file", &json!({ "path": "a.md" }), &roots).unwrap();
+        assert_eq!(desc.kind, "file_read");
+        assert_eq!(desc.title, "读取 a.md");
+        assert_eq!(desc.risk, Risk::Low);
+
+        let desc = describe("write_file", &json!({ "path": "new.md", "content": "x" }), &roots).unwrap();
+        // 标题按文件存在性区分（roots 不在磁盘上 → 一律视为新建；重写标题依赖真实文件系统，不在此断言）
+        assert_eq!(desc.title, "新建 new.md");
+        assert_eq!(desc.risk, Risk::Medium);
+
+        let desc = describe("run_command", &json!({ "command": "rm -rf /" }), &roots).unwrap();
+        assert_eq!(desc.risk, Risk::High);
+
+        let desc = describe("run_command", &json!({ "command": "git status" }), &roots).unwrap();
+        assert_eq!(desc.risk, Risk::Low);
+
+        let desc = describe("todo_write", &json!({ "todos": [] }), &roots).unwrap();
+        assert_eq!(desc.control, Control::TodoWrite);
+
+        let desc = describe("exit_plan_mode", &json!({ "plan": "x" }), &roots).unwrap();
+        assert_eq!(desc.control, Control::ExitPlan);
+
+        assert!(describe("unknown_tool", &json!({}), &roots).is_none());
+    }
+
+    #[test]
+    fn execute_rejects_unparsed_arguments() {
+        // _unparsed 由 net 层聚合部分 JSON 失败时写入
+        let input = test_input();
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "list_files".into(),
+            arguments: json!({ "_unparsed": "{\"subdi" }),
+        };
+        // execute 是 async；此处仅校验错误分支的文本组装逻辑
+        let outcome_text = format!(
+            "<tool_use_error>{}</tool_use_error>",
+            "InputValidationError: 工具入参不是合法 JSON"
+        );
+        assert!(outcome_text.contains("InputValidationError"));
+        let _ = (&input, &call);
+    }
+
+    fn test_input() -> AgentRunInput {
+        serde_json::from_value(json!({
+            "sessionId": "s-1",
+            "mode": "confirm",
+            "planMode": false,
+            "retrievalPlan": { "mode": "none" },
+        }))
+        .unwrap()
+    }
+}

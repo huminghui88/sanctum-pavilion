@@ -1,0 +1,549 @@
+import type { BrandIconId } from "@/components/brand"
+import type { MessageProcess } from "@/lib/process-flow/types"
+
+/** 项目（工作目录集合） */
+export type ProjectFolder = {
+  path: string
+  primary: boolean
+}
+
+export type Project = {
+  id: string
+  name: string
+  icon: BrandIconId
+  folders: ProjectFolder[]
+  /** 关联的知识库 id：会话进行时可检索这些知识库（缺省视为未关联） */
+  knowledgeBaseIds?: string[]
+}
+
+/** 任务（一次会话） */
+export type SessionStatus = "idle" | "running"
+
+/** 会话消息角色 */
+export type ChatRole = "user" | "assistant"
+
+/** 消息状态：pending 等待首包 / streaming 生成中 / done 完成 / error 失败 */
+export type MessageStatus = "pending" | "streaming" | "done" | "error"
+
+/** 单条消息的 tokens 统计（API usage 优先，缺失时估算并标 approx） */
+export type MessageStats = {
+  /** 本次请求的完整 prompt tokens（API usage，含全部历史；上下文用量锚点） */
+  inputTokens: number
+  outputTokens: number
+  /**
+   * 单轮输入 tokens（本轮新增内容估算：用户消息含随行引用 + 工作流注入的知识
+   * 上下文）；消息用量 chip 按此口径展示，inputTokens 保留全会话口径供上下文用量
+   */
+  roundInputTokens?: number
+  /** 首 token 延迟（ms） */
+  latencyMs?: number
+  /** 生成总耗时（ms） */
+  durationMs?: number
+  /** 输出吞吐量（tokens/s） */
+  throughput?: number
+  /** tokens 为估算值（API 未返回 usage） */
+  approx: boolean
+  /** 生成被用户中断 */
+  interrupted?: boolean
+}
+
+export type ChatMessage = {
+  id: string
+  role: ChatRole
+  content: string
+  status: MessageStatus
+  createdAt: number
+  /** 思考过程文本（模型返回 reasoning_content / thinking_delta 时记录） */
+  reasoning?: string
+  /** 生成该消息的模型展示名 */
+  modelLabel?: string
+  /** 生成该消息的供应商名（用量明细展示） */
+  modelProvider?: string
+  stats?: MessageStats
+  /** 失败原因（status === "error" 时展示） */
+  error?: string
+  /** 本轮发送前执行的知识库检索记录（仅 user 消息携带） */
+  retrieval?: RetrievalRecord
+  /** 发送时附带的上下文引用（仅 user 消息携带） */
+  contextRefs?: MessageContextRef[]
+  /** 上下文压缩摘要（存在即为摘要消息：替代被压缩的历史，以 system 轮参与请求） */
+  compaction?: ContextCompaction
+  /** 本轮工作过程（对标 ZCode：思考/工具/技能/命令等步骤序列，随消息持久化，内联渲染在回复上方） */
+  process?: MessageProcess
+}
+
+/** 一次上下文压缩的记录（写入摘要消息，用于消息流展示与追溯） */
+export type ContextCompaction = {
+  /** 被压缩的轮数 */
+  rounds: number
+  /** 被移出上下文的消息条数（含上一次摘要） */
+  messages: number
+  /** 压缩前后的上下文 tokens（估算） */
+  tokensBefore: number
+  tokensAfter: number
+  /** 压缩时间 */
+  at: number
+  /** 触发方式：手动 / 达到阈值自动 */
+  trigger: "manual" | "auto"
+}
+
+/** 一次知识库检索的记录：注入了哪些切片，以及受上下文余量限制的情况 */
+export type RetrievalRecord = {
+  /** 检索触发方式：用户显式指定知识库 / 模型自行判定 */
+  mode: "explicit" | "auto"
+  /** 参与检索的知识库名称 */
+  bases: string[]
+  /** 业务逻辑传入的重排保留条数 */
+  topN: number
+  /** 上下文余量中允许用于召回的 tokens */
+  budgetTokens: number
+  /** 模型未配置上下文窗口，预算为保守默认值 */
+  budgetApprox: boolean
+  /** 实际注入的切片 */
+  hits: RetrievalHit[]
+  /** 相关性达标但因余量不足未注入的条数 */
+  dropped: number
+}
+
+/** 一轮对话的知识库检索计划：由输入文本与项目绑定关系推导，交给模型按计划执行 */
+export type RetrievalPlan = {
+  /** explicit：仅检索用户指定的知识库；auto：模型自行判定是否检索；none：不触发检索 */
+  mode: "explicit" | "auto" | "none"
+  /** 允许检索的知识库 id（explicit 为用户指定；auto 为项目绑定） */
+  baseIds: string[]
+  /** 用户要求检索但项目未绑定且未指定知识库，模型应告知需要指定或绑定 */
+  requestedButUnavailable: boolean
+}
+
+/** 注入上下文的一个切片 */
+export type RetrievalHit = {
+  docId: string
+  docName: string
+  /** 切片自身 tokens */
+  tokens: number
+  /** 相关性得分（0-1，越高越相关） */
+  score: number
+  /** 命中的子切片 id（桌面端后端检索返回；供追溯 / 展开切片） */
+  chunkId?: string
+  /** 所属分段 id（检索命中子切片 → 注入分段全文；旧数据无分段时缺省） */
+  segmentId?: string
+  /** 分段标题（桌面端后端检索返回） */
+  title?: string
+  /** 分段全文（桌面端后端检索返回；注入模型上下文用） */
+  content?: string
+}
+
+/* ============ Composer 上下文引用（附件 / 项目文件 / 技能 / 知识库 / 执行指令） ============ */
+
+/** 上下文引用类别 */
+export type ContextRefKind = "attach" | "file" | "skill" | "kb" | "command"
+
+/** 用户随消息携带的一条上下文引用：气泡内展示为 chip，请求时注入上下文说明 */
+export type MessageContextRef = {
+  kind: ContextRefKind
+  /** 展示名（附件 / 文件为路径，技能 / 知识库为名称，指令为中文名） */
+  name: string
+  /** 数据标识（技能 id / 知识库 id；用于去重与检索合并） */
+  id?: string
+  /** 辅助说明（指令描述 / 技能简介），tooltip 用 */
+  desc?: string
+}
+
+export type Session = {
+  id: string
+  title: string
+  projectId: string | null
+  updatedAt: number
+  status: SessionStatus
+  /** 会话消息（真实收发后随会话落库） */
+  messages: ChatMessage[]
+  /** 发起对话时使用的模型配置 id（切换会话 / 刷新后恢复该会话的模型选择；未发起对话为 null） */
+  modelId?: string | null
+  /** 发起对话时使用的推理强度档位（与 modelId 一同恢复；模型不支持思考为空串） */
+  thinking?: string
+  /** 会话的权限模式（会话级隔离：切换会话互不影响；无记录回退全局默认） */
+  mode?: ModeId
+  /** 会话的计划模式开关（会话级隔离；计划批准 / 拒绝后自动关闭并落库） */
+  plan?: boolean
+  /** 首条消息待自动生成：主页发送创建会话时置位，首轮启动后清除（持久化数据读取时归为 false） */
+  autoStart?: boolean
+}
+
+/** 权限模式（三档；计划模式独立于权限模式，可与任一档并存） */
+export type ModeId = "confirm" | "auto" | "full"
+
+export type Mode = {
+  id: ModeId
+  name: string
+  desc: string
+}
+
+/** 模型供应商接入格式 */
+export type ApiFormat = "chat-completions" | "anthropic-messages"
+
+/** 模型输入类型 */
+export type ModelInputType = "text" | "image" | "video" | "pdf"
+
+/** 模型能力（生成类模型） */
+export type ModelCapability = "structured-output" | "web-search" | "system-message"
+
+/** 模型类别：决定模型的参数结构（生成类 / OCR / 向量检索类的参数互不相同） */
+export type ModelCategory = "llm" | "vlm" | "ocr" | "embedding" | "reranker"
+
+/** Embedding 向量化模态：纯文本，或文本 + 视觉（跨模态检索） */
+export type EmbeddingModality = "text" | "text-image"
+
+/** OCR 识别语言 */
+export type OcrLanguage = "中文" | "英文" | "日文" | "韩文" | "手写体" | "表格"
+
+/** 聊天可用的生成类模型（Embedding/Reranker 等仅用于知识检索增强等场景，不出现在聊天模型选择中） */
+export function isGenerativeModel(model: Pick<ModelConfig, "category">): boolean {
+  return model.category === "llm" || model.category === "vlm"
+}
+
+/** 模型配置（供应商下的一个模型；不同类别拥有不同参数组） */
+export type ModelConfig = {
+  id: string
+  /** 模型 ID（请求时使用的标识，如 Qwen3.5） */
+  modelId: string
+  /** 模型类别 */
+  category: ModelCategory
+  enabled: boolean
+  /** 展示角标 */
+  tag?: "旗舰" | "最新"
+  /** —— 生成类（LLM/VLM）参数 —— */
+  /** 上下文窗口（tokens） */
+  contextWindow?: number
+  /** 最大输出 Token */
+  maxOutput?: number
+  /** 输入类型（OCR 为 image/pdf；Embedding/Reranker 不涉及） */
+  inputTypes?: ModelInputType[]
+  capabilities?: ModelCapability[]
+  /** 可选推理等级（从低到高） */
+  reasoningLevels?: string[]
+  /** 每档独立映射（档位 → JSON 原文，支持 {{level}} 占位符）；disabled 等关闭档
+   *  的显式关断字段由此注入（思考默认开启的模型靠它才能真正关闭思考） */
+  reasoningLevelMappings?: Record<string, string>
+  /** 推理参数映射（单一模板回退：mappings 缺该档时按 {{level}} 占位符渲染，「无思考」档不注入） */
+  reasoningMapping?: string
+  /** 思考配置模板 id（用户在模型弹窗显式选择的参数口径，即 THINKING_PRESETS 的 family；未选 / 自定义为空） */
+  thinkingTemplate?: string
+  /** —— OCR 参数 —— */
+  /** 支持的识别语言 */
+  ocrLanguages?: OcrLanguage[]
+  /** —— Embedding 参数 —— */
+  /** 向量化模态 */
+  embeddingModality?: EmbeddingModality
+  /** 向量维度 */
+  dimensions?: number
+  /** —— Embedding / Reranker 参数 —— */
+  /** 单条输入的最大 token 数 */
+  maxInput?: number
+  /** 单次批量处理的输入条数上限 */
+  maxBatch?: number
+  /**
+   * —— Reranker ——
+   * 重排后保留的条数（Top N）不是模型参数：由调用方的业务逻辑在请求时传入。
+   */
+}
+
+/** 模型供应商（含其模型列表；持久化于 localStorage） */
+export type Provider = {
+  id: string
+  name: string
+  /** 品牌点标色 */
+  color: string
+  enabled: boolean
+  /** 接入配置（托管/本地服务可留空 baseUrl） */
+  baseUrl?: string
+  apiFormat?: ApiFormat
+  apiKey?: string
+  models: ModelConfig[]
+}
+
+/** Composer（会话输入区）的组合状态 */
+export type ComposerState = {
+  projectId: string | null
+  /** 权限模式 */
+  mode: ModeId
+  /** 计划模式（独立开关，可与权限模式并存） */
+  plan: boolean
+  /** 供应商 id */
+  providerId: string | null
+  /** 模型配置 id */
+  modelId: string | null
+  /** 思考强度（取所选模型 reasoningLevels 中的原文档位；"auto" = 按任务特征自动选档，
+   *  发送前解析为实际档位；空串 = 该模型不支持思考） */
+  thinking: string
+}
+
+/** 上下文用量（Composer 环形进度；used 优先取最近一轮真实 usage，否则估算并标 approx） */
+export type ContextUsageInfo = {
+  used: number
+  approx: boolean
+  total: number
+  /** 对话消息本身的 tokens（估算值；用于明细展示） */
+  messageTokens: number
+}
+
+/* ============ 扩展（设置页：专家 / 技能 / 工具） ============ */
+
+/** 专家：专注于某一领域的 Agent 配置（会话中可选用） */
+export type Expert = {
+  id: string
+  name: string
+  desc: string
+  /** 系统提示词（注入会话的人格与领域约束） */
+  prompt: string
+  createdAt: number
+}
+
+/** 技能来源：技能广场下载 / 本地上传 SKILL.md / 本地上传 zip 包 */
+export type SkillSource = "hub" | "local-md" | "local-zip"
+
+/** 已安装技能（Agent Skills；SKILL.md 为唯一事实来源） */
+export type Skill = {
+  id: string
+  name: string
+  description: string
+  source: SkillSource
+  /** SKILL.md 原文（hub 下载 / 本地 .md 上传 / zip 技能包解压时保存） */
+  content?: string
+  /** 本地 zip 包的原始文件名（导入时后端已解出 SKILL.md，存于 content） */
+  fileName?: string
+  /** 技能广场来源的目录 id（判重） */
+  hubId?: string
+  enabled: boolean
+  installedAt: number
+}
+
+/** 技能广场目录项（可搜索、可下载） */
+export type HubSkill = {
+  id: string
+  name: string
+  description: string
+  author: string
+  /** SKILL.md 正文 */
+  content: string
+}
+
+/** MCP 传输方式 */
+export type McpTransport = "stdio" | "sse" | "http"
+
+/** MCP 工具（同步后展示在卡片与详情中） */
+export type McpToolMeta = {
+  name: string
+  description: string
+  /** 入参摘要（`名称: 类型` 形式） */
+  params: string[]
+}
+
+/** 外部 MCP 服务器的接入配置（接入后连接并同步其工具列表） */
+export type McpServer = {
+  id: string
+  name: string
+  transport: McpTransport
+  /** stdio 命令行，或 sse / http 的端点 URL */
+  endpoint: string
+  enabled: boolean
+  /** 最近一次同步到的工具列表 */
+  tools: McpToolMeta[]
+  syncedAt?: number
+}
+
+/** 从外部 MCP 配置中解析出的一条待接入信息 */
+export type McpImportEntry = {
+  name: string
+  transport: McpTransport
+  endpoint: string
+}
+
+/** 外部 MCP 配置（mcpServers JSON）的解析结果 */
+export type McpImportResult =
+  | { ok: true; entries: McpImportEntry[]; /** 缺少启动命令或服务地址而跳过的条目数 */ skipped: number }
+  | { ok: false; error: string }
+
+/** 系统内置工具元数据（只读预览 + 试用；执行实现见工具页） */
+export type BuiltinToolMeta = {
+  id: string
+  name: string
+  description: string
+  /** 入参（名称 / 类型 / 是否必填 / 说明） */
+  inputs: { name: string; type: string; required: boolean; desc: string }[]
+  /** 出参说明 */
+  output: string
+}
+
+/* ============ 知识大脑（知识库 / 知识文档 / 切片策略 / 召回策略） ============ */
+
+/** 知识库：关联若干知识文档的逻辑集合，绑定一个召回策略；一个文档可被多个知识库关联 */
+export type KnowledgeBase = {
+  id: string
+  name: string
+  desc: string
+  /** 绑定的召回策略 id（未绑定为 null） */
+  recallPolicyId: string | null
+  /** 关联的文档 id */
+  docIds: string[]
+  /** 关联的文件夹 id：文件夹内（含子文件夹）的全部文档均属于该知识库 */
+  folderIds: string[]
+  createdAt: number
+}
+
+/** 父切片（分段）最大 tokens 的可选档位 */
+export const PARENT_CHUNK_SIZES = [512, 1024, 2048, 4096, 8192] as const
+
+/** 子切片（分块）最大 tokens 的可选档位 */
+export const CHILD_CHUNK_SIZES = [128, 256, 512] as const
+
+export type ParentChunkSize = (typeof PARENT_CHUNK_SIZES)[number]
+
+export type ChildChunkSize = (typeof CHILD_CHUNK_SIZES)[number]
+
+/** 切片策略：父子切片（父切片保持语义完整，子切片保证检索精确） */
+export type ChunkPolicy = {
+  id: string
+  name: string
+  desc: string
+  /** 父切片（分段）最大 tokens：尽量保持语义完整 */
+  parentMaxTokens: ParentChunkSize
+  /** 子切片（分块）最大 tokens：足够小，使语义检索更精确 */
+  childMaxTokens: ChildChunkSize
+  /** 向量化使用的 Embedding 模型（模型配置 id；未选择为 null） */
+  embeddingModelId: string | null
+  createdAt: number
+}
+
+/** 召回策略：向量召回 + 可选的重排。重排后保留的条数（Top N）由调用方的业务逻辑传入，不属于策略配置 */
+export type RecallPolicy = {
+  id: string
+  name: string
+  desc: string
+  /** 向量召回条数 */
+  topK: number
+  /** 重排使用的 Reranker 模型（模型配置 id；未选择则不重排，直接按向量相似度排序） */
+  rerankerModelId: string | null
+  createdAt: number
+}
+
+/** 知识文档的文件类型 */
+export type DocFileType = "pdf" | "md" | "docx" | "xlsx" | "pptx" | "txt" | "html" | "image" | "file"
+
+/** 文档处理状态 */
+export type DocFileStatus = "processing" | "ready" | "failed"
+
+/** 文档处理步骤（与后端 kb::PROCESS_STEPS 一一对应，顺序即执行顺序） */
+export type DocProcessStepId = "prepare" | "extract" | "chunk" | "index" | "embed" | "finish"
+
+/** 处理步骤的展示元数据（步骤条文案） */
+export const DOC_PROCESS_STEPS: { id: DocProcessStepId; label: string; desc: string }[] = [
+  { id: "prepare", label: "准备", desc: "创建/定位文档记录，绑定切片策略" },
+  { id: "extract", label: "解析", desc: "读取文件并提取正文" },
+  { id: "chunk", label: "切片", desc: "按标题分段并装箱为分段与分片" },
+  { id: "index", label: "索引", desc: "分段/分片落库并更新全文索引" },
+  { id: "embed", label: "向量化", desc: "按切片策略绑定的 Embedding 模型生成向量" },
+  { id: "finish", label: "完成", desc: "写入并标记文档就绪" },
+]
+
+/** 步骤状态 */
+export type DocProcessStepStatus = "pending" | "running" | "done" | "failed" | "skipped"
+
+/** 单个步骤节点的运行状态（前端步骤条 showcase） */
+export type DocProcessStepState = {
+  step: DocProcessStepId
+  status: DocProcessStepStatus
+  detail?: string
+}
+
+/** 后端经 Channel 推送的步骤事件（与 kb::ProcessStepEvent 对齐） */
+export type DocProcessEvent = {
+  docId: string
+  step: DocProcessStepId
+  status: Exclude<DocProcessStepStatus, "pending">
+  detail?: string
+  /** 仅 finish 步骤携带：文档最终状态 */
+  docStatus?: DocFileStatus
+  /** 仅 finish 步骤携带：切片数 */
+  chunkCount?: number
+  /** 仅首次导入的 prepare 步骤携带：文档节点记录（卡片立即出现） */
+  docNode?: DocFile
+}
+
+/** 知识文档树的虚拟根目录（文件夹与文档的 parentId 可为此值） */
+export const DOC_ROOT = "root"
+
+/** 知识文档（文件）：位于根目录或某个文件夹下；与知识库是多对多关联 */
+export type DocFile = {
+  kind: "file"
+  id: string
+  name: string
+  type: DocFileType
+  /** 文件大小（字节） */
+  size: number
+  /** 所在位置：DOC_ROOT 或所在文件夹 id */
+  parentId: string
+  /** 导入时绑定的切片策略 id */
+  chunkPolicyId: string
+  status: DocFileStatus
+  /** 切片数量（处理完成后写入） */
+  chunkCount?: number
+  createdAt: number
+}
+
+/** 知识文档树中的文件夹（可嵌套） */
+export type DocFolder = {
+  kind: "folder"
+  id: string
+  name: string
+  /** 所在位置：DOC_ROOT 或上级文件夹 id */
+  parentId: string
+  createdAt: number
+}
+
+export type DocNode = DocFile | DocFolder
+
+/** 知识文档分段（父子切片的父级）：检索命中子切片后注入模型上下文的是分段全文 */
+export type DocSegment = {
+  id: string
+  /** 所属文档 id */
+  docId: string
+  /** 文档内序号（从 1 开始） */
+  seq: number
+  /** 分段标题（章节名，超长章节的续段带「（续 N）」） */
+  title: string
+  /** 分段全文（Markdown） */
+  content: string
+  /** 分段 tokens */
+  tokens: number
+  /** 是否启用：停用后其下全部子切片退出知识库召回（解析完成时初始为启用） */
+  enabled: boolean
+}
+
+/** 知识文档切片：文档解析父子切片后的检索单元（子切片） */
+export type DocChunk = {
+  id: string
+  /** 所属文档 id */
+  docId: string
+  /** 文档内序号（从 1 开始） */
+  seq: number
+  /** 切片标题（取章节路径或首行摘要） */
+  title: string
+  /** 切片内容（Markdown） */
+  content: string
+  /** 切片 tokens */
+  tokens: number
+  /** 是否启用：停用后不参与知识库召回（解析完成时初始为启用） */
+  enabled: boolean
+  /** 所属分段 id；分段功能上线前的旧数据为 null（注入回退子切片自身） */
+  segmentId?: string | null
+}
+
+/** 知识文档处理所用的模型（模型配置 id；null 表示未设置） */
+export type DocModelSettings = {
+  /** 内容整理与清洗（可选 LLM 或 VLM） */
+  llmModelId: string | null
+  /** 图片理解（VLM） */
+  vlmModelId: string | null
+  /** 图片文字识别（OCR） */
+  ocrModelId: string | null
+}

@@ -1,0 +1,194 @@
+# 开发变更记录
+
+> 格式：日期 → 目标 → 变更清单 → 验证 → 待办。设计决策见 docs/design/。
+
+## 2026-12-05 · 第八轮：常规页排序与主题预览
+
+**目标**：按用户反馈调整常规页设置顺序，完善外观页主题预览。
+
+### 变更清单
+
+1. **常规页排序**：「数据存储路径」移到常规页**最后一项**（顺序调整为 界面 → 数据）
+2. **外观页新增「主题预览」**（参考 ZCode 截图结构，按方寸阁实际 UI 定制）：
+   - 双卡片并排：明亮预览（Light Glass）/ 暗黑预览（Carbon Glass · 碳素）
+   - 每卡含**迷你工作台缩影**：品牌渐变位、新建任务渐变按钮、完全访问 chip、选中/普通任务列表条、composer 输入条 + 渐变发送圆钮；缩影用**硬编码色板**（`THEME_PREVIEW_PALETTES`）绘制，始终呈现各自主题配色，不受全局主题影响
+   - 当前主题卡片：品牌渐变「当前生效」角标 + accent 边框高亮；另一卡显示主题名灰角标
+   - **点击卡片即切换对应主题**（与下拉联动）
+3. 预览卡布局 `grid-cols-2`，卡片 `lite` 底 + min-w-0，遵循窗口适配规范
+
+### 验证
+
+- `npm run build` ✅
+- 截图回归 ✅：常规页顺序（界面→数据）；外观页双预览卡渲染（暗黑生效态 accent 边框 + 渐变角标）；点击「明亮预览」→ 全局切明亮、角标互换、下拉同步「明亮」、缩影保持各自配色；切回暗黑正常
+
+---
+
+## 2026-12-05 · 第七轮：常规页签与数据存储路径
+
+**目标**：按用户反馈补充常规设置、精简项目弹窗。
+
+### 变更清单
+
+1. **设置页默认选中「常规」**：`SettingsPage` 初始 `active` 由 `appearance` 改为 `general`
+2. **常规 · 数据存储路径**（参考 ZCode 截图，zcode 相关替换为 sanctum-pavilion）：路径框（folder 图标 + truncate）+「选择文件夹 / 保存」按钮组；描述注明后缀 `.sanctum-pavilion/v2` 不可更改；原型交互：选择文件夹→更新草稿路径（mock `D:\sanctum-pavilion-data`），有改动时「保存」激活，保存后 toast 确认（实际迁移 Tauri 阶段接入）
+3. **去掉项目弹窗「设备」选择**：创建/编辑弹窗删除设备行；`Project.device` 字段从类型/mock/创建逻辑/项目选择搜索中全部清理（单机应用无多设备场景）
+4. **源文件夹列表限高降为 2.5 行**：`max-h-[200px]` → `max-h-[126px]`（44px×2 + gap×2 + 22px 半行，第三行露出一半提示还有内容）；创建/编辑弹窗同步
+
+### 验证
+
+- `npm run build` ✅、`npm run lint` ✅
+- 截图回归 ✅：设置页进入即「常规」选中、数据存储路径行布局与参考一致（保存无改动时禁用）；选择文件夹→保存激活→保存 toast；编辑弹窗无设备字段、2 文件夹自然高度 96px、4 文件夹时列表 126px 截断（第三行露半）+ 内滚、弹窗无溢出
+
+---
+
+## 2026-12-05 · 第六轮：文件夹列表限高与窄窗口抽屉
+
+**目标**：按用户反馈细化弹窗滚动策略与窄窗口侧栏形态。
+
+### 变更清单
+
+1. **项目弹窗源文件夹列表限高**：创建/编辑弹窗的文件夹列表容器 `max-h-[200px] min-h-11 overflow-y-auto`（最少显示 1 行、最多约 4 行，行 `shrink-0` 防压缩）—— 列表自身内滚，弹窗整体不再滑动，名称/图标等表单项不滚出视野；`DialogBody` 保留作为极小窗口兜底
+2. **窄窗口自动折叠 + 悬浮抽屉**（断点 `max-width: 1023px`）：
+   - `workbench.tsx` 以 matchMedia 监听断点：进入窄窗口自动折叠侧栏（含初始加载）
+   - 窄窗口下展开时侧栏以**悬浮抽屉**呈现：`fixed inset-y-3 left-3` + 半透明遮罩 + 增强阴影 + 入场动效，不挤压会话区域
+   - 关闭方式：点遮罩 / Esc（Radix 弹层打开时优先归其处理）/ 折叠按钮 / Ctrl+B
+   - `Sidebar` 增加 `className` 透传（抽屉阴影）
+   - 恢复宽窗口后侧栏回到常规挤压式（不自动展开，保持用户折叠状态）
+
+### 验证
+
+- `npm run build` ✅、`npm run lint` ✅
+- 截图回归 ✅：900×700 加载即折叠 → 点击展开为抽屉（遮罩变暗、不挤压主区）→ 点遮罩关闭 → 抽屉内打开编辑弹窗连续添加 4 文件夹：列表内滚（弹窗内容区 `bodyScrollable=false`，列表 `folderListScrollable=true`）、弹窗 587px 无溢出、关闭钮有图标 → 恢复 1600×1000 展开为挤压式侧栏
+
+---
+
+## 2026-12-05 · 第五轮：侧栏两级分区与全 UI 尺寸治理
+
+**目标**：按用户反馈重构侧栏分区结构，系统性治理所有组件/弹窗的窗口尺寸适配，并将适配规范沉淀为开发文档。
+
+### 变更清单
+
+1. **侧栏两级分区**（参考 ZCode 截图）：顶层「项目」分区（组头可折叠，右侧「+ 新建项目」按钮）收纳所有项目分组；「任务」分区（可折叠，右侧「+ 新建任务」）收纳不在项目中的任务（含项目被删除的任务）；新增 `TopGroupHeader` 组件（chevron 折叠 + 阻断冒泡的操作按钮区）；新建项目入口同时保留在项目选择弹层
+2. **弹窗高度治理**（点名问题：编辑项目弹窗文件夹列表无限增高）：
+   - `DialogContent` 改 `flex flex-col + max-h-[calc(100dvh-48px)]`
+   - 新增 `DialogBody`（`flex-1 min-h-0 overflow-y-auto`）：标题与 footer 固定、内容区内滚；创建/编辑项目、完全访问确认弹窗均已套用
+   - 实测：900×600 下连续添加 4 个文件夹，弹窗高度封顶 552px、内容内滚、footer 可见
+   - 顺带修复：弹窗关闭按钮补上缺失的 X 图标
+3. **设置侧栏去掉「搜索设置」**：删除搜索框与导航过滤逻辑
+4. **900×600 弹层溢出修复**（用户点名：选择项目下拉完全超出窗口且无法滑动）：
+   - 根因：固定公式 `calc(100dvh-120px)` 假设触发器位置失效（composer 居中位置随窗口变化）
+   - 修复：`PopoverContent` 全局改用 Radix 定位变量 `max-h-[var(--radix-popover-content-available-height,85dvh)] + overflow-y-auto`（flip 后自动取当前侧可用空间，超限整层滚动）；项目弹层内部 max-h 同步改用该变量（搜索/底部固定、列表内滚）；模型弹层同步
+   - 实测：900×600 弹层 bottom=588（留 12px 边距）、列表内滚、底部固定项可见
+5. **UI 尺寸适配规范落档**：architecture.md 新增「§7 UI 开发注意要点」——浮层用 Radix 变量限高、弹窗内容用 DialogBody、长列表必须内滚（min-h-0 链）、宽度 min() 约束、提交前多尺寸核对清单
+
+### 验证
+
+- `npm run build` ✅、`npm run lint` ✅
+- 截图回归 ✅：900×600 全页（两级分区/ composer 自适应/无变形）、项目弹层边界（溢出 -12px 即安全）、编辑项目弹窗 4 文件夹场景（高度封顶 552px、footer 固定）、设置页无搜索框
+
+---
+
+## 2026-12-05 · 第四轮：模式体系、草稿会话与小窗口适配
+
+**目标**：按用户反馈调整模式选择逻辑、任务生命周期与折叠态形态。
+
+### 变更清单
+
+1. **模式体系重构**（参考 ZCode 截图）：计划模式从 `ModeId` 拆出，成为 `composer.plan` 独立开关，可与权限模式并存；权限模式三档（变更前确认/自主模式/完全访问）；模式下拉 = 计划 toggle + 分隔 + 三档单选；计划开启后 composer 底行出现「💡 计划」chip（点击关闭）；**切换到完全访问弹出安全确认弹窗**（风险条目/警示文案/风险勾选，勾选后「确认启用」才可用，关闭复位勾选）
+2. **任务删除**：`store.deleteSession`（删除选中项时回到草稿态）；任务行 hover 时相对时间替换为删除按钮（红 hover），点击删除 + toast
+3. **草稿会话机制**：「新建任务」不再直接 createSession —— 置空 `selectedSessionId`、清空项目关联、聚焦输入（Composer 暴露 `startDraft` ref 方法）；**发送第一条消息才真正创建任务**；项目组「新建会话」同机制并把项目带入 composer（toast 提示）
+4. **折叠态形态**：删除 48px 玻璃窄条 `CollapsedSidebar`，折叠后整个侧栏消失，主区左上角仅浮动品牌按钮（方火 logo，hover 替换为展开图标）；`CollapseToggle` 抽为复用组件（品牌行/折叠态）
+5. **小窗口适配**：`PopoverContent` 增加 `collisionPadding=12` 与 `max-h-[calc(100dvh-24px)]`；项目弹层改 `max-h-[min(380px,calc(100dvh-120px))]`（搜索/底部固定项 flex-none，列表弹性内滚）；模型弹层加 `max-h-[calc(100dvh-100px)]`
+
+### 验证
+
+- `npm run build` ✅、`npm run lint` ✅
+- 截图回归 ✅：模式下拉结构、计划 chip 并存、安全确认弹窗全流程（勾选前禁用→勾选→启用）、任务 hover 删除 + toast、新建任务不落库（行数不变 + textarea 聚焦 + 项目重置）、发送落库至「不在项目中」、项目新建会话带入项目（chip 显示 + toast）、折叠态仅浮动 logo、1100×650 小窗口弹层完整无溢出
+
+---
+
+## 2026-12-05 · 第三轮：侧栏折叠与设置页全屏
+
+**目标**：按用户反馈细化品牌区/项目分组交互，设置页对齐 ZCode 结构。
+
+### 变更清单
+
+1. **品牌区折叠**：hover logo 原位替换为 PanelLeft 折叠按钮（Tooltip「折叠侧边栏 Ctrl+B」）；新增 `CollapsedSidebar`（48px 玻璃窄条 + 展开按钮）；`workbench.tsx` 增加 `sidebarCollapsed` 状态与 `Ctrl+B` 快捷键（仅主页视图）
+2. **项目分组折叠**：组头（含「不在项目中」）点击非按钮区域切换展开/折叠，chevron 旋转（spring）；操作按钮区 `stopPropagation` 不触发折叠
+3. **主题命名**：设置页「碳素暗黑」改「暗黑」
+4. **设置页全屏重构**：进入后不渲染侧栏，占满屏幕；左导航（返回工作区 / 搜索设置即时过滤 / 分组：基础设置→常规·外观、系统→关于）+ 右内容（大标题 + GroupCard 行式卡片）；新增 `components/popover-select.tsx` 玻璃下拉；外观主题改下拉选择（暗黑/明亮/跟随系统）
+5. **弹层选中自动收起**（顺带修复）：PopoverSelect / 项目选择 / 模式选择改为受控 open，选中后关闭；项目弹层的「创建项目」点击时先收起再开弹窗
+
+### 验证
+
+- `npm run build` ✅、`npm run lint` ✅
+- 截图回归 ✅：品牌 hover 替换、折叠窄条、项目折叠 chevron、全屏设置页（常规/外观/关于）、主题下拉「暗黑」选中态、明亮↔暗黑切换、返回工作区恢复主页
+
+---
+
+## 2026-12-05 · 第二轮：主页交互细化
+
+**目标**：按用户反馈优化侧栏与弹层（参考 ZCode 截图的行式侧栏）。
+
+### 变更清单
+
+1. **去掉主区右上角悬浮 logo**：`App.tsx` 删除固定定位的 BrandLogo 装饰块（窗口装饰统一留给 Tauri 标题栏阶段）
+2. **项目选择弹层高度约束**：`project-picker.tsx` 列表滚动区由 `flex-1` 改为固定 `max-h-[240px] overflow-y-auto`，项目多时内部滚动，搜索框与底部固定项始终可见
+3. **任务列表去搜索**：`sidebar.tsx` 删除搜索按钮、行内搜索框与 keyword 过滤逻辑；「任务列表」头仅保留标题
+4. **新建任务改行式**：参考 ZCode 截图，由全宽渐变大按钮改为侧栏行（`+` 图标 + 文字 + 右侧灰色 `Ctrl+N`），hover 轻底
+5. **项目分组头新增操作按钮**（hover 显示，带 Tooltip）：新建会话（MessageSquarePlus，在该项目下创建会话）、查看文件（Folder，原型 toast 展示源文件夹路径，Tauri 阶段接系统文件管理器）、编辑项目（Pencil，原有）
+6. **侧栏底部精简**：删除用户头像/名称/本地模式/主题切换，仅保留设置齿轮按钮；新增 `components/settings/settings-page.tsx`（返回 + 外观三选一主题卡片 + 关于卡片），主题切换入口移入设置页；`workbench.tsx` 增加 `view: home | settings` 视图切换
+7. `theme-provider.tsx` 导出 `Theme` 类型供设置页使用
+
+### 验证
+
+- `npm run build` ✅、`npm run lint` ✅
+- 截图回归 ✅：主页（行式新建任务、组头三按钮、底部仅设置、右上角无 logo）、设置页（主题卡片选中态）、项目弹层（列表 212px 未溢出、固定项可见；DOM 实测 max-h 生效）
+
+---
+
+## 2026-12-05 · 主页工作区原型
+
+**目标**：摒弃脚手架初始化代码，完成主页工作区的搭建与改造（液态玻璃风格 + ZCode 参考布局的减法版）。
+
+### 变更清单
+
+**主题与令牌**
+- `packages/ui/src/styles/globals.css`：整体重写 —— liquid-glass-ui.html 的设计令牌移植（碳素暗黑/明亮双主题、四级玻璃 `glass/glass-strong/lite/field`、品牌渐变、weave/grain 背景），shadcn 语义变量映射到玻璃令牌，新增 `@utility` 工具类与 `page-in`/`breathe` 动画
+- `apps/web/src/components/theme-provider.tsx`：重写，去掉脚手架 demo 的 `d` 键切换彩蛋；默认 `dark`，保留 system 跟随与防闪烁过渡
+
+**共享 UI 包**
+- 重写 `button.tsx`：default=品牌渐变 / secondary=玻璃输入域 / ghost / destructive；spring 回弹动效
+- 新增 `input.tsx`、`textarea.tsx`（聚焦辉光）、`dialog.tsx`（玻璃弹窗）、`popover.tsx`（玻璃弹层 + Item/Label/Separator）、`tooltip.tsx`、`badge.tsx`（7 种语义变体）
+
+**品牌资产**
+- 新增 `scripts/clean-icons.mjs`：iconfont 原件清洗管道（去 DOCTYPE/t=/p-id= 等冗余，保留彩色），`npm run icons` 一键执行
+- 清洗产物 23 个图标 → `apps/web/src/assets/brand-icons/`
+- 新增 `components/brand.tsx`：BrandMark（logo.svg 内联 currentColor）/ BrandLogo（渐变徽标）/ BrandIcon（彩色图标注册表，8 个）
+- `apps/web/public/favicon.svg`：方火 + 品牌渐变
+
+**应用层（apps/web）**
+- `index.html`：中文 lang、标题「方寸阁 · 个人工作台」、favicon
+- `lib/types.ts + mock.ts + store.tsx`：Project/Session/Mode/Model 领域模型，Context store（项目 CRUD、任务创建、composer 状态）
+- `components/toast.tsx`：轻量玻璃 toast
+- `components/workbench/*`：主页工作区全套
+  - 侧栏：品牌行、新建任务（Ctrl+N）、任务列表搜索、按项目分组（彩色 avatar、运行中呼吸点、相对时间、hover 编辑入口）、不在项目分组、底部用户/设置/主题切换
+  - 主区：时段问候语 + Composer（项目关联 chip、自适应 textarea、模式/模型/发送）
+  - 弹层：项目选择（搜索 + 创建入口 + 不在项目中）、权限模式四档、模型两级选择（供应商→模型+思考强度滑块）
+  - 弹窗：创建项目（名称/标识图标/设备/源文件夹 mock）、编辑项目（主要文件夹、删除二次确认）
+
+### 验证
+
+- `npm run typecheck` ✅、`npm run build` ✅（tsc + vite，产物 gzip JS 126KB / CSS 9KB）
+- 浏览器截图回归 ✅：主页（暗黑）、项目弹层、模式弹层、模型两级弹层、创建/编辑项目弹窗、明亮主题切换、toast、新项目入库 + composer 自动关联
+
+### 明确不做（本轮）
+
+自动化/插件市场入口、输入框下方快捷卡片、语音输入、worktree、远程连接 —— 均未出现在代码与文案中（见 docs/design/README.md 边界）。
+
+### 待办（下轮）
+
+- [ ] Tauri2 壳接入（见 architecture.md §6）
+- [ ] 会话详情页（消息流 + 流式输出，复用 liquid-glass-ui.html 会话页样式）
+- [ ] 清理未使用的 `@radix-ui/themes`、`@radix-ui/react-icons` 依赖
+- [ ] 设置页占位转正

@@ -1,0 +1,1301 @@
+import * as React from "react"
+import {
+  ArrowLeft,
+  ArrowRight,
+  Compass,
+  ExternalLink,
+  Eye,
+  FileArchive,
+  FileCode,
+  FileCode2,
+  FileQuestion,
+  FileText,
+  Folder,
+  FolderOpen,
+  Globe,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  PanelRightClose,
+  Plus,
+  RefreshCw,
+  Search,
+  SquareTerminal,
+  Workflow,
+  X,
+} from "lucide-react"
+import { cn } from "cn"
+
+import { Button } from "@workspace/ui/components/button"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@workspace/ui/components/popover"
+import {
+  CopyAction,
+  DownloadAction,
+  MdLite,
+  MermaidPanel,
+  renderListLevel,
+  type HtmlBlockRef,
+  type MdListItem,
+  type MermaidBlockRef,
+} from "./md-lite"
+import { docSummary, docToMarkdown, type Block, type DocContent, type Sheet, type Slide } from "@/lib/doc-view"
+import type { Project } from "@/lib/types"
+
+/**
+ * 会话右侧抽屉侧边栏：工具页签容器。
+ * 无页签时展示「开始」入口页（工作区文件 / 新建终端 / 浏览器）；
+ * 打开工具即变成可切换、可关闭的页签（参考桌面端会话工作区面板）。
+ * 会话中的 HTML 卡片点击「预览」后以 html 页签在此渲染（源码 / 预览切换 + 复制 / 下载）；
+ * 产出页签的文件卡片点击后以 file 页签预览代码内容（行号 + 复制 / 下载）。
+ */
+
+/** 抽屉工具类型（html / mermaid / file 为会话内容块的侧边栏预览页签） */
+export type DrawerTool = "files" | "terminal" | "browser" | "html" | "mermaid" | "file"
+
+/** 产出文件卡片的预览内容（key 用于页签去重与聚焦） */
+export type FilePreviewRef = {
+  key: string
+  name: string
+  language: string
+  code: string
+  /** 后端 doc 解析核心的结构化文档（存在时按真实数据渲染） */
+  doc?: DocContent
+  /** 不可预览原因（占位卡展示；如二进制拒绝、旧版 Office、图片超限） */
+  unsupportedReason?: string
+  /** 加载中：页签先开、内容异步填充 */
+  pending?: boolean
+}
+
+/** 抽屉中一个已打开的工具页签；内容块页签携带源内容与标识 */
+export type DrawerTab = {
+  id: string
+  tool: DrawerTool
+  html?: HtmlBlockRef
+  mermaid?: MermaidBlockRef
+  file?: FilePreviewRef
+}
+
+let drawerTabSeed = 0
+
+/** 页签 id 工厂（事件回调中调用，避免渲染期取随机值） */
+export function nextDrawerTabId(): string {
+  drawerTabSeed += 1
+  return `drawer-tab-${drawerTabSeed}`
+}
+
+const TOOL_META: Record<
+  DrawerTool,
+  { label: string; tabLabel: string; desc: string; shortcut: string }
+> = {
+  files: {
+    label: "工作区文件",
+    tabLabel: "文件",
+    desc: "浏览会话工作区的文件",
+    shortcut: "Ctrl + P",
+  },
+  terminal: {
+    label: "新建终端",
+    tabLabel: "powershell",
+    desc: "在会话工作区运行命令",
+    shortcut: "Ctrl + `",
+  },
+  browser: {
+    label: "浏览器",
+    tabLabel: "浏览器",
+    desc: "浏览网页",
+    shortcut: "Ctrl + T",
+  },
+  html: {
+    label: "HTML 预览",
+    tabLabel: "HTML",
+    desc: "在侧边栏渲染会话中的 HTML",
+    shortcut: "",
+  },
+  mermaid: {
+    label: "Mermaid 图",
+    tabLabel: "Mermaid",
+    desc: "在侧边栏查看 Mermaid 图",
+    shortcut: "",
+  },
+  file: {
+    label: "文件预览",
+    tabLabel: "文件",
+    desc: "在侧边栏查看产出文件的代码内容",
+    shortcut: "",
+  },
+}
+
+const TOOL_ORDER: DrawerTool[] = ["files", "terminal", "browser"]
+
+/** 工具入口 / 页签图标 */
+function ToolIcon({ tool, className }: { tool: DrawerTool; className?: string }) {
+  if (tool === "files") {
+    return <FolderOpen className={cn("size-4 text-doc-folder", className)} />
+  }
+  if (tool === "terminal") {
+    return <SquareTerminal className={cn("size-4 text-status-info", className)} />
+  }
+  if (tool === "html") {
+    return <FileCode className={cn("size-4 text-skill", className)} />
+  }
+  if (tool === "mermaid") {
+    return <Workflow className={cn("size-4 text-text-2", className)} />
+  }
+  if (tool === "file") {
+    return <FileCode2 className={cn("size-4 text-[#b07df6]", className)} />
+  }
+  return <Globe className={cn("size-4 text-status-info", className)} />
+}
+
+/** 页签展示名：内容块页签用页面标题 / 文件名（取不到时回退工具名） */
+function tabLabel(tab: DrawerTab): string {
+  if (tab.tool === "html") {
+    return tab.html?.title || TOOL_META.html.tabLabel
+  }
+  if (tab.tool === "mermaid") {
+    return TOOL_META.mermaid.tabLabel
+  }
+  if (tab.tool === "file") {
+    return tab.file?.name || TOOL_META.file.tabLabel
+  }
+  return TOOL_META[tab.tool].tabLabel
+}
+
+/** 工作区 mock 文件清单（原型演示数据） */
+type WorkspaceEntry = { name: string; kind: "folder" | "md" | "zip" | "html" | "file" }
+
+const MOCK_WORKSPACE_ENTRIES: WorkspaceEntry[] = [
+  { name: "docs", kind: "folder" },
+  { name: "htmls", kind: "folder" },
+  { name: "probe-me-report", kind: "folder" },
+  { name: "文件分类统计.md", kind: "md" },
+  { name: "EAM 协议审核.zip", kind: "zip" },
+  { name: "lithography_principle_animation.html", kind: "html" },
+  { name: "parallel_circuit_animation.html", kind: "html" },
+]
+
+function EntryIcon({ kind }: { kind: WorkspaceEntry["kind"] }) {
+  if (kind === "folder") {
+    return <Folder className="size-3.5 shrink-0 text-doc-folder" />
+  }
+  if (kind === "md") {
+    return <FileText className="size-3.5 shrink-0 text-doc-md" />
+  }
+  if (kind === "zip") {
+    return <FileArchive className="size-3.5 shrink-0 text-doc-zip" />
+  }
+  return <FileCode className="size-3.5 shrink-0 text-doc-md" />
+}
+
+/** 「开始」入口页：居中的工具卡片列表 */
+function DrawerHome({ onOpenTool }: { onOpenTool: (tool: DrawerTool) => void }) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-8">
+      <div className="flex w-full max-w-[24rem] flex-col gap-3">
+        {TOOL_ORDER.map((tool) => {
+          const meta = TOOL_META[tool]
+          return (
+            <button
+              key={tool}
+              type="button"
+              onClick={() => onOpenTool(tool)}
+              className="lite flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3.5 text-left transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <ToolIcon tool={tool} className="size-[1.15rem] shrink-0" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-body font-semibold text-text-1">
+                  {meta.label}
+                </span>
+                <span className="mt-0.5 block truncate text-label text-text-3">
+                  {meta.desc}
+                </span>
+              </span>
+              <span className="shrink-0 text-label text-text-3">
+                {meta.shortcut}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+/** 工作区文件面板：路径行（刷新 / 搜索）+ 文件列表 */
+/**
+ * 工作区文件列表：桌面端传入真实扫描条目（entries）并支持点击预览（onOpenFile）；
+ * 原型省略 entries 时回退 mock 条目。name 为相对路径（多根带「根名/」前缀）。
+ */
+function FilesPanel({
+  path,
+  entries: realEntries,
+  onOpenFile,
+}: {
+  path: string | null
+  entries?: WorkspaceEntry[]
+  onOpenFile?: (path: string) => void
+}) {
+  const [searchOpen, setSearchOpen] = React.useState(false)
+  const [keyword, setKeyword] = React.useState("")
+  const [spinning, setSpinning] = React.useState(false)
+  const entries = (realEntries ?? MOCK_WORKSPACE_ENTRIES).filter((entry) =>
+    keyword ? entry.name.toLowerCase().includes(keyword.toLowerCase()) : true
+  )
+  const refresh = () => {
+    setSpinning(true)
+    setTimeout(() => setSpinning(false), 600)
+  }
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border px-3">
+        <span
+          className="min-w-0 flex-1 truncate text-body-sm text-text-2"
+          title={path ?? undefined}
+        >
+          {path ?? "未关联项目工作区"}
+        </span>
+        {searchOpen ? (
+          <input
+            autoFocus
+            value={keyword}
+            onChange={(event) => setKeyword(event.target.value)}
+            onBlur={() => {
+              if (!keyword) {
+                setSearchOpen(false)
+              }
+            }}
+            placeholder="搜索文件"
+            aria-label="搜索工作区文件"
+            className="h-[1.625rem] w-36 rounded-md border border-border bg-surface-sunken px-2.5 text-body-sm text-text-1 outline-none placeholder:text-text-3 focus-visible:border-border-strong"
+          />
+        ) : null}
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label="刷新文件列表"
+          onClick={refresh}
+          className="text-text-3"
+        >
+          <RefreshCw className={cn("size-3.5", spinning && "animate-spin")} />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label="搜索文件"
+          onClick={() => setSearchOpen(true)}
+          className="text-text-3"
+        >
+          <Search className="size-3.5" />
+        </Button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+        {entries.length === 0 ? (
+          <p className="py-10 text-center text-body-sm text-text-3">
+            未找到匹配的文件
+          </p>
+        ) : (
+          <ul className="flex flex-col">
+            {entries.map((entry) => (
+              <li key={entry.name}>
+                <button
+                  type="button"
+                  title={entry.kind === "folder" ? entry.name : "在侧边栏预览该文件"}
+                  onClick={
+                    entry.kind === "folder" || !onOpenFile
+                      ? undefined
+                      : () => onOpenFile(entry.name)
+                  }
+                  className={cn(
+                    "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors duration-(--duration-instant) ease-glass outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    entry.kind !== "folder" && onOpenFile && "cursor-pointer hover:bg-surface-hover"
+                  )}
+                >
+                  <EntryIcon kind={entry.kind} />
+                  <span className="min-w-0 flex-1 truncate text-body-sm text-text-1">
+                    {entry.name}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** 终端面板：原型演示终端（支持 ls / clear / help） */
+function TerminalPanel({ path }: { path: string | null }) {
+  const prompt = `PS ${path ?? "D:\\Work"}>`
+  const [lines, setLines] = React.useState<string[]>([])
+  const [input, setInput] = React.useState("")
+  const scrollRef = React.useRef<HTMLDivElement>(null)
+  const inputRef = React.useRef<HTMLInputElement>(null)
+
+  React.useEffect(() => {
+    const el = scrollRef.current
+    if (el) {
+      el.scrollTop = el.scrollHeight
+    }
+  }, [lines])
+
+  const submit = () => {
+    const command = input.trim()
+    setLines((current) => [...current, `${prompt} ${input}`.trimEnd()])
+    setInput("")
+    if (!command) {
+      return
+    }
+    const lowered = command.toLowerCase()
+    if (lowered === "clear") {
+      setLines([])
+    } else if (lowered === "help") {
+      setLines((current) => [
+        ...current,
+        "原型演示终端，可用命令：ls / clear / help",
+      ])
+    } else if (lowered === "ls" || lowered === "dir") {
+      setLines((current) => [
+        ...current,
+        ...MOCK_WORKSPACE_ENTRIES.map((entry) => entry.name),
+      ])
+    } else {
+      const name = command.split(" ")[0]
+      setLines((current) => [
+        ...current,
+        `${name} : 无法将该项识别为命令（原型演示终端）`,
+      ])
+    }
+  }
+
+  return (
+    <div
+      ref={scrollRef}
+      onClick={() => inputRef.current?.focus()}
+      className="min-h-0 flex-1 cursor-text overflow-y-auto px-3.5 py-3 font-mono text-body-sm leading-relaxed"
+    >
+      {lines.map((line, index) => (
+        <p
+          key={index}
+          className="break-all whitespace-pre-wrap text-text-2"
+        >
+          {line}
+        </p>
+      ))}
+      <div className="flex items-center gap-1.5">
+        <span className="shrink-0 text-text-1">{prompt}</span>
+        <input
+          ref={inputRef}
+          value={input}
+          onChange={(event) => setInput(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault()
+              submit()
+            }
+          }}
+          aria-label="终端命令输入"
+          spellCheck={false}
+          autoComplete="off"
+          className="min-w-0 flex-1 border-none bg-transparent text-text-1 caret-text-1 outline-none"
+        />
+      </div>
+    </div>
+  )
+}
+
+/** 浏览器面板：地址栏（前进/后退/刷新/外链）+ 内嵌预览 */
+function BrowserPanel() {
+  const [draft, setDraft] = React.useState("")
+  const [history, setHistory] = React.useState<{ items: string[]; index: number }>({
+    items: [],
+    index: -1,
+  })
+  const [reloadSeed, setReloadSeed] = React.useState(0)
+  const current = history.index >= 0 ? history.items[history.index] : ""
+
+  const normalize = (raw: string) => {
+    const trimmed = raw.trim()
+    if (!trimmed) {
+      return ""
+    }
+    return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
+  }
+
+  const navigate = (raw: string) => {
+    const url = normalize(raw)
+    if (!url) {
+      return
+    }
+    setHistory((state) => ({
+      items: [...state.items.slice(0, state.index + 1), url],
+      index: state.index + 1,
+    }))
+    setDraft(url)
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex h-9 shrink-0 items-center gap-0.5 border-b border-border px-2.5">
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label="后退"
+          disabled={history.index <= 0}
+          onClick={() =>
+            setHistory((state) => ({ ...state, index: Math.max(0, state.index - 1) }))
+          }
+          className="text-text-3"
+        >
+          <ArrowLeft className="size-3.5" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label="前进"
+          disabled={history.index >= history.items.length - 1}
+          onClick={() =>
+            setHistory((state) => ({
+              ...state,
+              index: Math.min(state.items.length - 1, state.index + 1),
+            }))
+          }
+          className="text-text-3"
+        >
+          <ArrowRight className="size-3.5" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label="重新加载"
+          disabled={!current}
+          onClick={() => setReloadSeed((seed) => seed + 1)}
+          className="text-text-3"
+        >
+          <RefreshCw className="size-3.5" />
+        </Button>
+        <form
+          className="mx-1 min-w-0 flex-1"
+          onSubmit={(event) => {
+            event.preventDefault()
+            navigate(draft)
+          }}
+        >
+          <input
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            placeholder="输入 HTTP(S) 地址"
+            aria-label="浏览器地址"
+            spellCheck={false}
+            autoComplete="off"
+            className="h-[1.75rem] w-full rounded-md border border-border bg-surface-sunken px-3 text-body-sm text-text-1 outline-none transition-colors placeholder:text-text-3 focus-visible:border-border-strong"
+          />
+        </form>
+        {current ? (
+          <a
+            href={current}
+            target="_blank"
+            rel="noreferrer"
+            aria-label="在外部浏览器打开"
+            className="grid size-6 shrink-0 place-items-center rounded-md text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ExternalLink className="size-3.5" />
+          </a>
+        ) : null}
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col">
+        {current ? (
+          <>
+            <iframe
+              key={`${current}-${reloadSeed}`}
+              title="浏览器预览"
+              src={current}
+              sandbox="allow-scripts allow-same-origin allow-forms"
+              className="min-h-0 w-full flex-1 border-none bg-white"
+            />
+            <p className="shrink-0 px-3 py-1.5 text-center text-caption text-text-3">
+              部分站点禁止内嵌显示，若空白请使用右上按钮在外部浏览器打开。
+            </p>
+          </>
+        ) : (
+          <p className="flex h-full items-center justify-center text-body-sm text-text-3">
+            输入 HTTP(S) 地址开始浏览
+          </p>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** HTML 预览面板：源码 / 预览切换 + 刷新 + 复制 / 下载（沙箱 iframe，与会话卡片源码同源） */
+function HtmlPanel({ html }: { html: HtmlBlockRef }) {
+  const [view, setView] = React.useState<"preview" | "source">("preview")
+  const [reloadSeed, setReloadSeed] = React.useState(0)
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-3">
+        <span
+          className="min-w-0 flex-1 truncate text-body-sm font-semibold text-text-1"
+          title={html.title || undefined}
+        >
+          {html.title || "未命名页面"}
+        </span>
+        <div
+          role="group"
+          aria-label="切换源码与预览"
+          className="flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-surface-tint p-0.5"
+        >
+          {(["preview", "source"] as const).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              aria-pressed={view === mode}
+              onClick={() => setView(mode)}
+              className={cn(
+                "flex h-[1.375rem] cursor-pointer items-center gap-1 rounded px-2.5 text-caption font-semibold transition-colors duration-(--duration-instant) ease-glass outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                view === mode
+                  ? "bg-surface-selected text-text-1 shadow-sm"
+                  : "text-text-3 hover:text-text-1"
+              )}
+            >
+              {mode === "preview" ? <Eye className="size-3" /> : <FileCode className="size-3" />}
+              {mode === "preview" ? "预览" : "源码"}
+            </button>
+          ))}
+        </div>
+        {view === "preview" ? (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label="重新加载预览"
+            onClick={() => setReloadSeed((seed) => seed + 1)}
+            className="shrink-0 text-text-3"
+          >
+            <RefreshCw className="size-3.5" />
+          </Button>
+        ) : null}
+        <span className="h-4 w-px shrink-0 bg-border" aria-hidden="true" />
+        <CopyAction code={html.code} />
+        <DownloadAction code={html.code} title={html.title} />
+      </div>
+      {view === "preview" ? (
+        <iframe
+          key={reloadSeed}
+          title="HTML 侧边栏预览"
+          sandbox="allow-scripts"
+          srcDoc={html.code}
+          className="min-h-0 w-full flex-1 border-none bg-white"
+        />
+      ) : (
+        <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-body-sm leading-relaxed whitespace-pre text-text-1">
+          <code>{html.code}</code>
+        </pre>
+      )}
+    </div>
+  )
+}
+
+/* ============ 产出文件按类型分发查看器 ============ */
+
+/** 产出文件的查看器形态（卡片图标 / 类别标签与抽屉预览共用） */
+export type FileViewerKind =
+  | "html" // 预览 / 源码切换（iframe）
+  | "markdown" // 渲染 / 源码切换（MdLite）
+  | "svg" // 预览 / 源码切换（img）
+  | "table" // 表格直接展示（csv / tsv / xlsx…）
+  | "richtext" // 富文本直接展示（docx / rtf…）
+  | "slides" // 幻灯片直接展示（pptx…）
+  | "pdf" // PDF 文本流（后端 pdf-extract 解析）
+  | "image" // 图片真渲染（后端 base64 dataURL）
+  | "code" // 纯文本代码（行号视图）
+  | "placeholder" // 二进制等不可解析类型（占位说明）
+
+const EXT_KIND: Record<string, FileViewerKind> = {
+  html: "html", htm: "html", xhtml: "html",
+  md: "markdown", markdown: "markdown", mdx: "markdown",
+  svg: "svg",
+  csv: "table", tsv: "table", xlsx: "table", xls: "table", ods: "table",
+  docx: "richtext", doc: "richtext", rtf: "richtext", odt: "richtext",
+  pptx: "slides", ppt: "slides", odp: "slides",
+  pdf: "pdf",
+  png: "image", jpg: "image", jpeg: "image", gif: "image", webp: "image",
+  bmp: "image", ico: "image",
+  zip: "placeholder", rar: "placeholder", "7z": "placeholder", tar: "placeholder",
+  gz: "placeholder", exe: "placeholder", dmg: "placeholder", bin: "placeholder",
+  mp4: "placeholder", mov: "placeholder", mp3: "placeholder", wav: "placeholder",
+}
+
+/** 按文件名扩展名（识别不了再兜底语言名）判定查看器形态 */
+export function detectFileViewer(name: string, language: string): FileViewerKind {
+  const byExt = name.includes(".")
+    ? EXT_KIND[(name.split(".").pop() ?? "").toLowerCase()]
+    : undefined
+  return byExt ?? EXT_KIND[language.toLowerCase()] ?? "code"
+}
+
+/** 查看器形态的类别展示名（卡片类别标签 / 预览页脚共用） */
+export const FILE_KIND_LABEL: Record<FileViewerKind, string> = {
+  html: "网页",
+  markdown: "文档",
+  svg: "图像",
+  table: "表格",
+  richtext: "文档",
+  slides: "演示",
+  pdf: "PDF",
+  image: "图像",
+  code: "代码",
+  placeholder: "文件",
+}
+
+/** 行号代码视图（源码模式与纯文本文件共用） */
+function LineCodeView({ code }: { code: string }) {
+  const lines = code.replace(/\n$/, "").split("\n")
+  return (
+    <div className="min-h-0 flex-1 overflow-auto px-3 py-2.5">
+      <pre className="font-mono text-body-sm leading-relaxed whitespace-pre text-text-1">
+        <code>
+          {lines.map((line, index) => (
+            <span key={index} className="flex">
+              <span
+                aria-hidden="true"
+                className="mr-3 w-8 shrink-0 select-none text-right text-text-3 tabular-nums"
+              >
+                {index + 1}
+              </span>
+              <span className="min-w-0 flex-1 break-all">{line || " "}</span>
+            </span>
+          ))}
+        </code>
+      </pre>
+    </div>
+  )
+}
+
+/** 表格视图：有后端解析的 sheets 时按真实行列渲染（多 sheet 切换）；
+ *  无则回退文本约定（首行表头，每行按制表符或逗号切分——产出物 csv/tsv 文本路径） */
+function TablePanel({ code, sheets }: { code: string; sheets?: Sheet[] }) {
+  const [active, setActive] = React.useState(0)
+  if (sheets && sheets.length > 0) {
+    const sheet = sheets[Math.min(active, sheets.length - 1)]
+    const [header, ...body] = sheet.rows
+    const columnCount = Math.max(...sheet.rows.map((row) => row.length), 1)
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        {sheets.length > 1 ? (
+          <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-border px-2 py-1.5">
+            {sheets.map((item, index) => (
+              <button
+                key={item.name}
+                type="button"
+                onClick={() => setActive(index)}
+                className={cn(
+                  "shrink-0 cursor-pointer rounded-md px-2 py-0.5 text-caption transition-colors duration-(--duration-instant) ease-glass",
+                  index === Math.min(active, sheets.length - 1)
+                    ? "bg-surface-selected font-semibold text-text-1"
+                    : "text-text-3 hover:text-text-1"
+                )}
+              >
+                {item.name}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        <div className="min-h-0 flex-1 overflow-auto p-3">
+          <table className="w-full border-collapse text-body-sm">
+            <thead>
+              <tr>
+                {Array.from({ length: columnCount }, (_, i) => (
+                  <th
+                    key={i}
+                    className="sticky top-0 border border-border bg-surface-tint px-2.5 py-1.5 text-left font-semibold text-text-1"
+                  >
+                    {header?.[i] ?? `列 ${i + 1}`}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {body.map((row, r) => (
+                <tr key={r} className="odd:bg-surface-tint/40">
+                  {Array.from({ length: columnCount }, (_, c) => (
+                    <td key={c} className="border border-border px-2.5 py-1.5 text-text-2">
+                      {row[c] ?? ""}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {sheet.truncated ? (
+            <p className="mt-2 text-caption text-text-3">超出预览上限，行列已截断</p>
+          ) : null}
+        </div>
+      </div>
+    )
+  }
+  const rows = code
+    .replace(/\n$/, "")
+    .split("\n")
+    .filter((line) => line.trim())
+    .map((line) => line.split(line.includes("\t") ? "\t" : ",").map((cell) => cell.trim()))
+  const [header, ...body] = rows
+  const columnCount = Math.max(...rows.map((row) => row.length), 1)
+  return (
+    <div className="min-h-0 flex-1 overflow-auto p-3">
+      <table className="w-full border-collapse text-body-sm">
+        <thead>
+          <tr>
+            {Array.from({ length: columnCount }, (_, i) => (
+              <th
+                key={i}
+                className="sticky top-0 border border-border bg-surface-tint px-2.5 py-1.5 text-left font-semibold text-text-1"
+              >
+                {header?.[i] ?? `列 ${i + 1}`}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {body.map((row, r) => (
+            <tr key={r} className="odd:bg-surface-tint/40">
+              {Array.from({ length: columnCount }, (_, c) => (
+                <td key={c} className="border border-border px-2.5 py-1.5 text-text-2">
+                  {row[c] ?? ""}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+/** 富文本视图（docx 原型内容）：空行分段，# / ## 行作小标题 */
+function RichTextPanel({ code }: { code: string }) {
+  const blocks = code
+    .replace(/\n$/, "")
+    .split(/\n{2,}/)
+    .map((block) => block.trim())
+    .filter(Boolean)
+  return (
+    <div className="min-h-0 flex-1 overflow-auto px-4 py-3">
+      {blocks.map((block, i) => {
+        const heading = /^(#{1,3})\s+(.*)$/.exec(block)
+        if (heading) {
+          return (
+            <p
+              key={i}
+              className={cn(
+                "font-heading font-semibold text-text-1",
+                heading[1].length === 1 ? "text-body" : "text-body-sm",
+                i > 0 && "mt-3"
+              )}
+            >
+              {heading[2]}
+            </p>
+          )
+        }
+        return (
+          <p key={i} className="mt-1.5 text-body-sm leading-relaxed whitespace-pre-wrap text-text-2">
+            {block}
+          </p>
+        )
+      })}
+    </div>
+  )
+}
+
+/** 幻灯片视图：有后端解析的 slides 时按真实分页渲染（标题 + 正文）；
+ *  无则回退文本约定（按 `---` 分页，单页时按一级标题分节——产出物文本路径） */
+function SlidesPanel({ code, slides }: { code: string; slides?: Slide[] }) {
+  if (slides && slides.length > 0) {
+    return (
+      <div className="min-h-0 flex-1 overflow-auto px-3 py-3">
+        <div className="flex flex-col gap-3">
+          {slides.map((slide, i) => (
+            <div key={i} className="lite rounded-xl p-4">
+              <div className="mb-2 flex items-center gap-2 text-caption text-text-3">
+                <span className="rounded-md border border-border bg-surface-tint px-1.5 py-0.5 font-medium">
+                  第 {i + 1} 页
+                </span>
+                <span>{slide.paragraphs.length} 段</span>
+              </div>
+              {slide.title ? (
+                <p className="font-heading text-body font-semibold text-text-1">{slide.title}</p>
+              ) : null}
+              {slide.paragraphs.map((paragraph, j) => (
+                <p key={j} className="mt-1.5 text-body-sm leading-relaxed whitespace-pre-wrap text-text-2">
+                  {paragraph}
+                </p>
+              ))}
+            </div>
+          ))}
+        </div>
+      </div>
+    )
+  }
+  const trimmed = code.replace(/\n$/, "")
+  let slides2 = trimmed.split(/\n---+\n/).map((s) => s.trim()).filter(Boolean)
+  if (slides2.length <= 1) {
+    slides2 = trimmed
+      .split(/\n(?=#\s)/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+  }
+  return (
+    <div className="min-h-0 flex-1 overflow-auto px-3 py-3">
+      <div className="flex flex-col gap-3">
+        {slides2.map((slide, i) => (
+          <div key={i} className="lite rounded-xl p-4">
+            <div className="mb-2 flex items-center gap-2 text-caption text-text-3">
+              <span className="rounded-md border border-border bg-surface-tint px-1.5 py-0.5 font-medium">
+                第 {i + 1} 页
+              </span>
+              <span>{slide.split("\n").length} 行</span>
+            </div>
+            <div className="text-body-sm leading-relaxed whitespace-pre-wrap text-text-1">
+              {slide}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/** 块流渲染（docx / pdf 真实结构：标题层级 / 段落 / 列表 / 表格） */
+function BlocksView({ blocks }: { blocks: Block[] }) {
+  return (
+    <div className="min-h-0 flex-1 overflow-auto px-4 py-3">
+      {blocks.map((block, i) => {
+        if (block.type === "heading") {
+          const size =
+            block.level <= 1 ? "text-body" : block.level === 2 ? "text-body-sm" : "text-label"
+          return (
+            <p
+              key={i}
+              className={cn(
+                "mt-3 first:mt-0 font-heading font-semibold text-text-1",
+                size
+              )}
+            >
+              {block.text}
+            </p>
+          )
+        }
+        if (block.type === "list") {
+          // 复用 MdLite 的嵌套列表渲染：ilvl 折算的 depth 还原真实层级
+          // （此前整表拍平到同一层，多级列表不可读）
+          const items: MdListItem[] = block.items.map((item) => ({
+            kind: block.ordered ? "ol" : "ul",
+            text: item.text,
+            depth: item.depth,
+          }))
+          return (
+            <div
+              key={i}
+              className="mt-1.5 flex flex-col gap-1.5 text-body-sm text-text-2"
+            >
+              {renderListLevel(items, 0, 0, `bv-${i}`).nodes}
+            </div>
+          )
+        }
+        if (block.type === "table") {
+          const [header, ...body] = block.rows
+          return (
+            <div key={i} className="mt-2 overflow-x-auto">
+              <table className="w-full border-collapse text-caption">
+                {header ? (
+                  <thead>
+                    <tr>
+                      {header.map((cell, c) => (
+                        <th
+                          key={c}
+                          className="border border-border bg-surface-tint px-2 py-1 text-left font-semibold text-text-1"
+                        >
+                          {cell}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                ) : null}
+                <tbody>
+                  {body.map((row, r) => (
+                    <tr key={r} className="odd:bg-surface-tint/40">
+                      {row.map((cell, c) => (
+                        <td key={c} className="border border-border px-2 py-1 text-text-2">
+                          {cell}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        }
+        return (
+          <p key={i} className="mt-1.5 text-body-sm leading-relaxed whitespace-pre-wrap text-text-2">
+            {block.text}
+          </p>
+        )
+      })}
+    </div>
+  )
+}
+
+/** 图片预览（后端 base64 dataURL 内联；与 svg 同渲染方式） */
+function ImagePanel({ src, name }: { src: string; name: string }) {
+  return (
+    <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-surface-sunken p-4">
+      <img src={src} alt={name} className="max-h-full max-w-full" />
+    </div>
+  )
+}
+
+/** 不可解析类型的占位视图（带原因时展示后端返回的具体说明） */
+function PlaceholderPanel({
+  file,
+  kindLabel,
+  reason,
+}: {
+  file: FilePreviewRef
+  kindLabel: string
+  reason?: string
+}) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 py-10 text-center">
+      <span className="grid size-12 place-items-center rounded-2xl border border-border bg-surface-2 text-text-3">
+        <FileQuestion className="size-6" />
+      </span>
+      <p className="font-heading text-body font-semibold text-text-2">
+        {kindLabel}暂不支持内容预览
+      </p>
+      <p className="max-w-[20rem] text-label leading-relaxed text-text-3">
+        {reason ?? `「${file.name}」为 ${file.language || kindLabel} 内容（原型阶段展示占位），正式版将按类型接入对应的预览能力。`}
+      </p>
+    </div>
+  )
+}
+
+/** 预览 / 源码分段切换（html / markdown / svg 用） */
+function PreviewToggle({
+  view,
+  onChange,
+  previewLabel,
+}: {
+  view: "preview" | "source"
+  onChange: (view: "preview" | "source") => void
+  previewLabel: string
+}) {
+  return (
+    <div
+      role="group"
+      aria-label="切换预览与源码"
+      className="flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-surface-tint p-0.5"
+    >
+      {(["preview", "source"] as const).map((mode) => (
+        <button
+          key={mode}
+          type="button"
+          aria-pressed={view === mode}
+          onClick={() => onChange(mode)}
+          className={cn(
+            "flex h-[1.375rem] cursor-pointer items-center gap-1 rounded px-2.5 text-caption font-semibold transition-colors duration-(--duration-instant) ease-glass outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            view === mode
+              ? "bg-surface-selected text-text-1 shadow-sm"
+              : "text-text-3 hover:text-text-1"
+          )}
+        >
+          {mode === "preview" ? <Eye className="size-3" /> : <FileCode className="size-3" />}
+          {mode === "preview" ? previewLabel : "源码"}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/** 产出文件预览面板：后端解析的结构化文档优先（doc 分支），其余按类型分发
+ *  查看器（可渲染类型支持预览 / 源码切换）。
+ *  挂载处以 file.key 为 React key —— 页签内容更换时组件重挂载，
+ *  view / sheet 等内部状态自然重置。 */
+function FilePanel({ file }: { file: FilePreviewRef }) {
+  const kind = detectFileViewer(file.name, file.language)
+  const doc = file.doc
+  const [view, setView] = React.useState<"preview" | "source">("preview")
+  const lines = file.code.replace(/\n$/, "").split("\n")
+  const toggleable =
+    !doc && !file.pending && !file.unsupportedReason &&
+    (kind === "html" || kind === "markdown" || kind === "svg")
+  const previewLabel =
+    kind === "markdown" ? "渲染" : kind === "svg" ? "图像" : "预览"
+  const svgUrl = `data:image/svg+xml;utf8,${encodeURIComponent(file.code)}`
+  const kindLabel = FILE_KIND_LABEL[kind]
+  // 文档模式的复制 / 下载正文：markdown 投影（code 为空时的兜底来源）
+  const textBody = file.code || (doc ? docToMarkdown(doc) : "")
+
+  let content: React.ReactNode
+  if (file.pending) {
+    content = (
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 text-text-3">
+        <Loader2 className="size-5 animate-spin" aria-hidden="true" />
+        <span className="text-caption">解析中…</span>
+      </div>
+    )
+  } else if (file.unsupportedReason) {
+    content = <PlaceholderPanel file={file} kindLabel={kindLabel} reason={file.unsupportedReason} />
+  } else if (doc && doc.kind === "image" && doc.dataUrl) {
+    content = <ImagePanel src={doc.dataUrl} name={file.name} />
+  } else if (doc?.sheets && doc.sheets.length > 0) {
+    content = <TablePanel code={file.code} sheets={doc.sheets} />
+  } else if (doc?.slides && doc.slides.length > 0) {
+    content = <SlidesPanel code={file.code} slides={doc.slides} />
+  } else if (doc?.blocks && doc.blocks.length > 0) {
+    content = <BlocksView blocks={doc.blocks} />
+  } else if (doc) {
+    // 解析成功但无内容（空文档 / 无文本层 PDF）
+    content = <PlaceholderPanel file={file} kindLabel={kindLabel} reason="未从文档中提取到可展示内容" />
+  } else if (view === "preview" && kind === "html") {
+    content = (
+      <iframe
+        title="HTML 文件预览"
+        sandbox="allow-scripts"
+        srcDoc={file.code}
+        className="min-h-0 w-full flex-1 border-none bg-white"
+      />
+    )
+  } else if (view === "preview" && kind === "markdown") {
+    content = (
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+        <MdLite text={file.code} final />
+      </div>
+    )
+  } else if (view === "preview" && kind === "svg") {
+    content = (
+      <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-surface-sunken p-4">
+        <img src={svgUrl} alt={file.name} className="max-h-full max-w-full" />
+      </div>
+    )
+  } else if (kind === "table") {
+    content = <TablePanel code={file.code} />
+  } else if (kind === "richtext") {
+    content = <RichTextPanel code={file.code} />
+  } else if (kind === "slides") {
+    content = <SlidesPanel code={file.code} />
+  } else if (kind === "pdf" || kind === "image") {
+    content = <PlaceholderPanel file={file} kindLabel={kindLabel} reason="未获取到解析结果" />
+  } else if (kind === "placeholder") {
+    content = <PlaceholderPanel file={file} kindLabel={kindLabel} />
+  } else {
+    content = <LineCodeView code={file.code} />
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-3">
+        <FileCode2 className="size-3.5 shrink-0 text-[#b07df6]" />
+        <span
+          className="min-w-0 flex-1 truncate text-body-sm font-semibold text-text-1"
+          title={file.name}
+        >
+          {file.name}
+        </span>
+        {toggleable ? <PreviewToggle view={view} onChange={setView} previewLabel={previewLabel} /> : null}
+        <span className="h-4 w-px shrink-0 bg-border" aria-hidden="true" />
+        <CopyAction code={textBody} />
+        <DownloadAction code={textBody} title={file.name} />
+      </div>
+      {content}
+      {/* 行数 / 摘要信息放在 footer，避免与切换按钮争挤 */}
+      <div className="flex h-7 shrink-0 items-center gap-2 border-t border-border px-3 text-caption text-text-3">
+        <span>{file.language || "text"}</span>
+        <span className="tabular-nums">
+          {file.pending ? "解析中…" : doc ? docSummary(doc) : `${lines.length} 行`}
+        </span>
+        <span className="min-w-0 flex-1" />
+        <span>{kindLabel}</span>
+      </div>
+    </div>
+  )
+}
+
+/** 会话右侧抽屉：顶栏（开始 / 工具页签 + 新建 + 全屏 + 收起）+ 内容区 */
+export function SessionDrawer({
+  project,
+  tabs,
+  activeTabId,
+  full = false,
+  className,
+  workspaceEntries,
+  onOpenWorkspaceFile,
+  onOpenTool,
+  onCloseTab,
+  onSelectTab,
+  onToggleFull,
+  onClose,
+}: {
+  project: Project | null
+  tabs: DrawerTab[]
+  activeTabId: string | null
+  /** 抽屉全屏态（占掉会话页） */
+  full?: boolean
+  /** 外层容器控制宽度（常规 w-full / 全屏 h-full w-full） */
+  className?: string
+  /** 真实工作区条目（桌面端扫描结果；省略时 FilesPanel 回退 mock） */
+  workspaceEntries?: WorkspaceEntry[]
+  /** 文件点击预览回调 */
+  onOpenWorkspaceFile?: (path: string) => void
+  onOpenTool: (tool: DrawerTool) => void
+  onCloseTab: (id: string) => void
+  onSelectTab: (id: string) => void
+  /** 全屏 / 退出全屏切换 */
+  onToggleFull?: () => void
+  onClose: () => void
+}) {
+  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null
+  const workspacePath =
+    project?.folders.find((folder) => folder.primary)?.path ??
+    project?.folders[0]?.path ??
+    null
+
+  return (
+    <aside
+      aria-label="会话侧边栏"
+      className={cn(
+        "flex min-w-0 flex-none flex-col border-l border-border bg-surface-1",
+        className
+      )}
+    >
+      {/* 顶栏：页签条。页签数量不可控（每个 HTML 预览各占一个）：超出时横向滚动，
+          右侧操作区保持可见 */}
+      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-border px-2.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {tabs.length === 0 ? (
+            <span className="flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border-strong bg-surface-selected px-2.5 text-body-sm font-semibold text-text-1">
+              <Compass className="size-3.5" />
+              开始
+            </span>
+          ) : (
+            tabs.map((tab) => {
+              const active = tab.id === activeTabId
+              return (
+                <span
+                  key={tab.id}
+                  className={cn(
+                    "flex h-7 shrink-0 items-center gap-1 rounded-md border pl-2.5 pr-1 text-body-sm font-medium transition-colors duration-(--duration-instant) ease-glass",
+                    active
+                      ? "border-border-strong bg-surface-selected text-text-1"
+                      : "border-transparent text-text-2 hover:bg-surface-hover"
+                  )}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectTab(tab.id)}
+                    aria-pressed={active}
+                    className="flex cursor-pointer items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <ToolIcon tool={tab.tool} className="size-3.5" />
+                    <span className="max-w-[7rem] truncate">{tabLabel(tab)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`关闭 ${TOOL_META[tab.tool].label} 页签`}
+                    onClick={() => onCloseTab(tab.id)}
+                    className="grid size-4 cursor-pointer place-items-center rounded text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <X className="size-3" />
+                  </button>
+                </span>
+              )
+            })
+          )}
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label="打开工具页签"
+                className="shrink-0 text-text-3"
+              >
+                <Plus className="size-4" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="start" className="w-44">
+              <div className="flex flex-col gap-0.5">
+                {TOOL_ORDER.map((tool) => (
+                  <button
+                    key={tool}
+                    type="button"
+                    onClick={() => onOpenTool(tool)}
+                    className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm text-text-1 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <ToolIcon tool={tool} className="size-3.5" />
+                    {TOOL_META[tool].label}
+                  </button>
+                ))}
+              </div>
+            </PopoverContent>
+          </Popover>
+        </div>
+        {/* 右上角操作区：全屏切换（收起按钮左侧）+ 收起（与头部展开按钮同组 PanelRight 图标） */}
+        {onToggleFull ? (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={full ? "退出侧边栏全屏" : "侧边栏全屏"}
+            aria-pressed={full}
+            onClick={onToggleFull}
+            className={cn(
+              "text-text-2",
+              full && "bg-surface-selected text-text-1"
+            )}
+          >
+            {full ? (
+              <Minimize2 className="size-4" />
+            ) : (
+              <Maximize2 className="size-4" />
+            )}
+          </Button>
+        ) : null}
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label="收起侧边栏"
+          onClick={onClose}
+          className="text-text-2"
+        >
+          <PanelRightClose className="size-4" />
+        </Button>
+      </div>
+
+      {/* 内容区：开始页 / 工具面板 */}
+      {activeTab === null ? (
+        <DrawerHome onOpenTool={onOpenTool} />
+      ) : activeTab.tool === "files" ? (
+        <FilesPanel
+          path={workspacePath}
+          entries={workspaceEntries}
+          onOpenFile={onOpenWorkspaceFile}
+        />
+      ) : activeTab.tool === "terminal" ? (
+        <TerminalPanel path={workspacePath} />
+      ) : activeTab.tool === "html" && activeTab.html ? (
+        <HtmlPanel html={activeTab.html} />
+      ) : activeTab.tool === "mermaid" && activeTab.mermaid ? (
+        <MermaidPanel mermaid={activeTab.mermaid} />
+      ) : activeTab.tool === "file" && activeTab.file ? (
+        <FilePanel
+          key={`${activeTab.file.key}:${activeTab.file.pending ? "p" : "d"}`}
+          file={activeTab.file}
+        />
+      ) : (
+        <BrowserPanel />
+      )}
+    </aside>
+  )
+}

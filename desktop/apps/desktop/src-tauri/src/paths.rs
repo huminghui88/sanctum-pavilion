@@ -1,0 +1,213 @@
+//! 数据目录布局：全部数据落在「存储根目录」下的两个子目录，按可重建性分层。
+//!
+//!   <storage_root>/
+//!   ├── data/                     # 稳定数据（丢失后果严重，迁移时复制走）
+//!   │   ├── sanctum.db            #   SQLite：项目 / 会话 / 消息 / 供应商 / 知识库配置
+//!   │   │                         #   + 切片内容 / 提取文本 / 向量 BLOB（重建需调模型）
+//!   │   └── docs/                 #   导入文档的原件副本（丢失需重新找文件 + 重新导入）
+//!   └── cache/                    # 可重建缓存（迁移时不复制，到新位置自动重建）
+//!       ├── tantivy/              #   全文索引（从 data 里的切片内容无模型重建）
+//!       ├── monavec/              #   向量索引（从 data 里的向量 BLOB 无模型重建）
+//!       └── webview/              #   WebView2 用户数据目录（localStorage 等 UI 偏好）
+//!
+//! 存储根默认即「应用程序运行目录」（exe 所在目录）；用户可在设置里改到别处，
+//! 改动需做数据迁移（复制 data、在新位置重建 cache、清理旧位置）并重启应用。
+//!
+//! 「当前根目录」本身记在一个固定不动的锚点文件 `<exe_dir>/storage.root` 里，
+//! 解决「路径存哪里」的鸡生蛋：锚点永远贴着可执行文件、不随迁移移动。
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// 应用程序可执行文件所在目录（锚点、迁移标记的固定栖息地）
+pub fn exe_dir() -> std::io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    exe.parent()
+        .map(|p| p.to_path_buf())
+        .ok_or_else(|| std::io::Error::other("无法定位可执行文件目录"))
+}
+
+fn exe_dir_or_cwd() -> PathBuf {
+    exe_dir().unwrap_or_else(|_| {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    })
+}
+
+/// 锚点文件：记录「当前存储根」；缺省即运行目录
+fn anchor_path() -> PathBuf {
+    exe_dir_or_cwd().join("storage.root")
+}
+
+/// 迁移标记文件：迁移完成后写入，记录旧根目录，供下次启动强制重建缓存 + 清理旧位置
+fn migrated_path() -> PathBuf {
+    exe_dir_or_cwd().join("storage.just-migrated")
+}
+
+/// 解析当前存储根：读锚点（且目录确实存在）→ 回落运行目录。
+/// 进程内只解析一次并缓存（迁移后会重启，新进程重新解析）。
+static STORAGE_ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn storage_root() -> PathBuf {
+    STORAGE_ROOT
+        .get_or_init(|| {
+            let anchor = std::fs::read_to_string(anchor_path()).ok();
+            if let Some(raw) = anchor {
+                let path = PathBuf::from(raw.trim());
+                // 锚点指向的目录仍可用才生效；被外部删除则回落运行目录，避免起不来
+                if path.is_dir() {
+                    let _ = ensure_dir(&path.join("data"));
+                    let _ = ensure_dir(&path.join("cache"));
+                    return path;
+                }
+            }
+            let dir = exe_dir_or_cwd();
+            let _ = ensure_dir(&dir.join("data"));
+            let _ = ensure_dir(&dir.join("cache"));
+            dir
+        })
+        .clone()
+}
+
+/// 稳定数据根目录（sanctum.db / docs 挂在其下）
+pub fn data_root() -> PathBuf {
+    let dir = storage_root().join("data");
+    let _ = ensure_dir(&dir);
+    dir
+}
+
+/// 可重建缓存根目录（tantivy / monavec / webview 挂在其下）
+pub fn cache_root() -> PathBuf {
+    let dir = storage_root().join("cache");
+    let _ = ensure_dir(&dir);
+    dir
+}
+
+/// SQLite 数据库文件路径
+pub fn db_path() -> std::io::Result<PathBuf> {
+    Ok(data_root().join("sanctum.db"))
+}
+
+/// Tantivy 全文索引目录
+pub fn fts_dir() -> std::io::Result<PathBuf> {
+    let dir = cache_root().join("tantivy");
+    ensure_dir(&dir)?;
+    Ok(dir)
+}
+
+/// MonaVec 向量索引目录
+pub fn vector_dir() -> std::io::Result<PathBuf> {
+    let dir = cache_root().join("monavec");
+    ensure_dir(&dir)?;
+    Ok(dir)
+}
+
+/// 导入文档的原件副本目录
+pub fn docs_dir() -> std::io::Result<PathBuf> {
+    let dir = data_root().join("docs");
+    ensure_dir(&dir)?;
+    Ok(dir)
+}
+
+/// WebView2 用户数据目录（经 builder.data_directory 注入，见 lib.rs::run）
+pub fn webview_dir() -> std::io::Result<PathBuf> {
+    let dir = cache_root().join("webview");
+    ensure_dir(&dir)?;
+    Ok(dir)
+}
+
+/* ============ 迁移辅助：锚点读写 / 目录工具 ============ */
+
+/// 写入锚点（把「当前存储根」固定下来）
+pub fn write_storage_anchor(root: &Path) -> std::io::Result<()> {
+    std::fs::write(anchor_path(), root.to_string_lossy().as_ref())
+}
+
+/// 写入迁移标记（记录旧根目录，供下次启动消费）
+pub fn write_just_migrated(old_root: &Path) -> std::io::Result<()> {
+    std::fs::write(migrated_path(), old_root.to_string_lossy().as_ref())
+}
+
+/// 消费迁移标记：返回 Some(旧根) 表示本次启动紧跟在一次迁移之后；同时删除标记
+pub fn take_just_migrated() -> Option<PathBuf> {
+    let raw = std::fs::read_to_string(migrated_path()).ok()?;
+    let _ = std::fs::remove_file(migrated_path());
+    let path = PathBuf::from(raw.trim());
+    if path.as_os_str().is_empty() {
+        None
+    } else {
+        Some(path)
+    }
+}
+
+/// 判断两个路径是否指向同一目录（能 canonicalize 就比真实路径，否则比规范化字符串）
+pub fn same_dir(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => {
+            let norm = |p: &Path| -> String {
+                let s = p.to_string_lossy().to_lowercase().replace('\\', "/");
+                s.trim_end_matches('/').to_string()
+            };
+            norm(a) == norm(b)
+        }
+    }
+}
+
+fn ensure_dir(path: &Path) -> std::io::Result<()> {
+    if !path.exists() {
+        std::fs::create_dir_all(path)?;
+    }
+    Ok(())
+}
+
+/// 递归复制目录（目标已存在的同名文件覆盖）。用于迁移 data/。
+pub fn copy_dir_all(from: &Path, to: &Path) -> std::io::Result<()> {
+    ensure_dir(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let src = entry.path();
+        let dst = to.join(entry.file_name());
+        if src.is_dir() {
+            copy_dir_all(&src, &dst)?;
+        } else {
+            std::fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
+}
+
+/// 老布局（sanctum.db 直接躺在 cache/ 下、docs 也在 cache/）一次性折叠到新分层。
+/// 仅当新分层尚未成形（data/sanctum.db 不存在）且老 cache 顶层有 db 时执行。
+pub fn fold_legacy_layout(root: &Path) {
+    let legacy_db = root.join("cache").join("sanctum.db");
+    let new_db = root.join("data").join("sanctum.db");
+    if new_db.exists() || !legacy_db.exists() {
+        return;
+    }
+    let _ = ensure_dir(&root.join("data"));
+    // 搬数据库主文件及 WAL / SHM 边车
+    for name in ["sanctum.db", "sanctum.db-wal", "sanctum.db-shm"] {
+        let src = root.join("cache").join(name);
+        if src.exists() {
+            let _ = std::fs::rename(&src, root.join("data").join(name));
+        }
+    }
+    // 搬原件副本目录 cache/docs → data/docs
+    let legacy_docs = root.join("cache").join("docs");
+    if legacy_docs.exists() {
+        let _ = std::fs::rename(&legacy_docs, root.join("data").join("docs"));
+    }
+    // tantivy / monavec / webview 留在 cache 原位，仍按可重建缓存对待
+}
+
+/// 清理迁移后遗留的旧位置：只删旧根下的 data/ 与 cache/ 子树，
+/// 绝不碰旧根本身（旧根若是运行目录，里面还躺着可执行文件与锚点）。
+pub fn cleanup_migrated_root(old_root: &Path) {
+    for sub in ["data", "cache"] {
+        let dir = old_root.join(sub);
+        if dir.exists() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+    // 老布局折叠遗留的空 cache/sanctum.db 等已被 rename 走；此处无需额外处理
+}

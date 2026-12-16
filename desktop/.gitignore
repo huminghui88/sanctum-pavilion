@@ -1,0 +1,12 @@
+# Tauri 代码生成产物
+src-tauri/gen
+
+# Rust 构建产物（运行目录下的 cache/ 由 .gitignore 的 cache 规则覆盖，见下）
+src-tauri/target
+
+# 前端构建产物与依赖
+node_modules
+dist
+
+# 运行期数据（debug 运行时缓存在 target/debug/cache）
+cache/

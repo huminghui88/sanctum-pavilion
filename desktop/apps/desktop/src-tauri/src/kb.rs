@@ -1,0 +1,2336 @@
+//! 知识大脑：文档树 / 切片 / 检索 / 镜像同步 / 摄入。
+//!
+//! 职责划分：前端知识面板维护内存镜像并经 kb_save_config 回写（debounce）；
+//! 后端是检索与摄入的唯一执行者。kb_save_config 以 diff 驱动后端副作用：
+//! 节点删除级联清理切片 / 索引 / 向量；切片启用状态变化即时更新全文索引。
+//!
+//! 并发约定：rusqlite Connection 非 Sync（持有其引用的 future 失去 Send），
+//! 检索与摄入拆为阶段函数，由命令层按「锁库 → 无锁网络 → 锁库」编排；
+//! 锁序恒为 db → fts → vectors。
+
+use std::collections::{HashMap, HashSet};
+
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::error::{AppError, AppResult};
+use crate::fts::{FtsDoc, FtsIndex};
+use crate::ingest;
+use crate::net;
+use crate::vecs::VectorStore;
+
+/* ============ 文档树解析 ============ */
+
+fn node_kind(node: &Value) -> String {
+    node.get("kind").and_then(|v| v.as_str()).unwrap_or("file").to_string()
+}
+
+fn node_id(node: &Value) -> String {
+    node.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string()
+}
+
+/// 知识库关联的全部文档（docIds 直接关联 + folderIds 子树关联）
+fn docs_in_base(base: &Value, nodes: &[Value]) -> Vec<Value> {
+    let doc_ids: Vec<String> = base
+        .get("docIds")
+        .and_then(|v| v.as_array())
+        .map(|items| items.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    let folder_ids: HashSet<String> = base
+        .get("folderIds")
+        .and_then(|v| v.as_array())
+        .map(|items| items.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+
+    let mut covered: HashSet<String> = HashSet::new();
+    covered.extend(doc_ids);
+    let mut queue: Vec<String> = folder_ids.iter().cloned().collect();
+    while let Some(parent) = queue.pop() {
+        for node in nodes {
+            let parent_id = node.get("parentId").and_then(|v| v.as_str()).unwrap_or("");
+            if parent_id == parent {
+                let id = node_id(node);
+                if !covered.contains(&id) {
+                    covered.insert(id.clone());
+                    queue.push(id);
+                }
+            }
+        }
+    }
+
+    nodes
+        .iter()
+        .filter(|node| {
+            node_kind(node) == "file"
+                && covered.contains(&node_id(node))
+                && node.get("status").and_then(|v| v.as_str()) == Some("ready")
+        })
+        .cloned()
+        .collect()
+}
+
+/// 某文档的启用切片 id（分段停用时其下子切片一并退出检索）
+fn enabled_chunk_ids(conn: &Connection, doc_id: &str) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT c.id FROM doc_chunks c
+         LEFT JOIN doc_segments s ON s.id = c.segment_id
+         WHERE c.doc_id = ?1 AND c.enabled = 1
+           AND (c.segment_id IS NULL OR s.enabled = 1)
+         ORDER BY c.seq",
+    )?;
+    let rows = stmt.query_map(params![doc_id], |row| row.get::<_, String>(0))?;
+    Ok(rows.filter_map(Result::ok).collect())
+}
+
+/// 在供应商列表中查找指定 id 的模型（返回 provider 与 model 引用）
+pub fn find_model<'a>(
+    providers: &'a [Value],
+    model_id: &str,
+    require_enabled: bool,
+    category: Option<&str>,
+) -> Option<(&'a Value, &'a Value)> {
+    for provider in providers {
+        if require_enabled && !provider.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true) {
+            continue;
+        }
+        if let Some(models) = provider.get("models").and_then(|v| v.as_array()) {
+            for model in models {
+                if model.get("id").and_then(|v| v.as_str()) != Some(model_id) {
+                    continue;
+                }
+                if let Some(category) = category {
+                    if model.get("category").and_then(|v| v.as_str()) != Some(category) {
+                        continue;
+                    }
+                }
+                if require_enabled
+                    && !model.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false)
+                {
+                    continue;
+                }
+                return Some((provider, model));
+            }
+        }
+    }
+    None
+}
+
+/// 启动时校验 FTS 索引口径版本：分词规则 / 字段语义升级后旧索引不可继续
+/// 复用（数字字面量 1.4 此前被拆成散词、标题短语缺失等），按库里启用切片
+/// 全量重建一次——无需用户重新导入文档
+pub fn ensure_index_version(conn: &Connection, fts: &mut FtsIndex) -> AppResult<()> {
+    if crate::db::kv_get(conn, "fts-index-version")?.as_deref() == Some(crate::fts::INDEX_VERSION) {
+        return Ok(());
+    }
+    rebuild_index_now(conn, fts)
+}
+
+/// 无条件按库里启用切片全量重建全文索引，并写入版本标记。
+/// 迁移到新存储根后 cache/tantivy 为空，但库里版本标记仍是最新——若不强制重建，
+/// 检索会对着空索引返回空结果，故启动消费迁移标记时走这里。
+pub fn rebuild_index_now(conn: &Connection, fts: &mut FtsIndex) -> AppResult<()> {
+    let mut stmt = conn.prepare(
+        "SELECT id, doc_id, title, content FROM doc_chunks WHERE enabled = 1",
+    )?;
+    let rows = stmt.query_map(params![], |row| {
+        Ok(FtsDoc {
+            chunk_id: row.get(0)?,
+            doc_id: row.get(1)?,
+            title: row.get(2)?,
+            content: row.get(3)?,
+        })
+    })?;
+    let mut docs: Vec<FtsDoc> = Vec::new();
+    for row in rows {
+        docs.push(row?);
+    }
+    fts.rebuild_all(&docs)?;
+    crate::db::kv_set(conn, "fts-index-version", Some(crate::fts::INDEX_VERSION))?;
+    Ok(())
+}
+
+/* ============ 检索类型 ============ */
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchInput {
+    pub query: String,
+    #[serde(default)]
+    pub base_ids: Vec<String>,
+    #[serde(default = "default_top_n")]
+    pub top_n: usize,
+    #[serde(default)]
+    pub budget_tokens: usize,
+    #[serde(default)]
+    pub mode: String,
+}
+
+fn default_top_n() -> usize {
+    6
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    pub doc_id: String,
+    pub doc_name: String,
+    /// 命中的子切片 id（检索粒度）；注入/展示的内容是其所属分段
+    pub chunk_id: String,
+    /// 所属分段 id（旧数据无分段时为 None）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub segment_id: Option<String>,
+    pub title: String,
+    pub content: String,
+    pub tokens: usize,
+    pub score: f32,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchOutcome {
+    pub mode: String,
+    pub bases: Vec<String>,
+    pub top_n: usize,
+    pub budget_tokens: usize,
+    pub budget_approx: bool,
+    pub hits: Vec<SearchHit>,
+    pub dropped: usize,
+    pub skipped_bases: Vec<String>,
+}
+
+/// 单个知识库的检索计划（纯数据库读取的产物）
+pub struct BasePlan {
+    pub base_name: String,
+    pub top_k: usize,
+    pub allowlist: Vec<String>,
+    pub doc_names: HashMap<String, String>,
+    pub reranker_model_id: Option<String>,
+    /// 该库文档涉及的全部 embedding 模型 id
+    pub embedding_model_ids: Vec<String>,
+}
+
+/// 候选切片（含相关性信号）
+pub(crate) struct Candidate {
+    chunk_id: String,
+    /// 所属分段（命中子切片 → 注入分段全文；NULL = 旧数据无分段，回退子切片自身）
+    segment_id: Option<String>,
+    doc_id: String,
+    doc_name: String,
+    title: String,
+    content: String,
+    tokens: usize,
+    fused_score: f32,
+    /// 有效查询词覆盖率（0~1）：用于相关性判定与展示
+    coverage: f32,
+    /// 标题整串命中查询意图片段（最强相关信号）
+    title_phrase_hit: bool,
+    /// 向量相似度绝对分（无向量通道时为 0）
+    vector_score: f32,
+}
+
+/// 候选批次（对应一个知识库；重排在批次级执行）
+pub struct CandidateBatch {
+    pub items: Vec<Candidate>,
+    pub reranker_model_id: Option<String>,
+}
+
+/// RRF 融合常数
+const RRF_K: f32 = 60.0;
+/// 通道融合权重（对齐 eBot RankFusion：向量 0.7 / 词法 0.3——语义向量排序更稳，
+/// 词法对精确术语更强）；查询含数字字面（型号 / 编号 / UC-05 类 token）时
+/// 词法权重抬升为 0.6 / 0.4（字面检索对编号类问题更可靠）
+const VECTOR_FUSION_WEIGHT: f32 = 0.7;
+const FTS_FUSION_WEIGHT: f32 = 0.3;
+const LITERAL_VECTOR_FUSION_WEIGHT: f32 = 0.4;
+const LITERAL_FTS_FUSION_WEIGHT: f32 = 0.6;
+/// 单切片注入上下文的包装开销（与前端 HIT_WRAPPER_TOKENS 一致）
+const HIT_WRAPPER_TOKENS: usize = 24;
+/// 相关性门槛（红线：知识库不存在相关内容的查询不得拼凑无关分段注入）：
+/// 有效查询词（剥疑问词后的 CJK bigram / 字面词）在候选（分段标题 + 正文）
+/// 中的覆盖率下限——低于此值说明候选只是碰巧共享少量通用词（如「格式」「记录」）
+const RELEVANCE_COVERAGE_FLOOR: f32 = 0.25;
+/// 向量相似度绝对下限（Qwen3-Embedding 实测：无关查询余弦 0.2~0.33，相关 0.55+）——
+/// 词法零命中时语义通道仍可召回同义改写的问题；低于此值不注入
+const VECTOR_SIMILARITY_FLOOR: f32 = 0.5;
+/// 标题短语命中加成：连续意图片段（如「范围与边界」「记录表单格式」）整串
+/// 出现在分段标题里是最强相关信号，在 RRF 基础上叠加（与 RRF 的 1/(k+rank) 同量级）
+const TITLE_PHRASE_BONUS: f32 = 0.008;
+/// 重排混合权重（对齐 eBot：召回信号 0.7 + 重排 0.3）——此前重排分数直接
+/// 覆盖召回分数，重排模型对无关短文本（版权行等）给出高噪声分时会压过标题强命中
+const RERANK_RECALL_WEIGHT: f32 = 0.7;
+const RERANK_SCORE_WEIGHT: f32 = 0.3;
+
+/// 按查询特征解析通道融合权重：查询含数字字面 token（如 LF314 / UC-05）时
+/// 词法权重抬升（对齐 eBot ResolveFusionWeights 的口径）
+fn resolve_fusion_weights(query_text: &str) -> (f32, f32) {
+    let has_literal = crate::fts::tokenize(query_text)
+        .iter()
+        .any(|token| token.text.chars().any(|c| c.is_ascii_digit()));
+    if has_literal {
+        (LITERAL_VECTOR_FUSION_WEIGHT, LITERAL_FTS_FUSION_WEIGHT)
+    } else {
+        (VECTOR_FUSION_WEIGHT, FTS_FUSION_WEIGHT)
+    }
+}
+
+/* ============ 检索阶段 ============ */
+
+/// 阶段一（锁库）：读取检索所需的全部元数据
+pub fn search_prepare(
+    conn: &Connection,
+    input: &SearchInput,
+) -> AppResult<(Vec<BasePlan>, Vec<String>, Vec<Value>)> {
+    let nodes: Vec<Value> = crate::db::read_json_list(
+        conn,
+        "SELECT data FROM doc_nodes ORDER BY created_at",
+        params![],
+    )?;
+    let mut bases = Vec::new();
+    for id in &input.base_ids {
+        if let Some(base) =
+            crate::db::read_json::<Value>(conn, "SELECT data FROM kb_bases WHERE id = ?1", params![id])?
+        {
+            bases.push(base);
+        }
+    }
+    let recall_policies: Vec<Value> =
+        crate::db::read_json_list(conn, "SELECT data FROM kb_recall_policies", params![])?;
+    let chunk_policies: Vec<Value> =
+        crate::db::read_json_list(conn, "SELECT data FROM kb_chunk_policies", params![])?;
+    let providers: Vec<Value> =
+        crate::db::read_json_list(conn, "SELECT data FROM providers ORDER BY position", params![])?;
+
+    let mut plans = Vec::new();
+    let mut skipped = Vec::new();
+    for base in &bases {
+        let base_name =
+            base.get("name").and_then(|v| v.as_str()).unwrap_or("知识库").to_string();
+        let docs = docs_in_base(base, &nodes);
+        if docs.is_empty() {
+            skipped.push(base_name);
+            continue;
+        }
+        let recall_id = base.get("recallPolicyId").and_then(|v| v.as_str());
+        let policy = recall_policies
+            .iter()
+            .find(|p| p.get("id").and_then(|v| v.as_str()) == recall_id);
+        let top_k = policy
+            .and_then(|p| p.get("topK").and_then(|v| v.as_u64()))
+            .map(|v| v as usize)
+            .unwrap_or(20)
+            .max(1);
+        let reranker_model_id = policy
+            .and_then(|p| p.get("rerankerModelId"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+
+        let mut allowlist: Vec<String> = Vec::new();
+        let mut doc_names = HashMap::new();
+        let mut embedding_model_ids: Vec<String> = Vec::new();
+        for doc in &docs {
+            let id = node_id(doc);
+            let name = doc.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            doc_names.insert(id.clone(), name);
+            allowlist.extend(enabled_chunk_ids(conn, &id)?);
+            // 文档绑定的切片策略 → embedding 模型
+            let policy_id = doc.get("chunkPolicyId").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(chunk_policy) = chunk_policies
+                .iter()
+                .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(policy_id))
+            {
+                if let Some(model_id) = chunk_policy
+                    .get("embeddingModelId")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    if !embedding_model_ids.iter().any(|existing| existing == model_id) {
+                        embedding_model_ids.push(model_id.to_string());
+                    }
+                }
+            }
+        }
+        plans.push(BasePlan {
+            base_name,
+            top_k,
+            allowlist,
+            doc_names,
+            reranker_model_id,
+            embedding_model_ids,
+        });
+    }
+    Ok((plans, skipped, providers))
+}
+
+/// 阶段二（无锁，async）：各 embedding 模型的查询向量化；失败则该模型无向量通道
+pub async fn embed_queries(
+    client: &reqwest::Client,
+    providers: &[Value],
+    plans: &[BasePlan],
+    query: &str,
+) -> HashMap<String, Vec<f32>> {
+    let mut query_vectors = HashMap::new();
+    let mut to_embed: Vec<String> = Vec::new();
+    for plan in plans {
+        for model_id in &plan.embedding_model_ids {
+            if !to_embed.contains(model_id) {
+                to_embed.push(model_id.clone());
+            }
+        }
+    }
+    for model_id in to_embed {
+        if let Some((provider, model)) = find_model(providers, &model_id, true, Some("embedding")) {
+            if let Ok(embedded) = net::embed_texts(client, provider, model, &[query.to_string()]).await
+            {
+                if let Some(vector) = embedded.into_iter().next() {
+                    query_vectors.insert(model_id, vector);
+                }
+            }
+        }
+    }
+    query_vectors
+}
+
+/// 切片行（含内容）
+struct ChunkRow {
+    doc_id: String,
+    title: String,
+    content: String,
+    tokens: usize,
+    segment_id: Option<String>,
+}
+
+fn load_chunk(conn: &Connection, chunk_id: &str) -> AppResult<Option<ChunkRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT doc_id, title, content, tokens, segment_id FROM doc_chunks WHERE id = ?1",
+    )?;
+    let mut rows = stmt.query(params![chunk_id])?;
+    match rows.next()? {
+        Some(row) => Ok(Some(ChunkRow {
+            doc_id: row.get(0)?,
+            title: row.get(1)?,
+            content: row.get(2)?,
+            tokens: row.get::<_, i64>(3)? as usize,
+            segment_id: row.get(4)?,
+        })),
+        None => Ok(None),
+    }
+}
+
+/// 分段行（父级：上下文注入单元）
+struct SegmentRow {
+    title: String,
+    content: String,
+    tokens: usize,
+}
+
+fn load_segment(conn: &Connection, segment_id: &str) -> AppResult<Option<SegmentRow>> {
+    let mut stmt =
+        conn.prepare("SELECT title, content, tokens FROM doc_segments WHERE id = ?1")?;
+    let mut rows = stmt.query(params![segment_id])?;
+    match rows.next()? {
+        Some(row) => Ok(Some(SegmentRow {
+            title: row.get(0)?,
+            content: row.get(1)?,
+            tokens: row.get::<_, i64>(2)? as usize,
+        })),
+        None => Ok(None),
+    }
+}
+
+/// 阶段三（锁 db + fts + vectors，同步）：全文 + 向量双通道检索与 RRF 融合
+pub fn search_execute(
+    conn: &Connection,
+    fts: &FtsIndex,
+    vectors: &mut VectorStore,
+    plans: &[BasePlan],
+    input: &SearchInput,
+    query_vectors: &HashMap<String, Vec<f32>>,
+) -> AppResult<Vec<CandidateBatch>> {
+    let mut batches: Vec<CandidateBatch> = Vec::new();
+    for plan in plans {
+        // —— 全文通道 ——
+        let fts_hits = fts.search(&input.query, &plan.allowlist, plan.top_k)?;
+
+        // —— 向量通道（按模型分别检索后合并） ——
+        let mut vector_hits: Vec<(String, f32)> = Vec::new();
+        for model_id in &plan.embedding_model_ids {
+            let Some(query_vector) = query_vectors.get(model_id) else { continue };
+            let hits = vectors.search(conn, model_id, query_vector, plan.top_k, &plan.allowlist)?;
+            vector_hits.extend(hits);
+        }
+        vector_hits
+            .sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+        // —— 加权 RRF 融合（对齐 eBot RankFusion：向量 0.7 / 词法 0.3，
+        //    数字字面查询词法抬升）——
+        let (vec_weight, fts_weight) = resolve_fusion_weights(&input.query);
+        let mut fused: HashMap<String, f32> = HashMap::new();
+        for (rank, (chunk_id, _)) in fts_hits.iter().enumerate() {
+            *fused.entry(chunk_id.clone()).or_insert(0.0) += fts_weight / (RRF_K + rank as f32);
+        }
+        for (rank, (chunk_id, _)) in vector_hits.iter().enumerate() {
+            *fused.entry(chunk_id.clone()).or_insert(0.0) += vec_weight / (RRF_K + rank as f32);
+        }
+        // 向量通道绝对相似度：对候选按原始向量精确算余弦（MonaVec 量化分只作排序
+        // 近似，值域不能作绝对门槛）；对全部候选（不止向量 top20）都计算，
+        // 保证词法召回的候选同样有语义分参与相关性判定与重排混合
+        let exact_vector_score = |chunk_id: &str| -> f32 {
+            let mut best = 0.0f32;
+            for model_id in &plan.embedding_model_ids {
+                if let Some(query_vector) = query_vectors.get(model_id) {
+                    let cosine = crate::vecs::exact_cosine(conn, model_id, chunk_id, query_vector);
+                    if cosine > best {
+                        best = cosine;
+                    }
+                }
+            }
+            best
+        };
+
+        // —— 相关性判定前置信号：有效查询词 + 标题整串短语 ——
+        // 词汇通道即使只命中通用 bigram（「什么」「是」等噪声已在有效词中剔除）
+        // 也会返回候选；没有绝对相关门槛时，无关查询（如知识库里根本没有的
+        // 「慢阻肺」）也会被拼进上下文并显示 100% 相关度——红线问题。
+        let relevance_terms = crate::fts::meaningful_query_terms(&input.query);
+        let phrase_runs = crate::fts::query_phrase_runs(&input.query);
+        let term_count = relevance_terms.len().max(1) as f32;
+
+        // —— 内容装配（子切片命中 → 分段全文注入单元）+ 同分段合并 + 截取 topK ——
+        // RRF 融合在子切片级进行；同分段多个子切片命中时只保留一条候选
+        //（分段全文），取最高融合分——避免同段重复占预算与名次
+        let mut items: Vec<Candidate> = Vec::new();
+        let mut seg_best: HashMap<String, usize> = HashMap::new();
+        for (chunk_id, score) in &fused {
+            let Some(chunk) = load_chunk(conn, chunk_id)? else { continue };
+            let doc_id = chunk.doc_id.clone();
+            let mut title = chunk.title;
+            let mut content = chunk.content;
+            let mut tokens = chunk.tokens;
+            let segment_id = chunk.segment_id.clone();
+            if let Some(seg_id) = &segment_id {
+                if let Some(segment) = load_segment(conn, seg_id)? {
+                    title = segment.title;
+                    content = segment.content;
+                    tokens = segment.tokens;
+                }
+            }
+            // 相关性信号：分段标题 + 正文（小写归一）中的有效词覆盖率、标题短语命中
+            let haystack = format!("{}\n{}", title, content).to_lowercase();
+            let matched = relevance_terms
+                .iter()
+                .filter(|term| haystack.contains(term.as_str()))
+                .count();
+            let coverage = (matched as f32 / term_count).min(1.0);
+            let title_lower = title.to_lowercase();
+            let title_phrase_hit = phrase_runs.iter().any(|run| title_lower.contains(run.as_str()));
+            let vector_score = exact_vector_score(chunk_id);
+
+            // 相关性门槛：有效词覆盖率达标 / 标题整串命中 / 语义相似度达标，
+            // 三者任一满足才视为「与问题相关」；否则该候选不进入上下文，
+            // 也不计入预算裁减（由 flow 的零命中分支告知模型「知识库无相关内容」）
+            let relevant = relevance_terms.is_empty()
+                || coverage >= RELEVANCE_COVERAGE_FLOOR
+                || title_phrase_hit
+                || vector_score >= VECTOR_SIMILARITY_FLOOR;
+            if !relevant {
+                continue;
+            }
+            // 标题命中整串短语：在 RRF 分数上叠加显著加成（与 RRF 同量级，
+            // 让标题真正表述问题的分段排到碰巧共享通用词的泛描述段之前）
+            let mut fused_score = *score;
+            if title_phrase_hit {
+                fused_score += TITLE_PHRASE_BONUS;
+            }
+            let candidate = Candidate {
+                chunk_id: chunk_id.clone(),
+                segment_id,
+                doc_name: plan.doc_names.get(&doc_id).cloned().unwrap_or_default(),
+                doc_id,
+                title,
+                content,
+                tokens,
+                fused_score,
+                coverage,
+                title_phrase_hit,
+                vector_score,
+            };
+            // 同分段合并：已有该分段的候选则保留分高者
+            if let Some(seg_id) = &candidate.segment_id {
+                match seg_best.get(seg_id) {
+                    Some(&index) => {
+                        if items[index].fused_score < candidate.fused_score {
+                            items[index] = candidate;
+                        }
+                        continue;
+                    }
+                    None => {
+                        seg_best.insert(seg_id.clone(), items.len());
+                    }
+                }
+            }
+            items.push(candidate);
+        }
+        // 跨文档范围收敛：整库最高覆盖率明显高于某候选时，弱命中（碰巧共享
+        // 通用词，如问「记录表单格式」时权限文档只命中「记录」/「格式」）剔除——
+        // 否则其他无关文档会混进注入上下文
+        let best_coverage = items.iter().map(|item| item.coverage).fold(0.0f32, f32::max);
+        if best_coverage >= 0.5 {
+            let cutoff = (best_coverage * 0.5).max(RELEVANCE_COVERAGE_FLOOR);
+            items.retain(|item| {
+                item.coverage >= cutoff || item.title_phrase_hit || item.vector_score >= VECTOR_SIMILARITY_FLOOR
+            });
+        }
+        items.sort_by(|a, b| {
+            b.fused_score.partial_cmp(&a.fused_score).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        items.truncate(plan.top_k);
+
+        batches.push(CandidateBatch {
+            items,
+            reranker_model_id: plan.reranker_model_id.clone(),
+        });
+    }
+    Ok(batches)
+}
+
+/// 阶段四（无锁，async）：按批执行可选重排（HTTP；失败即保持融合排序）
+pub async fn search_rerank(
+    client: &reqwest::Client,
+    providers: &[Value],
+    query: &str,
+    batches: &mut [CandidateBatch],
+) {
+    for batch in batches.iter_mut() {
+        let Some(model_id) = &batch.reranker_model_id else { continue };
+        let Some((provider, model)) = find_model(providers, model_id, false, None) else {
+            continue;
+        };
+        // 重排输入带分段标题（问题意图常直接命中标题，如「1.4 范围与边界 · 1.4.2 不涵盖范围」）
+        let documents: Vec<String> = batch
+            .items
+            .iter()
+            .map(|c| format!("{}
+{}", c.title, c.content))
+            .collect();
+        if let Ok(hits) =
+            net::rerank_documents(client, provider, model, query, &documents, batch.items.len())
+                .await
+        {
+            // 重排混合（对齐 eBot）：召回信号 0.7 + 重排分 0.3——不能再用重排
+            // 分数直接覆盖召回分数：Reranker 分数没有绝对刻度，对无关短文本
+            // （版权行等）会给噪声高分，覆盖后标题强命中（如 1.4.2 不涵盖范围）
+            // 会被挤出前列。先把本批 RRF 召回分归一到 0~1，再与重排分混合。
+            let recall_max = batch
+                .items
+                .iter()
+                .map(|c| c.fused_score)
+                .fold(0.0f32, f32::max)
+                .max(f32::EPSILON);
+            // 重排返回的 index → relevance_score
+            let mut rerank_by_index: HashMap<usize, f32> = HashMap::new();
+            for hit in hits {
+                rerank_by_index.insert(hit.index, hit.score);
+            }
+            for (index, candidate) in batch.items.iter_mut().enumerate() {
+                let recall = (candidate.fused_score / recall_max).clamp(0.0, 1.0);
+                let rerank = rerank_by_index.get(&index).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                candidate.fused_score = RERANK_RECALL_WEIGHT * recall + RERANK_SCORE_WEIGHT * rerank;
+                // 标题整串命中查询意图：叠加显著加成（0.15），压过重排噪声
+                if candidate.title_phrase_hit {
+                    candidate.fused_score += 0.15;
+                }
+            }
+            batch.items.sort_by(|a, b| {
+                b.fused_score.partial_cmp(&a.fused_score).unwrap_or(std::cmp::Ordering::Equal)
+            });
+        }
+    }
+}
+
+/// 阶段五（纯内存）：全局合并 + 预算装载（与前端 selectHitsWithinBudget 同口径）
+pub fn search_finalize(
+    input: &SearchInput,
+    plans: &[BasePlan],
+    skipped: Vec<String>,
+    batches: Vec<CandidateBatch>,
+) -> SearchOutcome {
+    let mut candidates: Vec<Candidate> = Vec::new();
+    for batch in batches {
+        candidates.extend(batch.items);
+    }
+    candidates
+        .sort_by(|a, b| b.fused_score.partial_cmp(&a.fused_score).unwrap_or(std::cmp::Ordering::Equal));
+    let max_score = candidates.first().map(|c| c.fused_score).unwrap_or(1.0);
+
+    let mut hits: Vec<SearchHit> = Vec::new();
+    let mut dropped = 0usize;
+    let mut used_tokens = 0usize;
+    for candidate in candidates.iter().take(input.top_n.max(1)) {
+        let cost = candidate.tokens + HIT_WRAPPER_TOKENS;
+        if used_tokens + cost <= input.budget_tokens {
+            used_tokens += cost;
+            let score = if max_score > 0.0 { candidate.fused_score / max_score } else { 0.0 };
+            hits.push(SearchHit {
+                doc_id: candidate.doc_id.clone(),
+                doc_name: candidate.doc_name.clone(),
+                chunk_id: candidate.chunk_id.clone(),
+                segment_id: candidate.segment_id.clone(),
+                title: candidate.title.clone(),
+                content: candidate.content.clone(),
+                tokens: candidate.tokens,
+                score: (score * 100.0).round() / 100.0,
+            });
+        } else {
+            dropped += 1;
+        }
+    }
+
+    SearchOutcome {
+        mode: input.mode.clone(),
+        bases: plans.iter().map(|plan| plan.base_name.clone()).collect(),
+        top_n: input.top_n,
+        budget_tokens: input.budget_tokens,
+        budget_approx: false,
+        hits,
+        dropped,
+        skipped_bases: skipped,
+    }
+}
+
+/* ============ 镜像同步（diff 驱动） ============ */
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KbConfigPayload {
+    #[serde(default)]
+    pub bases: Vec<Value>,
+    #[serde(default)]
+    pub chunk_policies: Vec<Value>,
+    #[serde(default)]
+    pub recall_policies: Vec<Value>,
+    #[serde(default)]
+    pub doc_nodes: Vec<Value>,
+    #[serde(default)]
+    pub doc_models: Option<Value>,
+    /// 切片启用状态镜像（仅 id + enabled；内容与向量由后端自产自管）
+    #[serde(default)]
+    pub chunk_flags: Vec<ChunkFlag>,
+    /// 分段启用状态镜像（分段停用 = 其下子切片退出检索，靠白名单 JOIN 生效）
+    #[serde(default)]
+    pub segment_flags: Vec<ChunkFlag>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChunkFlag {
+    pub id: String,
+    pub enabled: bool,
+}
+
+/// 应用前端镜像：配置 upsert + 节点删除级联 + 切片启用同步
+pub fn save_config(
+    conn: &Connection,
+    fts: &mut FtsIndex,
+    vectors: &mut VectorStore,
+    payload: &KbConfigPayload,
+) -> AppResult<()> {
+    // 1) 配置实体 upsert
+    upsert_named_rows(conn, "kb_bases", &payload.bases)?;
+    upsert_named_rows(conn, "kb_chunk_policies", &payload.chunk_policies)?;
+    upsert_named_rows(conn, "kb_recall_policies", &payload.recall_policies)?;
+
+    // 2) 文档处理模型设置 → kv
+    if let Some(models) = &payload.doc_models {
+        crate::db::kv_set(conn, "fangcun-doc-models", Some(&serde_json::to_string(models)?))?;
+    }
+
+    // 3) 文档树 diff：payload 缺失的既有节点 = 删除（级联切片 / 索引 / 向量）；
+    //    父链断裂的「孤儿」文档视为连带删除
+    let existing: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT id FROM doc_nodes")?;
+        let rows = stmt.query_map(params![], |row| row.get::<_, String>(0))?;
+        rows.filter_map(Result::ok).collect()
+    };
+    let incoming: HashSet<String> = payload.doc_nodes.iter().map(node_id).collect();
+    let mut deleted_docs: Vec<String> = Vec::new();
+    let mut deleted_folders: Vec<String> = Vec::new();
+    for id in &existing {
+        if incoming.contains(id) {
+            continue;
+        }
+        let kind = conn
+            .query_row("SELECT kind FROM doc_nodes WHERE id = ?1", params![id], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap_or_default();
+        if kind == "folder" {
+            deleted_folders.push(id.clone());
+            for descendant in descendants_in_db(conn, id)? {
+                if !deleted_docs.contains(&descendant) {
+                    deleted_docs.push(descendant);
+                }
+            }
+        }
+        if !deleted_docs.contains(id) {
+            deleted_docs.push(id.clone());
+        }
+    }
+    for node in &payload.doc_nodes {
+        if node_kind(node) != "file" {
+            continue;
+        }
+        if orphaned(&payload.doc_nodes, node) && !deleted_docs.contains(&node_id(node)) {
+            deleted_docs.push(node_id(node));
+        }
+    }
+    if !deleted_docs.is_empty() {
+        delete_docs_cascade(conn, fts, vectors, &deleted_docs)?;
+    }
+    for folder in &deleted_folders {
+        conn.execute("DELETE FROM doc_nodes WHERE id = ?1", params![folder])?;
+    }
+
+    // 4) 节点 upsert
+    for node in &payload.doc_nodes {
+        insert_doc_node(conn, node)?;
+    }
+
+    // 5) 切片启用状态同步（差异处更新索引）
+    for flag in &payload.chunk_flags {
+        let enabled_now: Option<i64> = conn
+            .query_row("SELECT enabled FROM doc_chunks WHERE id = ?1", params![flag.id], |row| {
+                row.get::<_, i64>(0)
+            })
+            .ok();
+        let Some(enabled_now) = enabled_now else { continue }; // 切片不存在（文档未导入等）
+        if enabled_now == (flag.enabled as i64) {
+            continue;
+        }
+        conn.execute(
+            "UPDATE doc_chunks SET enabled = ?2 WHERE id = ?1",
+            params![flag.id, flag.enabled as i64],
+        )?;
+        if flag.enabled {
+            if let Some(chunk) = load_chunk(conn, &flag.id)? {
+                fts.upsert_chunks(&[FtsDoc {
+                    chunk_id: flag.id.clone(),
+                    doc_id: chunk.doc_id,
+                    title: chunk.title,
+                    content: chunk.content,
+                }])?;
+            }
+        } else {
+            fts.delete_chunks(&[flag.id.clone()])?;
+        }
+    }
+
+    // 6) 分段启用状态同步（只改开关，FTS 不动——检索白名单按 JOIN 排除停用分段）
+    for flag in &payload.segment_flags {
+        let enabled_now: Option<i64> = conn
+            .query_row(
+                "SELECT enabled FROM doc_segments WHERE id = ?1",
+                params![flag.id],
+                |row| row.get::<_, i64>(0),
+            )
+            .ok();
+        let Some(enabled_now) = enabled_now else { continue };
+        if enabled_now == (flag.enabled as i64) {
+            continue;
+        }
+        conn.execute(
+            "UPDATE doc_segments SET enabled = ?2 WHERE id = ?1",
+            params![flag.id, flag.enabled as i64],
+        )?;
+    }
+    Ok(())
+}
+
+/// 配置实体 upsert（表名来自代码内常量，非用户输入；值全部参数绑定）
+fn upsert_named_rows(conn: &Connection, table: &str, rows: &[Value]) -> AppResult<()> {
+    for row in rows {
+        let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        if id.is_empty() {
+            continue;
+        }
+        let name = row.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let data = serde_json::to_string(row)?;
+        let sql = format!(
+            "INSERT INTO {table} (id, name, data) VALUES (?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, data = excluded.data"
+        );
+        conn.execute(&sql, params![id, name, data])?;
+    }
+    Ok(())
+}
+
+/// 数据库中某文件夹的全部后代文档 id
+fn descendants_in_db(conn: &Connection, folder_id: &str) -> AppResult<Vec<String>> {
+    let mut docs: Vec<String> = Vec::new();
+    let mut queue = vec![folder_id.to_string()];
+    while let Some(parent) = queue.pop() {
+        let mut stmt = conn.prepare("SELECT id, kind FROM doc_nodes WHERE parent_id = ?1")?;
+        let rows = stmt.query_map(params![parent], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (id, kind) = row?;
+            if kind == "folder" {
+                queue.push(id);
+            } else {
+                docs.push(id);
+            }
+        }
+    }
+    Ok(docs)
+}
+
+/// 节点父链是否断裂（父 id 不在节点集合中且不是根）
+fn orphaned(nodes: &[Value], node: &Value) -> bool {
+    let mut parent = node.get("parentId").and_then(|v| v.as_str()).unwrap_or("root");
+    let mut guard = 0;
+    loop {
+        if parent == "root" {
+            return false;
+        }
+        match nodes.iter().find(|n| node_id(n) == parent) {
+            Some(parent_node) => {
+                parent = parent_node.get("parentId").and_then(|v| v.as_str()).unwrap_or("root");
+            }
+            None => return true,
+        }
+        guard += 1;
+        if guard > 64 {
+            return true; // 父链成环保护
+        }
+    }
+}
+
+/// 级联删除文档：切片行、向量、全文索引、节点行、原始文件副本
+fn delete_docs_cascade(
+    conn: &Connection,
+    fts: &mut FtsIndex,
+    vectors: &mut VectorStore,
+    doc_ids: &[String],
+) -> AppResult<()> {
+    let mut all_chunks: Vec<String> = Vec::new();
+    for doc_id in doc_ids {
+        let mut stmt = conn.prepare("SELECT id FROM doc_chunks WHERE doc_id = ?1")?;
+        let rows = stmt.query_map(params![doc_id], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            all_chunks.push(row?);
+        }
+        conn.execute("DELETE FROM doc_chunks WHERE doc_id = ?1", params![doc_id])?;
+        conn.execute("DELETE FROM doc_segments WHERE doc_id = ?1", params![doc_id])?;
+        conn.execute("DELETE FROM doc_texts WHERE doc_id = ?1", params![doc_id])?;
+        conn.execute("DELETE FROM doc_nodes WHERE id = ?1", params![doc_id])?;
+        let doc_dir = crate::paths::docs_dir()?.join(doc_id);
+        if doc_dir.exists() {
+            let _ = std::fs::remove_dir_all(doc_dir);
+        }
+    }
+    // 孤儿切片清理（文档行已删但切片残留的极端情况）
+    {
+        let mut stmt = conn.prepare(
+            "DELETE FROM doc_chunks WHERE doc_id NOT IN (SELECT id FROM doc_nodes WHERE kind = 'file')",
+        )?;
+        let _ = stmt.execute(params![])?;
+        let mut stmt = conn.prepare(
+            "DELETE FROM doc_segments WHERE doc_id NOT IN (SELECT id FROM doc_nodes WHERE kind = 'file')",
+        )?;
+        let _ = stmt.execute(params![])?;
+        let mut stmt = conn.prepare(
+            "DELETE FROM doc_texts WHERE doc_id NOT IN (SELECT id FROM doc_nodes WHERE kind = 'file')",
+        )?;
+        let _ = stmt.execute(params![])?;
+    }
+    vectors.delete_chunks(conn, &all_chunks)?;
+    fts.delete_chunks(&all_chunks)?;
+    Ok(())
+}
+
+fn insert_doc_node(conn: &Connection, node: &Value) -> AppResult<()> {
+    let created_at = node
+        .get("createdAt")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    conn.execute(
+        "INSERT INTO doc_nodes (id, kind, name, parent_id, status, created_at, data)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, name = excluded.name,
+           parent_id = excluded.parent_id, status = excluded.status,
+           created_at = excluded.created_at, data = excluded.data",
+        params![
+            node_id(node),
+            node_kind(node),
+            node.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+            node.get("parentId").and_then(|v| v.as_str()).unwrap_or("root"),
+            node.get("status").and_then(|v| v.as_str()),
+            created_at,
+            serde_json::to_string(node)?,
+        ],
+    )?;
+    Ok(())
+}
+
+fn update_doc_status(
+    conn: &Connection,
+    doc_id: &str,
+    status: &str,
+    chunk_count: Option<usize>,
+) -> AppResult<()> {
+    let data: String = conn
+        .query_row("SELECT data FROM doc_nodes WHERE id = ?1", params![doc_id], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(|_| AppError::msg(format!("文档节点不存在：{doc_id}")))?;
+    let mut node: Value = serde_json::from_str(&data)?;
+    node["status"] = json!(status);
+    match chunk_count {
+        Some(count) => node["chunkCount"] = json!(count),
+        None => {
+            if let Some(map) = node.as_object_mut() {
+                map.remove("chunkCount");
+            }
+        }
+    }
+    conn.execute(
+        "UPDATE doc_nodes SET status = ?2, data = ?3 WHERE id = ?1",
+        params![doc_id, status, serde_json::to_string(&node)?],
+    )?;
+    Ok(())
+}
+
+/* ============ 文档处理步骤（导入 / 重新处理共用的步骤条模型） ============ */
+
+/// 文档处理步骤 id（与前端步骤条节点一一对应，顺序即执行顺序）
+pub const STEP_PREPARE: &str = "prepare";
+pub const STEP_EXTRACT: &str = "extract";
+pub const STEP_CHUNK: &str = "chunk";
+pub const STEP_INDEX: &str = "index";
+pub const STEP_EMBED: &str = "embed";
+pub const STEP_FINISH: &str = "finish";
+
+/// 全部步骤（按执行顺序）
+pub const PROCESS_STEPS: [&str; 6] =
+    [STEP_PREPARE, STEP_EXTRACT, STEP_CHUNK, STEP_INDEX, STEP_EMBED, STEP_FINISH];
+
+/// 步骤序号（-1 = 非法步骤）
+pub fn step_index(step: &str) -> i32 {
+    PROCESS_STEPS.iter().position(|s| *s == step).map(|i| i as i32).unwrap_or(-1)
+}
+
+/// 某步骤之后的步骤（用于「前面节点重跑 → 后续节点收敛为待执行」）
+pub fn steps_after(step: &str) -> &'static [&'static str] {
+    match step_index(step) {
+        0 => &PROCESS_STEPS[1..],
+        1 => &PROCESS_STEPS[2..],
+        2 => &PROCESS_STEPS[3..],
+        3 => &PROCESS_STEPS[4..],
+        4 => &PROCESS_STEPS[5..],
+        _ => &[],
+    }
+}
+
+/// 切片策略解析出的参数（父分段 / 子分片上限 + 绑定的 embedding 模型）
+type ChunkPolicyConfig = (usize, usize, Option<(String, Value, Value, usize)>);
+
+/// 单个文档向量化产物（model_id, [(chunk_id, vector)]）
+type DocEmbeddings = (String, Vec<(String, Vec<f32>)>);
+
+/// 处理步骤事件（经 Tauri Channel 逐帧推给前端步骤条）。
+/// 一个事件 = 一个节点的状态变化；`doc_status` / `chunk_count` 仅在 finish 步骤携带，
+/// 前端据它更新文档卡片状态与切片数。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessStepEvent {
+    pub doc_id: String,
+    pub step: String,
+    /// "running" | "done" | "failed" | "skipped"
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doc_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chunk_count: Option<usize>,
+    /// 仅首次导入的 prepare 步骤携带：文档节点记录（卡片在导入开始即出现）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doc_node: Option<Value>,
+}
+
+/// 步骤事件构造器（命令层推 Channel 用）
+pub fn step_event(doc_id: &str, step: &str, status: &str, detail: Option<String>) -> ProcessStepEvent {
+    ProcessStepEvent {
+        doc_id: doc_id.to_string(),
+        step: step.to_string(),
+        status: status.to_string(),
+        detail,
+        doc_status: None,
+        chunk_count: None,
+        doc_node: None,
+    }
+}
+
+/// 带最终状态的 finish 事件
+pub fn finish_event(
+    doc_id: &str,
+    ok: bool,
+    detail: String,
+    doc_status: &str,
+    chunk_count: Option<usize>,
+) -> ProcessStepEvent {
+    ProcessStepEvent {
+        doc_id: doc_id.to_string(),
+        step: STEP_FINISH.to_string(),
+        status: if ok { "done" } else { "failed" }.to_string(),
+        detail: Some(detail),
+        doc_status: Some(doc_status.to_string()),
+        chunk_count,
+        doc_node: None,
+    }
+}
+
+/* ============ 文档处理管线（导入 / 重新处理 / 从任意步骤重跑共用） ============ */
+
+/// 单个文档的处理任务：原件定位、切片策略参数与 embedding 配置
+#[derive(Debug)]
+pub struct DocJob {
+    pub doc_id: String,
+    pub kind: ingest::DocKind,
+    /// 源文件路径（首次导入 = 用户选择路径；重新处理 = 已有副本路径）
+    pub source_path: std::path::PathBuf,
+    /// 副本落盘路径（首次导入时复制；重新处理与源相同）
+    pub copy_path: std::path::PathBuf,
+    /// 首次导入需要保存副本；重新处理直接解析已有副本
+    pub store_copy: bool,
+    pub parent_max: usize,
+    pub child_max: usize,
+    /// (model_id, provider, model, max_batch)——切片策略绑定的 embedding 模型
+    pub embedding: Option<(String, Value, Value, usize)>,
+}
+
+/// 摄入任务的单个文件条目（阶段一产出 → 阶段二至五消费）
+#[allow(dead_code)] // name / size / parent_id / chunk_policy_id 供后续任务日志与重试使用
+pub struct ImportItem {
+    pub doc_id: String,
+    pub name: String,
+    pub kind: ingest::DocKind,
+    pub source_path: std::path::PathBuf,
+    pub copy_path: std::path::PathBuf,
+    pub size: i64,
+    pub parent_id: String,
+    pub chunk_policy_id: String,
+}
+
+/// 摄入任务上下文
+pub struct ImportJob {
+    pub items: Vec<ImportItem>,
+    pub parent_max: usize,
+    pub child_max: usize,
+    pub embedding: Option<(String, Value, Value, usize)>,
+}
+
+/// 读取切片策略与 embedding 配置（公共解析；策略不存在时给明确错误）
+fn load_chunk_policy(
+    conn: &Connection,
+    chunk_policy_id: &str,
+) -> AppResult<ChunkPolicyConfig> {
+    let policy: Value = crate::db::read_json(
+        conn,
+        "SELECT data FROM kb_chunk_policies WHERE id = ?1",
+        params![chunk_policy_id],
+    )?
+    .ok_or_else(|| {
+        AppError::msg("切片策略不存在，请先在设置 → 知识大脑 → 切片策略中创建")
+    })?;
+    let parent_max =
+        policy.get("parentMaxTokens").and_then(|v| v.as_u64()).unwrap_or(1024) as usize;
+    let child_max = policy.get("childMaxTokens").and_then(|v| v.as_u64()).unwrap_or(256) as usize;
+    let providers: Vec<Value> =
+        crate::db::read_json_list(conn, "SELECT data FROM providers ORDER BY position", params![])?;
+    let embedding_model_id = policy
+        .get("embeddingModelId")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    let embedding = embedding_model_id.and_then(|id| {
+        find_model(&providers, id, true, Some("embedding")).map(|(provider, model)| {
+            let max_batch = model
+                .get("maxBatch")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize)
+                .unwrap_or(64)
+                .clamp(1, 128);
+            (id.to_string(), provider.clone(), model.clone(), max_batch)
+        })
+    });
+    Ok((parent_max, child_max, embedding))
+}
+
+/// 阶段一（锁库）：读切片策略与 embedding 配置，插入 processing 文档节点。
+/// 文档卡片在处理开始时就可见（status=processing），不必等处理完成才出现。
+pub fn import_prepare(
+    conn: &Connection,
+    paths: &[String],
+    parent_id: &str,
+    chunk_policy_id: &str,
+) -> AppResult<ImportJob> {
+    let (parent_max, child_max, embedding) = load_chunk_policy(conn, chunk_policy_id)?;
+    let docs_dir = crate::paths::docs_dir()?;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+
+    let mut items = Vec::new();
+    for (index, raw_path) in paths.iter().enumerate() {
+        let path = std::path::PathBuf::from(raw_path);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| format!("文档-{index}"));
+        let kind = ingest::detect_doc_type(&name);
+        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) as i64;
+        let doc_id = format!("doc-{}-{}", now_ms, index + 1);
+        let copy_path = docs_dir.join(&doc_id).join(&name);
+        let doc = json!({
+            "kind": "file",
+            "id": doc_id,
+            "name": name,
+            "type": kind_label(kind),
+            "size": size,
+            "parentId": parent_id,
+            "chunkPolicyId": chunk_policy_id,
+            "status": "processing",
+            "createdAt": now_ms + index as i64,
+        });
+        insert_doc_node(conn, &doc)?;
+        items.push(ImportItem {
+            doc_id,
+            name,
+            kind,
+            source_path: path,
+            copy_path,
+            size,
+            parent_id: parent_id.to_string(),
+            chunk_policy_id: chunk_policy_id.to_string(),
+        });
+    }
+    Ok(ImportJob { items, parent_max, child_max, embedding })
+}
+
+/// 导入任务中的某个文档 → 单文档处理任务
+pub fn doc_job_for_import(job: &ImportJob, item_index: usize) -> DocJob {
+    let item = &job.items[item_index];
+    DocJob {
+        doc_id: item.doc_id.clone(),
+        kind: item.kind,
+        source_path: item.source_path.clone(),
+        copy_path: item.copy_path.clone(),
+        store_copy: true,
+        parent_max: job.parent_max,
+        child_max: job.child_max,
+        embedding: job.embedding.clone(),
+    }
+}
+
+/// 重新处理已导入文档：按现有文档节点重建任务并把节点置为 processing。
+/// 原件副本（data/docs/<doc_id>/）缺失时返回明确错误，提示重新导入。
+pub fn reprocess_prepare(conn: &Connection, doc_id: &str) -> AppResult<DocJob> {
+    let data: String = conn
+        .query_row(
+            "SELECT data FROM doc_nodes WHERE id = ?1 AND kind = 'file'",
+            params![doc_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| AppError::msg("文档不存在（可能已被删除）"))?;
+    let node: Value = serde_json::from_str(&data)?;
+    let name = node.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+    let policy_id = node.get("chunkPolicyId").and_then(Value::as_str).unwrap_or("").to_string();
+    let (parent_max, child_max, embedding) = load_chunk_policy(conn, &policy_id)
+        .map_err(|_| AppError::msg("原切片策略已删除，无法重新处理；请重新导入文档并绑定切片策略"))?;
+
+    // 原件副本：data/docs/<doc_id>/<name>（导入时保存的副本；兼容旧数据取目录内首个文件）
+    let dir = crate::paths::docs_dir()?.join(doc_id);
+    let preferred = dir.join(&name);
+    let copy_path = if preferred.is_file() {
+        preferred
+    } else {
+        std::fs::read_dir(&dir)
+            .ok()
+            .and_then(|entries| entries.flatten().map(|e| e.path()).find(|p| p.is_file()))
+            .ok_or_else(|| AppError::msg("原始文档副本缺失，无法重新处理；请重新导入该文档"))?
+    };
+    let copy_name = copy_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| name.clone());
+    update_doc_status(conn, doc_id, "processing", None)?;
+    Ok(DocJob {
+        doc_id: doc_id.to_string(),
+        kind: ingest::detect_doc_type(&copy_name),
+        source_path: copy_path.clone(),
+        copy_path,
+        store_copy: false,
+        parent_max,
+        child_max,
+        embedding,
+    })
+}
+
+/// 阶段二（无锁，纯计算）：副本落盘（首次导入）+ 正文提取。
+/// 提取文本由调用方持久化到 doc_texts（供从切片 / 索引步骤重跑复用）。
+pub fn extract_doc_text(job: &DocJob) -> Result<String, String> {
+    if job.store_copy {
+        if let Some(parent) = job.copy_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建文档目录失败：{e}"))?;
+        }
+        std::fs::copy(&job.source_path, &job.copy_path)
+            .map_err(|e| format!("保存文件副本失败：{e}"))?;
+    }
+    let text = ingest::extract_text(&job.source_path, job.kind).map_err(|e| e.to_string())?;
+    if text.trim().is_empty() {
+        return Err("未从文件中提取到文本内容".to_string());
+    }
+    Ok(text)
+}
+
+/// 读取已持久化的提取文本（供从切片步骤重跑）
+pub fn load_doc_text(conn: &Connection, doc_id: &str) -> AppResult<Option<String>> {
+    let mut stmt = conn.prepare("SELECT text FROM doc_texts WHERE doc_id = ?1")?;
+    let mut rows = stmt.query(params![doc_id])?;
+    match rows.next()? {
+        Some(row) => Ok(Some(row.get(0)?)),
+        None => Ok(None),
+    }
+}
+
+pub fn save_doc_text(conn: &Connection, doc_id: &str, text: &str) -> AppResult<()> {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    conn.execute(
+        "INSERT INTO doc_texts (doc_id, text, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(doc_id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at",
+        params![doc_id, text, now_ms],
+    )?;
+    Ok(())
+}
+
+/// 阶段三：父子切片（纯计算；输入为提取文本）
+pub fn chunk_doc_text(job: &DocJob, text: &str) -> Result<Vec<ingest::SegmentChunk>, String> {
+    let segments = ingest::chunk_text(text, job.parent_max, job.child_max);
+    if segments.is_empty() {
+        return Err("切片结果为空".to_string());
+    }
+    Ok(segments)
+}
+
+/// 阶段四（锁库 + 索引 + 向量库）：用新分段 / 子切片替换文档旧数据并更新 FTS/向量。
+/// 幂等：旧分段、切片、FTS 条目、向量行全部清掉再写入（重新处理 / 重导走同一路径）。
+pub fn write_doc_segments(
+    conn: &Connection,
+    fts: &mut FtsIndex,
+    vectors: &mut VectorStore,
+    doc_id: &str,
+    segments: &[ingest::SegmentChunk],
+) -> AppResult<()> {
+    // 清理旧切片与索引（重导同一 doc_id 或重新处理）
+    let old_chunk_ids: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT id FROM doc_chunks WHERE doc_id = ?1")?;
+        let rows = stmt.query_map(params![doc_id], |row| row.get::<_, String>(0))?;
+        rows.filter_map(Result::ok).collect()
+    };
+    conn.execute("DELETE FROM doc_chunks WHERE doc_id = ?1", params![doc_id])?;
+    conn.execute("DELETE FROM doc_segments WHERE doc_id = ?1", params![doc_id])?;
+    if !old_chunk_ids.is_empty() {
+        fts.delete_chunks(&old_chunk_ids)?;
+        vectors.delete_chunks(conn, &old_chunk_ids)?;
+    }
+
+    // 写入新分段与子切片
+    let mut fts_docs: Vec<FtsDoc> = Vec::new();
+    for segment in segments {
+        let segment_id = format!("{doc_id}-seg-{}", segment.seq);
+        conn.execute(
+            "INSERT INTO doc_segments (id, doc_id, seq, title, content, tokens, enabled)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
+            params![
+                segment_id,
+                doc_id,
+                segment.seq as i64,
+                segment.title,
+                segment.content,
+                segment.tokens as i64
+            ],
+        )?;
+        for chunk in &segment.children {
+            let chunk_id = format!("{doc_id}-chunk-{}", chunk.seq);
+            conn.execute(
+                "INSERT INTO doc_chunks (id, doc_id, seq, title, content, tokens, enabled, segment_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
+                params![
+                    chunk_id,
+                    doc_id,
+                    chunk.seq as i64,
+                    chunk.title,
+                    chunk.content,
+                    chunk.tokens as i64,
+                    segment_id
+                ],
+            )?;
+            fts_docs.push(FtsDoc {
+                chunk_id,
+                doc_id: doc_id.to_string(),
+                title: chunk.title.clone(),
+                content: chunk.content.clone(),
+            });
+        }
+    }
+    fts.upsert_chunks(&fts_docs)?;
+    Ok(())
+}
+
+/// 读取库里该文档当前分段与子切片（从索引 / 向量化步骤重跑时复用）
+pub fn load_doc_segments(
+    conn: &Connection,
+    doc_id: &str,
+) -> AppResult<Vec<ingest::SegmentChunk>> {
+    let mut segments: Vec<ingest::SegmentChunk> = {
+        let mut stmt = conn.prepare(
+            "SELECT seq, title, content, tokens FROM doc_segments WHERE doc_id = ?1 ORDER BY seq",
+        )?;
+        let rows = stmt.query_map(params![doc_id], |row| {
+            Ok((
+                row.get::<_, i64>(0)? as usize,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)? as usize,
+            ))
+        })?;
+        let mut items = Vec::new();
+        for row in rows {
+            let (seq, title, content, tokens) = row?;
+            items.push(ingest::SegmentChunk { seq, title, content, tokens, children: Vec::new() });
+        }
+        items
+    };
+    let mut stmt = conn.prepare(
+        "SELECT seq, title, content, tokens, segment_id FROM doc_chunks WHERE doc_id = ?1 ORDER BY seq",
+    )?;
+    let rows = stmt.query_map(params![doc_id], |row| {
+        Ok((
+            row.get::<_, i64>(0)? as usize,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)? as usize,
+            row.get::<_, Option<String>>(4)?,
+        ))
+    })?;
+    for row in rows {
+        let (seq, title, content, tokens, segment_id) = row?;
+        let child = ingest::ChildChunk { seq, title, content, tokens };
+        if let Some(segment) = segment_id
+            .as_deref()
+            .and_then(|sid| segments.iter_mut().find(|s| format!("{doc_id}-seg-{}", s.seq) == sid))
+        {
+            segment.children.push(child);
+        } else {
+            // 旧数据无分段归属：虚拟分段承载（保留旧数据可继续被嵌入重跑）
+            segments.push(ingest::SegmentChunk {
+                seq: 9000 + seq,
+                title: String::new(),
+                content: String::new(),
+                tokens: 0,
+                children: vec![child],
+            });
+        }
+    }
+    Ok(segments)
+}
+
+/// 阶段五（无锁，async）：按 embedding 模型分批向量化。
+/// 返回 (model_id, pairs)（无 embedding 配置或全部失败时返回 None）。
+pub async fn embed_doc(
+    client: &reqwest::Client,
+    job: &DocJob,
+    segments: &[ingest::SegmentChunk],
+) -> Option<DocEmbeddings> {
+    let (model_id, provider, model, max_batch) = job.embedding.as_ref()?;
+    let items: Vec<(String, String)> = segments
+        .iter()
+        .flat_map(|segment| {
+            segment.children.iter().map(move |chunk| {
+                (
+                    format!("{}-chunk-{}", job.doc_id, chunk.seq),
+                    format!("{}\n{}", chunk.title, chunk.content),
+                )
+            })
+        })
+        .collect();
+    let mut pairs: Vec<(String, Vec<f32>)> = Vec::new();
+    for batch in items.chunks(*max_batch) {
+        let texts: Vec<String> = batch.iter().map(|(_, text)| text.clone()).collect();
+        let chunk_ids: Vec<String> = batch.iter().map(|(id, _)| id.clone()).collect();
+        match net::embed_texts(client, provider, model, &texts).await {
+            Ok(vectors) => {
+                for (chunk_id, vector) in chunk_ids.into_iter().zip(vectors) {
+                    pairs.push((chunk_id, vector));
+                }
+            }
+            Err(error) => {
+                eprintln!("[sanctum] 向量化失败（全文检索仍可用）：{error}");
+                break;
+            }
+        }
+    }
+    if pairs.is_empty() {
+        return None;
+    }
+    Some((model_id.clone(), pairs))
+}
+
+/// 阶段六（锁库 + 向量库）：向量落库 + 文档状态更新；返回文档节点 JSON。
+/// `ok=false` 或 chunk_count 缺失时置 failed。
+pub fn finish_doc(
+    conn: &Connection,
+    vectors: &mut VectorStore,
+    job: &DocJob,
+    embedded: Option<&DocEmbeddings>,
+    ok: bool,
+    chunk_count: Option<usize>,
+) -> AppResult<Value> {
+    if let Some((model_id, pairs)) = embedded {
+        vectors.upsert_vectors(conn, model_id, pairs)?;
+    }
+    match (ok, chunk_count) {
+        (true, Some(count)) => update_doc_status(conn, &job.doc_id, "ready", Some(count))?,
+        _ => update_doc_status(conn, &job.doc_id, "failed", None)?,
+    }
+    crate::db::read_json::<Value>(
+        conn,
+        "SELECT data FROM doc_nodes WHERE id = ?1",
+        params![job.doc_id],
+    )?
+    .ok_or_else(|| AppError::msg(format!("文档节点不存在：{}", job.doc_id)))
+}
+
+/// 标记文档处理失败（清除 chunkCount；仅更新节点状态）
+pub fn mark_doc_failed(conn: &Connection, doc_id: &str) -> AppResult<()> {
+    update_doc_status(conn, doc_id, "failed", None)
+}
+
+fn kind_label(kind: ingest::DocKind) -> &'static str {
+    match kind {
+        ingest::DocKind::Pdf => "pdf",
+        ingest::DocKind::Md => "md",
+        ingest::DocKind::Docx => "docx",
+        ingest::DocKind::Xlsx => "xlsx",
+        ingest::DocKind::Pptx => "pptx",
+        ingest::DocKind::Txt => "txt",
+        ingest::DocKind::Html => "html",
+        ingest::DocKind::Image => "image",
+        // 旧版二进制 Office 无法解析：按通用文件归档（状态为 failed，错误文案说明原因）
+        ingest::DocKind::DocLegacy => "file",
+        ingest::DocKind::File => "file",
+    }
+}
+
+/* ============ 状态读取 ============ */
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KbState {
+    pub bases: Vec<Value>,
+    pub chunk_policies: Vec<Value>,
+    pub recall_policies: Vec<Value>,
+    pub doc_nodes: Vec<Value>,
+    pub doc_models: Value,
+    /// 分段（父级，注入单元；检索命中子切片后装配分段全文）
+    pub doc_segments: Vec<Value>,
+    pub doc_chunks: Vec<Value>,
+}
+
+/// 读取知识域全部状态（含切片内容；个人规模下一次性装载可接受）
+pub fn load_state(conn: &Connection) -> AppResult<KbState> {
+    let bases =
+        crate::db::read_json_list(conn, "SELECT data FROM kb_bases ORDER BY name", params![])?;
+    let chunk_policies = crate::db::read_json_list(
+        conn,
+        "SELECT data FROM kb_chunk_policies ORDER BY name",
+        params![],
+    )?;
+    let recall_policies = crate::db::read_json_list(
+        conn,
+        "SELECT data FROM kb_recall_policies ORDER BY name",
+        params![],
+    )?;
+    let doc_nodes =
+        crate::db::read_json_list(conn, "SELECT data FROM doc_nodes ORDER BY created_at", params![])?;
+    let doc_models = crate::db::kv_get(conn, "fangcun-doc-models")?
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or_else(|| json!({ "llmModelId": null, "vlmModelId": null, "ocrModelId": null }));
+    let doc_segments = {
+        let mut stmt = conn.prepare(
+            "SELECT id, doc_id, seq, title, content, tokens, enabled
+             FROM doc_segments ORDER BY doc_id, seq",
+        )?;
+        let rows = stmt.query_map(params![], |row| {
+            Ok(json!({
+                "id": row.get::<_, String>(0)?,
+                "docId": row.get::<_, String>(1)?,
+                "seq": row.get::<_, i64>(2)?,
+                "title": row.get::<_, String>(3)?,
+                "content": row.get::<_, String>(4)?,
+                "tokens": row.get::<_, i64>(5)?,
+                "enabled": row.get::<_, i64>(6)? != 0,
+            }))
+        })?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(row?);
+        }
+        items
+    };
+    let doc_chunks = {
+        let mut stmt = conn.prepare(
+            "SELECT id, doc_id, seq, title, content, tokens, enabled, segment_id
+             FROM doc_chunks ORDER BY doc_id, seq",
+        )?;
+        let rows = stmt.query_map(params![], |row| {
+            Ok(json!({
+                "id": row.get::<_, String>(0)?,
+                "docId": row.get::<_, String>(1)?,
+                "seq": row.get::<_, i64>(2)?,
+                "title": row.get::<_, String>(3)?,
+                "content": row.get::<_, String>(4)?,
+                "tokens": row.get::<_, i64>(5)?,
+                "enabled": row.get::<_, i64>(6)? != 0,
+                "segmentId": row.get::<_, Option<String>>(7)?,
+            }))
+        })?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(row?);
+        }
+        items
+    };
+    Ok(KbState {
+        bases,
+        chunk_policies,
+        recall_policies,
+        doc_nodes,
+        doc_models,
+        doc_segments,
+        doc_chunks,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ingest::{ChildChunk, SegmentChunk};
+
+    fn test_db() -> Connection {
+        let conn = Connection::open_in_memory().expect("内存库");
+        crate::db::init_schema(&conn).expect("建表");
+        conn
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("sanctum-kb-{tag}-{stamp}"));
+        std::fs::create_dir_all(&dir).expect("临时目录");
+        dir
+    }
+
+    /// 插入 file 节点（白名单 JOIN / 删除级联依赖 doc_nodes）
+    fn insert_doc_row(conn: &Connection, doc_id: &str) {
+        conn.execute(
+            "INSERT INTO doc_nodes (id, kind, name, parent_id, status, created_at, data)
+             VALUES (?1, 'file', '样本.md', 'root', 'ready', 0, '{}')",
+            params![doc_id],
+        )
+        .expect("写入文档节点");
+    }
+
+    /// 两段样例：段 1 两个子切片、段 2 一个子切片
+    fn sample_doc() -> Vec<ingest::SegmentChunk> {
+        vec![
+                SegmentChunk {
+                    seq: 1,
+                    title: "安装".into(),
+                    content: "安装全文：下载后解压即可使用。".into(),
+                    tokens: 20,
+                    children: vec![
+                        ChildChunk { seq: 1, title: "安装".into(), content: "下载后解压".into(), tokens: 8 },
+                        ChildChunk { seq: 2, title: "安装（续 2）".into(), content: "即可使用".into(), tokens: 6 },
+                    ],
+                },
+                SegmentChunk {
+                    seq: 2,
+                    title: "卸载".into(),
+                    content: "卸载全文：删除目录即可。".into(),
+                    tokens: 14,
+                    children: vec![ChildChunk {
+                        seq: 3,
+                        title: "卸载".into(),
+                        content: "删除目录即可".into(),
+                        tokens: 8,
+                    }],
+                },
+        ]
+    }
+
+    fn write_sample(conn: &Connection) -> (std::path::PathBuf, std::path::PathBuf) {
+        insert_doc_row(conn, "d1");
+        let dir = temp_dir("write");
+        let fts_dir = temp_dir("fts");
+        let mut fts = FtsIndex::open(&fts_dir).expect("打开 FTS");
+        let vectors_dir = temp_dir("write-vecs");
+        let mut vectors = VectorStore::new(vectors_dir);
+        write_doc_segments(conn, &mut fts, &mut vectors, "d1", &sample_doc()).expect("落库");
+        (dir, fts_dir)
+    }
+
+    #[test]
+    fn reprocess_prepare_locates_copy_and_marks_processing() {
+        let conn = test_db();
+        conn.execute(
+            "INSERT INTO kb_chunk_policies (id, name, data) VALUES ('cp1', '默认', ?1)",
+            params![serde_json::to_string(&json!({ "id": "cp1", "name": "默认", "parentMaxTokens": 512, "childMaxTokens": 128 })).unwrap()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO doc_nodes (id, kind, name, parent_id, status, created_at, data)
+             VALUES ('d-re', 'file', '重处理.md', 'root', 'ready', 0, ?1)",
+            params![serde_json::to_string(&json!({
+                "id": "d-re", "kind": "file", "name": "重处理.md",
+                "parentId": "root", "status": "ready", "chunkPolicyId": "cp1", "createdAt": 0
+            }))
+            .unwrap()],
+        )
+        .unwrap();
+        // 不存在文档 → 明确错误
+        assert!(reprocess_prepare(&conn, "missing").is_err());
+        // 副本缺失 → 明确错误（不把节点错误置为 processing 后抛错）
+        let err = reprocess_prepare(&conn, "d-re").unwrap_err().to_string();
+        assert!(err.contains("原始文档副本缺失"), "{err}");
+
+        // 放置原件副本 → 定位成功、节点置 processing、store_copy=false
+        let dir = crate::paths::docs_dir().unwrap().join("d-re");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("重处理.md"), "# 标题
+
+正文").unwrap();
+        let job = reprocess_prepare(&conn, "d-re").expect("准备成功");
+        assert_eq!(job.doc_id, "d-re");
+        assert!(!job.store_copy, "重新处理不应重复复制副本");
+        assert_eq!(job.parent_max, 512);
+        let status: String = conn
+            .query_row("SELECT status FROM doc_nodes WHERE id = 'd-re'", params![], |r| r.get(0))
+            .unwrap();
+        assert_eq!(status, "processing");
+        // 提取可直接读副本
+        let text = extract_doc_text(&job).expect("提取文本");
+        assert!(text.contains("正文"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn step_order_and_helpers() {
+        // 步骤序号严格递增，steps_after 返回其后的全部步骤
+        for (i, step) in PROCESS_STEPS.iter().enumerate() {
+            assert_eq!(step_index(step), i as i32);
+        }
+        assert_eq!(steps_after(STEP_PREPARE).first().copied(), Some(STEP_EXTRACT));
+        assert_eq!(steps_after(STEP_INDEX), &[STEP_EMBED, STEP_FINISH]);
+        assert!(steps_after(STEP_FINISH).is_empty());
+        assert_eq!(step_index("nope"), -1);
+    }
+
+    #[test]
+    fn pipeline_extract_chunk_write_roundtrip() {
+        // 文档处理管线（无文件 IO 部分）：提取文本持久化 → 切片 → 落库 → 从库读回重合，
+        // 模拟「从切片 / 索引步骤重跑」的复用路径
+        let conn = test_db();
+        insert_doc_row(&conn, "d1");
+        let text = "# 安装\n\n下载后解压即可使用。\n\n# 卸载\n\n删除目录即可。";
+        save_doc_text(&conn, "d1", text).expect("保存文本");
+        assert_eq!(load_doc_text(&conn, "d1").unwrap().as_deref(), Some(text));
+
+        let job = DocJob {
+            doc_id: "d1".into(),
+            kind: ingest::DocKind::Md,
+            source_path: temp_dir("p").join("样本.md"),
+            copy_path: temp_dir("p").join("样本.md"),
+            store_copy: false,
+            parent_max: 1024,
+            child_max: 256,
+            embedding: None,
+        };
+        let segments = chunk_doc_text(&job, &load_doc_text(&conn, "d1").unwrap().unwrap())
+            .expect("切片");
+        assert!(segments.len() >= 2, "两个章节应切成两段，实际 {}", segments.len());
+
+        let fts_dir = temp_dir("p-fts");
+        let vectors_dir = temp_dir("p-vecs");
+        let mut fts = FtsIndex::open(&fts_dir).expect("打开 FTS");
+        let mut vectors = VectorStore::new(vectors_dir.clone());
+        write_doc_segments(&conn, &mut fts, &mut vectors, "d1", &segments).expect("落库");
+
+        // 从库读回的分段结构应能复原（children 归属 segment_id）
+        let loaded = load_doc_segments(&conn, "d1").expect("读回分段");
+        assert_eq!(loaded.len(), segments.len());
+        assert_eq!(
+            loaded.iter().map(|s| s.children.len()).sum::<usize>(),
+            segments.iter().map(|s| s.children.len()).sum::<usize>()
+        );
+        assert!(loaded.iter().any(|s| s.title.contains("安装")));
+
+        // 重复落库幂等（重新处理会再写一次：旧行清理后数量不变）
+        write_doc_segments(&conn, &mut fts, &mut vectors, "d1", &segments).expect("重复落库");
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM doc_chunks WHERE doc_id = 'd1'", params![], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count as usize, segments.iter().map(|s| s.children.len()).sum::<usize>());
+
+        let _ = std::fs::remove_dir_all(&fts_dir);
+        let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+
+    #[test]
+    fn finish_doc_sets_status_and_chunk_count() {
+        let conn = test_db();
+        insert_doc_row(&conn, "d1");
+        let job = DocJob {
+            doc_id: "d1".into(),
+            kind: ingest::DocKind::Md,
+            source_path: std::path::PathBuf::from("a.md"),
+            copy_path: std::path::PathBuf::from("a.md"),
+            store_copy: false,
+            parent_max: 1024,
+            child_max: 256,
+            embedding: None,
+        };
+        let vectors_dir = temp_dir("finish-vecs");
+        let mut vectors = VectorStore::new(vectors_dir.clone());
+        let ok_node = finish_doc(&conn, &mut vectors, &job, None, true, Some(5)).expect("成功收尾");
+        assert_eq!(ok_node["status"], "ready");
+        assert_eq!(ok_node["chunkCount"], 5);
+        // 失败路径：清空 chunkCount、状态 failed
+        let failed_node = finish_doc(&conn, &mut vectors, &job, None, false, None).expect("失败收尾");
+        assert_eq!(failed_node["status"], "failed");
+        assert!(failed_node.get("chunkCount").is_none());
+        let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+
+    #[test]
+    fn fusion_weights_lift_for_literal_queries() {
+        // 数字字面查询（型号 / 编号）词法权重抬升，普通语义查询向量优先
+        assert_eq!(
+            resolve_fusion_weights("权限细化设计中的边界"),
+            (VECTOR_FUSION_WEIGHT, FTS_FUSION_WEIGHT)
+        );
+        assert_eq!(
+            resolve_fusion_weights("UC-05 的权限合并规则"),
+            (LITERAL_VECTOR_FUSION_WEIGHT, LITERAL_FTS_FUSION_WEIGHT)
+        );
+    }
+
+    #[test]
+    fn import_writes_segments_and_chunks_with_linkage() {
+        let conn = test_db();
+        let (dir, fts_dir) = write_sample(&conn);
+
+        // 两段落库、三个子切片都挂上 segment_id
+        let seg_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM doc_segments WHERE doc_id = 'd1'", params![], |r| r.get(0))
+            .unwrap();
+        assert_eq!(seg_count, 2);
+        let linked: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM doc_chunks WHERE doc_id = 'd1' AND segment_id IS NOT NULL",
+                params![],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(linked, 3);
+        let seg_of_child: String = conn
+            .query_row("SELECT segment_id FROM doc_chunks WHERE id = 'd1-chunk-2'", params![], |r| r.get(0))
+            .unwrap();
+        assert_eq!(seg_of_child, "d1-seg-1");
+
+        // 默认全部启用 → 白名单 3 条
+        assert_eq!(enabled_chunk_ids(&conn, "d1").unwrap().len(), 3);
+
+        // 停用分段 1 → 其下两个子切片级联退出白名单
+        conn.execute("UPDATE doc_segments SET enabled = 0 WHERE id = 'd1-seg-1'", params![]).unwrap();
+        assert_eq!(
+            enabled_chunk_ids(&conn, "d1").unwrap(),
+            vec!["d1-chunk-3".to_string()]
+        );
+
+        // 恢复分段、单独停用子切片 2 → 白名单剩 2 条
+        conn.execute("UPDATE doc_segments SET enabled = 1 WHERE id = 'd1-seg-1'", params![]).unwrap();
+        conn.execute("UPDATE doc_chunks SET enabled = 0 WHERE id = 'd1-chunk-2'", params![]).unwrap();
+        assert_eq!(enabled_chunk_ids(&conn, "d1").unwrap().len(), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&fts_dir);
+    }
+
+    #[test]
+    fn load_state_includes_segments_and_linkage() {
+        let conn = test_db();
+        let (dir, fts_dir) = write_sample(&conn);
+        let state = load_state(&conn).expect("读取状态");
+        assert_eq!(state.doc_segments.len(), 2);
+        assert_eq!(state.doc_segments[0]["title"], "安装");
+        assert_eq!(state.doc_chunks.len(), 3);
+        assert_eq!(state.doc_chunks[0]["segmentId"], "d1-seg-1");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&fts_dir);
+    }
+
+    #[test]
+    fn segment_flags_diff_updates_enabled() {
+        let conn = test_db();
+        let (dir, fts_dir) = write_sample(&conn);
+        let vectors_dir = temp_dir("vecs");
+        let mut vectors = VectorStore::new(vectors_dir.clone());
+        let mut fts = FtsIndex::open(&fts_dir).expect("打开 FTS");
+        let payload: KbConfigPayload = serde_json::from_value(json!({
+            "bases": [], "chunkPolicies": [], "recallPolicies": [],
+            // 镜像语义：镜像里没有的节点会被级联删除，必须带上 d1 保住测试数据
+            "docNodes": [
+                { "id": "d1", "kind": "file", "name": "样本.md", "parentId": "root",
+                  "status": "ready", "createdAt": 0, "data": {} }
+            ],
+            "docModels": null,
+            "chunkFlags": [],
+            "segmentFlags": [{ "id": "d1-seg-1", "enabled": false }]
+        }))
+        .expect("payload 合法");
+        save_config(&conn, &mut fts, &mut vectors, &payload).expect("镜像回写");
+        let enabled: i64 = conn
+            .query_row("SELECT enabled FROM doc_segments WHERE id = 'd1-seg-1'", params![], |r| r.get(0))
+            .unwrap();
+        assert_eq!(enabled, 0);
+        // 停用分段级联生效：白名单只剩段 2 的子切片
+        assert_eq!(
+            enabled_chunk_ids(&conn, "d1").unwrap(),
+            vec!["d1-chunk-3".to_string()]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&fts_dir);
+        let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+
+    /// 复现《权限细化设计文档》链路：知识库覆盖文档、多条权限分段中只有一条
+    /// 写明「不涵盖范围」，提问「不涵盖哪些范围」必须把该分段全文注入上下文
+    #[test]
+    fn search_pipeline_recalls_negation_segment() {
+        let conn = test_db();
+        let dir = temp_dir("pipe");
+        let fts_dir = temp_dir("pipe-fts");
+        let vectors_dir = temp_dir("pipe-vecs");
+        let mut fts = FtsIndex::open(&fts_dir).expect("打开 FTS");
+        let mut vectors = VectorStore::new(vectors_dir.clone());
+
+        // 知识库（直接关联 d1）+ 召回策略 + 文档节点
+        conn.execute(
+            "INSERT INTO kb_bases (id, name, data) VALUES ('b1', '权限库', ?1)",
+            params![serde_json::to_string(&json!({
+                "id": "b1", "name": "权限库",
+                "docIds": ["d1"], "folderIds": [],
+                "recallPolicyId": "r1"
+            }))
+            .unwrap()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO kb_recall_policies (id, name, data) VALUES ('r1', '标准', ?1)",
+            params![serde_json::to_string(&json!({ "id": "r1", "name": "标准", "topK": 8 })).unwrap()],
+        )
+        .unwrap();
+        // 切片策略绑定 embedding 模型 → 向量通道开启
+        conn.execute(
+            "INSERT INTO kb_chunk_policies (id, name, data) VALUES ('cp1', '默认', ?1)",
+            params![serde_json::to_string(&json!({ "id": "cp1", "name": "默认", "embeddingModelId": "emb-1" })).unwrap()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO doc_nodes (id, kind, name, parent_id, status, created_at, data)
+             VALUES ('d1', 'file', '权限细化设计文档.docx', 'root', 'ready', 0, ?1)",
+            params![serde_json::to_string(&json!({
+                "id": "d1", "kind": "file", "name": "权限细化设计文档.docx",
+                "parentId": "root", "status": "ready", "chunkPolicyId": "cp1",
+                "createdAt": 0
+            }))
+            .unwrap()],
+        )
+        .unwrap();
+
+        // 三条权限相关分段，目标段写明「不涵盖范围」；其余段不含该词（模拟真实文档形态：
+        // 大量分段共享「权限」「服务端」等高频词）
+        let segments = [
+            ("d1-seg-1", 1, "权限模型", "权限细化要求判定全部在服务端完成，前端菜单仅做展示控制。", vec![
+                ("d1-chunk-1", "权限细化要求判定全部在服务端完成，前端菜单仅做展示控制。"),
+            ]),
+            ("d1-seg-2", 2, "角色授权", "系统内置管理员、审批人、普通员工三类角色，权限按角色分配。", vec![
+                ("d1-chunk-2", "系统内置管理员、审批人、普通员工三类角色，权限按角色分配。"),
+            ]),
+            ("d1-seg-3", 3, "服务端兜底", "权限判定全部在服务端完成，前端菜单按钮仅做展示。本设计不涵盖范围：数据导出权限、外部系统对接权限由专项规范另行约束。", vec![
+                ("d1-chunk-3", "权限判定全部在服务端完成，前端菜单按钮仅做展示。"),
+                ("d1-chunk-4", "本设计不涵盖范围：数据导出权限、外部系统对接权限由专项规范另行约束。"),
+            ]),
+        ];
+        let mut fts_docs: Vec<FtsDoc> = Vec::new();
+        for (seg_id, seq, title, content, children) in segments {
+            conn.execute(
+                "INSERT INTO doc_segments (id, doc_id, seq, title, content, tokens, enabled)
+                 VALUES (?1, 'd1', ?2, ?3, ?4, 60, 1)",
+                params![seg_id, seq as i64, title, content],
+            )
+            .unwrap();
+            for (chunk_id, chunk_content) in children {
+                conn.execute(
+                    "INSERT INTO doc_chunks (id, doc_id, seq, title, content, tokens, enabled, segment_id)
+                     VALUES (?1, 'd1', 0, ?2, ?3, 30, 1, ?4)",
+                    params![chunk_id, title, chunk_content, seg_id],
+                )
+                .unwrap();
+                fts_docs.push(FtsDoc {
+                    chunk_id: chunk_id.into(),
+                    doc_id: "d1".into(),
+                    title: title.into(),
+                    content: chunk_content.into(),
+                });
+            }
+        }
+        // 填充片（无分段归属，模拟真实库的其他文档内容）：稀释「细化」等
+        // 区分词的文档频率，使区分词轮与真实形态一致（df 比例 <30% 保留）
+        let fillers = [
+            ("d1-chunk-p1", "会议纪要", "周三例会讨论了季度目标与人员安排。"),
+            ("d1-chunk-p2", "发布公告", "系统将于周末进行例行维护，期间服务短暂不可用。"),
+            ("d1-chunk-p3", "培训通知", "新员工入职培训安排在下周一上午进行。"),
+        ];
+        for (chunk_id, title, content) in fillers {
+            conn.execute(
+                "INSERT INTO doc_chunks (id, doc_id, seq, title, content, tokens, enabled, segment_id)
+                 VALUES (?1, 'd1', 0, ?2, ?3, 20, 1, NULL)",
+                params![chunk_id, title, content],
+            )
+            .unwrap();
+            fts_docs.push(FtsDoc {
+                chunk_id: chunk_id.into(),
+                doc_id: "d1".into(),
+                title: title.into(),
+                content: content.into(),
+            });
+        }
+        fts.upsert_chunks(&fts_docs).unwrap();
+
+        // 向量通道数据：目标子片（chunk-4，即「不涵盖范围」所在片）注入与查询
+        // 完全一致的向量 → 向量通道同排第 1，加权融合后目标分段稳居首位
+        vectors
+            .upsert_vectors(
+                &conn,
+                "emb-1",
+                &[("d1-chunk-4".to_string(), vec![0.9f32, 0.1])],
+            )
+            .expect("写入向量");
+        let mut query_vectors: HashMap<String, Vec<f32>> = HashMap::new();
+        query_vectors.insert("emb-1".to_string(), vec![0.9, 0.1]);
+
+        let input = SearchInput {
+            query: "不涵盖哪些范围 权限细化设计".into(),
+            base_ids: vec!["b1".into()],
+            top_n: 5,
+            budget_tokens: 2400,
+            mode: "auto".into(),
+        };
+        let (plans, skipped, _providers) = search_prepare(&conn, &input).expect("prepare");
+        assert!(skipped.is_empty(), "范围应覆盖 d1");
+        let batches =
+            search_execute(&conn, &fts, &mut vectors, &plans, &input, &query_vectors).expect("execute");
+        // 无 Reranker 绑定时跳过重排（search_rerank 保持融合排序）
+        let outcome = search_finalize(&input, &plans, skipped, batches);
+        assert!(!outcome.hits.is_empty(), "应注入命中分段");
+        assert!(
+            outcome.hits[0].content.contains("不涵盖"),
+            "排名第 1 的注入分段应含「不涵盖范围」，实际 {}",
+            outcome.hits[0].title
+        );
+        assert_eq!(outcome.hits[0].segment_id.as_deref(), Some("d1-seg-3"));
+        // 双通道加权融合：向量命中的目标分段稳居第 1；词法池（区分词 coord）
+        // 跟随注入——短语独中不再把其他候选全部挤掉（此前会从 5 条缩成 1 条）
+        assert!(
+            outcome.hits.len() >= 2,
+            "目标分段置顶后词法候选应跟随注入，实际 {}",
+            outcome.hits.len()
+        );
+        // 短语独中时只注入目标分段是预期行为；预算容纳多条另用宽查询验证——
+        // 单词「权限」走 AND 命中全部分段，预算 2400 下应注入 ≥2 条
+        // （此前预算下限 1200 配 1024-token 分段只装得下一条，排名第 2 的
+        // 相关分段会被裁掉——表现为「明明有却找不到」）
+        let wide = SearchInput {
+            query: "权限".into(),
+            base_ids: vec!["b1".into()],
+            top_n: 5,
+            budget_tokens: 2400,
+            mode: "auto".into(),
+        };
+        let (plans_wide, skipped_wide, _) = search_prepare(&conn, &wide).expect("prepare");
+        let batches_wide =
+            search_execute(&conn, &fts, &mut vectors, &plans_wide, &wide, &query_vectors)
+                .expect("execute");
+        let outcome_wide = search_finalize(&wide, &plans_wide, skipped_wide, batches_wide);
+        assert!(
+            outcome_wide.hits.len() >= 2,
+            "预算 2400 应容纳多条分段注入，实际 {}",
+            outcome_wide.hits.len()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&fts_dir);
+        let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+
+    /// 复现红线一：知识库中不存在相关内容的提问（「什么是慢阻肺」）不得
+    /// 拼凑无关分段注入——词法零覆盖 + 向量低相似度 → 候选为空，走零命中分支
+    #[test]
+    fn unrelated_query_returns_no_hits() {
+        let conn = test_db();
+        let dir = temp_dir("gate");
+        let fts_dir = temp_dir("gate-fts");
+        let vectors_dir = temp_dir("gate-vecs");
+        let mut fts = FtsIndex::open(&fts_dir).expect("打开 FTS");
+        let mut vectors = VectorStore::new(vectors_dir.clone());
+        conn.execute(
+            "INSERT INTO kb_bases (id, name, data) VALUES ('b1', '权限库', ?1)",
+            params![serde_json::to_string(&json!({
+                "id": "b1", "name": "权限库",
+                "docIds": ["d1"], "folderIds": [], "recallPolicyId": "r1"
+            }))
+            .unwrap()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO kb_recall_policies (id, name, data) VALUES ('r1', '标准', ?1)",
+            params![serde_json::to_string(&json!({ "id": "r1", "name": "标准", "topK": 8 })).unwrap()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO kb_chunk_policies (id, name, data) VALUES ('cp1', '默认', ?1)",
+            params![serde_json::to_string(&json!({ "id": "cp1", "name": "默认", "embeddingModelId": "emb-1" })).unwrap()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO doc_nodes (id, kind, name, parent_id, status, created_at, data)
+             VALUES ('d1', 'file', '权限细化设计文档.docx', 'root', 'ready', 0, ?1)",
+            params![serde_json::to_string(&json!({
+                "id": "d1", "kind": "file", "name": "权限细化设计文档.docx",
+                "parentId": "root", "status": "ready", "chunkPolicyId": "cp1", "createdAt": 0
+            }))
+            .unwrap()],
+        )
+        .unwrap();
+        let segments = [
+            ("d1-seg-1", 1, "权限模型", "权限细化要求判定全部在服务端完成，前端菜单仅做展示控制。", vec![("d1-chunk-1", "权限细化要求判定全部在服务端完成，前端菜单仅做展示控制。")]),
+            ("d1-seg-2", 2, "角色授权", "系统内置管理员、审批人、普通员工三类角色，权限按角色分配。", vec![("d1-chunk-2", "系统内置管理员、审批人、普通员工三类角色，权限按角色分配。")]),
+            ("d1-seg-3", 3, "服务端兜底", "权限判定全部在服务端完成，前端菜单按钮仅做展示。本设计不涵盖范围：数据导出权限、外部系统对接权限由专项规范另行约束。", vec![("d1-chunk-3", "权限判定全部在服务端完成，前端菜单按钮仅做展示。"), ("d1-chunk-4", "本设计不涵盖范围：数据导出权限、外部系统对接权限由专项规范另行约束。")]),
+        ];
+        let mut fts_docs: Vec<FtsDoc> = Vec::new();
+        for (seg_id, seq, title, content, children) in segments {
+            conn.execute(
+                "INSERT INTO doc_segments (id, doc_id, seq, title, content, tokens, enabled)
+                 VALUES (?1, 'd1', ?2, ?3, ?4, 60, 1)",
+                params![seg_id, seq as i64, title, content],
+            )
+            .unwrap();
+            for (chunk_id, chunk_content) in children {
+                conn.execute(
+                    "INSERT INTO doc_chunks (id, doc_id, seq, title, content, tokens, enabled, segment_id)
+                     VALUES (?1, 'd1', 0, ?2, ?3, 30, 1, ?4)",
+                    params![chunk_id, title, chunk_content, seg_id],
+                )
+                .unwrap();
+                fts_docs.push(FtsDoc {
+                    chunk_id: chunk_id.into(),
+                    doc_id: "d1".into(),
+                    title: title.into(),
+                    content: chunk_content.into(),
+                });
+            }
+        }
+        fts.upsert_chunks(&fts_docs).unwrap();
+        // 向量通道：无关查询的查询向量与切片向量低相似度（近似正交 → 余弦接近 0）
+        vectors
+            .upsert_vectors(
+                &conn,
+                "emb-1",
+                &[
+                    ("d1-chunk-1".to_string(), vec![1.0f32, 0.0]),
+                    ("d1-chunk-2".to_string(), vec![1.0f32, 0.0]),
+                    ("d1-chunk-3".to_string(), vec![1.0f32, 0.0]),
+                    ("d1-chunk-4".to_string(), vec![1.0f32, 0.0]),
+                ],
+            )
+            .expect("写入向量");
+        let mut query_vectors: HashMap<String, Vec<f32>> = HashMap::new();
+        // 正交方向（与切片向量余弦 0 < 0.55），同时向量通道仍会返回最近邻候选
+        query_vectors.insert("emb-1".to_string(), vec![0.0, 1.0]);
+
+        let input = SearchInput {
+            query: "什么是慢阻肺".into(),
+            base_ids: vec!["b1".into()],
+            top_n: 5,
+            budget_tokens: 2400,
+            mode: "auto".into(),
+        };
+        let (plans, skipped, _) = search_prepare(&conn, &input).expect("prepare");
+        let batches =
+            search_execute(&conn, &fts, &mut vectors, &plans, &input, &query_vectors).expect("execute");
+        let outcome = search_finalize(&input, &plans, skipped, batches);
+        assert!(
+            outcome.hits.is_empty(),
+            "无关查询不得注入任何分段，实际命中 {:?}",
+            outcome.hits.iter().map(|h| (&h.title, h.score)).collect::<Vec<_>>()
+        );
+        assert_eq!(outcome.dropped, 0, "无关查询不计入预算裁减（应走零命中分支）");
+
+        // 对照：相关问题仍正常召回
+        let related = SearchInput {
+            query: "权限细化设计 范围与边界".into(),
+            base_ids: vec!["b1".into()],
+            top_n: 5,
+            budget_tokens: 2400,
+            mode: "auto".into(),
+        };
+        let (plans2, skipped2, _) = search_prepare(&conn, &related).expect("prepare");
+        let mut query_vectors2: HashMap<String, Vec<f32>> = HashMap::new();
+        query_vectors2.insert("emb-1".to_string(), vec![1.0, 0.0]);
+        let batches2 =
+            search_execute(&conn, &fts, &mut vectors, &plans2, &related, &query_vectors2)
+                .expect("execute");
+        let outcome2 = search_finalize(&related, &plans2, skipped2, batches2);
+        assert!(!outcome2.hits.is_empty(), "相关问题应正常召回");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&fts_dir);
+        let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+
+    /// 复现红线二：查询只针对其中一份文档（「记录表单格式是什么样的」）时，
+    /// 其他文档仅碰巧共享通用词的弱命中候选应被范围收敛剔除
+    #[test]
+    fn cross_document_scope_convergence_drops_weak_matches() {
+        let conn = test_db();
+        let dir = temp_dir("scope");
+        let fts_dir = temp_dir("scope-fts");
+        let vectors_dir = temp_dir("scope-vecs");
+        let mut fts = FtsIndex::open(&fts_dir).expect("打开 FTS");
+        let mut vectors = VectorStore::new(vectors_dir.clone());
+        conn.execute(
+            "INSERT INTO kb_bases (id, name, data) VALUES ('b1', '资料库', ?1)",
+            params![serde_json::to_string(&json!({
+                "id": "b1", "name": "资料库",
+                "docIds": ["d1", "d2"], "folderIds": [], "recallPolicyId": "r1"
+            }))
+            .unwrap()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO kb_recall_policies (id, name, data) VALUES ('r1', '标准', ?1)",
+            params![serde_json::to_string(&json!({ "id": "r1", "name": "标准", "topK": 8 })).unwrap()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO kb_chunk_policies (id, name, data) VALUES ('cp1', '默认', ?1)",
+            params![serde_json::to_string(&json!({ "id": "cp1", "name": "默认", "embeddingModelId": "emb-1" })).unwrap()],
+        )
+        .unwrap();
+        for (id, name) in [("d1", "附件3：Excel记录表单格式.xlsx"), ("d2", "权限细化设计文档.docx")] {
+            conn.execute(
+                "INSERT INTO doc_nodes (id, kind, name, parent_id, status, created_at, data)
+                 VALUES (?1, 'file', ?2, 'root', 'ready', 0, ?3)",
+                params![id, name, serde_json::to_string(&json!({
+                    "id": id, "kind": "file", "name": name,
+                    "parentId": "root", "status": "ready", "chunkPolicyId": "cp1", "createdAt": 0
+                })).unwrap()],
+            )
+            .unwrap();
+        }
+        // d1：真正的「记录表单格式」文档
+        conn.execute(
+            "INSERT INTO doc_segments (id, doc_id, seq, title, content, tokens, enabled)
+             VALUES ('d1-seg-1', 'd1', 1, '记录表单格式', '设计说明：表单总标题黑体。填写说明：判定方式允许设置是/否、合格/不合格。', 60, 1)",
+            params![],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO doc_chunks (id, doc_id, seq, title, content, tokens, enabled, segment_id)
+             VALUES ('d1-chunk-1', 'd1', 1, '记录表单格式', '设计说明：表单总标题黑体。填写说明：判定方式允许设置是/否、合格/不合格。', 60, 1, 'd1-seg-1')",
+            params![],
+        )
+        .unwrap();
+        let mut fts_docs = vec![
+            FtsDoc {
+                chunk_id: "d1-chunk-1".into(),
+                doc_id: "d1".into(),
+                title: "记录表单格式".into(),
+                content: "设计说明：表单总标题黑体。填写说明：判定方式允许设置是/否、合格/不合格。".into(),
+            },
+        ];
+        // d2：权限文档（只在正文里偶然提到「记录」「格式」）
+        conn.execute(
+            "INSERT INTO doc_segments (id, doc_id, seq, title, content, tokens, enabled)
+             VALUES ('d2-seg-1', 'd2', 1, '第 2 章 现状分析 · 2.1 认证体系现状', '登录日志记录审计信息；接口返回统一格式。权限判定全部在服务端完成。', 60, 1)",
+            params![],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO doc_chunks (id, doc_id, seq, title, content, tokens, enabled, segment_id)
+             VALUES ('d2-chunk-1', 'd2', 1, '第 2 章 现状分析 · 2.1 认证体系现状', '登录日志记录审计信息；接口返回统一格式。权限判定全部在服务端完成。', 60, 1, 'd2-seg-1')",
+            params![],
+        )
+        .unwrap();
+        fts_docs.push(FtsDoc {
+            chunk_id: "d2-chunk-1".into(),
+            doc_id: "d2".into(),
+            title: "第 2 章 现状分析 · 2.1 认证体系现状".into(),
+            content: "登录日志记录审计信息；接口返回统一格式。权限判定全部在服务端完成。".into(),
+        });
+        fts.upsert_chunks(&fts_docs).unwrap();
+        // 向量通道关闭（不注入查询向量）→ 只靠词法 + 相关性门槛
+        let input = SearchInput {
+            query: "记录表单格式是什么样的".into(),
+            base_ids: vec!["b1".into()],
+            top_n: 5,
+            budget_tokens: 2400,
+            mode: "auto".into(),
+        };
+        let (plans, skipped, _) = search_prepare(&conn, &input).expect("prepare");
+        let query_vectors: HashMap<String, Vec<f32>> = HashMap::new();
+        let batches =
+            search_execute(&conn, &fts, &mut vectors, &plans, &input, &query_vectors).expect("execute");
+        let outcome = search_finalize(&input, &plans, skipped, batches);
+        assert!(!outcome.hits.is_empty(), "应命中记录表单文档");
+        assert!(
+            outcome.hits.iter().all(|h| h.doc_id == "d1"),
+            "只应注入记录表单文档，实际 {:?}",
+            outcome.hits.iter().map(|h| (&h.doc_name, h.score)).collect::<Vec<_>>()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&fts_dir);
+        let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+}

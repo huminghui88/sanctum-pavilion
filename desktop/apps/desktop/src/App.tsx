@@ -1,0 +1,124 @@
+import * as React from "react"
+
+import { ThemeProvider } from "@/components/theme-provider"
+import { ToastProvider } from "@/components/toast"
+import { TitleBar } from "@/components/title-bar"
+import { TooltipProvider } from "@workspace/ui/components/tooltip"
+import { bootKb } from "@/lib/kb-store"
+import { ProcessFlowProvider } from "@/lib/process-flow/store"
+import { bootWorkbench, WorkbenchProvider } from "@/lib/store"
+import { Workbench } from "@/components/workbench/workbench"
+
+/**
+ * 背景场景：全屏颗粒（纸纹）。
+ * 方格点阵只放主页空白区（见 workbench.tsx），不出现在阅读区。
+ */
+function Scene() {
+  return (
+    <div
+      aria-hidden
+      className="scene-grain pointer-events-none fixed inset-0 z-0"
+    />
+  )
+}
+
+/** 启动门：后端状态装载（SQLite 镜像 + 知识域）完成前不进入工作台。
+ * 各阶段经 kv_set 写入面包屑（诊断启动链路；上线可保留为排障手段）。 */
+function BootGate({ onBooted }: { onBooted: () => void }) {
+  const [error, setError] = React.useState<string | null>(null)
+
+  React.useEffect(() => {
+    let cancelled = false
+    const breadcrumb = (stage: string, detail?: unknown) => {
+      void import("@/lib/tauri")
+        .then(({ kvSet }) =>
+          kvSet(
+            "boot-log",
+            JSON.stringify({
+              at: new Date().toISOString(),
+              stage,
+              detail: detail instanceof Error ? detail.message : detail ?? null,
+            })
+          )
+        )
+        .catch(() => {
+          // 面包屑失败不影响启动
+        })
+    }
+    window.addEventListener("error", (event) => {
+      breadcrumb("window.error", String(event.message))
+    })
+    breadcrumb("boot.begin")
+    Promise.all([bootWorkbench(), bootKb()])
+      .then(() => {
+        breadcrumb("boot.done")
+        if (!cancelled) {
+          onBooted()
+        }
+      })
+      .catch((loadError: unknown) => {
+        breadcrumb("boot.failed", loadError)
+        console.error("[sanctum] 启动装载失败", loadError)
+        if (!cancelled) {
+          setError(
+            loadError instanceof Error
+              ? loadError.message
+              : "后端状态装载失败，请重启应用"
+          )
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [onBooted])
+
+  if (error) {
+    return (
+      <div className="flex h-dvh flex-col items-center justify-center gap-2 bg-surface-1 text-center">
+        <p className="text-body text-status-danger">启动失败</p>
+        <p className="max-w-[24rem] text-body-sm text-text-3">{error}</p>
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex h-dvh flex-col items-center justify-center gap-3 bg-surface-1">
+      <div className="size-8 animate-pulse rounded-lg bg-accent-fill" />
+      <p className="text-body-sm text-text-3">正在装载工作台…</p>
+    </div>
+  )
+}
+
+export function App() {
+  const [booted, setBooted] = React.useState(false)
+  const handleBooted = React.useCallback(() => setBooted(true), [])
+
+  return (
+    <ThemeProvider>
+      {booted ? <AppShell /> : <BootGate onBooted={handleBooted} />}
+    </ThemeProvider>
+  )
+}
+
+/** 已装载后的工作台壳：标题栏（无边框窗口自绘）+ Provider 组合 + 背景场景 */
+function AppShell() {
+  return (
+    <div className="flex h-dvh flex-col overflow-hidden">
+      <TitleBar />
+      <WorkbenchProvider>
+        <ProcessFlowProvider>
+          <ToastProvider>
+            <TooltipProvider>
+              <div className="relative min-h-0 flex-1">
+                <Scene />
+                <div className="relative z-1 h-full">
+                  <Workbench />
+                </div>
+              </div>
+            </TooltipProvider>
+          </ToastProvider>
+        </ProcessFlowProvider>
+      </WorkbenchProvider>
+    </div>
+  )
+}

@@ -1,0 +1,1408 @@
+//! Tauri 命令层：前端 IPC 契约。所有数据访问经 AppState 的锁完成；
+//! 异步命令遵守「锁库读参数 → 无锁网络 → 锁库写结果」的阶段编排。
+
+use std::collections::{HashMap, HashSet};
+use serde::Serialize;
+use serde_json::{json, Value};
+use tauri::State;
+use tauri_plugin_dialog::DialogExt;
+
+use crate::error::{AppError, AppResult};
+use crate::{agent, db, kb, net, AppState};
+
+/* ============ 启动装载与元数据镜像 ============ */
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootPayload {
+    /// 首次启动（无 bootstrapped 标记）：前端写入出厂供应商预设与默认策略
+    pub first_run: bool,
+    pub projects: Vec<Value>,
+    pub sessions: Vec<Value>,
+    pub providers: Vec<Value>,
+    pub composer: Option<Value>,
+}
+
+/// 启动全量装载：项目 / 会话（含消息）/ 供应商 / composer 偏好
+#[tauri::command]
+pub fn db_load_all(state: State<'_, AppState>) -> AppResult<BootPayload> {
+    let conn = state.db.lock();
+    let first_run = db::kv_get(&conn, "bootstrapped")?.is_none();
+    let projects =
+        db::read_json_list(&conn, "SELECT data FROM projects ORDER BY position", [])?;
+    let mut sessions: Vec<Value> = db::read_json_list(
+        &conn,
+        "SELECT data FROM sessions ORDER BY updated_at DESC",
+        [],
+    )?;
+    // 消息按会话归组后回填到 session.messages
+    let mut by_session: HashMap<String, Vec<Value>> = HashMap::new();
+    {
+        let mut stmt =
+            conn.prepare("SELECT session_id, data FROM messages ORDER BY session_id, seq")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (session_id, data) = row?;
+            by_session
+                .entry(session_id)
+                .or_default()
+                .push(serde_json::from_str(&data)?);
+        }
+    }
+    for session in &mut sessions {
+        if let Some(map) = session.as_object_mut() {
+            let id = map.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let messages = by_session.remove(&id).unwrap_or_default();
+            map.insert("messages".to_string(), Value::Array(messages));
+        }
+    }
+    let providers =
+        db::read_json_list(&conn, "SELECT data FROM providers ORDER BY position", [])?;
+    let composer = db::kv_get(&conn, "fangcun-composer")?
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    Ok(BootPayload { first_run, projects, sessions, providers, composer })
+}
+
+/// 项目全量镜像（前端 debounce 后整体写回）
+#[tauri::command]
+pub fn db_save_projects(state: State<'_, AppState>, projects: Vec<Value>) -> AppResult<()> {
+    let mut conn = state.db.lock();
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM projects", [])?;
+    for (position, project) in projects.iter().enumerate() {
+        let id = project.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        if id.is_empty() {
+            continue;
+        }
+        let name = project.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        tx.execute(
+            "INSERT INTO projects (id, name, position, data) VALUES (?1, ?2, ?3, ?4)",
+            [id, name, &(position as i64).to_string(), &serde_json::to_string(project)?],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// 会话全量镜像：会话行 upsert + 消息增量同步（新增 / 更新 / 删除）
+#[tauri::command]
+pub fn db_save_sessions(state: State<'_, AppState>, sessions: Vec<Value>) -> AppResult<()> {
+    let mut conn = state.db.lock();
+    let tx = conn.transaction()?;
+    for session in &sessions {
+        let id = session.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if id.is_empty() {
+            continue;
+        }
+        let title = session.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let project_id = session.get("projectId").and_then(|v| v.as_str());
+        let updated_at = session.get("updatedAt").and_then(|v| v.as_i64()).unwrap_or(0);
+        let mut data = session.clone();
+        if let Some(map) = data.as_object_mut() {
+            map.remove("messages");
+        }
+        tx.execute(
+            "INSERT INTO sessions (id, title, project_id, updated_at, data) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET title = excluded.title, project_id = excluded.project_id,
+               updated_at = excluded.updated_at, data = excluded.data",
+            [
+                id.as_str(),
+                title.as_str(),
+                project_id.unwrap_or(""),
+                &updated_at.to_string(),
+                &serde_json::to_string(&data)?,
+            ],
+        )?;
+
+        // 消息增量同步：payload 内逐条 upsert（seq 按数组序），payload 缺失的删除
+        let incoming = session
+            .get("messages")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let incoming_ids: HashSet<String> = incoming
+            .iter()
+            .filter_map(|m| m.get("id").and_then(|v| v.as_str()).map(String::from))
+            .collect();
+        let mut existing_ids: HashSet<String> = HashSet::new();
+        {
+            let mut stmt = tx.prepare("SELECT id FROM messages WHERE session_id = ?1")?;
+            let rows = stmt.query_map([id.as_str()], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                existing_ids.insert(row?);
+            }
+        }
+        for (seq, message) in incoming.iter().enumerate() {
+            let message_id =
+                message.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if message_id.is_empty() {
+                continue;
+            }
+            let role = message.get("role").and_then(|v| v.as_str()).unwrap_or("user");
+            let status = message.get("status").and_then(|v| v.as_str()).unwrap_or("done");
+            let created_at = message.get("createdAt").and_then(|v| v.as_i64()).unwrap_or(0);
+            tx.execute(
+                "INSERT INTO messages (id, session_id, seq, role, status, created_at, data)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(id) DO UPDATE SET seq = excluded.seq, role = excluded.role,
+                   status = excluded.status, created_at = excluded.created_at, data = excluded.data",
+                [
+                    message_id.as_str(),
+                    id.as_str(),
+                    &(seq as i64).to_string(),
+                    role,
+                    status,
+                    &created_at.to_string(),
+                    &serde_json::to_string(message)?,
+                ],
+            )?;
+        }
+        for message_id in existing_ids.difference(&incoming_ids) {
+            tx.execute("DELETE FROM messages WHERE id = ?1", [message_id])?;
+        }
+    }
+    // 会话行本身被删除时，其消息一并清理
+    tx.execute(
+        "DELETE FROM messages WHERE session_id NOT IN (SELECT id FROM sessions)",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// 删除会话行（镜像删除由 db_save_sessions 的 diff 完成不需要单独命令，
+/// 但删除会话的即时清理在该命令中完成以避免 debounce 延迟期间读到悬挂行）
+#[tauri::command]
+pub fn db_delete_session(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    let conn = state.db.lock();
+    conn.execute("DELETE FROM messages WHERE session_id = ?1", [&id])?;
+    conn.execute("DELETE FROM sessions WHERE id = ?1", [&id])?;
+    Ok(())
+}
+
+/// 供应商全量镜像（含模型配置；API Key 一并入库）
+#[tauri::command]
+pub fn db_save_providers(state: State<'_, AppState>, providers: Vec<Value>) -> AppResult<()> {
+    let mut conn = state.db.lock();
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM providers", [])?;
+    for (position, provider) in providers.iter().enumerate() {
+        let id = provider.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        if id.is_empty() {
+            continue;
+        }
+        let name = provider.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        tx.execute(
+            "INSERT INTO providers (id, name, position, data) VALUES (?1, ?2, ?3, ?4)",
+            [id, name, &(position as i64).to_string(), &serde_json::to_string(provider)?],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// 读取 kv（JSON 字符串原样返回；缺键为 null）
+#[tauri::command]
+pub fn kv_get(state: State<'_, AppState>, key: String) -> AppResult<Option<String>> {
+    let conn = state.db.lock();
+    db::kv_get(&conn, &key)
+}
+
+/// 写 kv（value 传 null 即删除）
+#[tauri::command]
+pub fn kv_set(state: State<'_, AppState>, key: String, value: Option<String>) -> AppResult<()> {
+    let conn = state.db.lock();
+    db::kv_set(&conn, &key, value.as_deref())
+}
+
+/// 标记引导完成（首次启动种子数据写盘后调用）
+#[tauri::command]
+pub fn db_mark_bootstrapped(state: State<'_, AppState>) -> AppResult<()> {
+    let conn = state.db.lock();
+    db::kv_set(&conn, "bootstrapped", Some("1"))
+}
+
+/* ============ 知识大脑 ============ */
+
+/// 知识域状态读取（含切片内容）
+#[tauri::command]
+pub fn kb_state(state: State<'_, AppState>) -> AppResult<kb::KbState> {
+    let conn = state.db.lock();
+    kb::load_state(&conn)
+}
+
+/// 知识配置镜像（diff 驱动：节点删除级联、切片启停同步索引）
+#[tauri::command]
+pub fn kb_save_config(state: State<'_, AppState>, config: kb::KbConfigPayload) -> AppResult<()> {
+    let conn = state.db.lock();
+    let mut fts = state.fts.lock();
+    let mut vectors = state.vectors.lock();
+    kb::save_config(&conn, &mut fts, &mut vectors, &config)
+}
+
+/// 知识库检索（阶段编排：锁库准备 → 无锁向量查询 → 锁库融合 → 无锁重排 → 装配）
+#[tauri::command]
+pub async fn kb_search(
+    state: State<'_, AppState>,
+    input: kb::SearchInput,
+) -> AppResult<kb::SearchOutcome> {
+    run_search(state.inner(), &input).await
+}
+
+/// 检索五阶段编排的可复用实现（agent 工作流进程内直调，绕开 IPC 与快照搬运）
+pub(crate) async fn run_search(
+    state: &AppState,
+    input: &kb::SearchInput,
+) -> AppResult<kb::SearchOutcome> {
+    let client = state.client.clone();
+    // 阶段一：锁库读取计划
+    let (plans, skipped, providers) = {
+        let conn = state.db.lock();
+        kb::search_prepare(&conn, input)?
+    };
+    if plans.is_empty() {
+        return Ok(kb::search_finalize(input, &[], skipped, Vec::new()));
+    }
+    // 阶段二：查询向量化（无锁）
+    let query_vectors = kb::embed_queries(&client, &providers, &plans, &input.query).await;
+    // 阶段三：融合检索（锁 db + fts + vectors）
+    let mut batches = {
+        let conn = state.db.lock();
+        let fts = state.fts.lock();
+        let mut vectors = state.vectors.lock();
+        kb::search_execute(&conn, &fts, &mut vectors, &plans, input, &query_vectors)?
+    };
+    // 阶段四：重排（无锁）
+    kb::search_rerank(&client, &providers, &input.query, &mut batches).await;
+    // 阶段五：装配
+    Ok(kb::search_finalize(input, &plans, skipped, batches))
+}
+
+/// 单文档步骤管线：从 `from_step` 起依次执行后续全部步骤，每步状态经 Channel 推送。
+/// 步骤：prepare → extract → chunk → index → embed → finish。
+/// - 前置步骤（from_step 之前）的事件不重发（前端保留原有完成态）；
+/// - 任一步失败：当前步骤 failed、后续步骤 skipped、finish failed 且文档置 failed；
+/// - 重新处理时 `job.store_copy=false`（直接用已有副本，不重复复制）；
+/// - 返回文档节点 JSON。
+async fn run_doc_steps(
+    state: &AppState,
+    job: &kb::DocJob,
+    from_step: &str,
+    prepare_node: Option<Value>,
+    on_event: &tauri::ipc::Channel<kb::ProcessStepEvent>,
+) -> AppResult<Value> {
+    let start = kb::step_index(from_step);
+    if start < 0 || start as usize >= kb::PROCESS_STEPS.len() {
+        return Err(AppError::msg(format!("未知的处理步骤：{from_step}")));
+    }
+    let doc_id = job.doc_id.clone();
+    let send = |step: &str, status: &str, detail: Option<String>| {
+        let _ = on_event.send(kb::step_event(&doc_id, step, status, detail));
+    };
+    let at = |step: &str| kb::step_index(step) >= start;
+
+    // —— 1) prepare：文档节点已存在 / 已置 processing（依赖在命令入口完成）——
+    if at(kb::STEP_PREPARE) {
+        let mut event = kb::step_event(
+            &doc_id,
+            kb::STEP_PREPARE,
+            "done",
+            Some("已创建 / 定位文档记录，绑定切片策略".to_string()),
+        );
+        event.doc_node = prepare_node;
+        event.doc_status = Some("processing".to_string());
+        let _ = on_event.send(event);
+    }
+
+    // —— 2) extract：提取文本并持久化（从 chunk/index 起步时复用已存文本）——
+    let mut text: Option<String> = None;
+    if at(kb::STEP_EXTRACT) {
+        send(kb::STEP_EXTRACT, "running", None);
+        match kb::extract_doc_text(job) {
+            Ok(extracted) => {
+                text = Some(extracted);
+                send(kb::STEP_EXTRACT, "done", Some("正文提取完成".to_string()));
+            }
+            Err(message) => {
+                send(kb::STEP_EXTRACT, "failed", Some(message.clone()));
+                return finish_failed(state, job, kb::STEP_EXTRACT, message, on_event);
+            }
+        }
+    }
+
+    // —— 3) chunk：父子切片 ——
+    let segments: Vec<crate::ingest::SegmentChunk>;
+    if at(kb::STEP_CHUNK) {
+        send(kb::STEP_CHUNK, "running", None);
+        let source_text = match text {
+            Some(t) => t,
+            None => {
+                let cached = {
+                    let conn = state.db.lock();
+                    kb::load_doc_text(&conn, &doc_id)?
+                };
+                match cached {
+                    Some(t) => t,
+                    None => {
+                        // 文本缓存缺失（旧版本导入的文档）：回退重新提取
+                        match kb::extract_doc_text(job) {
+                            Ok(t) => t,
+                            Err(message) => {
+                                send(kb::STEP_CHUNK, "failed", Some(message.clone()));
+                                return finish_failed(state, job, kb::STEP_CHUNK, message, on_event);
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        // 持久化提取文本（供下次从切片步骤重跑）
+        {
+            let conn = state.db.lock();
+            kb::save_doc_text(&conn, &doc_id, &source_text)?;
+        }
+        match kb::chunk_doc_text(job, &source_text) {
+            Ok(chunks) => {
+                let chunk_total: usize = chunks.iter().map(|s| s.children.len()).sum();
+                let seg_total = chunks.len();
+                segments = chunks;
+                send(
+                    kb::STEP_CHUNK,
+                    "done",
+                    Some(format!("{seg_total} 个分段 · {chunk_total} 个分片")),
+                );
+            }
+            Err(message) => {
+                send(kb::STEP_CHUNK, "failed", Some(message.clone()));
+                return finish_failed(state, job, kb::STEP_CHUNK, message, on_event);
+            }
+        }
+    } else {
+        // 从 index / embed 起步：复用库中已落库的分段
+        let conn = state.db.lock();
+        segments = kb::load_doc_segments(&conn, &doc_id)?;
+        if segments.is_empty() {
+            drop(conn);
+            let message = "文档没有可用切片，无法从后续步骤重跑；请从「解析 / 切片」步骤开始".to_string();
+            if at(kb::STEP_INDEX) {
+                send(kb::STEP_INDEX, "failed", Some(message.clone()));
+            }
+            return finish_failed(state, job, kb::STEP_INDEX, message, on_event);
+        }
+    }
+
+    // —— 4) index：落库分段 / 子切片 + 全文索引（替换旧数据）——
+    if at(kb::STEP_INDEX) {
+        send(kb::STEP_INDEX, "running", None);
+        {
+            let conn = state.db.lock();
+            let mut fts = state.fts.lock();
+            let mut vectors = state.vectors.lock();
+            if let Err(error) = kb::write_doc_segments(&conn, &mut fts, &mut vectors, &doc_id, &segments) {
+                let message = error.to_string();
+                send(kb::STEP_INDEX, "failed", Some(message.clone()));
+                return finish_failed(state, job, kb::STEP_INDEX, message, on_event);
+            }
+        }
+        send(kb::STEP_INDEX, "done", Some("分段与分片已落库，全文索引已更新".to_string()));
+    }
+
+    // —— 5) embed：无锁向量化（未绑定 embedding 模型则 skipped）——
+    let embedded = if at(kb::STEP_EMBED) {
+        if job.embedding.is_some() {
+            send(kb::STEP_EMBED, "running", None);
+            let result = kb::embed_doc(&state.client, job, &segments).await;
+            if result.is_some() {
+                send(kb::STEP_EMBED, "done", Some("向量已写入索引".to_string()));
+            } else {
+                send(kb::STEP_EMBED, "failed", Some("向量化失败（全文检索仍可用）".to_string()));
+            }
+            result
+        } else {
+            send(
+                kb::STEP_EMBED,
+                "skipped",
+                Some("切片策略未绑定 Embedding 模型，跳过向量化".to_string()),
+            );
+            None
+        }
+    } else {
+        None
+    };
+
+    // —— 6) finish：向量落库 + 文档状态（ready / failed）——
+    let chunk_total: usize = segments.iter().map(|s| s.children.len()).sum();
+    let node = {
+        let conn = state.db.lock();
+        let mut vectors = state.vectors.lock();
+        kb::finish_doc(&conn, &mut vectors, job, embedded.as_ref(), true, Some(chunk_total))?
+    };
+    let mut event = kb::finish_event(
+        &doc_id,
+        true,
+        format!("文档处理完成，共 {chunk_total} 个切片"),
+        "ready",
+        Some(chunk_total),
+    );
+    event.status = "done".to_string();
+    let _ = on_event.send(event);
+    Ok(node)
+}
+
+/// 失败收尾：当前步骤之后（含 finish）全部推 skipped / failed，文档置 failed，返回节点
+fn finish_failed(
+    state: &AppState,
+    job: &kb::DocJob,
+    failed_step: &str,
+    message: String,
+    on_event: &tauri::ipc::Channel<kb::ProcessStepEvent>,
+) -> AppResult<Value> {
+    let doc_id = job.doc_id.clone();
+    for step in kb::steps_after(failed_step) {
+        let status = if *step == kb::STEP_FINISH { "failed" } else { "skipped" };
+        let detail = if *step == kb::STEP_FINISH { message.clone() } else { "前序步骤失败，未执行".to_string() };
+        let mut event = kb::step_event(&doc_id, step, status, Some(detail));
+        if *step == kb::STEP_FINISH {
+            event.doc_status = Some("failed".to_string());
+        }
+        let _ = on_event.send(event);
+    }
+    let conn = state.db.lock();
+    kb::mark_doc_failed(&conn, &doc_id)?;
+    crate::db::read_json::<Value>(
+        &conn,
+        "SELECT data FROM doc_nodes WHERE id = ?1",
+        rusqlite::params![doc_id],
+    )?
+    .ok_or_else(|| AppError::msg("文档节点不存在"))
+}
+
+/// 文档处理并发互斥：同一文档同一时刻只允许一个处理任务；
+/// 返回的守卫在任务结束时释放注册表条目（Drop 自动清理，异常路径也不泄漏）。
+struct ProcessGuard {
+    doc_id: String,
+}
+
+impl Drop for ProcessGuard {
+    fn drop(&mut self) {
+        // 由调用方通过 AppState 之外的静态注册表持有（见 PROCESSING 定义）
+        processing_set().lock().remove(&self.doc_id);
+    }
+}
+
+/// 进行中的文档处理任务（doc_id 集合；parking_lot Mutex，短临界区）
+fn processing_set() -> &'static parking_lot::Mutex<std::collections::HashSet<String>> {
+    static SET: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    SET.get_or_init(|| parking_lot::Mutex::new(std::collections::HashSet::new()))
+}
+
+/// 尝试登记处理中（已在处理返回 false）
+fn try_begin_processing(doc_id: &str) -> Option<ProcessGuard> {
+    let mut guard = processing_set().lock();
+    if !guard.insert(doc_id.to_string()) {
+        return None;
+    }
+    Some(ProcessGuard { doc_id: doc_id.to_string() })
+}
+
+/// 真实导入：选择本地文件（前端传入绝对路径）→ 解析 → 切片 → 索引 → 向量化。
+/// 处理步骤经 Channel 逐帧推送（前端文档卡片步骤条实时展示）；文档节点在
+/// 阶段一即插入（processing），卡片从导入开始就可见（不再等处理完成才出现）。
+#[tauri::command]
+pub async fn kb_import(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+    parent_id: String,
+    chunk_policy_id: String,
+    on_event: tauri::ipc::Channel<kb::ProcessStepEvent>,
+) -> AppResult<Vec<Value>> {
+    // 阶段一：锁库准备（读策略、插入 processing 节点——卡片立即出现）
+    let job = {
+        let conn = state.db.lock();
+        kb::import_prepare(&conn, &paths, &parent_id, &chunk_policy_id)?
+    };
+    let mut results: Vec<Value> = Vec::new();
+    for index in 0..job.items.len() {
+        let doc_job = kb::doc_job_for_import(&job, index);
+        let _guard = match try_begin_processing(&doc_job.doc_id) {
+            Some(guard) => guard,
+            None => continue,
+        };
+        // 每篇文档独立跑步骤管线；失败不阻断其他文档
+        let prepare_node = {
+            let conn = state.db.lock();
+            crate::db::read_json::<Value>(
+                &conn,
+                "SELECT data FROM doc_nodes WHERE id = ?1",
+                rusqlite::params![doc_job.doc_id],
+            )
+            .ok()
+            .flatten()
+        };
+        match run_doc_steps(state.inner(), &doc_job, kb::STEP_PREPARE, prepare_node, &on_event).await {
+            Ok(node) => results.push(node),
+            Err(error) => {
+                let mut event = kb::step_event(
+                    &doc_job.doc_id,
+                    kb::STEP_FINISH,
+                    "failed",
+                    Some(error.to_string()),
+                );
+                event.doc_status = Some("failed".to_string());
+                let _ = on_event.send(event);
+            }
+        }
+    }
+    Ok(results)
+}
+
+/// 重新处理文档：从指定步骤起重新执行后续全部步骤（默认从「解析」开始）。
+/// `from_step` 为空 / "prepare" / "extract" 走完整重处理；"chunk" 复用已提取文本；
+/// "index" / "embed" 复用库中分段。同一文档处理中时拒绝（返回明确错误）。
+#[tauri::command]
+pub async fn kb_reprocess(
+    state: State<'_, AppState>,
+    doc_id: String,
+    from_step: Option<String>,
+    on_event: tauri::ipc::Channel<kb::ProcessStepEvent>,
+) -> AppResult<Value> {
+    let from = from_step
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(kb::STEP_EXTRACT)
+        .to_string();
+    if kb::step_index(&from) < 0 {
+        return Err(AppError::msg(format!("未知的处理步骤：{from}")));
+    }
+    // 并发互斥：同一文档正在处理时禁止重跑（前端在卡片上禁用节点点击）
+    let _guard = try_begin_processing(&doc_id)
+        .ok_or_else(|| AppError::msg("该文档正在处理中，请等待当前任务完成后再重新执行"))?;
+    // 阶段一：锁库准备（重建任务并把节点置 processing）
+    let job = {
+        let conn = state.db.lock();
+        kb::reprocess_prepare(&conn, &doc_id)?
+    };
+    run_doc_steps(state.inner(), &job, &from, None, &on_event).await
+}
+
+/// 切片列表（按文档）：分段（父级，注入单元）+ 子切片（检索单元，带 segmentId 归属）
+#[tauri::command]
+pub fn kb_chunks(state: State<'_, AppState>, doc_id: String) -> AppResult<Value> {
+    let conn = state.db.lock();
+    let segments = {
+        let mut stmt = conn.prepare(
+            "SELECT id, doc_id, seq, title, content, tokens, enabled
+             FROM doc_segments WHERE doc_id = ?1 ORDER BY seq",
+        )?;
+        let rows = stmt.query_map([&doc_id], |row| {
+            Ok(json!({
+                "id": row.get::<_, String>(0)?,
+                "docId": row.get::<_, String>(1)?,
+                "seq": row.get::<_, i64>(2)?,
+                "title": row.get::<_, String>(3)?,
+                "content": row.get::<_, String>(4)?,
+                "tokens": row.get::<_, i64>(5)?,
+                "enabled": row.get::<_, i64>(6)? != 0,
+            }))
+        })?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(row?);
+        }
+        items
+    };
+    let chunks = {
+        let mut stmt = conn.prepare(
+            "SELECT id, doc_id, seq, title, content, tokens, enabled, segment_id
+             FROM doc_chunks WHERE doc_id = ?1 ORDER BY seq",
+        )?;
+        let rows = stmt.query_map([&doc_id], |row| {
+            Ok(json!({
+                "id": row.get::<_, String>(0)?,
+                "docId": row.get::<_, String>(1)?,
+                "seq": row.get::<_, i64>(2)?,
+                "title": row.get::<_, String>(3)?,
+                "content": row.get::<_, String>(4)?,
+                "tokens": row.get::<_, i64>(5)?,
+                "enabled": row.get::<_, i64>(6)? != 0,
+                "segmentId": row.get::<_, Option<String>>(7)?,
+            }))
+        })?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(row?);
+        }
+        items
+    };
+    Ok(json!({ "segments": segments, "chunks": chunks }))
+}
+
+/* ============ 文件选择 ============ */
+
+/// 原生文件选择（多选；文档类型过滤）
+#[tauri::command]
+pub async fn pick_files(app: tauri::AppHandle) -> AppResult<Option<Vec<String>>> {
+    tokio::task::spawn_blocking(move || {
+        let dialog = app
+            .dialog()
+            .file()
+            .add_filter("文档", &["pdf", "md", "markdown", "txt", "html", "htm", "docx", "xlsx", "xls", "ods", "pptx"]);
+        let picked = dialog.blocking_pick_files();
+        Ok(picked.map(|files| files.into_iter().map(|f| f.to_string()).collect()))
+    })
+    .await
+    .map_err(|error| AppError::msg(format!("文件选择失败：{error}")))?
+}
+
+/// 原生文件夹选择（单选；项目源文件夹）
+#[tauri::command]
+pub async fn pick_directory(app: tauri::AppHandle) -> AppResult<Option<String>> {
+    tokio::task::spawn_blocking(move || {
+        let picked = app.dialog().file().blocking_pick_folder();
+        Ok(picked.map(|path| path.to_string()))
+    })
+    .await
+    .map_err(|error| AppError::msg(format!("文件夹选择失败：{error}")))?
+}
+
+/* ============ 技能包（zip）导入 ============ */
+
+/// 解析出的 zip 技能包内容（SKILL.md 原文 + frontmatter 提取的名称 / 描述）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedSkillZip {
+    pub name: String,
+    pub description: String,
+    /// SKILL.md 正文（含 frontmatter 原文；与本地 .md 上传同构，会话据此装载）
+    pub content: String,
+    /// 技能包原始文件名
+    pub file_name: String,
+}
+
+/// 原生选择 zip 技能包并解出其中的 SKILL.md。
+/// 与「上传 SKILL.md」对齐：解出正文 + frontmatter（name / description），
+/// 使导入的技能包在会话中成为真正可用的技能（不再是仅登记文件名的空壳）。
+#[tauri::command]
+pub async fn pick_skill_zip(app: tauri::AppHandle) -> AppResult<Option<ParsedSkillZip>> {
+    let picked = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .add_filter("技能包", &["zip"])
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|error| AppError::msg(format!("选择技能包失败：{error}")))?;
+    let Some(path) = picked else { return Ok(None) };
+    let path_str = path.to_string();
+    let parsed = tokio::task::spawn_blocking(move || read_skill_zip(&path_str))
+        .await
+        .map_err(|error| AppError::msg(format!("读取技能包失败：{error}")))??;
+    Ok(Some(parsed))
+}
+
+/// 打开 zip、定位 SKILL.md、读取正文并解析 frontmatter。
+fn read_skill_zip(path: &str) -> AppResult<ParsedSkillZip> {
+    use std::io::Read;
+
+    let file = std::fs::File::open(path)
+        .map_err(|error| AppError::msg(format!("无法打开技能包：{error}")))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|error| AppError::msg(format!("技能包不是合法的 zip：{error}")))?;
+
+    // 定位 SKILL.md：按 basename 匹配（大小写不敏感），取层级最浅者；
+    // 跳过 macOS 资源分叉（__MACOSX）与隐藏目录 / 文件
+    let mut chosen: Option<(usize, String)> = None;
+    for index in 0..archive.len() {
+        let entry = match archive.by_index(index) {
+            Ok(entry) => entry,
+            Err(_) => continue,
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let name = entry.name().to_string();
+        let clean = name.replace('\\', "/");
+        if clean.starts_with("__MACOSX") || clean.split('/').any(|seg| seg.starts_with('.')) {
+            continue;
+        }
+        let base = clean.rsplit('/').next().unwrap_or("");
+        if !base.eq_ignore_ascii_case("SKILL.md") {
+            continue;
+        }
+        let depth = clean.matches('/').count();
+        if chosen.as_ref().map(|(d, _)| depth < *d).unwrap_or(true) {
+            chosen = Some((depth, name));
+        }
+    }
+    let Some((_, skill_entry)) = chosen else {
+        return Err(AppError::msg("技能包内未找到 SKILL.md"));
+    };
+
+    let mut content = String::new();
+    let mut entry = archive
+        .by_name(&skill_entry)
+        .map_err(|error| AppError::msg(format!("读取 SKILL.md 失败：{error}")))?;
+    entry
+        .read_to_string(&mut content)
+        .map_err(|error| AppError::msg(format!("SKILL.md 非有效 UTF-8 文本：{error}")))?;
+
+    let stem = std::path::Path::new(path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("技能包")
+        .to_string();
+    let file_name = std::path::Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("skill.zip")
+        .to_string();
+    let (name, description) = parse_skill_frontmatter(&content, &stem);
+    Ok(ParsedSkillZip {
+        name,
+        description,
+        content,
+        file_name,
+    })
+}
+
+/// 解析 SKILL.md 顶部 frontmatter 的 name / description（缺失回落到包名 / 空串）。
+/// 与前端 SKILL.md 上传路径的解析口径保持一致（首个 `---` 块）。
+fn parse_skill_frontmatter(text: &str, fallback_name: &str) -> (String, String) {
+    let unquote = |raw: &str| -> String {
+        let trimmed = raw.trim();
+        let quote = |c: char| trimmed.len() >= 2 && trimmed.starts_with(c) && trimmed.ends_with(c);
+        if quote('"') || quote('\'') {
+            trimmed[1..trimmed.len() - 1].to_string()
+        } else {
+            trimmed.to_string()
+        }
+    };
+    let segments: Vec<&str> = text.split("---").collect();
+    if segments.len() >= 3 {
+        let frontmatter = segments[1];
+        let name_line = frontmatter.lines().find(|line| line.starts_with("name:"));
+        let desc_line = frontmatter.lines().find(|line| line.starts_with("description:"));
+        if name_line.is_some() || desc_line.is_some() {
+            let name = name_line
+                .and_then(|line| line.strip_prefix("name:"))
+                .map(&unquote)
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| fallback_name.to_string());
+            let description = desc_line
+                .and_then(|line| line.strip_prefix("description:"))
+                .map(&unquote)
+                .unwrap_or_default();
+            return (name, description);
+        }
+    }
+    (fallback_name.to_string(), String::new())
+}
+
+/* ============ 供应商网络 ============ */
+
+/// 拉取供应商远端模型列表（GET /models，Rust 侧直连根治 CORS）
+#[tauri::command]
+pub async fn provider_list_models(
+    state: State<'_, AppState>,
+    provider: Value,
+) -> AppResult<Vec<net::RemoteModel>> {
+    net::fetch_remote_models(&state.client, &provider).await
+}
+
+/// 模型连通性测试（返回结果而非抛错）
+#[tauri::command]
+pub async fn provider_test_connection(
+    state: State<'_, AppState>,
+    provider: Value,
+    model: Value,
+) -> AppResult<net::ConnectionTestResult> {
+    Ok(net::test_connection(&state.client, &provider, &model).await)
+}
+
+/// 诊断：缓存目录布局（设置 → 关于用）
+#[tauri::command]
+pub fn app_cache_dir() -> AppResult<String> {
+    Ok(crate::paths::cache_root().to_string_lossy().to_string())
+}
+
+/* ============ 存储路径：读取与迁移 ============ */
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageInfo {
+    /// 当前存储根目录（其下有 data/ 与 cache/ 两个子目录）
+    pub root: String,
+    /// 默认存储根（应用程序运行目录），用于展示「恢复默认」参照
+    pub default_root: String,
+    /// 当前是否为自定义路径（≠ 运行目录）
+    pub is_custom: bool,
+}
+
+/// 读取当前存储路径信息（设置 → 常规）
+#[tauri::command]
+pub fn storage_info() -> AppResult<StorageInfo> {
+    let root = crate::paths::storage_root();
+    let default_root = crate::paths::exe_dir().unwrap_or_else(|_| root.clone());
+    let is_custom = !crate::paths::same_dir(&root, &default_root);
+    Ok(StorageInfo {
+        root: root.to_string_lossy().to_string(),
+        default_root: default_root.to_string_lossy().to_string(),
+        is_custom,
+    })
+}
+
+/// 迁移存储根到新目录：复制稳定数据 data/ → 写锚点 + 迁移标记 → 重启应用。
+/// cache/ 不复制——新位置由下次启动按库自动重建（全文索引强制重建、向量索引自愈）。
+/// 因 Windows 上 SQLite / WebView2 持有文件句柄，迁移后必须重启才能把全部句柄切到新位置，
+/// 故本命令在复制完成后直接 app.restart()，不返回成功（调用方按「即将重启」呈现）。
+#[tauri::command]
+pub async fn storage_migrate(
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+    new_root: String,
+) -> AppResult<()> {
+    let new_path = std::path::PathBuf::from(new_root.trim());
+    if new_path.as_os_str().is_empty() || !new_path.is_absolute() {
+        return Err(AppError::msg("请选择一个有效的绝对路径"));
+    }
+    let old_root = crate::paths::storage_root();
+    if crate::paths::same_dir(&old_root, &new_path) {
+        return Err(AppError::msg("新路径与当前存储路径相同，无需迁移"));
+    }
+    // 目标不得与当前根互为父子，避免复制自身进子目录造成递归 / 自我包含
+    if new_path.starts_with(&old_root) || old_root.starts_with(&new_path) {
+        return Err(AppError::msg("新路径不能与当前存储路径相互嵌套，请选择独立目录"));
+    }
+    // 目标已有稳定数据则拒绝，避免覆盖丢数据
+    if new_path.join("data").join("sanctum.db").exists() {
+        return Err(AppError::msg("目标位置已存在数据，请选择一个空文件夹"));
+    }
+
+    // 先把 WAL 落盘进主库文件，复制出的 sanctum.db 即为自洽完整快照
+    {
+        let conn = state.db.lock();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+    }
+
+    // 复制 data/（sanctum.db + docs/）到新位置；cache/ 有意不复制
+    let old_for_copy = old_root.clone();
+    let new_for_copy = new_path.clone();
+    tokio::task::spawn_blocking(move || -> AppResult<()> {
+        let new_data = new_for_copy.join("data");
+        std::fs::create_dir_all(&new_data)?;
+        std::fs::create_dir_all(new_for_copy.join("cache"))?;
+
+        let old_db = old_for_copy.join("data").join("sanctum.db");
+        if old_db.exists() {
+            std::fs::copy(&old_db, new_data.join("sanctum.db"))?;
+        }
+        let old_docs = old_for_copy.join("data").join("docs");
+        if old_docs.exists() {
+            crate::paths::copy_dir_all(&old_docs, &new_data.join("docs"))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|error| AppError::msg(format!("数据迁移失败：{error}")))??;
+
+    // 固定新根 + 落迁移标记（记录旧根，供下次启动重建缓存并清理旧位置）
+    crate::paths::write_storage_anchor(&new_path)?;
+    crate::paths::write_just_migrated(&old_root)?;
+
+    // 切换到新位置的唯一可靠方式是重启（重新以新路径打开全部句柄）
+    app.restart()
+}
+
+/* ============ 项目工作区：文件清单与内容预览 ============ */
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FsEntry {
+    /// 相对工作区根的路径（多根时冠以「根目录名/」前缀区分归属）
+    pub path: String,
+    /// "file" | "folder"
+    pub kind: String,
+}
+
+/// 扫描跳过目录：依赖 / 构建 / 缓存产物不属于工作区源码
+const FS_SKIP_DIRS: [&str; 12] = [
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "out",
+    "cache",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "vendor",
+    ".next",
+    ".turbo",
+];
+
+/// 工作区文件清单：递归扫描项目关联根目录（深度 ≤ 8、总量 ≤ 600，
+/// 跳过隐藏项与依赖/构建目录）。不存在的根目录静默跳过（项目可能被移动）。
+#[tauri::command]
+pub fn fs_list_files(roots: Vec<String>, limit: Option<usize>) -> AppResult<Vec<FsEntry>> {
+    Ok(fs_entries(&roots, limit))
+}
+
+/// 文件扫描的可复用实现（agent 工作流的探索 / 实施 / 验证阶段取材用）
+pub(crate) fn fs_entries(roots: &[String], limit: Option<usize>) -> Vec<FsEntry> {
+    let max_entries = limit.unwrap_or(600).clamp(1, 2000);
+    let multi_root = roots.len() > 1;
+    let mut entries: Vec<FsEntry> = Vec::new();
+    for root in roots {
+        let root_path = std::path::Path::new(root);
+        if !root_path.is_dir() {
+            continue;
+        }
+        let prefix = if multi_root {
+            root_path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        // 显式栈深度优先：(绝对目录, 相对前缀, 深度)
+        let mut stack: Vec<(std::path::PathBuf, String, usize)> =
+            vec![(root_path.to_path_buf(), prefix, 0)];
+        while let Some((dir, rel, depth)) = stack.pop() {
+            if depth > 8 || entries.len() >= max_entries {
+                continue;
+            }
+            let Ok(read_dir) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            let mut children: Vec<_> = read_dir.flatten().collect();
+            children.sort_by_key(|item| item.file_name());
+            for child in children {
+                if entries.len() >= max_entries {
+                    break;
+                }
+                let name = child.file_name().to_string_lossy().to_string();
+                if name.starts_with('.') || FS_SKIP_DIRS.contains(&name.as_str()) {
+                    continue;
+                }
+                let path = child.path();
+                let rel_path = if rel.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{rel}/{name}")
+                };
+                let is_dir = path.is_dir();
+                entries.push(FsEntry {
+                    path: rel_path.clone(),
+                    kind: if is_dir { "folder".into() } else { "file".into() },
+                });
+                if is_dir {
+                    stack.push((path, rel_path, depth + 1));
+                }
+            }
+        }
+    }
+    entries
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FsFileContent {
+    pub name: String,
+    pub path: String,
+    pub content: String,
+    /// 超过 256KB 截断
+    pub truncated: bool,
+    pub size: u64,
+}
+
+/// 读取工作区文件内容（侧边栏预览）：路径必须落在项目根内（防目录穿越），
+/// 二进制拒绝预览，超大文件截断。多根清单带「根名/」前缀，这里剥离后回查。
+#[tauri::command]
+pub fn fs_read_file(roots: Vec<String>, rel_path: String) -> AppResult<FsFileContent> {
+    let rel = normalize_rel(&rel_path)?;
+    let canonical = resolve_workspace_file(&roots, &rel)?;
+    read_text_content(&canonical, rel)
+}
+
+/// 归一化相对路径（`\`→`/`，拒绝绝对路径与 `..` 段）
+pub(crate) fn normalize_rel(raw: &str) -> AppResult<String> {
+    let rel = raw.replace('\\', "/");
+    if rel.is_empty() || rel.starts_with('/') || rel.split('/').any(|seg| seg == "..") {
+        return Err(AppError::msg("非法路径：仅支持工作区内的相对路径"));
+    }
+    Ok(rel)
+}
+
+/// 工作区文件定位：多根查找（含「根名/」前缀剥离）+ canonicalize 包含校验
+/// （防符号链接绕过）。fs_read_file / fs_preview_file / fsops（写入编辑删除）共用。
+pub(crate) fn resolve_workspace_file(roots: &[String], rel: &str) -> AppResult<std::path::PathBuf> {
+    let mut found: Option<std::path::PathBuf> = None;
+    for root in roots {
+        let root_path = std::path::Path::new(root);
+        let root_name = root_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let stripped = if !root_name.is_empty() {
+            rel.strip_prefix(&format!("{root_name}/")).unwrap_or(rel)
+        } else {
+            rel
+        };
+        for candidate in [root_path.join(rel), root_path.join(stripped)] {
+            if candidate.is_file() {
+                found = Some(candidate);
+                break;
+            }
+        }
+        if found.is_some() {
+            break;
+        }
+    }
+    let path = found.ok_or_else(|| AppError::msg(format!("文件不存在：{rel}")))?;
+    let canonical = path.canonicalize()?;
+    let inside = roots.iter().any(|root| {
+        std::path::Path::new(root)
+            .canonicalize()
+            .map(|r| canonical.starts_with(&r))
+            .unwrap_or(false)
+    });
+    if !inside {
+        return Err(AppError::msg("路径超出工作区范围，已拒绝"));
+    }
+    Ok(canonical)
+}
+
+/// 文本读取（256KB 截断 + 二进制拒绝 + UTF-8 lossy）
+fn read_text_content(canonical: &std::path::Path, rel: String) -> AppResult<FsFileContent> {
+    use std::io::Read;
+    let meta = std::fs::metadata(canonical)?;
+    const CAP: u64 = 256 * 1024;
+    let truncated = meta.len() > CAP;
+    let mut file = std::fs::File::open(canonical)?;
+    let mut buf = Vec::new();
+    file.by_ref().take(CAP).read_to_end(&mut buf)?;
+    if buf[..buf.len().min(8192)].contains(&0u8) {
+        return Err(AppError::msg("二进制文件暂不支持预览"));
+    }
+    let name = canonical
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| rel.clone());
+    Ok(FsFileContent {
+        name,
+        path: rel,
+        content: String::from_utf8_lossy(&buf).to_string(),
+        truncated,
+        size: meta.len(),
+    })
+}
+
+/// 进程内读取工作区文本（agent 编排的真实文件读取步骤用）：
+/// 与 fs_read_file 同一校验链与截断口径，不经 IPC。
+pub(crate) fn read_workspace_text(roots: &[String], rel_path: &str) -> AppResult<String> {
+    let rel = normalize_rel(rel_path)?;
+    let canonical = resolve_workspace_file(roots, &rel)?;
+    Ok(read_text_content(&canonical, rel)?.content)
+}
+
+/* ============ 文档预览（doc 解析核心分发） ============ */
+
+/// 文件预览载荷：文本（沿用 fs_read_file 语义）/ 结构化文档 / 不可预览原因
+#[derive(Debug, Serialize)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum PreviewPayload {
+    Text { content: FsFileContent },
+    Doc { doc: crate::doc::DocContent },
+    Unsupported { name: String, reason: String },
+}
+
+/// 按文件名分发预览：文档格式走解析核心，其余按文本读取；
+/// 失败降级为 Unsupported（前端占位卡展示原因，不再弹 toast 了事）
+fn build_preview(path: &std::path::Path, rel: &str) -> PreviewPayload {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| rel.rsplit('/').next().unwrap_or(rel).to_string());
+    let fallback_unsupported = |error: AppError| PreviewPayload::Unsupported {
+        name: name.clone(),
+        reason: error.to_string(),
+    };
+    match crate::doc::detect_format(&name) {
+        crate::doc::DocFormat::Other => match read_text_content(path, rel.to_string()) {
+            Ok(content) => PreviewPayload::Text { content },
+            Err(error) => fallback_unsupported(error),
+        },
+        _ => match crate::doc::parse_for_preview(path, &name) {
+            Ok(doc) => PreviewPayload::Doc { doc },
+            Err(error) => fallback_unsupported(error),
+        },
+    }
+}
+
+/// 工作区文件预览入口（docx/xlsx/pptx/pdf/图片 → 结构化；其余 → 文本）
+#[tauri::command]
+pub fn fs_preview_file(roots: Vec<String>, rel_path: String) -> AppResult<PreviewPayload> {
+    let rel = normalize_rel(&rel_path)?;
+    let canonical = resolve_workspace_file(&roots, &rel)?;
+    Ok(build_preview(&canonical, &rel))
+}
+
+/* ============ 文件写入 / 编辑 / 删除（智能体真实落盘能力） ============ */
+
+/// 整文件写入（新建 / 覆盖）：路径必须落在工作区根内，父目录自动创建，
+/// 原子写 + 换行保真；返回行级 diff 供过程流 file_write 卡片展示。
+#[tauri::command]
+pub fn fs_write_file(
+    roots: Vec<String>,
+    rel_path: String,
+    content: String,
+    create_only: Option<bool>,
+) -> AppResult<crate::fsops::FsWriteOutcome> {
+    crate::fsops::write_file(&roots, &rel_path, &content, create_only.unwrap_or(false))
+}
+
+/// 字符串替换编辑：oldString 唯一性校验（多命中要求 replaceAll 或更长上下文），
+/// 匹配降级（行号前缀剥离）；CRLF 文件在 LF 归一化视图匹配后还原主导换行。
+#[tauri::command]
+pub fn fs_edit_file(
+    roots: Vec<String>,
+    rel_path: String,
+    old_string: String,
+    new_string: String,
+    replace_all: Option<bool>,
+) -> AppResult<crate::fsops::FsWriteOutcome> {
+    crate::fsops::edit_file(
+        &roots,
+        &rel_path,
+        &old_string,
+        &new_string,
+        replace_all.unwrap_or(false),
+    )
+}
+
+/// 删除工作区文件（仅普通文件；目录删除不开放给智能体，高风险操作需审批）
+#[tauri::command]
+pub fn fs_delete_file(roots: Vec<String>, rel_path: String) -> AppResult<()> {
+    crate::fsops::delete_file(&roots, &rel_path)
+}
+
+/// 知识库文档预览：读 data/docs/<doc_id>/ 原始副本（原文件可能已被移动）
+#[tauri::command]
+pub fn doc_preview_doc(state: State<'_, AppState>, doc_id: String) -> AppResult<PreviewPayload> {
+    let name: Option<String> = {
+        let conn = state.db.lock();
+        let data = db::read_json::<Value>(
+            &conn,
+            "SELECT data FROM doc_nodes WHERE id = ?1",
+            rusqlite::params![doc_id],
+        )?;
+        data.and_then(|d| d.get("name").and_then(|n| n.as_str()).map(String::from))
+    };
+    let name = name.ok_or_else(|| AppError::msg("未找到文档记录"))?;
+    let dir = crate::paths::docs_dir()?.join(&doc_id);
+    let file = std::fs::read_dir(&dir)
+        .ok()
+        .and_then(|entries| entries.flatten().map(|e| e.path()).find(|p| p.is_file()));
+    let Some(path) = file else {
+        return Ok(PreviewPayload::Unsupported {
+            name,
+            reason: "原件副本缺失（较早导入的文档未保留副本）".to_string(),
+        });
+    };
+    Ok(build_preview(&path, &name))
+}
+
+// ============ 智能体轮次循环（tool-calling loop） ============
+
+/// 运行一轮智能体对话：事件帧经 Channel 逐帧推送，命令在轮次结束时结束，
+/// 返回本轮结果（最终回答 / 用量 / 真实写入清单 / 检索记录）。
+/// 完整请求上下文（turns）与已启用技能（skills）随入参传入。
+#[tauri::command]
+pub async fn agent_run(
+    state: State<'_, AppState>,
+    input: agent::protocol::AgentRunInput,
+    on_event: tauri::ipc::Channel<agent::protocol::Envelope>,
+) -> AppResult<agent::protocol::TurnResult> {
+    let (confirm_tx, confirm_rx) = tokio::sync::mpsc::unbounded_channel();
+    let entry = agent::AgentEntry::new(confirm_tx);
+    let cancel = entry.cancel.clone();
+    let notify = entry.notify.clone();
+    state.agents.lock().insert(input.session_id.clone(), entry);
+
+    // 无论正常返回、出错还是命令未来被丢弃，注册表条目都必须清理（防悬挂审批通道）
+    struct RegistryGuard<'a> {
+        state: &'a AppState,
+        sid: String,
+    }
+    impl Drop for RegistryGuard<'_> {
+        fn drop(&mut self) {
+            self.state.agents.lock().remove(&self.sid);
+        }
+    }
+    let _guard = RegistryGuard { state: state.inner(), sid: input.session_id.clone() };
+
+    agent::r#loop::run_agent_turn(state.inner(), &input, &on_event, cancel, notify, confirm_rx).await
+}
+
+/// 落定一轮工作流挂起的 HITL 审批（允许 / 跳过 / 拒绝）
+#[tauri::command]
+pub fn agent_confirm(
+    state: State<'_, AppState>,
+    session_id: String,
+    verdict: agent::protocol::ConfirmVerdict,
+) -> AppResult<()> {
+    let entry = state.agents.lock().get(&session_id).cloned();
+    if let Some(entry) = entry {
+        let _ = entry.confirm_tx.send(verdict);
+    }
+    Ok(())
+}
+
+/// 中断进行中的工作流：置取消标记并唤醒挂在节奏 / 审批等待上的循环
+#[tauri::command]
+pub fn agent_abort(state: State<'_, AppState>, session_id: String) -> AppResult<()> {
+    let entry = state.agents.lock().get(&session_id).cloned();
+    if let Some(entry) = entry {
+        entry.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        entry.notify.notify_waiters();
+    }
+    Ok(())
+}
+
+// 抑制未使用告警占位（AppError 在宏展开的诊断路径中可能未被直接引用）
+#[allow(dead_code)]
+fn _unused(_: AppError) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_payload_wire_shape() {
+        let payload = PreviewPayload::Text {
+            content: FsFileContent {
+                name: "a.md".into(),
+                path: "docs/a.md".into(),
+                content: "# hi".into(),
+                truncated: false,
+                size: 4,
+            },
+        };
+        let value = serde_json::to_value(&payload).unwrap();
+        assert_eq!(value["mode"], "text");
+        assert_eq!(value["content"]["name"], "a.md");
+        assert_eq!(value["content"]["truncated"], false);
+
+        let payload = PreviewPayload::Doc {
+            doc: crate::doc::DocContent {
+                kind: "docx",
+                blocks: vec![crate::doc::Block::Heading { level: 1, text: "标题".into() }],
+                sheets: Vec::new(),
+                slides: Vec::new(),
+                data_url: None,
+                meta: crate::doc::DocMeta { pages: None, truncated: false },
+            },
+        };
+        let value = serde_json::to_value(&payload).unwrap();
+        assert_eq!(value["mode"], "doc");
+        assert_eq!(value["doc"]["kind"], "docx");
+        assert_eq!(value["doc"]["blocks"][0]["type"], "heading");
+        assert!(value["doc"].get("sheets").is_none());
+
+        let payload = PreviewPayload::Unsupported {
+            name: "x.zip".into(),
+            reason: "二进制文件暂不支持预览".into(),
+        };
+        let value = serde_json::to_value(&payload).unwrap();
+        assert_eq!(value["mode"], "unsupported");
+        assert_eq!(value["name"], "x.zip");
+        assert_eq!(value["reason"], "二进制文件暂不支持预览");
+    }
+
+    #[test]
+    fn normalize_rel_rules() {
+        assert_eq!(normalize_rel("docs\\a.md").unwrap(), "docs/a.md");
+        assert!(normalize_rel("/abs.md").is_err());
+        assert!(normalize_rel("../out.md").is_err());
+        assert!(normalize_rel("a/../../b").is_err());
+        assert!(normalize_rel("").is_err());
+    }
+
+    #[test]
+    fn parse_skill_frontmatter_rules() {
+        let md = "---\nname: PDF 处理\ndescription: \"提取与合并 PDF\"\n---\n\n正文开始\n";
+        let (name, desc) = parse_skill_frontmatter(md, "fallback");
+        assert_eq!(name, "PDF 处理");
+        assert_eq!(desc, "提取与合并 PDF");
+
+        // 无 frontmatter：回落包名、描述空
+        let (name2, desc2) = parse_skill_frontmatter("# 仅正文\n没有头", "包名");
+        assert_eq!(name2, "包名");
+        assert_eq!(desc2, "");
+
+        // name 空值回落、description 无引号原样取
+        let (name3, desc3) =
+            parse_skill_frontmatter("---\nname:\ndescription: 无引号说明\n---\nbody", "回退名");
+        assert_eq!(name3, "回退名");
+        assert_eq!(desc3, "无引号说明");
+    }
+
+    #[test]
+    fn read_skill_zip_extracts_skill_md() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipWriter};
+
+        let path = std::env::temp_dir().join(format!("sanctum-skill-{}.zip", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        {
+            let mut writer = ZipWriter::new(file);
+            let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            // SKILL.md 嵌套在顶层目录内（模拟把技能目录整体压缩），并混入 macOS 资源分叉噪声
+            writer
+                .start_file("demo-skill/SKILL.md", options)
+                .unwrap();
+            writer
+                .write_all(
+                    "---\nname: 演示技能\ndescription: 测试用\n---\n正文".as_bytes(),
+                )
+                .unwrap();
+            writer.start_file("__MACOSX/._SKILL.md", options).unwrap();
+            writer.write_all(b"noise").unwrap();
+            writer.finish().unwrap();
+        }
+
+        let parsed = read_skill_zip(path.to_str().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(parsed.name, "演示技能");
+        assert_eq!(parsed.description, "测试用");
+        assert!(parsed.content.contains("正文"));
+        assert!(parsed.file_name.ends_with(".zip"));
+    }
+
+    #[test]
+    fn read_skill_zip_missing_skill_md_errors() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        use zip::ZipWriter;
+
+        let path =
+            std::env::temp_dir().join(format!("sanctum-noskill-{}.zip", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        {
+            let mut writer = ZipWriter::new(file);
+            let options = SimpleFileOptions::default();
+            writer.start_file("README.txt", options).unwrap();
+            writer.write_all(b"no skill here").unwrap();
+            writer.finish().unwrap();
+        }
+        let result = read_skill_zip(path.to_str().unwrap());
+        let _ = std::fs::remove_file(&path);
+        assert!(result.is_err());
+    }
+}

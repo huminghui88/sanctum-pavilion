@@ -1,0 +1,128 @@
+//! 方寸阁桌面端（Tauri 2 壳 + Rust 后端）。
+//!
+//! 职责：持久化（SQLite 元数据）、全文检索（Tantivy）、向量检索（MonaVec）、
+//! 供应商 HTTP（模型列表 / 连通性 / 流式对话 / Embedding / 重排）。
+//! 前端只承担 UI 与过程流呈现。
+
+mod agent;
+mod commands;
+mod db;
+mod doc;
+mod error;
+mod fsops;
+mod fts;
+mod ingest;
+mod kb;
+mod net;
+mod paths;
+mod reasoning;
+mod vecs;
+
+use std::collections::HashMap;
+
+use parking_lot::Mutex;
+
+pub struct AppState {
+    /// SQLite 元数据（项目 / 会话 / 消息 / 供应商 / 知识库配置 / kv）
+    pub db: Mutex<rusqlite::Connection>,
+    /// Tantivy 全文索引
+    pub fts: Mutex<fts::FtsIndex>,
+    /// MonaVec 向量索引（按 embedding 模型分库）
+    pub vectors: Mutex<vecs::VectorStore>,
+    /// 供应商 HTTP 客户端
+    pub client: reqwest::Client,
+    /// 进行中的智能体轮次（sessionId → 取消标记 + 审批应答通道）
+    pub agents: Mutex<HashMap<String, agent::AgentEntry>>,
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    // 数据目录约束：稳定数据落 <root>/data，可重建缓存落 <root>/cache（root 默认运行目录）
+    let root = paths::storage_root();
+    paths::fold_legacy_layout(&root); // 老单 cache 布局一次性折叠到 data / cache 分层
+    // 消费迁移标记：Some(旧根) 表示本次启动紧跟在一次存储迁移之后
+    let migrated_from = paths::take_just_migrated();
+
+    let conn =
+        db::open(&paths::db_path().expect("无法定位数据库目录")).expect("数据库初始化失败");
+    let fts_dir = paths::fts_dir().expect("无法创建全文索引目录");
+    let mut fts = fts::FtsIndex::open(&fts_dir).expect("全文索引初始化失败");
+    if migrated_from.is_some() {
+        // 新位置 cache 为空、库里版本标记却仍是最新：强制按库重建全文索引，
+        // 否则会对着空索引检索返回空结果（monavec 会在首次检索时自愈，无需干预）
+        kb::rebuild_index_now(&conn, &mut fts).expect("迁移后全文索引重建失败");
+    } else {
+        // FTS 索引口径升级（分词 / 字段语义变化）后自动按库里切片重建一次
+        kb::ensure_index_version(&conn, &mut fts).expect("全文索引版本校验失败");
+    }
+    let vector_dir = paths::vector_dir().expect("无法创建向量索引目录");
+    let vectors = vecs::VectorStore::new(vector_dir);
+
+    // 迁移收尾：清理旧位置的 data / cache 子树（不动旧根本身，可能是运行目录）
+    if let Some(old) = &migrated_from {
+        paths::cleanup_migrated_root(old);
+    }
+
+    let webview_dir = paths::webview_dir().expect("无法创建 webview 数据目录");
+
+    let state = AppState {
+        db: Mutex::new(conn),
+        fts: Mutex::new(fts),
+        vectors: Mutex::new(vectors),
+        client: reqwest::Client::new(),
+        agents: Mutex::new(HashMap::new()),
+    };
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            commands::db_load_all,
+            commands::db_save_projects,
+            commands::db_save_sessions,
+            commands::db_delete_session,
+            commands::db_save_providers,
+            commands::db_mark_bootstrapped,
+            commands::kv_get,
+            commands::kv_set,
+            commands::kb_state,
+            commands::kb_save_config,
+            commands::kb_search,
+            commands::kb_import,
+            commands::kb_reprocess,
+            commands::kb_chunks,
+            commands::pick_files,
+            commands::pick_directory,
+            commands::pick_skill_zip,
+            commands::provider_list_models,
+            commands::provider_test_connection,
+            commands::agent_run,
+            commands::agent_confirm,
+            commands::agent_abort,
+            commands::app_cache_dir,
+            commands::storage_info,
+            commands::storage_migrate,
+            commands::fs_list_files,
+            commands::fs_read_file,
+            commands::fs_write_file,
+            commands::fs_edit_file,
+            commands::fs_delete_file,
+            commands::fs_preview_file,
+            commands::doc_preview_doc,
+        ])
+        .setup(move |app| {
+            // 主窗口代码创建：webview 数据目录（localStorage 等）指向存储根下的 cache/webview
+            let mut builder =
+                tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
+                    .title("方寸阁 · 个人工作台")
+                    .inner_size(1280.0, 800.0)
+                    .min_inner_size(900.0, 600.0)
+                    .decorations(false)
+                    .center();
+            builder = builder.data_directory(webview_dir);
+            builder.build()?;
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("方寸阁桌面端启动失败");
+}

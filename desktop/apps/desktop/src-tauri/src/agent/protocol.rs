@@ -1,0 +1,450 @@
+//! 会话过程流协议（Rust 侧镜像，与前端 `lib/process-flow/types.ts` 一一对应）。
+//!
+//! 统一信封 `{v, sid, seq, t, type, data}`：seq 由后端维护（单调递增），
+//! 前端桥接层按本地计数器重新编号后交给 reducer（单生产者语义不变）。
+//! 序列化形状靠本文件末尾的 serde 单测守护（与 net.rs 的 StreamEvent 先例一致）。
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/* ============ 事件信封 ============ */
+
+/// 下行事件信封（v1）。data 按事件类型取不同形状，见各 *Data 说明。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Envelope {
+    pub v: u8,
+    pub sid: String,
+    /// 单调递增；前端 reducer 按 seq 去重 / 缓冲乱序
+    pub seq: i64,
+    /// 毫秒时间戳
+    pub t: i64,
+    #[serde(rename = "type")]
+    pub ev_type: &'static str,
+    pub data: Value,
+}
+
+/// 下行事件类型（后端产生的子集；session.start / session.end / session.resume
+/// 等边界事件仍由前端发出）
+pub mod event {
+    pub const STEP_CREATED: &str = "step.created";
+    pub const STEP_DELTA: &str = "step.delta";
+    pub const STEP_UPDATE: &str = "step.update";
+    pub const STEP_STATUS: &str = "step.status";
+    /// HITL 审批请求：后端循环挂起等待前端 `agent_confirm` 落定
+    pub const CONFIRM_REQUEST: &str = "confirm.request";
+    /// 模型某一步的思考增量（前端累积进 message.reasoning 并驱动「思考」条目）
+    pub const ANSWER_REASONING: &str = "answer.reasoning";
+    /// 模型某一步的正文增量（最终回答或工具步前的说明；前端流式写入消息正文）
+    pub const ANSWER_DELTA: &str = "answer.delta";
+    /// 模型本步既有正文又有工具调用：已流出的正文折进过程块「说明」条目，
+    /// 消息正文清空重新累积（对标 ZCode：中间步文本不丢弃，但不是最终回答）
+    pub const ANSWER_RETRACT: &str = "answer.retract";
+}
+
+/* ============ 步骤与载荷 ============ */
+
+/// 步骤类型（与 types.ts StepKind 对齐；verify 仅存在于旧持久化数据，后端不再产生）
+pub mod step_kind {
+    pub const THINKING: &str = "thinking";
+    pub const PLAN: &str = "plan";
+    pub const TOOL_CALL: &str = "tool_call";
+    pub const SKILL: &str = "skill";
+    pub const COMMAND: &str = "command";
+    pub const FILE_READ: &str = "file_read";
+    pub const FILE_WRITE: &str = "file_write";
+}
+
+/// 审批结论（与 store.tsx ConfirmVerdict 对齐）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConfirmVerdict {
+    Approved,
+    Skipped,
+    Rejected,
+}
+
+/// 任务清单条目（plan 步骤；对标 TodoWrite）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanTodo {
+    pub text: String,
+    /// "pending" | "in_progress" | "completed"
+    pub status: String,
+}
+
+/// 审批通道的一条请求（与 types.ts ConfirmRequest 对齐）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmRequest {
+    pub step_id: String,
+    /// "change"（写文件 / 命令）| "plan"（计划审批）
+    pub kind: &'static str,
+    pub title: String,
+    pub detail: String,
+    /// change 类请求携带风险分级；计划审批固定 high
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub risk: Option<&'static str>,
+}
+
+/* ============ 检索记录（与 lib/types.ts Retrieval* 对齐） ============ */
+
+/// 注入上下文的一个切片
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetrievalHit {
+    pub doc_id: String,
+    pub doc_name: String,
+    pub tokens: usize,
+    pub score: f64,
+    /// 命中的子切片 id（检索粒度）；content/title 为其所属分段（注入单元）
+    pub chunk_id: String,
+    /// 所属分段 id（旧数据无分段时为 None）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segment_id: Option<String>,
+    pub title: String,
+    pub content: String,
+}
+
+/// 一轮检索记录（随消息持久化）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetrievalRecord {
+    /// "explicit" | "auto"
+    pub mode: String,
+    pub bases: Vec<String>,
+    pub top_n: usize,
+    pub budget_tokens: usize,
+    pub budget_approx: bool,
+    pub hits: Vec<RetrievalHit>,
+    pub dropped: usize,
+}
+
+/* ============ agent_run 输入 / 输出契约 ============ */
+
+/// 已启用技能（load_skill 工具消费 SKILL.md 原文）
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillRef {
+    pub name: String,
+    #[serde(default)]
+    pub content: Option<String>,
+}
+
+/// 本轮知识库检索计划（与 RetrievalPlan 对齐）
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetrievalPlan {
+    /// "explicit" | "auto" | "none"
+    pub mode: String,
+    #[serde(default)]
+    pub base_ids: Vec<String>,
+    /// 前端契约字段（用户要求检索但无可检索范围）；后端以实际库名清单判定
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub requested_but_unavailable: bool,
+}
+
+/// agent_run 入参。注意：知识库快照与项目文件清单不跨 IPC——后端自 SQLite
+/// 装载知识域、自 workspace_roots 扫描文件；完整请求上下文（含历史与本轮
+/// user 消息）由前端 turns 传入，工具调用循环直接以它为对话历史。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRunInput {
+    pub session_id: String,
+    /// 权限模式："confirm" | "auto" | "full"
+    pub mode: String,
+    pub plan_mode: bool,
+    pub retrieval_plan: RetrievalPlan,
+    /// 项目关联的工作区根目录（绝对路径）
+    #[serde(default)]
+    pub workspace_roots: Vec<String>,
+    #[serde(default)]
+    pub context_window: Option<usize>,
+    #[serde(default)]
+    pub max_output: Option<usize>,
+    /// 当前已用上下文 tokens（kb_search 召回预算计算锚点）
+    #[serde(default)]
+    pub used_tokens: usize,
+    /// 供应商配置（baseUrl / apiFormat / apiKey）
+    #[serde(default)]
+    pub provider: Option<Value>,
+    /// 模型配置（modelId / reasoningLevels / maxOutput…）
+    #[serde(default)]
+    pub model: Option<Value>,
+    /// 本轮思考档位（「自动」档已由前端解析为实际档位；辅助注入用）
+    #[serde(default)]
+    pub thinking: String,
+    /// 单一推理映射模板（回退口径）
+    #[serde(default)]
+    pub reasoning_mapping: String,
+    /// 每档独立映射（reasoningLevelMappings，优先于单一模板）
+    #[serde(default)]
+    pub reasoning_level_mappings: Option<Value>,
+    /// 完整请求上下文（ChatTurn 形状：{role, content, refs?, ops?}；
+    /// system 轮由后端 prompt 重建，这里的历史不含 system）
+    #[serde(default)]
+    pub turns: Vec<Value>,
+    /// 已启用技能（SKILL.md 原文随行）
+    #[serde(default)]
+    pub skills: Vec<SkillRef>,
+}
+
+/// 本轮真实写入的文件（产出页签与跨轮操作摘要的数据源）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WrittenFile {
+    pub path: String,
+    /// true = 新建；false = 覆盖 / 修改
+    pub created: bool,
+    /// 行数变化摘要（"+12 / -3"；新建为 "+N"）
+    pub line_delta: String,
+}
+
+/// 本轮 tokens 用量（input 取最后一步的 prompt tokens ≈ 最终上下文；
+/// output 为全轮各步之和）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnUsage {
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    /// usage 缺失走估算
+    pub approx: bool,
+    /// 首步首 token 延迟（毫秒）
+    pub latency_ms: i64,
+}
+
+/// 智能体轮次执行结果（agent_run 的返回值）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnResult {
+    /// false = 循环未产生任何模型步（进入前已中断等）
+    pub ran: bool,
+    pub interrupted: bool,
+    /// 计划模式：计划被拒绝，本轮结束
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_rejected: Option<bool>,
+    /// 任务清单终态（todo_write 推进）
+    pub todos: Vec<PlanTodo>,
+    pub duration_ms: i64,
+    /// 最终回答全文（最后一个无工具调用模型步的正文）
+    pub content: String,
+    pub usage: TurnUsage,
+    /// 本轮全部 kb_search 记录的合并（证据来源卡）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retrieval: Option<RetrievalRecord>,
+    /// 本轮真实写入的工作区文件
+    pub written: Vec<WrittenFile>,
+    /// 端点不支持工具调用，已降级为纯对话
+    pub tools_unsupported: bool,
+}
+
+/// 空结果（进入前已中断等异常兜底；serde 形状单测亦复用）
+#[allow(dead_code)]
+pub fn idle_turn_result() -> TurnResult {
+    TurnResult {
+        ran: false,
+        interrupted: false,
+        plan_rejected: None,
+        todos: Vec::new(),
+        duration_ms: 0,
+        content: String::new(),
+        usage: TurnUsage {
+            input_tokens: 0,
+            output_tokens: 0,
+            approx: true,
+            latency_ms: 0,
+        },
+        retrieval: None,
+        written: Vec::new(),
+        tools_unsupported: false,
+    }
+}
+
+/* ============ serde 形状单测（契约守护） ============ */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn envelope_wire_shape_matches_typescript() {
+        let envelope = Envelope {
+            v: 1,
+            sid: "s-1".into(),
+            seq: 7,
+            t: 1700000000000i64,
+            ev_type: event::STEP_CREATED,
+            data: json!({ "stepId": "thinking-1", "kind": "thinking", "title": "分析任务" }),
+        };
+        let value = serde_json::to_value(&envelope).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "v": 1,
+                "sid": "s-1",
+                "seq": 7,
+                "t": 1700000000000i64,
+                "type": "step.created",
+                "data": { "stepId": "thinking-1", "kind": "thinking", "title": "分析任务" },
+            })
+        );
+    }
+
+    #[test]
+    fn confirm_request_wire_shape() {
+        let req = ConfirmRequest {
+            step_id: "command-3".into(),
+            kind: "change",
+            title: "执行命令".into(),
+            detail: "rm -rf dist".into(),
+            risk: Some("high"),
+        };
+        assert_eq!(
+            serde_json::to_value(&req).unwrap(),
+            json!({
+                "stepId": "command-3",
+                "kind": "change",
+                "title": "执行命令",
+                "detail": "rm -rf dist",
+                "risk": "high",
+            })
+        );
+        // risk 缺省时键不出现在 JSON 里（与 JSON.stringify 的 undefined 行为一致）
+        let req = ConfirmRequest { step_id: "x".into(), kind: "plan", title: "计划审批".into(), detail: String::new(), risk: None };
+        let value = serde_json::to_value(&req).unwrap();
+        assert!(value.get("risk").is_none());
+    }
+
+    #[test]
+    fn agent_run_input_deserializes_camel_case() {
+        let input: AgentRunInput = serde_json::from_value(json!({
+            "sessionId": "s-1",
+            "mode": "auto",
+            "planMode": false,
+            "retrievalPlan": { "mode": "auto", "baseIds": ["b1"], "requestedButUnavailable": false },
+            "workspaceRoots": ["D:/proj"],
+            "contextWindow": 128000,
+            "maxOutput": null,
+            "usedTokens": 1234,
+            "thinking": "high",
+            "reasoningMapping": "",
+            "reasoningLevelMappings": null,
+            "turns": [
+                { "role": "user", "content": "修复登录报错", "refs": [{ "kind": "skill", "name": "commit", "id": "sk-1" }] }
+            ],
+            "skills": [{ "name": "commit", "content": "---\n说明" }]
+        }))
+        .unwrap();
+        assert_eq!(input.session_id, "s-1");
+        assert_eq!(input.retrieval_plan.base_ids, vec!["b1".to_string()]);
+        assert_eq!(input.turns[0]["role"], "user");
+        assert_eq!(input.skills[0].name, "commit");
+        assert_eq!(input.thinking, "high");
+        assert!(input.max_output.is_none());
+        assert_eq!(input.used_tokens, 1234);
+    }
+
+    #[test]
+    fn turn_result_wire_shape_optionals() {
+        let result = TurnResult {
+            ran: true,
+            interrupted: false,
+            plan_rejected: None,
+            todos: vec![PlanTodo { text: "定位".into(), status: "completed".into() }],
+            duration_ms: 4200,
+            content: "已完成".into(),
+            usage: TurnUsage {
+                input_tokens: 1200,
+                output_tokens: 340,
+                approx: false,
+                latency_ms: 800,
+            },
+            retrieval: None,
+            written: vec![WrittenFile {
+                path: "index.html".into(),
+                created: true,
+                line_delta: "+938".into(),
+            }],
+            tools_unsupported: false,
+        };
+        let value = serde_json::to_value(&result).unwrap();
+        assert_eq!(value["content"], "已完成");
+        assert_eq!(value["todos"][0]["status"], "completed");
+        assert_eq!(value["usage"]["inputTokens"], 1200);
+        assert_eq!(value["usage"]["approx"], false);
+        assert_eq!(value["written"][0]["lineDelta"], "+938");
+        assert!(value.get("planRejected").is_none());
+        assert!(value.get("retrieval").is_none());
+
+        // planRejected = Some(true) 时键必须出现（前端按真值分支）
+        let rejected = TurnResult {
+            plan_rejected: Some(true),
+            ..idle_turn_result()
+        };
+        let value = serde_json::to_value(&rejected).unwrap();
+        assert_eq!(value["planRejected"], true);
+    }
+
+    #[test]
+    fn verdict_deserializes_lowercase() {
+        assert_eq!(
+            serde_json::from_value::<ConfirmVerdict>(json!("approved")).unwrap(),
+            ConfirmVerdict::Approved
+        );
+        assert_eq!(
+            serde_json::from_value::<ConfirmVerdict>(json!("skipped")).unwrap(),
+            ConfirmVerdict::Skipped
+        );
+        assert_eq!(
+            serde_json::from_value::<ConfirmVerdict>(json!("rejected")).unwrap(),
+            ConfirmVerdict::Rejected
+        );
+    }
+
+    #[test]
+    fn retrieval_record_wire_shape() {
+        let record = RetrievalRecord {
+            mode: "auto".into(),
+            bases: vec!["产品资料库".into()],
+            top_n: 5,
+            budget_tokens: 8000,
+            budget_approx: true,
+            hits: vec![RetrievalHit {
+                doc_id: "d1".into(),
+                doc_name: "白皮书.md".into(),
+                tokens: 320,
+                score: 0.87,
+                chunk_id: "c1".into(),
+                segment_id: Some("s1".into()),
+                title: "权限模型".into(),
+                content: "……".into(),
+            }],
+            dropped: 2,
+        };
+        let value = serde_json::to_value(&record).unwrap();
+        assert_eq!(
+            value["hits"][0],
+            json!({
+                "docId": "d1", "docName": "白皮书.md", "tokens": 320, "score": 0.87,
+                "chunkId": "c1", "segmentId": "s1", "title": "权限模型", "content": "……",
+            })
+        );
+        assert_eq!(value["budgetApprox"], true);
+        assert_eq!(value["topN"], 5);
+        // 旧数据（无分段）不产生 segmentId 键
+        let legacy = RetrievalHit {
+            doc_id: "d1".into(),
+            doc_name: "白皮书.md".into(),
+            tokens: 320,
+            score: 0.87,
+            chunk_id: "c1".into(),
+            segment_id: None,
+            title: "权限模型".into(),
+            content: "……".into(),
+        };
+        let legacy_value = serde_json::to_value(&legacy).unwrap();
+        assert!(legacy_value.get("segmentId").is_none());
+    }
+}

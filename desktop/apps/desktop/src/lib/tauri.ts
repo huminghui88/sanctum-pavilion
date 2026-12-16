@@ -1,0 +1,269 @@
+import { invoke as tauriInvoke } from "@tauri-apps/api/core"
+import { Channel } from "@tauri-apps/api/core"
+import type { PreviewPayload } from "./doc-view"
+import type { DocFile, DocProcessEvent } from "./types"
+
+/**
+ * Tauri IPC 桥：前端唯一的后端调用出口。
+ * 桌面端由 Rust 后端承担持久化（SQLite）、检索（Tantivy + MonaVec）、
+ * 供应商 HTTP（模型列表 / 流式对话 / Embedding / 重排）与文档解析
+ * （doc 核心：docx / xlsx / pptx / pdf / 图片）。
+ */
+
+/** 统一 invoke：错误对象带 { code, message }，展平为 Error(message) */
+export async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return await tauriInvoke<T>(command, args)
+  } catch (error) {
+    if (error && typeof error === "object" && "message" in error) {
+      throw new Error(String((error as { message: unknown }).message))
+    }
+    throw error
+  }
+}
+
+/* ============ 元数据（SQLite 镜像） ============ */
+
+export type BootPayload = {
+  firstRun: boolean
+  projects: unknown[]
+  sessions: unknown[]
+  providers: unknown[]
+  composer: unknown
+}
+
+export function dbLoadAll(): Promise<BootPayload> {
+  return invoke<BootPayload>("db_load_all")
+}
+
+export function dbSaveProjects(projects: unknown[]): Promise<void> {
+  return invoke("db_save_projects", { projects })
+}
+
+export function dbSaveSessions(sessions: unknown[]): Promise<void> {
+  return invoke("db_save_sessions", { sessions })
+}
+
+export function dbDeleteSession(id: string): Promise<void> {
+  return invoke("db_delete_session", { id })
+}
+
+export function dbSaveProviders(providers: unknown[]): Promise<void> {
+  return invoke("db_save_providers", { providers })
+}
+
+export function dbMarkBootstrapped(): Promise<void> {
+  return invoke("db_mark_bootstrapped")
+}
+
+export function kvGet(key: string): Promise<string | null> {
+  return invoke<string | null>("kv_get", { key })
+}
+
+export function kvSet(key: string, value: string | null): Promise<void> {
+  return invoke("kv_set", { key, value })
+}
+
+/* ============ 知识大脑 ============ */
+
+export function kbState(): Promise<{
+  bases: unknown[]
+  chunkPolicies: unknown[]
+  recallPolicies: unknown[]
+  docNodes: unknown[]
+  docModels: unknown
+  docSegments: unknown[]
+  docChunks: unknown[]
+}> {
+  return invoke("kb_state")
+}
+
+export function kbSaveConfig(config: Record<string, unknown>): Promise<void> {
+  return invoke("kb_save_config", { config })
+}
+
+export type KbSearchInput = {
+  query: string
+  baseIds: string[]
+  topN: number
+  budgetTokens: number
+  mode: "explicit" | "auto"
+}
+
+export function kbSearch(input: KbSearchInput): Promise<Record<string, unknown>> {
+  return invoke("kb_search", { input })
+}
+
+export function kbImport(
+  paths: string[],
+  parentId: string,
+  chunkPolicyId: string,
+  onEvent: (event: DocProcessEvent) => void
+): Promise<DocFile[]> {
+  const channel = new Channel<DocProcessEvent>()
+  channel.onmessage = onEvent
+  return invoke<DocFile[]>("kb_import", {
+    paths,
+    parentId,
+    chunkPolicyId,
+    onEvent: channel,
+  })
+}
+
+/**
+ * 重新处理文档：从指定步骤起重新执行后续全部步骤（默认 extract）。
+ * 步骤事件经 Channel 逐帧推送；同一文档处理中时后端拒绝（抛错）。
+ */
+export function kbReprocess(
+  docId: string,
+  fromStep: string | null,
+  onEvent: (event: DocProcessEvent) => void
+): Promise<DocFile> {
+  const channel = new Channel<DocProcessEvent>()
+  channel.onmessage = onEvent
+  return invoke<DocFile>("kb_reprocess", {
+    docId,
+    fromStep,
+    onEvent: channel,
+  })
+}
+
+/** 原生文件选择（多选；返回绝对路径列表） */
+export function pickFiles(): Promise<string[] | null> {
+  return invoke<string[] | null>("pick_files")
+}
+
+/** 原生文件夹选择（单选；返回绝对路径） */
+export function pickDirectory(): Promise<string | null> {
+  return invoke<string | null>("pick_directory")
+}
+
+/** 原生选择 zip 技能包并解出 SKILL.md（name / description / content / fileName） */
+export type ParsedSkillZip = {
+  name: string
+  description: string
+  content: string
+  fileName: string
+}
+
+export function pickSkillZip(): Promise<ParsedSkillZip | null> {
+  return invoke<ParsedSkillZip | null>("pick_skill_zip")
+}
+
+/* ============ 存储路径 ============ */
+
+export type StorageInfo = {
+  /** 当前存储根目录（其下有 data/ 与 cache/） */
+  root: string
+  /** 默认存储根（应用程序运行目录） */
+  defaultRoot: string
+  /** 是否为自定义路径 */
+  isCustom: boolean
+}
+
+/** 读取当前存储路径信息 */
+export function storageInfo(): Promise<StorageInfo> {
+  return invoke<StorageInfo>("storage_info")
+}
+
+/**
+ * 迁移存储根到新目录：后端复制稳定数据、写锚点与迁移标记，随后重启应用。
+ * 成功后进程会重启，Promise 通常不会 resolve；失败（路径非法 / 目标非空等）才抛错。
+ */
+export function storageMigrate(newRoot: string): Promise<void> {
+  return invoke<void>("storage_migrate", { newRoot })
+}
+
+/* ============ 供应商网络 ============ */
+
+export function providerListModels(provider: unknown): Promise<unknown[]> {
+  return invoke("provider_list_models", { provider })
+}
+
+export function providerTestConnection(
+  provider: unknown,
+  model: unknown
+): Promise<{ ok: boolean; latencyMs?: number; message: string }> {
+  return invoke("provider_test_connection", { provider, model })
+}
+
+/* ============ 项目工作区（真实文件清单 / 内容预览） ============ */
+
+export type FsEntry = { path: string; kind: "file" | "folder" }
+
+export type FsFileContent = {
+  name: string
+  path: string
+  content: string
+  truncated: boolean
+  size: number
+}
+
+/** 扫描项目关联根目录（后端限深/限量/跳过依赖与隐藏目录） */
+export function fsListFiles(roots: string[]): Promise<FsEntry[]> {
+  return invoke<FsEntry[]>("fs_list_files", { roots })
+}
+
+/** 读取工作区内文件内容（后端校验路径包含关系、二进制拒绝、256KB 截断） */
+export function fsReadFile(
+  roots: string[],
+  relPath: string
+): Promise<FsFileContent> {
+  return invoke<FsFileContent>("fs_read_file", { roots, relPath })
+}
+
+/** 行级 diff 的一个 hunk（unified 风格；与 Rust fsops::DiffHunk 对齐） */
+export type FsDiffHunk = {
+  oldStart: number
+  oldLines: number
+  newStart: number
+  newLines: number
+  /** 行内容（行首前缀 " " 上下文 / "-" 删除 / "+" 新增） */
+  lines: string[]
+}
+
+/** 写入 / 编辑的执行结果（真实落盘的行数变化与 diff） */
+export type FsWriteResult = {
+  path: string
+  created: boolean
+  size: number
+  /** 行数变化摘要（"+12 / -3"；新建为 "+N"） */
+  lineDelta: string
+  patch: FsDiffHunk[]
+}
+
+/** 工作区内写入文件（新建 / 覆盖）：路径必须落在根内，父目录自动创建，原子写 + 换行保真 */
+export function fsWriteFile(
+  roots: string[],
+  relPath: string,
+  content: string,
+  createOnly = false
+): Promise<FsWriteResult> {
+  return invoke<FsWriteResult>("fs_write_file", { roots, relPath, content, createOnly })
+}
+
+/** 工作区内字符串替换编辑：oldString 唯一性校验（多命中要求 replaceAll），行号前缀降级匹配 */
+export function fsEditFile(
+  roots: string[],
+  relPath: string,
+  oldString: string,
+  newString: string,
+  replaceAll = false
+): Promise<FsWriteResult> {
+  return invoke<FsWriteResult>("fs_edit_file", { roots, relPath, oldString, newString, replaceAll })
+}
+
+/** 删除工作区文件（仅普通文件；高风险操作，调用方需走审批） */
+export function fsDeleteFile(roots: string[], relPath: string): Promise<void> {
+  return invoke<void>("fs_delete_file", { roots, relPath })
+}
+
+/** 工作区文件预览：文档格式走后端解析核心返回结构化载荷，其余按文本返回 */
+export function fsPreviewFile(roots: string[], relPath: string): Promise<PreviewPayload> {
+  return invoke<PreviewPayload>("fs_preview_file", { roots, relPath })
+}
+
+/** 知识库文档预览：后端读 cache/docs/<doc_id>/ 原始副本（原件可能已被移动） */
+export function docPreviewDoc(docId: string): Promise<PreviewPayload> {
+  return invoke<PreviewPayload>("doc_preview_doc", { docId })
+}

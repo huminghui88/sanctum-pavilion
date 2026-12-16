@@ -1,0 +1,237 @@
+import * as React from "react"
+
+type Theme = "dark" | "light" | "system"
+type ResolvedTheme = "dark" | "light"
+
+/** 个性化配色方案 */
+export type Palette = "caramel" | "mono" | "forest"
+const PALETTE_VALUES: Palette[] = ["caramel", "mono", "forest"]
+const PALETTE_KEY = "fangcun-palette"
+
+/** 界面缩放档位 */
+export type UiScale = 0.5 | 0.75 | 1 | 1.25 | 1.5
+const UI_SCALE_VALUES: UiScale[] = [0.5, 0.75, 1, 1.25, 1.5]
+const UI_SCALE_KEY = "fangcun-scale"
+
+function isUiScale(value: number): value is UiScale {
+  return (UI_SCALE_VALUES as number[]).includes(value)
+}
+
+export type { Theme }
+
+function isPalette(value: string | null): value is Palette {
+  return value !== null && PALETTE_VALUES.includes(value as Palette)
+}
+
+type ThemeProviderProps = {
+  children: React.ReactNode
+  defaultTheme?: Theme
+  storageKey?: string
+}
+
+type ThemeProviderState = {
+  theme: Theme
+  resolvedTheme: ResolvedTheme
+  setTheme: (theme: Theme) => void
+  /** 个性化配色 */
+  palette: Palette
+  setPalette: (palette: Palette) => void
+  /** 界面缩放（作用于 html 的 CSS zoom，影响全局布局与视口单位） */
+  uiScale: UiScale
+  setUiScale: (scale: UiScale) => void
+}
+
+const COLOR_SCHEME_QUERY = "(prefers-color-scheme: dark)"
+const THEME_VALUES: Theme[] = ["dark", "light", "system"]
+
+const ThemeProviderContext = React.createContext<
+  ThemeProviderState | undefined
+>(undefined)
+
+function isTheme(value: string | null): value is Theme {
+  if (value === null) {
+    return false
+  }
+
+  return THEME_VALUES.includes(value as Theme)
+}
+
+function getSystemTheme(): ResolvedTheme {
+  if (window.matchMedia(COLOR_SCHEME_QUERY).matches) {
+    return "dark"
+  }
+
+  return "light"
+}
+
+function resolveTheme(theme: Theme): ResolvedTheme {
+  return theme === "system" ? getSystemTheme() : theme
+}
+
+/** 主题切换瞬间禁用过渡，避免全页闪烁 */
+function disableTransitionsTemporarily() {
+  const style = document.createElement("style")
+  style.appendChild(
+    document.createTextNode(
+      "*,*::before,*::after{-webkit-transition:none!important;transition:none!important;animation:none!important}"
+    )
+  )
+  document.head.appendChild(style)
+
+  return () => {
+    window.getComputedStyle(document.body)
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        style.remove()
+      })
+    })
+  }
+}
+
+export function ThemeProvider({
+  children,
+  // 桌面工作台默认碳素暗黑（见 docs/design/design-language.md）
+  defaultTheme = "dark",
+  storageKey = "fangcun-theme",
+}: ThemeProviderProps) {
+  const [theme, setThemeState] = React.useState<Theme>(() => {
+    const storedTheme = localStorage.getItem(storageKey)
+    if (isTheme(storedTheme)) {
+      return storedTheme
+    }
+
+    return defaultTheme
+  })
+
+  const resolvedTheme = resolveTheme(theme)
+
+  const setTheme = React.useCallback(
+    (nextTheme: Theme) => {
+      localStorage.setItem(storageKey, nextTheme)
+      setThemeState(nextTheme)
+    },
+    [storageKey]
+  )
+
+  const [palette, setPaletteState] = React.useState<Palette>(() => {
+    const stored = localStorage.getItem(PALETTE_KEY)
+    return isPalette(stored) ? stored : "caramel"
+  })
+
+  const setPalette = React.useCallback((next: Palette) => {
+    localStorage.setItem(PALETTE_KEY, next)
+    setPaletteState(next)
+  }, [])
+
+  const [uiScale, setUiScaleState] = React.useState<UiScale>(() => {
+    const stored = Number(localStorage.getItem(UI_SCALE_KEY))
+    return isUiScale(stored) ? stored : 1
+  })
+
+  const setUiScale = React.useCallback((scale: UiScale) => {
+    setUiScaleState(scale)
+    localStorage.setItem(UI_SCALE_KEY, String(scale))
+  }, [])
+
+  // 缩放以根 font-size 实现（rem 基准缩放，浏览器无障碍缩放的标准做法）：
+  // Tailwind 间距/尺寸与项目内 rem 任意值随比例缩放；避免 CSS zoom 与
+  // Radix/floating-ui 定位测量的坐标系错乱（zoom 下 gBCR 与视口尺寸不同空间）
+  React.useEffect(() => {
+    document.documentElement.style.fontSize = `${16 * uiScale}px`
+  }, [uiScale])
+
+  React.useEffect(() => {
+    const root = document.documentElement
+    const next = resolveTheme(theme)
+    const restoreTransitions = disableTransitionsTemporarily()
+
+    root.dataset.palette = palette
+    root.classList.remove("light", "dark")
+    root.classList.add(next)
+
+    if (theme !== "system") {
+      restoreTransitions()
+      return undefined
+    }
+
+    const mediaQuery = window.matchMedia(COLOR_SCHEME_QUERY)
+    const handleChange = () => {
+      root.classList.remove("light", "dark")
+      root.classList.add(getSystemTheme())
+    }
+
+    mediaQuery.addEventListener("change", handleChange)
+
+    return () => {
+      restoreTransitions()
+      mediaQuery.removeEventListener("change", handleChange)
+    }
+  }, [theme, palette])
+
+  React.useEffect(() => {
+    const handleStorageChange = (event: StorageEvent) => {
+      if (event.storageArea !== localStorage || event.key !== PALETTE_KEY) {
+        return
+      }
+      if (isPalette(event.newValue)) {
+        setPaletteState(event.newValue)
+      }
+    }
+    window.addEventListener("storage", handleStorageChange)
+    return () => window.removeEventListener("storage", handleStorageChange)
+  }, [])
+
+  React.useEffect(() => {
+    const handleStorageChange = (event: StorageEvent) => {
+      if (event.storageArea !== localStorage) {
+        return
+      }
+
+      if (event.key !== storageKey) {
+        return
+      }
+
+      if (isTheme(event.newValue)) {
+        setThemeState(event.newValue)
+        return
+      }
+
+      setThemeState(defaultTheme)
+    }
+
+    window.addEventListener("storage", handleStorageChange)
+
+    return () => {
+      window.removeEventListener("storage", handleStorageChange)
+    }
+  }, [defaultTheme, storageKey])
+
+  const value = React.useMemo(
+    () => ({
+      theme,
+      resolvedTheme,
+      setTheme,
+      palette,
+      setPalette,
+      uiScale,
+      setUiScale,
+    }),
+    [theme, resolvedTheme, setTheme, palette, setPalette, uiScale, setUiScale]
+  )
+
+  return (
+    <ThemeProviderContext.Provider value={value}>
+      {children}
+    </ThemeProviderContext.Provider>
+  )
+}
+
+export const useTheme = () => {
+  const context = React.useContext(ThemeProviderContext)
+
+  if (context === undefined) {
+    throw new Error("useTheme must be used within a ThemeProvider")
+  }
+
+  return context
+}

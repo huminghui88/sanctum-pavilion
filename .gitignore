@@ -1,0 +1,13 @@
+.idea
+.vs
+.vscode
+
+node_modules
+dist
+target
+obj
+bin
+
+.zcode
+.qoder
+.mimosa

@@ -1,0 +1,318 @@
+import { useMemo, useState } from "react"
+import { cn } from "cn"
+import {
+  ArrowLeft,
+  ChevronDown,
+  ChevronRight,
+  Search,
+  Settings2,
+} from "lucide-react"
+
+import { Button } from "@workspace/ui/components/button"
+import { Badge } from "@workspace/ui/components/badge"
+import { CheckIcon } from "@workspace/ui/components/check-icon"
+import { Input } from "@workspace/ui/components/input"
+import {
+  Popover,
+  PopoverContent,
+  PopoverItem,
+  PopoverSeparator,
+  PopoverTrigger,
+} from "@workspace/ui/components/popover"
+import { thinkingLabel } from "@/lib/format"
+import { useSelectedModel, useWorkbench } from "@/lib/store"
+import { isGenerativeModel } from "@/lib/types"
+
+/** Composer 底行的模型选择 chip（两级面板：供应商 → 模型 + 思考强度） */
+export function ModelPicker() {
+  const { providers, composer, setComposer, openSettings } = useWorkbench()
+  const { model } = useSelectedModel()
+  const [open, setOpen] = useState(false)
+  const [view, setView] = useState<{ type: "providers" } | {
+    type: "models"
+    providerId: string
+  }>({ type: "providers" })
+
+  const close = () => {
+    setOpen(false)
+    // 延迟复位视图，避免关闭动画中内容跳变
+    setTimeout(() => setView({ type: "providers" }), 200)
+  }
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next)
+        if (!next) {
+          close()
+        }
+      }}
+    >
+      <PopoverTrigger
+        className="group/chip flex h-7 max-w-[15rem] cursor-pointer items-center gap-1.5 rounded-md px-2 text-label font-medium text-text-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 aria-expanded:bg-surface-hover aria-expanded:text-text-1"
+        aria-label="选择模型"
+      >
+        <span
+          className="size-2 shrink-0 rounded-full"
+          style={{
+            background:
+              providers.find((item) => item.id === composer.providerId)?.color ??
+              "var(--text-3)",
+          }}
+        />
+        <span className="truncate">{model ? model.modelId : "选择模型"}</span>
+        {composer.thinking ? (
+          <span className="shrink-0 text-text-3">
+            {thinkingLabel(composer.thinking)}
+          </span>
+        ) : null}
+        <ChevronDown className="size-3.5 shrink-0 text-text-3 transition-transform duration-(--duration-fast) ease-spring group-data-[state=open]/chip:rotate-180" />
+      </PopoverTrigger>
+      <PopoverContent className="w-80" side="top" align="end">
+        {view.type === "providers" ? (
+          <ProviderList
+            onPick={(providerId) => setView({ type: "models", providerId })}
+            onManage={() => {
+              close()
+              openSettings("models")
+            }}
+          />
+        ) : (
+          <ModelList
+            providerId={view.providerId}
+            onBack={() => setView({ type: "providers" })}
+            onDone={close}
+            onSelect={(modelId, thinking) =>
+              setComposer({
+                providerId: view.providerId,
+                modelId,
+                thinking,
+              })
+            }
+            draftModelId={composer.providerId === view.providerId ? composer.modelId : null}
+            draftThinking={composer.thinking}
+          />
+        )}
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+function ProviderList({
+  onPick,
+  onManage,
+}: {
+  onPick: (providerId: string) => void
+  onManage: () => void
+}) {
+  const { providers, composer } = useWorkbench()
+
+  // 聊天选择只关心生成类模型：供应商需存在已启用的 LLM/VLM 才展示
+  const usable = providers.filter(
+    (provider) =>
+      provider.enabled &&
+      provider.models.some((model) => model.enabled && isGenerativeModel(model))
+  )
+
+  return (
+    <div className="flex flex-col gap-0.5">
+      {/* 供应商数量不可控：列表区限高内滚，弹层自然高度有上限（避免超出可用空间后的定位偏移） */}
+      <div className="max-h-[13rem] min-h-0 overflow-y-auto">
+        {usable.map((provider) => {
+          const active = provider.id === composer.providerId
+          return (
+            <PopoverItem key={provider.id} active={active} onClick={() => onPick(provider.id)}>
+              <span
+                className="size-3 shrink-0 rounded-full ring-1 ring-border-strong"
+                style={{ background: provider.color }}
+              />
+              <span className="flex-1 truncate text-text-1">{provider.name}</span>
+              <ChevronRight className="size-3.5 shrink-0 text-text-3" />
+            </PopoverItem>
+          )
+        })}
+        {usable.length === 0 ? (
+          <p className="px-2.5 py-4 text-center text-label leading-relaxed text-text-3">
+            暂无可用模型。在下方「管理模型…」里添加并启用供应商
+          </p>
+        ) : null}
+      </div>
+      <PopoverSeparator className="mx-2 my-1" />
+      <PopoverItem className="text-text-2" onClick={onManage}>
+        <Settings2 className="size-4" />
+        <span className="flex-1">管理模型…</span>
+        <span className="text-caption font-normal text-text-3">
+          设置 → 模型
+        </span>
+      </PopoverItem>
+    </div>
+  )
+}
+
+function ModelList({
+  providerId,
+  draftModelId,
+  draftThinking,
+  onBack,
+  onSelect,
+  onDone,
+}: {
+  providerId: string
+  draftModelId: string | null
+  draftThinking: string
+  onBack: () => void
+  onSelect: (modelId: string, thinking: string) => void
+  onDone: () => void
+}) {
+  const { providers } = useWorkbench()
+  const provider = providers.find((item) => item.id === providerId)
+  const [keyword, setKeyword] = useState("")
+  const [draftModel, setDraftModel] = useState<string>(
+    draftModelId ??
+      provider?.models.find((model) => model.enabled && isGenerativeModel(model))?.id ??
+      ""
+  )
+  const [draftLevel, setDraftLevel] = useState<string>(() => {
+    // 初始档位：沿用当前思考强度，无效时取所选模型的最高档
+    const initialId =
+      draftModelId ??
+      provider?.models.find((model) => model.enabled && isGenerativeModel(model))?.id ??
+      ""
+    const levels =
+      provider?.models.find((model) => model.id === initialId)?.reasoningLevels ?? []
+    return draftThinking && levels.includes(draftThinking) ? draftThinking : (levels.at(-1) ?? "")
+  })
+
+  /** 选中模型变化时档位跟随该模型的 reasoningLevels（无配置 = 不支持思考） */
+  const pickModel = (modelId: string) => {
+    setDraftModel(modelId)
+    const levels =
+      provider?.models.find((model) => model.id === modelId)?.reasoningLevels ?? []
+    setDraftLevel((current) =>
+      current && levels.includes(current) ? current : (levels.at(-1) ?? "")
+    )
+  }
+
+  const models = useMemo(() => {
+    if (!provider) {
+      return []
+    }
+    const kw = keyword.trim().toLowerCase()
+    return provider.models
+      .filter((model) => model.enabled && isGenerativeModel(model))
+      .filter((model) => !kw || model.modelId.toLowerCase().includes(kw))
+  }, [provider, keyword])
+
+  // 所选模型的思考档位（从低到高；空 = 该模型不支持思考，隐藏滑块）
+  const levels =
+    provider?.models.find((model) => model.id === draftModel)?.reasoningLevels ?? []
+  const levelIndex = levels.indexOf(draftLevel)
+  const progress = levels.length > 1 && levelIndex >= 0 ? levelIndex / (levels.length - 1) : 1
+
+  if (!provider) {
+    return null
+  }
+
+  return (
+    <div className="flex flex-col">
+      <div className="flex items-center gap-1 px-1 pt-0.5 pb-1.5">
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label="返回供应商列表"
+          onClick={onBack}
+        >
+          <ArrowLeft />
+        </Button>
+        <span className="text-body-sm font-semibold text-text-1">
+          {provider.name}
+        </span>
+      </div>
+
+      <div className="relative px-2 pb-1.5">
+        <Search className="pointer-events-none absolute top-1/2 left-5 size-3.5 -translate-y-1/2 text-text-3" />
+        <Input
+          value={keyword}
+          onChange={(event) => setKeyword(event.target.value)}
+          placeholder="搜索模型…"
+          aria-label="搜索模型"
+          className="h-8 rounded-md pl-8 text-label"
+        />
+      </div>
+
+      <div className="max-h-44 min-h-0 overflow-y-auto px-1.5">
+        {models.map((model) => {
+          const active = draftModel === model.id
+          return (
+            <PopoverItem
+              key={model.id}
+              active={active}
+              onClick={() => pickModel(model.id)}
+            >
+              <span className="min-w-0 flex-1 truncate text-text-1">
+                {model.modelId}
+              </span>
+              {model.tag ? <Badge variant="brand">{model.tag}</Badge> : null}
+              {active ? <CheckIcon /> : null}
+            </PopoverItem>
+          )
+        })}
+        {models.length === 0 ? (
+          <p className="px-2.5 py-4 text-center text-label leading-relaxed text-text-3">
+            未找到匹配「{keyword.trim()}」的模型
+          </p>
+        ) : null}
+      </div>
+
+      {levels.length > 0 ? (
+        <div className="px-3 pt-2.5 pb-1">
+          <div className="flex items-center justify-between text-label text-text-2">
+            <span>思考强度</span>
+            <span className="font-medium text-text-1">
+              {thinkingLabel(draftLevel)}
+            </span>
+          </div>
+          {/* 滑块：已过轨道与滑块都用中性色，朱砂不参与 */}
+          <input
+            type="range"
+            min={0}
+            max={levels.length - 1}
+            step={1}
+            value={Math.max(0, levelIndex)}
+            aria-label="思考强度"
+            onChange={(event) => setDraftLevel(levels[Number(event.target.value)] ?? "")}
+            className={cn(
+              "mt-2 h-1.5 w-full cursor-pointer appearance-none rounded-full outline-none",
+              "[&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-text-1 [&::-webkit-slider-thumb]:shadow-[0_1px_4px_rgba(0,0,0,.4)]",
+              "focus-visible:[&::-webkit-slider-thumb]:ring-2 focus-visible:[&::-webkit-slider-thumb]:ring-ring focus-visible:[&::-webkit-slider-thumb]:ring-offset-2 focus-visible:[&::-webkit-slider-thumb]:ring-offset-surface-3"
+            )}
+            style={{
+              background: `linear-gradient(90deg, var(--text-2) ${progress * 100}%, var(--surface-selected-hover) ${progress * 100}%)`,
+            }}
+          />
+          <div className="mt-1 flex justify-between text-caption text-text-3">
+            {levels.map((level) => (
+              <span key={level}>{thinkingLabel(level)}</span>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      <div className="px-2 pt-1.5 pb-1.5">
+        <Button
+          variant="secondary"
+          className="w-full"
+          size="sm"
+          disabled={!draftModel}
+          onClick={() => {
+            onSelect(draftModel, draftLevel)
+            onDone()
+          }}
+        >
+          选择模型
+        </Button>
+      </div>
+    </div>
+  )
+}
