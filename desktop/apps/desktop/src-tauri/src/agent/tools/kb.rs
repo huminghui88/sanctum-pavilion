@@ -17,6 +17,10 @@ use super::ToolOutcome;
 const FALLBACK_RECALL_BUDGET: usize = 8000;
 /// 模型未配置最大输出时，按上下文窗口的该比例预留输出
 const OUTPUT_RESERVE_RATIO: f64 = 0.15;
+/// 输出预留的上限比例：私有部署网关常把 maxOutput 填成与窗口同量级（甚至相等），
+/// 不设上限时输出预留会吃光整个窗口——召回预算恒为 0，表现为「明明余量充足
+/// 却一直报上下文余量不足、检索结果无法注入」。
+const OUTPUT_RESERVE_CAP_RATIO: f64 = 0.4;
 /// 预留给后续步骤的上下文比例
 const STEP_RESERVE_RATIO: f64 = 0.2;
 /// 召回预算的下限（tokens）：会话临近上下文上限时仍保留最小证据窗口，
@@ -44,7 +48,10 @@ pub fn compute_recall_budget(
     };
     let used = used_tokens;
     let output_reserve = match max_output.filter(|m| *m > 0) {
-        Some(m) => m.min(window),
+        // 配置值超出窗口按窗口截断之外，再钳到窗口比例上限（防 maxOutput=窗口 吃光预算）
+        Some(m) => m
+            .min(window)
+            .min(((window as f64) * OUTPUT_RESERVE_CAP_RATIO).ceil() as usize),
         None => ((window as f64) * OUTPUT_RESERVE_RATIO).ceil() as usize,
     };
     let step_reserve = ((window as f64) * STEP_RESERVE_RATIO).ceil() as usize;
@@ -334,6 +341,25 @@ mod tests {
         // 硬余量 3000 > 下限 → 保到 2400
         let budget = compute_recall_budget(Some(32_000), Some(4_000), 25_000);
         assert_eq!(budget.recall, RECALL_FLOOR_TOKENS);
+    }
+
+    #[test]
+    fn budget_caps_output_reserve_when_max_output_equals_window() {
+        // 回归：maxOutput 配成与窗口同量级（私有网关常见 128K/128K）时，
+        // 输出预留必须钳到窗口比例上限，否则召回预算恒为 0——
+        // 表现为「余量充足却一直报上下文余量不足、检索结果无法注入」
+        let window = 128_000;
+        let budget = compute_recall_budget(Some(window), Some(window), 4_200);
+        let cap = ((window as f64) * OUTPUT_RESERVE_CAP_RATIO).ceil() as usize;
+        let expected = window - 4_200 - cap - ((window as f64) * STEP_RESERVE_RATIO).ceil() as usize;
+        assert_eq!(budget.recall, expected);
+        assert!(budget.recall > 40_000, "召回预算不应被输出预留吃光：{}", budget.recall);
+        // 钳制不改变小 maxOutput 的既有行为
+        let budget = compute_recall_budget(Some(32_000), Some(4_000), 0);
+        assert_eq!(
+            budget.recall,
+            32_000 - 4_000 - ((32_000f64 * STEP_RESERVE_RATIO).ceil() as usize)
+        );
     }
 
     #[test]

@@ -26,14 +26,12 @@ import { kbSaveConfig, kbState } from "./tauri"
  * kb_save_config（diff 驱动后端级联：节点删除清理索引、切片启停同步检索）。
  */
 
-/** 单个文档的处理进度（步骤条数据源） */
+/** 单个文档本轮处理的实时进度（Channel 事件驱动；历史轮次见 kb_process_history） */
 export type DocProcessState = {
   /** 步骤节点状态（固定 6 步，按 DOC_PROCESS_STEPS 顺序） */
   steps: DocProcessStepState[]
   /** 处理是否进行中（进行中禁止点击节点重跑） */
   running: boolean
-  /** 步骤条是否展开（卡片上可折叠） */
-  expanded: boolean
   /** 本轮处理从哪一步开始（用于区分「点击重跑」的起点） */
   fromStep?: string
 }
@@ -47,7 +45,7 @@ export type KbStore = {
   docSegments: DocSegment[]
   docChunks: DocChunk[]
   docModels: DocModelSettings
-  /** 文档处理步骤状态（docId → 步骤条） */
+  /** 文档处理实时进度（docId → 本轮步骤；历史轮次经 kb_process_history 查询） */
   docProcess: Record<string, DocProcessState>
 }
 
@@ -63,12 +61,12 @@ let state: KbStore = {
   docProcess: {},
 }
 
-/** 初始步骤条：全部 pending */
+/** 初始步骤列表：全部 pending */
 export function initialProcessSteps(): DocProcessStepState[] {
   return DOC_PROCESS_STEPS.map((step) => ({ step: step.id, status: "pending" }))
 }
 
-/** 应用一条步骤事件（纯函数：返回新步骤条，不改原数组） */
+/** 应用一条步骤事件（纯函数：返回新进度态，不改原数组） */
 export function applyProcessEvent(
   current: DocProcessState | undefined,
   event: DocProcessEvent
@@ -86,7 +84,6 @@ export function applyProcessEvent(
   return {
     steps,
     running: event.step !== "finish",
-    expanded: current?.expanded ?? true,
     fromStep: current?.fromStep,
   }
 }
@@ -124,7 +121,7 @@ export function setKbStateQuiet(next: Partial<KbStore>) {
   emit()
 }
 
-/* ============ 文档处理步骤条状态（不经镜像回写） ============ */
+/* ============ 文档处理实时进度（不经镜像回写） ============ */
 
 /** 应用步骤事件并同步文档卡片状态（仅 finish 事件携带 docStatus/chunkCount） */
 export function applyDocProcessEvent(event: DocProcessEvent) {
@@ -157,7 +154,7 @@ export function applyDocProcessEvent(event: DocProcessEvent) {
   emit()
 }
 
-/** 开始一轮处理：重置该文档步骤条（fromStep 之前保留完成态、之后 pending，running=true） */
+/** 开始一轮处理：重置该文档进度（fromStep 之前保留完成态、之后 pending，running=true） */
 export function beginDocProcess(docId: string, fromStep: string) {
   state = {
     ...state,
@@ -169,7 +166,6 @@ export function beginDocProcess(docId: string, fromStep: string) {
       [docId]: {
         steps: startProcessFrom(fromStep),
         running: true,
-        expanded: true,
         fromStep,
       },
     },
@@ -191,19 +187,6 @@ export function finishDocProcess(docId: string, failedDetail?: string) {
   state = {
     ...state,
     docProcess: { ...state.docProcess, [docId]: { ...current, steps, running: false } },
-  }
-  emit()
-}
-
-/** 打开 / 收起步骤条（持久化在 store；导入 / 重新处理期间默认展开） */
-export function setDocProcessExpanded(docId: string, expanded: boolean) {
-  const current = state.docProcess[docId]
-  if (!current) {
-    return
-  }
-  state = {
-    ...state,
-    docProcess: { ...state.docProcess, [docId]: { ...current, expanded } },
   }
   emit()
 }

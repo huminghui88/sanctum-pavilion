@@ -5,7 +5,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Circle,
   Copy,
   Eye,
   FileUp,
@@ -17,7 +16,6 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
-  Minus,
   Pencil,
   RefreshCw,
   Scissors,
@@ -43,6 +41,7 @@ import {
 import { Input } from "@workspace/ui/components/input"
 import { Switch } from "@workspace/ui/components/switch"
 import { PanelTitle } from "../settings-page"
+import { DocProcessDialog } from "./doc-process-dialog"
 import { bindOptions, ConfirmDialog, Field, ModelSelect, NO_MODEL, useModelLabel } from "./shared"
 import {
   detectDocType,
@@ -65,7 +64,6 @@ import {
   applyDocProcessEvent,
   beginDocProcess,
   finishDocProcess,
-  setDocProcessExpanded,
   upsertDocNode,
   type DocProcessState,
 } from "@/lib/kb-store"
@@ -89,7 +87,6 @@ import {
   type DocModelSettings,
   type DocNode,
   type DocProcessStepId,
-  type DocProcessStepState,
   type DocSegment,
   type KnowledgeBase,
 } from "@/lib/types"
@@ -175,6 +172,8 @@ export function KnowledgeDocsPanel() {
   const [expanded, setExpanded] = useState<string[]>([])
   const [dropTargetId, setDropTargetId] = useState<string | null>(null)
   const [dialog, setDialog] = useState<DocsDialog>(null)
+  /** 「处理进度」弹窗的文档 id（独立于 dialog：可与详情抽屉叠开） */
+  const [processDocId, setProcessDocId] = useState<string | null>(null)
 
   const llmLabel = useModelLabel(docModels.llmModelId)
   const vlmLabel = useModelLabel(docModels.vlmModelId)
@@ -419,7 +418,7 @@ export function KnowledgeDocsPanel() {
       return
     }
     const node = nodeOf(docId)
-    // 前端先行进入处理态：步骤条 fromStep 之前保留完成、之后 pending；卡片状态切为处理中
+    // 前端先行进入处理态：本轮 fromStep 之前保留完成、之后 pending；卡片状态切为处理中
     beginDocProcess(docId, fromStep)
     try {
       const result = await kbReprocess(docId, fromStep, (event) => {
@@ -429,7 +428,7 @@ export function KnowledgeDocsPanel() {
       // 分段与切片由后端重建，整体刷新
       await refreshChunks()
       if (result.status === "failed") {
-        toast("danger", "重新处理失败", `「${node?.name ?? docId}」处理失败，可在步骤条上查看失败节点`)
+        toast("danger", "重新处理失败", `「${node?.name ?? docId}」处理失败，可在「处理记录」弹窗查看失败节点`)
       } else {
         toast(
           "success",
@@ -729,17 +728,25 @@ export function KnowledgeDocsPanel() {
                           {fileStatus(node, chunkCountByDoc.get(node.id)).text}
                         </span>
                       )}
-                      {/* 处理步骤条：导入 / 重新处理期间自动出现，支持展开折叠 */}
-                      {process ? (
-                        <DocStepBar
-                          docId={node.id}
-                          process={process}
-                          running={process.running}
-                          onToggle={() =>
-                            setDocProcessExpanded(node.id, !process.expanded)
-                          }
-                          onReprocess={(fromStep) => void reprocessDoc(node.id, fromStep)}
-                        />
+                      {/* 处理进度入口：文字按钮打开弹窗（本轮实时 + 持久化历史） */}
+                      {!folder ? (
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            setSelectedId(node.id)
+                            setProcessDocId(node.id)
+                          }}
+                          className={cn(
+                            "-mt-0.5 flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded text-caption font-semibold outline-none transition-colors hover:underline focus-visible:ring-2 focus-visible:ring-ring",
+                            process?.running ? "text-accent" : "text-text-3 hover:text-text-2"
+                          )}
+                        >
+                          {process?.running ? (
+                            <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                          ) : null}
+                          {process?.running ? "处理进度" : "处理记录"}
+                        </button>
                       ) : null}
                     </div>
                   )
@@ -875,13 +882,31 @@ export function KnowledgeDocsPanel() {
             )
           }
           process={docProcess[selectedNode.id]}
-          onToggleProcessExpanded={(expanded) =>
-            setDocProcessExpanded(selectedNode.id, expanded)
-          }
+          onShowProcess={() => setProcessDocId(selectedNode.id)}
           onReprocess={(fromStep) => void reprocessDoc(selectedNode.id, fromStep)}
           onClose={() => setDialog(null)}
         />
       ) : null}
+
+      {/* 处理进度弹窗（卡片 / 详情抽屉共用；文档被删除时自动关闭） */}
+      {processDocId !== null
+        ? (() => {
+            const doc = nodes.find(
+              (node) => node.id === processDocId && node.kind === "file"
+            )
+            if (!doc || isFolder(doc)) {
+              return null
+            }
+            return (
+              <DocProcessDialog
+                file={doc}
+                process={docProcess[doc.id]}
+                onReprocess={(fromStep) => void reprocessDoc(doc.id, fromStep)}
+                onClose={() => setProcessDocId(null)}
+              />
+            )
+          })()
+        : null}
     </>
   )
 }
@@ -1305,7 +1330,7 @@ function DocDetailDrawer({
   onToggleSegment,
   onEnableAll,
   process,
-  onToggleProcessExpanded,
+  onShowProcess,
   onReprocess,
   onClose,
 }: {
@@ -1323,9 +1348,9 @@ function DocDetailDrawer({
   onToggleSegment: (segmentId: string, enabled: boolean) => void
   /** 批量启用（id 集合内的切片全部置为启用） */
   onEnableAll: (ids: string[]) => void
-  /** 处理步骤条状态（未导入 / 未重新处理时为空） */
+  /** 本轮处理实时状态（running 用于禁用重新处理；明细在「处理进度」弹窗展示） */
   process?: DocProcessState
-  onToggleProcessExpanded: (expanded: boolean) => void
+  onShowProcess: () => void
   onReprocess: (fromStep: DocProcessStepId) => void
   onClose: () => void
 }) {
@@ -1523,7 +1548,20 @@ function DocDetailDrawer({
         {/* 信息条 */}
         <div className="flex flex-wrap items-center gap-1.5 border-b border-border px-4 py-2 text-caption font-semibold">
           {infoChips}
-          <span className="ml-auto">
+          <span className="ml-auto flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onShowProcess}
+              className={cn(
+                "flex h-6 cursor-pointer items-center gap-1 rounded text-caption font-semibold outline-none transition-colors hover:underline focus-visible:ring-2 focus-visible:ring-ring",
+                process?.running ? "text-accent" : "text-text-3 hover:text-text-2"
+              )}
+            >
+              {process?.running ? (
+                <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+              ) : null}
+              {process?.running ? "处理进度" : "处理记录"}
+            </button>
             <Button
               variant="secondary"
               size="xs"
@@ -1543,20 +1581,6 @@ function DocDetailDrawer({
             </Button>
           </span>
         </div>
-
-        {/* 处理步骤条（有处理记录时展示；可折叠，已完成的节点可点击重新执行） */}
-        {process ? (
-          <div className="border-b border-border px-4 py-2">
-            <DocStepBar
-              docId={file.id}
-              process={process}
-              running={process.running}
-              onToggle={() => onToggleProcessExpanded(!process.expanded)}
-              onReprocess={onReprocess}
-              wide
-            />
-          </div>
-        ) : null}
 
         {/* 页签 */}
         <nav className="flex h-10 shrink-0 items-center gap-1 border-b border-border px-3">
@@ -1765,216 +1789,6 @@ function DrawerTabButton({
     >
       {label}
     </button>
-  )
-}
-
-/** 步骤状态图标（pending / running / done / failed / skipped） */
-function StepStatusIcon({ status }: { status: DocProcessStepState["status"] }) {
-  switch (status) {
-    case "running":
-      return <Loader2 className="size-3.5 shrink-0 animate-spin text-accent" />
-    case "done":
-      return <Check className="size-3.5 shrink-0 text-status-success" />
-    case "failed":
-      return <X className="size-3.5 shrink-0 text-status-danger" />
-    case "skipped":
-      return <Minus className="size-3.5 shrink-0 text-text-3" />
-    default:
-      return <Circle className="size-3.5 shrink-0 text-text-3" />
-  }
-}
-
-/** 步骤状态的圆点配色（折叠态一行摘要） */
-function stepDotClass(status: DocProcessStepState["status"]): string {
-  switch (status) {
-    case "running":
-      return "bg-accent"
-    case "done":
-      return "bg-status-success"
-    case "failed":
-      return "bg-status-danger"
-    case "skipped":
-      return "bg-text-3/50"
-    default:
-      return "bg-border-strong"
-  }
-}
-
-/**
- * 文档处理步骤条：6 个节点（准备 → 解析 → 切片 → 索引 → 向量化 → 完成）。
- * - 折叠态：一行状态圆点 + 当前节点摘要 + 展开箭头（卡片上可点）；
- * - 展开态：逐节点显示状态图标 / 文案 / 说明；已完成（或失败 / 跳过）节点可点击
- *   从该节点重新执行，后续节点依次重新跑完；处理进行中禁止点击任意节点。
- */
-function DocStepBar({
-  docId,
-  process,
-  running,
-  onToggle,
-  onReprocess,
-  wide = false,
-}: {
-  docId: string
-  process: DocProcessState
-  running: boolean
-  onToggle: () => void
-  onReprocess: (fromStep: DocProcessStepId) => void
-  /** 宽布局（详情抽屉）：节点横向排布；卡片内为纵向紧凑布局 */
-  wide?: boolean
-}) {
-  const steps = process.steps
-  const currentStep =
-    steps.find((item) => item.status === "running") ??
-    steps.find((item) => item.status === "failed") ??
-    steps.find((item) => item.status === "pending")
-  const doneCount = steps.filter(
-    (item) => item.status === "done" || item.status === "skipped"
-  ).length
-  const summary = running
-    ? `${currentStep ? (DOC_PROCESS_STEPS.find((s) => s.id === currentStep.step)?.label ?? "") : "处理"}中…`
-    : currentStep
-      ? `${doneCount}/${steps.length} · 待${DOC_PROCESS_STEPS.find((s) => s.id === currentStep.step)?.label ?? ""}`
-      : `已完成 ${doneCount}/${steps.length}`
-
-  const stop = (event: React.MouseEvent) => event.stopPropagation()
-
-  return (
-    <div
-      data-doc-id={docId}
-      className={cn(
-        "w-full rounded-md border border-border bg-surface-sunken",
-        wide ? "px-3 py-2" : "mt-1 px-1.5 py-1 text-left"
-      )}
-      onClick={stop}
-    >
-      {/* 摘要行：状态圆点 + 当前摘要 + 展开/折叠 */}
-      <button
-        type="button"
-        aria-expanded={process.expanded}
-        aria-label={process.expanded ? "收起处理步骤" : "展开处理步骤"}
-        onClick={(event) => {
-          event.stopPropagation()
-          onToggle()
-        }}
-        className={cn(
-          "flex cursor-pointer items-center gap-1 rounded outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring",
-          wide ? "h-7 w-full px-1" : "w-full"
-        )}
-      >
-        <span className="flex shrink-0 items-center gap-0.5" aria-hidden="true">
-          {steps.map((item) => (
-            <span
-              key={item.step}
-              className={cn(
-                "size-1.5 rounded-full",
-                wide ? "size-2" : "size-1.5",
-                stepDotClass(item.status),
-                item.status === "running" && "animate-pulse"
-              )}
-            />
-          ))}
-        </span>
-        <span
-          className={cn(
-            "min-w-0 flex-1 truncate",
-            wide ? "text-body-sm text-text-2" : "text-caption text-text-3",
-            running && "text-accent"
-          )}
-        >
-          {summary}
-        </span>
-        <ChevronDown
-          className={cn(
-            "shrink-0 text-text-3 transition-transform",
-            wide ? "size-3.5" : "size-3",
-            process.expanded && "rotate-180"
-          )}
-        />
-      </button>
-
-      {/* 节点列表（展开态） */}
-      {process.expanded ? (
-        <ol
-          className={cn(
-            "mt-1.5 flex gap-1",
-            wide ? "flex-col" : "flex-col"
-          )}
-        >
-          {steps.map((item, index) => {
-            const meta = DOC_PROCESS_STEPS.find((s) => s.id === item.step)
-            const label = meta?.label ?? item.step
-            const clickable =
-              !running && (item.status === "done" || item.status === "failed" || item.status === "skipped")
-            return (
-              <li key={item.step} className="min-w-0">
-                <button
-                  type="button"
-                  disabled={!clickable}
-                  title={
-                    running
-                      ? "处理中，暂不可重新执行任意节点"
-                      : clickable
-                        ? `从「${label}」步骤重新执行（后续节点依次重跑）`
-                        : "该节点尚未完成，暂不可重新执行"
-                  }
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    if (clickable) {
-                      onReprocess(item.step)
-                    }
-                  }}
-                  className={cn(
-                    "flex w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
-                    clickable
-                      ? "cursor-pointer hover:bg-surface-hover"
-                      : "cursor-default",
-                    !process.running && item.status === "pending" && "opacity-60"
-                  )}
-                >
-                  <span className="grid size-5 shrink-0 place-items-center rounded bg-surface-selected text-caption font-semibold text-text-2">
-                    {index + 1}
-                  </span>
-                  <StepStatusIcon status={item.status} />
-                  <span
-                    className={cn(
-                      "shrink-0 font-semibold",
-                      wide ? "text-body-sm" : "text-caption",
-                      item.status === "pending" ? "text-text-3" : "text-text-1"
-                    )}
-                  >
-                    {label}
-                  </span>
-                  {wide && meta ? (
-                    <span className="min-w-0 flex-1 truncate text-caption text-text-3">
-                      {item.detail ?? meta.desc}
-                    </span>
-                  ) : item.detail ? (
-                    <span className="min-w-0 flex-1 truncate text-caption text-text-3">
-                      {item.detail}
-                    </span>
-                  ) : (
-                    <span className="min-w-0 flex-1" />
-                  )}
-                  {clickable ? (
-                    <RefreshCw className="size-3 shrink-0 text-text-3" aria-hidden="true" />
-                  ) : null}
-                </button>
-              </li>
-            )
-          })}
-        </ol>
-      ) : null}
-      {running ? (
-        <p
-          className={cn(
-            "mt-1 text-caption text-accent",
-            wide ? "pl-1" : "truncate"
-          )}
-        >
-          处理中：完成前不可手动重新执行节点
-        </p>
-      ) : null}
-    </div>
   )
 }
 

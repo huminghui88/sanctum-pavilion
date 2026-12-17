@@ -907,7 +907,7 @@ fn orphaned(nodes: &[Value], node: &Value) -> bool {
     }
 }
 
-/// 级联删除文档：切片行、向量、全文索引、节点行、原始文件副本
+/// 级联删除文档：切片行、向量、全文索引、处理运行记录、节点行、原始文件副本
 fn delete_docs_cascade(
     conn: &Connection,
     fts: &mut FtsIndex,
@@ -924,6 +924,7 @@ fn delete_docs_cascade(
         conn.execute("DELETE FROM doc_chunks WHERE doc_id = ?1", params![doc_id])?;
         conn.execute("DELETE FROM doc_segments WHERE doc_id = ?1", params![doc_id])?;
         conn.execute("DELETE FROM doc_texts WHERE doc_id = ?1", params![doc_id])?;
+        conn.execute("DELETE FROM doc_process_runs WHERE doc_id = ?1", params![doc_id])?;
         conn.execute("DELETE FROM doc_nodes WHERE id = ?1", params![doc_id])?;
         let doc_dir = crate::paths::docs_dir()?.join(doc_id);
         if doc_dir.exists() {
@@ -1090,6 +1091,275 @@ pub fn finish_event(
         chunk_count,
         doc_node: None,
     }
+}
+
+/* ============ 处理运行记录持久化（doc_process_runs） ============ */
+
+/// 单步执行记录（存于运行行 data JSON 的 steps 数组；时间均为毫秒时间戳）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunStepRecord {
+    pub step: String,
+    /// "running" | "done" | "failed" | "skipped"
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
+}
+
+/// 一轮处理运行（导入 / 重新处理各计一轮）；kb_process_history 按时间倒序返回
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessRun {
+    pub id: String,
+    pub doc_id: String,
+    /// "import" | "reprocess"
+    pub kind: String,
+    /// 本轮起点步骤（重跑时前面步骤不再执行）
+    pub from_step: String,
+    /// "running" | "success" | "failed"
+    pub status: String,
+    pub started_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<i64>,
+    pub steps: Vec<RunStepRecord>,
+}
+
+/// 每文档保留的最近运行轮数（新一轮登记时截断更早的）
+const RUNS_KEPT_PER_DOC: i64 = 20;
+
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 一轮运行的步骤记录器：状态迁移即整行回写 doc_process_runs（data JSON 含全部步骤）。
+/// - running 的中间进度事件（如视觉转写逐页推进）只更新内存 detail、不落库；
+/// - finish 步骤事件收口整轮（done → success / failed）；
+/// - `fail_open` 供管线错误传播路径收口：进行中的步骤与整轮置失败（幂等）。
+/// 内部用 parking_lot 原语（RefCell / Cell 非 Sync，会让持有它的 async future 失去 Send）。
+pub struct RunRecorder<'a> {
+    db: &'a parking_lot::Mutex<Connection>,
+    run: parking_lot::Mutex<ProcessRun>,
+    closed: std::sync::atomic::AtomicBool,
+}
+
+impl<'a> RunRecorder<'a> {
+    /// 登记新一轮（插入 running 行 + 保留最近 RUNS_KEPT_PER_DOC 轮）。
+    /// 落库失败不阻断处理（记录是旁路观测，管线正确性不依赖它）。
+    pub fn start(
+        db: &'a parking_lot::Mutex<Connection>,
+        doc_id: &str,
+        kind: &str,
+        from_step: &str,
+    ) -> Self {
+        let started_at = now_millis();
+        // 进程内序号防同毫秒 id 冲突（跨进程场景启动清扫已收口旧行，不会并存）
+        static RUN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = RUN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let run = ProcessRun {
+            // doc_id 参与 id：同文档同毫秒也只可能有一轮（processing_set 互斥）
+            id: format!("run-{started_at}-{seq}-{doc_id}"),
+            doc_id: doc_id.to_string(),
+            kind: kind.to_string(),
+            from_step: from_step.to_string(),
+            status: "running".to_string(),
+            started_at,
+            ended_at: None,
+            steps: Vec::new(),
+        };
+        let conn = db.lock();
+        let _ = conn.execute(
+            "INSERT OR REPLACE INTO doc_process_runs
+               (id, doc_id, kind, from_step, status, started_at, ended_at, data)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                run.id,
+                run.doc_id,
+                run.kind,
+                run.from_step,
+                run.status,
+                run.started_at,
+                run.ended_at,
+                serde_json::to_string(&run).unwrap_or_default()
+            ],
+        );
+        let _ = conn.execute(
+            "DELETE FROM doc_process_runs WHERE doc_id = ?1 AND id NOT IN (
+               SELECT id FROM doc_process_runs WHERE doc_id = ?1
+               ORDER BY started_at DESC, rowid DESC LIMIT ?2
+             )",
+            params![doc_id, RUNS_KEPT_PER_DOC],
+        );
+        drop(conn);
+        Self {
+            db,
+            run: parking_lot::Mutex::new(run),
+            closed: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// 记录一次步骤状态迁移（在事件推给前端后调用）
+    pub fn step(&self, step: &str, status: &str, detail: Option<&str>) {
+        {
+            let mut run = self.run.lock();
+            let now = now_millis();
+            if !run.steps.iter().any(|s| s.step == step) {
+                // 按管线顺序插入：chunk 回退重提取等场景下，事件到达顺序可能乱序
+                let index = step_index(step);
+                let insert_at = run
+                    .steps
+                    .iter()
+                    .position(|s| step_index(&s.step) > index)
+                    .unwrap_or(run.steps.len());
+                run.steps.insert(
+                    insert_at,
+                    RunStepRecord {
+                        step: step.to_string(),
+                        status: "pending".to_string(),
+                        detail: None,
+                        started_at: None,
+                        ended_at: None,
+                        duration_ms: None,
+                    },
+                );
+            }
+            let Some(entry) = run.steps.iter_mut().find(|s| s.step == step) else {
+                return;
+            };
+            if status == "running" {
+                if entry.started_at.is_some() {
+                    // 中间进度：只刷新内存 detail（终态事件会带最终说明），不落库避免逐页写
+                    if detail.is_some() {
+                        entry.detail = detail.map(str::to_string);
+                    }
+                    return;
+                }
+                entry.status = "running".to_string();
+                entry.started_at = Some(now);
+                entry.detail = detail.map(str::to_string);
+            } else {
+                entry.status = status.to_string();
+                entry.ended_at = Some(now);
+                entry.duration_ms = entry.started_at.map(|started| now - started);
+                if detail.is_some() {
+                    entry.detail = detail.map(str::to_string);
+                }
+                if step == STEP_FINISH {
+                    run.status = if status == "done" { "success" } else { "failed" }.to_string();
+                    run.ended_at = Some(now);
+                    self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        }
+        self.flush();
+    }
+
+    /// 管线异常退出收口：进行中的步骤与整轮置失败（finish 已收口时幂等跳过）
+    pub fn fail_open(&self, message: &str) {
+        if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        {
+            let mut run = self.run.lock();
+            for entry in run.steps.iter_mut() {
+                if entry.status == "running" {
+                    entry.status = "failed".to_string();
+                    entry.detail = Some(message.to_string());
+                    // 中断时刻未知：不伪造 ended_at / duration（前端显示「—」）
+                }
+            }
+            if !run.steps.iter().any(|s| s.step == STEP_FINISH) {
+                run.steps.push(RunStepRecord {
+                    step: STEP_FINISH.to_string(),
+                    status: "failed".to_string(),
+                    detail: Some(message.to_string()),
+                    started_at: None,
+                    ended_at: None,
+                    duration_ms: None,
+                });
+            }
+            run.status = "failed".to_string();
+            self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.flush();
+    }
+
+    fn flush(&self) {
+        let run = self.run.lock();
+        let Ok(data) = serde_json::to_string(&*run) else {
+            return;
+        };
+        let conn = self.db.lock();
+        let _ = conn.execute(
+            "UPDATE doc_process_runs SET status = ?2, ended_at = ?3, data = ?4 WHERE id = ?1",
+            params![run.id, run.status, run.ended_at, data],
+        );
+    }
+}
+
+/// 某文档的运行历史（时间倒序；「处理进度」弹窗数据源）
+pub fn load_process_runs(conn: &Connection, doc_id: &str) -> AppResult<Vec<ProcessRun>> {
+    crate::db::read_json_list::<ProcessRun>(
+        conn,
+        "SELECT data FROM doc_process_runs WHERE doc_id = ?1 ORDER BY started_at DESC, rowid DESC",
+        params![doc_id],
+    )
+}
+
+/// 启动收口：上个进程遗留的 running 行都是退出 / 崩溃断尾（此刻尚无处理任务在跑），
+/// 进行中的步骤与整轮标记为失败（中断时刻未知，不伪造 ended_at / duration）。
+pub fn sweep_stale_runs(conn: &Connection) -> AppResult<()> {
+    let rows: Vec<String> = {
+        let mut stmt =
+            conn.prepare("SELECT data FROM doc_process_runs WHERE status = 'running'")?;
+        let mapped = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        mapped.filter_map(Result::ok).collect()
+    };
+    for text in rows {
+        let Ok(mut run) = serde_json::from_str::<ProcessRun>(&text) else {
+            continue;
+        };
+        for entry in run.steps.iter_mut() {
+            if entry.status == "running" {
+                entry.status = "failed".to_string();
+                entry.detail = Some("应用退出，处理中断".to_string());
+            }
+        }
+        run.status = "failed".to_string();
+        conn.execute(
+            "UPDATE doc_process_runs SET status = ?2, data = ?3 WHERE id = ?1",
+            params![run.id, run.status, serde_json::to_string(&run)?],
+        )?;
+    }
+    // 文档节点同样收口：进程中途退出（崩溃 / 断电 / 管线任务 panic）会留下
+    // 永远「处理中」的卡片——置 failed 让用户可以重新处理或删除
+    let stale_docs: Vec<(String, String)> = {
+        let mut stmt = conn
+            .prepare("SELECT id, data FROM doc_nodes WHERE kind = 'file' AND status = 'processing'")?;
+        let mapped = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        mapped.filter_map(Result::ok).collect()
+    };
+    for (id, data) in stale_docs {
+        let Ok(mut node) = serde_json::from_str::<Value>(&data) else {
+            continue;
+        };
+        node["status"] = json!("failed");
+        conn.execute(
+            "UPDATE doc_nodes SET status = ?2, data = ?3 WHERE id = ?1",
+            params![id, "failed", serde_json::to_string(&node)?],
+        )?;
+    }
+    Ok(())
 }
 
 /* ============ 文档处理管线（导入 / 重新处理 / 从任意步骤重跑共用） ============ */
@@ -1338,13 +1608,12 @@ pub fn resolve_vision_model(conn: &Connection) -> Result<VisionPlan, String> {
     Err("图片与扫描 PDF 需要视觉转写：请先在知识库「文档模型」设置 VLM 或 OCR 模型".to_string())
 }
 
-/// 常规提取失败后是否值得走视觉转写（图片必走；扫描 PDF 仅在无文本层时）
+/// 常规提取失败后是否值得走视觉转写（图片必走；PDF 提取失败一律尝试——
+/// 文本层缺失是解析失败的最常见原因，且视觉路径首步就是 lopdf 结构解析，
+/// 对加密 / 损坏文件自会给出准确错误，无整页扫描图也有专门文案兜底）
 pub fn needs_visual(job: &DocJob, extract_error: &str) -> bool {
-    match job.kind {
-        ingest::DocKind::Image => true,
-        ingest::DocKind::Pdf => extract_error == "未从文件中提取到文本内容",
-        _ => false,
-    }
+    let _ = extract_error;
+    matches!(job.kind, ingest::DocKind::Image | ingest::DocKind::Pdf)
 }
 
 /// 视觉转写主流程：图片单张 / 扫描 PDF 逐页（串行，防打爆端点）。
@@ -1797,12 +2066,9 @@ mod tests {
     #[test]
     fn needs_visual_scoped_to_image_and_textless_pdf() {
         assert!(needs_visual(&vision_job(ingest::DocKind::Image), "任意原因"));
-        // 扫描 PDF：仅在「无文本层」错误时兜底
-        assert!(needs_visual(
-            &vision_job(ingest::DocKind::Pdf),
-            "未从文件中提取到文本内容"
-        ));
-        assert!(!needs_visual(&vision_job(ingest::DocKind::Pdf), "PDF 结构解析失败"));
+        // PDF 提取失败一律兜底视觉（含 panic 转出的解析异常、加密损坏等）
+        assert!(needs_visual(&vision_job(ingest::DocKind::Pdf), "未从文件中提取到文本内容"));
+        assert!(needs_visual(&vision_job(ingest::DocKind::Pdf), "PDF 结构解析失败"));
         // 其他格式不走视觉
         assert!(!needs_visual(&vision_job(ingest::DocKind::Docx), "未从文件中提取到文本内容"));
     }
@@ -2542,5 +2808,104 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&fts_dir);
         let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+
+    #[test]
+    fn run_recorder_persists_steps_and_closes_on_finish() {
+        let db = parking_lot::Mutex::new(test_db());
+        let recorder = RunRecorder::start(&db, "doc-1", "import", "prepare");
+        recorder.step(STEP_PREPARE, "done", Some("已创建 / 定位文档记录".into()));
+        recorder.step(STEP_EXTRACT, "running", None);
+        // 中间进度（视觉转写逐页）：只刷内存 detail，不落库、不重置 started_at
+        recorder.step(STEP_EXTRACT, "running", Some("视觉转写 · 第 1/3 页".into()));
+        recorder.step(STEP_EXTRACT, "done", Some("正文提取完成".into()));
+        recorder.step(STEP_FINISH, "done", Some("文档处理完成".into()));
+        // finish 已收口：fail_open 幂等跳过
+        recorder.fail_open("不应覆盖");
+
+        let runs = load_process_runs(&db.lock(), "doc-1").expect("查询历史");
+        assert_eq!(runs.len(), 1);
+        let run = &runs[0];
+        assert_eq!(run.status, "success");
+        assert!(run.ended_at.is_some());
+        // 步骤按管线顺序、每步带终态与说明；extract 持久化的是终态 detail
+        let steps: Vec<(&str, &str, Option<&str>)> = run
+            .steps
+            .iter()
+            .map(|s| (s.step.as_str(), s.status.as_str(), s.detail.as_deref()))
+            .collect();
+        assert_eq!(
+            steps,
+            vec![
+                ("prepare", "done", Some("已创建 / 定位文档记录")),
+                ("extract", "done", Some("正文提取完成")),
+                ("finish", "done", Some("文档处理完成")),
+            ]
+        );
+        let extract = run.steps.iter().find(|s| s.step == STEP_EXTRACT).expect("extract 步骤");
+        assert!(extract.started_at.is_some() && extract.ended_at.is_some());
+        assert!(extract.duration_ms.is_some());
+    }
+
+    #[test]
+    fn run_recorder_fail_open_marks_running_step_failed() {
+        let db = parking_lot::Mutex::new(test_db());
+        let recorder = RunRecorder::start(&db, "doc-2", "reprocess", "extract");
+        recorder.step(STEP_EXTRACT, "running", None);
+        recorder.fail_open("数据库写入失败");
+
+        let runs = load_process_runs(&db.lock(), "doc-2").expect("查询历史");
+        assert_eq!(runs.len(), 1);
+        let run = &runs[0];
+        assert_eq!(run.status, "failed");
+        let extract = run.steps.iter().find(|s| s.step == STEP_EXTRACT).expect("extract 步骤");
+        assert_eq!(extract.status, "failed");
+        assert_eq!(extract.detail.as_deref(), Some("数据库写入失败"));
+        // 中断时刻未知：不伪造 ended_at
+        assert!(extract.ended_at.is_none());
+        // 补记 finish 失败
+        assert!(run.steps.iter().any(|s| s.step == STEP_FINISH && s.status == "failed"));
+    }
+
+    #[test]
+    fn sweep_stale_runs_converts_leftover_running() {
+        let db = parking_lot::Mutex::new(test_db());
+        let recorder = RunRecorder::start(&db, "doc-3", "import", "prepare");
+        recorder.step(STEP_EXTRACT, "running", None);
+        // 模拟进程退出：recorder 直接丢弃，库里残留 running 行
+        drop(recorder);
+        assert_eq!(db.lock().query_row::<String, _, _>(
+            "SELECT status FROM doc_process_runs WHERE doc_id = 'doc-3'", [], |r| r.get(0)
+        ).expect("状态行"), "running");
+        // 同时残留一个「处理中」的文档节点（管线任务被杀时的卡片状态）
+        let conn = db.lock();
+        conn.execute(
+            "INSERT INTO doc_nodes (id, kind, name, parent_id, status, data, created_at) VALUES ('doc-3', 'file', 'a.pdf', '', 'processing', '{\"id\":\"doc-3\",\"kind\":\"file\",\"status\":\"processing\",\"name\":\"a.pdf\"}', 1)",
+            [],
+        ).expect("插入处理中节点");
+
+        sweep_stale_runs(&conn).expect("清扫");
+
+        let runs = load_process_runs(&conn, "doc-3").expect("查询历史");
+        assert_eq!(runs[0].status, "failed");
+        let extract = runs[0].steps.iter().find(|s| s.step == STEP_EXTRACT).expect("extract");
+        assert_eq!(extract.status, "failed");
+        assert_eq!(extract.detail.as_deref(), Some("应用退出，处理中断"));
+        // 文档节点同步收口为 failed（否则卡片永远「处理中」）
+        let node: Value = serde_json::from_str(&conn.query_row::<String, _, _>(
+            "SELECT data FROM doc_nodes WHERE id = 'doc-3'", [], |r| r.get(0),
+        ).expect("节点行")).expect("节点 JSON");
+        assert_eq!(node["status"], json!("failed"));
+    }
+
+    #[test]
+    fn run_history_prunes_to_kept_rounds() {
+        let db = parking_lot::Mutex::new(test_db());
+        for _ in 0..(RUNS_KEPT_PER_DOC + 5) {
+            let recorder = RunRecorder::start(&db, "doc-4", "import", "prepare");
+            recorder.step(STEP_FINISH, "done", Some("完成".into()));
+        }
+        let runs = load_process_runs(&db.lock(), "doc-4").expect("查询历史");
+        assert_eq!(runs.len(), RUNS_KEPT_PER_DOC as usize);
     }
 }

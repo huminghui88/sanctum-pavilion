@@ -439,7 +439,7 @@ export type DocFileStatus = "processing" | "ready" | "failed"
 /** 文档处理步骤（与后端 kb::PROCESS_STEPS 一一对应，顺序即执行顺序） */
 export type DocProcessStepId = "prepare" | "extract" | "chunk" | "index" | "embed" | "finish"
 
-/** 处理步骤的展示元数据（步骤条文案） */
+/** 处理步骤的展示元数据（步骤条 / 进度弹窗文案） */
 export const DOC_PROCESS_STEPS: { id: DocProcessStepId; label: string; desc: string }[] = [
   { id: "prepare", label: "准备", desc: "创建/定位文档记录，绑定切片策略" },
   { id: "extract", label: "解析", desc: "读取文件并提取正文；图片与扫描 PDF 交视觉模型逐页转写" },
@@ -452,7 +452,7 @@ export const DOC_PROCESS_STEPS: { id: DocProcessStepId; label: string; desc: str
 /** 步骤状态 */
 export type DocProcessStepStatus = "pending" | "running" | "done" | "failed" | "skipped"
 
-/** 单个步骤节点的运行状态（前端步骤条 showcase） */
+/** 单个步骤节点的运行状态（前端实时进度展示） */
 export type DocProcessStepState = {
   step: DocProcessStepId
   status: DocProcessStepStatus
@@ -471,6 +471,31 @@ export type DocProcessEvent = {
   chunkCount?: number
   /** 仅首次导入的 prepare 步骤携带：文档节点记录（卡片立即出现） */
   docNode?: DocFile
+}
+
+/** 单步执行记录（与 kb::RunStepRecord 对齐；时间均为毫秒时间戳） */
+export type DocRunStepRecord = {
+  step: DocProcessStepId
+  status: Exclude<DocProcessStepStatus, "pending">
+  detail?: string
+  startedAt?: number
+  endedAt?: number
+  durationMs?: number
+}
+
+/** 一轮处理运行（导入 / 重新处理各计一轮；与 kb::ProcessRun 对齐，doc_process_runs 持久化） */
+export type DocProcessRun = {
+  id: string
+  docId: string
+  /** import / reprocess */
+  kind: "import" | "reprocess"
+  /** 本轮起点步骤 */
+  fromStep: DocProcessStepId
+  /** running（进行中）/ success / failed */
+  status: "running" | "success" | "failed"
+  startedAt: number
+  endedAt?: number
+  steps: DocRunStepRecord[]
 }
 
 /** 知识文档树的虚拟根目录（文件夹与文档的 parentId 可为此值） */

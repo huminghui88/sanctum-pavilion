@@ -1,7 +1,7 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core"
 import { Channel } from "@tauri-apps/api/core"
 import type { PreviewPayload } from "./doc-view"
-import type { DocFile, DocProcessEvent } from "./types"
+import type { DocFile, DocProcessEvent, DocProcessRun } from "./types"
 
 /**
  * Tauri IPC 桥：前端唯一的后端调用出口。
@@ -126,6 +126,11 @@ export function kbReprocess(
     fromStep,
     onEvent: channel,
   })
+}
+
+/** 文档处理运行历史（时间倒序，每文档保留最近 20 轮；「处理进度」弹窗数据源） */
+export function kbProcessHistory(docId: string): Promise<DocProcessRun[]> {
+  return invoke<DocProcessRun[]>("kb_process_history", { docId })
 }
 
 /** 原生文件选择（多选；返回绝对路径列表） */

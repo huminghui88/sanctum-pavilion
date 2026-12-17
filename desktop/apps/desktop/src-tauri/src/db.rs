@@ -136,6 +136,20 @@ pub(crate) fn init_schema(conn: &Connection) -> AppResult<()> {
           updated_at INTEGER NOT NULL
         );
 
+        -- 文档处理运行记录（一轮导入 / 重新处理一行；步骤明细数组存 data JSON，
+        -- 归属 / 时间 / 状态提取为真实列供查询；每文档保留最近若干轮，见 kb::RunRecorder）
+        CREATE TABLE IF NOT EXISTS doc_process_runs (
+          id         TEXT PRIMARY KEY,
+          doc_id     TEXT NOT NULL,
+          kind       TEXT NOT NULL,  -- import / reprocess（trigger 是 SQL 保留字，列名用 kind）
+          from_step  TEXT NOT NULL,
+          status     TEXT NOT NULL,  -- running / success / failed
+          started_at INTEGER NOT NULL,
+          ended_at   INTEGER,
+          data       TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_runs_doc ON doc_process_runs(doc_id, started_at DESC);
+
         -- 切片向量（按 embedding 模型分库；vector 为 f32 little-endian BLOB）
         CREATE TABLE IF NOT EXISTS doc_vectors (
           chunk_id TEXT PRIMARY KEY,

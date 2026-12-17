@@ -280,16 +280,38 @@ pub(crate) async fn run_search(
     Ok(kb::search_finalize(input, &plans, skipped, batches))
 }
 
+/// 步骤事件出口：Channel 推送（前端步骤条 / 弹窗实时）+ 运行记录落库（doc_process_runs）双写。
+/// 落库是旁路观测：失败只影响历史查询，不阻断处理管线。
+struct StepSink<'a> {
+    doc_id: String,
+    channel: &'a tauri::ipc::Channel<kb::ProcessStepEvent>,
+    recorder: kb::RunRecorder<'a>,
+}
+
+impl StepSink<'_> {
+    fn send(&self, step: &str, status: &str, detail: Option<String>) {
+        let _ = self
+            .channel
+            .send(kb::step_event(&self.doc_id, step, status, detail.clone()));
+        self.recorder.step(step, status, detail.as_deref());
+    }
+
+    /// 携带附加字段（doc_status / chunk_count / doc_node）的事件
+    fn send_event(&self, event: kb::ProcessStepEvent) {
+        self.recorder.step(&event.step, &event.status, event.detail.as_deref());
+        let _ = self.channel.send(event);
+    }
+}
+
 /// 提取正文（含视觉转写兜底，A-02）：常规提取失败且属图片 / 无文本层扫描 PDF 时，
 /// 读「文档模型」配置（VLM 优先、OCR 兜底）逐页转写；进度经 extract 步骤 detail 推进。
 async fn extract_with_visual(
     state: &AppState,
     job: &kb::DocJob,
-    doc_id: &str,
-    on_event: &tauri::ipc::Channel<kb::ProcessStepEvent>,
+    sink: &StepSink<'_>,
 ) -> Result<String, String> {
     let send = |status: &str, detail: Option<String>| {
-        let _ = on_event.send(kb::step_event(doc_id, kb::STEP_EXTRACT, status, detail));
+        sink.send(kb::STEP_EXTRACT, status, detail);
     };
     match kb::extract_doc_text(job) {
         Ok(text) => Ok(text),
@@ -317,7 +339,8 @@ async fn extract_with_visual(
     }
 }
 
-/// 单文档步骤管线：从 `from_step` 起依次执行后续全部步骤，每步状态经 Channel 推送。
+/// 单文档步骤管线：从 `from_step` 起依次执行后续全部步骤，每步状态经 Channel 推送，
+/// 并整轮落库为处理运行记录（doc_process_runs，供 kb_process_history 查询）。
 /// 步骤：prepare → extract → chunk → index → embed → finish。
 /// - 前置步骤（from_step 之前）的事件不重发（前端保留原有完成态）；
 /// - 任一步失败：当前步骤 failed、后续步骤 skipped、finish failed 且文档置 failed；
@@ -327,8 +350,29 @@ async fn run_doc_steps(
     state: &AppState,
     job: &kb::DocJob,
     from_step: &str,
+    kind: &str,
     prepare_node: Option<Value>,
     on_event: &tauri::ipc::Channel<kb::ProcessStepEvent>,
+) -> AppResult<Value> {
+    let sink = StepSink {
+        doc_id: job.doc_id.clone(),
+        channel: on_event,
+        recorder: kb::RunRecorder::start(&state.db, &job.doc_id, kind, from_step),
+    };
+    let result = run_doc_steps_inner(state, job, from_step, prepare_node, &sink).await;
+    if let Err(error) = &result {
+        // 错误传播路径（DB 读写失败等）：运行记录收口为失败（finish 已收口时幂等跳过）
+        sink.recorder.fail_open(&error.to_string());
+    }
+    result
+}
+
+async fn run_doc_steps_inner(
+    state: &AppState,
+    job: &kb::DocJob,
+    from_step: &str,
+    prepare_node: Option<Value>,
+    sink: &StepSink<'_>,
 ) -> AppResult<Value> {
     let start = kb::step_index(from_step);
     if start < 0 || start as usize >= kb::PROCESS_STEPS.len() {
@@ -336,7 +380,7 @@ async fn run_doc_steps(
     }
     let doc_id = job.doc_id.clone();
     let send = |step: &str, status: &str, detail: Option<String>| {
-        let _ = on_event.send(kb::step_event(&doc_id, step, status, detail));
+        sink.send(step, status, detail);
     };
     let at = |step: &str| kb::step_index(step) >= start;
 
@@ -350,21 +394,21 @@ async fn run_doc_steps(
         );
         event.doc_node = prepare_node;
         event.doc_status = Some("processing".to_string());
-        let _ = on_event.send(event);
+        sink.send_event(event);
     }
 
     // —— 2) extract：提取文本并持久化（从 chunk/index 起步时复用已存文本）——
     let mut text: Option<String> = None;
     if at(kb::STEP_EXTRACT) {
         send(kb::STEP_EXTRACT, "running", None);
-        match extract_with_visual(state, job, &doc_id, on_event).await {
+        match extract_with_visual(state, job, sink).await {
             Ok(extracted) => {
                 text = Some(extracted);
                 send(kb::STEP_EXTRACT, "done", Some("正文提取完成".to_string()));
             }
             Err(message) => {
                 send(kb::STEP_EXTRACT, "failed", Some(message.clone()));
-                return finish_failed(state, job, kb::STEP_EXTRACT, message, on_event);
+                return finish_failed(state, job, kb::STEP_EXTRACT, message, sink);
             }
         }
     }
@@ -384,11 +428,11 @@ async fn run_doc_steps(
                     Some(t) => t,
                     None => {
                         // 文本缓存缺失（旧版本导入的文档）：回退重新提取（含视觉转写）
-                        match extract_with_visual(state, job, &doc_id, on_event).await {
+                        match extract_with_visual(state, job, sink).await {
                             Ok(t) => t,
                             Err(message) => {
                                 send(kb::STEP_CHUNK, "failed", Some(message.clone()));
-                                return finish_failed(state, job, kb::STEP_CHUNK, message, on_event);
+                                return finish_failed(state, job, kb::STEP_CHUNK, message, sink);
                             }
                         }
                     }
@@ -413,7 +457,7 @@ async fn run_doc_steps(
             }
             Err(message) => {
                 send(kb::STEP_CHUNK, "failed", Some(message.clone()));
-                return finish_failed(state, job, kb::STEP_CHUNK, message, on_event);
+                return finish_failed(state, job, kb::STEP_CHUNK, message, sink);
             }
         }
     } else {
@@ -426,7 +470,7 @@ async fn run_doc_steps(
             if at(kb::STEP_INDEX) {
                 send(kb::STEP_INDEX, "failed", Some(message.clone()));
             }
-            return finish_failed(state, job, kb::STEP_INDEX, message, on_event);
+            return finish_failed(state, job, kb::STEP_INDEX, message, sink);
         }
     }
 
@@ -440,7 +484,7 @@ async fn run_doc_steps(
             if let Err(error) = kb::write_doc_segments(&conn, &mut fts, &mut vectors, &doc_id, &segments) {
                 let message = error.to_string();
                 send(kb::STEP_INDEX, "failed", Some(message.clone()));
-                return finish_failed(state, job, kb::STEP_INDEX, message, on_event);
+                return finish_failed(state, job, kb::STEP_INDEX, message, sink);
             }
         }
         send(kb::STEP_INDEX, "done", Some("分段与分片已落库，全文索引已更新".to_string()));
@@ -484,7 +528,7 @@ async fn run_doc_steps(
         Some(chunk_total),
     );
     event.status = "done".to_string();
-    let _ = on_event.send(event);
+    sink.send_event(event);
     Ok(node)
 }
 
@@ -494,7 +538,7 @@ fn finish_failed(
     job: &kb::DocJob,
     failed_step: &str,
     message: String,
-    on_event: &tauri::ipc::Channel<kb::ProcessStepEvent>,
+    sink: &StepSink<'_>,
 ) -> AppResult<Value> {
     let doc_id = job.doc_id.clone();
     for step in kb::steps_after(failed_step) {
@@ -504,7 +548,7 @@ fn finish_failed(
         if *step == kb::STEP_FINISH {
             event.doc_status = Some("failed".to_string());
         }
-        let _ = on_event.send(event);
+        sink.send_event(event);
     }
     let conn = state.db.lock();
     kb::mark_doc_failed(&conn, &doc_id)?;
@@ -579,7 +623,7 @@ pub async fn kb_import(
             .ok()
             .flatten()
         };
-        match run_doc_steps(state.inner(), &doc_job, kb::STEP_PREPARE, prepare_node, &on_event).await {
+        match run_doc_steps(state.inner(), &doc_job, kb::STEP_PREPARE, "import", prepare_node, &on_event).await {
             Ok(node) => results.push(node),
             Err(error) => {
                 let mut event = kb::step_event(
@@ -622,7 +666,18 @@ pub async fn kb_reprocess(
         let conn = state.db.lock();
         kb::reprocess_prepare(&conn, &doc_id)?
     };
-    run_doc_steps(state.inner(), &job, &from, None, &on_event).await
+    run_doc_steps(state.inner(), &job, &from, "reprocess", None, &on_event).await
+}
+
+/// 文档处理运行历史（时间倒序，每文档保留最近 20 轮）：「处理进度」弹窗打开时查询。
+/// 进行中一轮的实时视图由 Channel 事件驱动前端内存态，不依赖本查询。
+#[tauri::command]
+pub fn kb_process_history(
+    state: State<'_, AppState>,
+    doc_id: String,
+) -> AppResult<Vec<kb::ProcessRun>> {
+    let conn = state.db.lock();
+    kb::load_process_runs(&conn, &doc_id)
 }
 
 /// 切片列表（按文档）：分段（父级，注入单元）+ 子切片（检索单元，带 segmentId 归属）
@@ -1281,7 +1336,25 @@ pub fn doc_preview_doc(state: State<'_, AppState>, doc_id: String) -> AppResult<
             reason: "原件副本缺失（较早导入的文档未保留副本）".to_string(),
         });
     };
-    Ok(build_preview(&path, &name))
+    let payload = build_preview(&path, &name);
+    // 扫描 PDF 预览回退：pdf_extract 解不出纯图扫描件的文本层必然报错，
+    // 但视觉转写文本已落 doc_texts——回退展示转写内容而非「解析异常」占位
+    if matches!(payload, PreviewPayload::Unsupported { .. })
+        && crate::doc::detect_format(&name) == crate::doc::DocFormat::Pdf
+    {
+        let transcribed = {
+            let conn = state.db.lock();
+            crate::kb::load_doc_text(&conn, &doc_id)
+        };
+        if let Ok(Some(text)) = transcribed {
+            if !text.trim().is_empty() {
+                return Ok(PreviewPayload::Doc {
+                    doc: crate::doc::text_as_pdf_content(&text),
+                });
+            }
+        }
+    }
+    Ok(payload)
 }
 
 // ============ 智能体轮次循环（tool-calling loop） ============

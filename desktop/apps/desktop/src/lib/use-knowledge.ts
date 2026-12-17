@@ -60,7 +60,7 @@ export function useDocModelSettings() {
   return useKbSlice<"docModels", DocModelSettings>("docModels")
 }
 
-/** 文档处理步骤条状态（docId → 步骤列表 / 运行中 / 展开态） */
+/** 文档处理实时进度（docId → 本轮步骤列表 / 运行中；历史轮次经 kbProcessHistory 查询） */
 export function useDocProcess() {
   return useKb().docProcess
 }

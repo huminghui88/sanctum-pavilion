@@ -9,9 +9,9 @@
 | 阶段 | 主题 | 任务 | 说明 |
 | --- | --- | --- | --- |
 | 0 | 止血 | A-09 → A-13 → A-10 → A-16 → A-17 | ✅ 2026-12-17 全部完成（CI 首跑两 job 全绿）；先消除真实缺陷与工程空白 |
-| 1 | 补齐已承诺能力 | A-01 → A-02 → A-03 → A-05 → A-04+B-03 | ✅ A-01（2026-12-17）；路线图承诺过 / UI 已就绪只差接线 |
+| 1 | 补齐已承诺能力 | A-01 → A-02 → A-03 → A-05 → A-04+B-03 | ✅ A-01 / A-02（均 2026-12-17）；路线图承诺过 / UI 已就绪只差接线 |
 | 2 | 智能体循环强化 | B-01 → B-02 → B-04 | 对标收益最大的三件 |
-| 3 | 体验扩展 | B-10 → B-11 → B-05 → B-12/B-13 → A-06~A-08、A-11、A-12、A-18 → B-16/B-18 | 按需穿插 |
+| 3 | 体验扩展 | B-10 → B-11 → B-05 → B-12/B-13 → A-06~A-08、A-11、A-12、A-18 → B-16/B-18 | ✅ A-19（2026-12-17，处理步骤持久化 + 进度弹窗）；其余按需穿插 |
 | 4 | 平台化（按需） | B-21/B-22 → B-24 → 其余 P3 | 有真实个人需求再做 |
 
 优先级标记：`P1` 尽快做 · `P2` 排期做 · `P3` 有需要再做。
@@ -92,7 +92,7 @@
 - [x] `grep deriveMcpTools` 无结果（源码内；`.mimosa/hook-state` 基线快照除外）；eslint 0/0 + typecheck + build 全绿
 - [x] GUI 人工确认（2026-12-17 用户实测）：设置页接入 filesystem server 同步真实工具 → 会话内模型调用返回真实结果 → 禁用后下一轮工具面即时收缩 ✅
 
-### A-02 OCR / VLM 摄入管线 `P1`·阶段 1（进行中 2026-12-17）
+### A-02 OCR / VLM 摄入管线 `P1`·阶段 1 ✅ 2026-12-17
 
 **现状**：README 路线图第 1 项。设置页文档模型 UI 与 `kb_state` 的 `ocrModelId` / `vlmModelId` 字段已就绪（`kb.rs`），但 `ingest.rs` 对图片直接拒绝（「桌面端暂未接入」），后端无任何 OCR/VLM 调用路径——只差消费端。
 
@@ -104,7 +104,8 @@
 
 **验收**：
 - [x] 协议级：lopdf 程序化构造双页扫描 PDF 夹具测试（DCTDecode 整页图命中、FlateDecode / 小图标过滤）+ 125 项 cargo test 全绿；`e2e_scan_pdf_fixture`（`--ignored`）生成验收资产 `D:\Cache\ZCode\vision-acceptance\`（截图 PNG/JPEG + 两页扫描 PDF）
-- [ ] GUI 人工确认：导入 `acceptance-shot.png` 与 `acceptance-scan.pdf`，切片包含转写文本且 `kb_search` 可命中「QZ-9F4K-X2」；未配置视觉模型时步骤条给出具体原因而非静默
+- [x] GUI 人工确认（2026-12-17 用户实测）：导入 `acceptance-shot.png` 与 `acceptance-scan.pdf`，切片包含转写文本且 `kb_search` 可命中「QZ-9F4K-X2」；未配置视觉模型时步骤条给出具体原因而非静默 ✅
+- [x] 验收反馈修复（2026-12-17 第十四轮）：①扫描 PDF 卡「解析」——`pdf_extract` 对缺 MediaBox 扫描件 panic 穿透（摄入 async 任务静默炸死管线；预览同步命令更在 WebView2 FFI 回调栈内直接 abort 闪退），防护收敛到共享 `doc::extract_pdf_text_guarded`（catch_unwind）+ `needs_visual` PDF 恒兜底视觉转写，扫描 PDF 预览失败回退展示 `doc_texts` 转写文本；②kb_search 恒报「余量不足（预留 0 tokens）」——maxOutput=窗口 时输出预留吃光预算，加 40% 窗口上限钳制；附带 sweep 启动收口遗留 processing 文档节点（详见 changelog 第十四轮，131 项测试全绿）
 
 ### A-03 专家（领域 Agent）接入会话 `P1`·阶段 1
 
@@ -208,6 +209,19 @@
 
 **验收**：
 - [ ] 两个会话同时流式生成互不干扰；超上限时提示排队；审批弹窗归属正确会话
+
+### A-19 文档处理步骤持久化 + 进度弹窗 `P2`·阶段 3 ✅ 2026-12-17
+
+**现状**：文档处理六步（prepare→extract→chunk→index→embed→finish）状态仅经 Tauri `Channel` 逐帧推送给前端内存态 `docProcess`，**本身不落库**——应用重启 / 切页后步骤条丢失，无法回看「什么时间做了哪一步、成败、耗时」。展示方式差：步骤条内联在卡片下方占位、详情抽屉另起一块，窄卡片里逐节点堆叠可读性差。
+
+**动作**：
+- [x] 后端新增 `doc_process_runs` 表（一轮导入 / 重新处理一行：归属 / 时间 / 状态提真实列，步骤明细数组存 data JSON）；`RunRecorder` 随步骤事件迁移整行回库，running 中间进度只刷内存不落库、finish 收口整轮、错误传播路径 `fail_open` 兜底；每文档保留最近 20 轮、文档删除级联清理、启动 `sweep_stale_runs` 收口上个进程遗留的 running 断尾
+- [x] `commands.rs` 引入 `StepSink`（Channel 推送 + 落库双写），`run_doc_steps` 拆壳 / 内层、`extract_with_visual` / `finish_failed` 改走 sink；新 IPC `kb_process_history`
+- [x] 前端 `DocProcessDialog`：本轮实时步骤（Channel 驱动）+ 持久化历史（每轮起止时间 / 总耗时 / 各步时刻·耗时·状态·说明，历史节点支持「从此步重跑」）；卡片内联步骤条改「处理进度 / 处理记录」文字按钮、详情抽屉同入口，删 `DocStepBar` 与 `expanded` 态
+
+**验收**：
+- [x] `cargo test --lib` 129 项全绿（新增 4 项：落库收口 / fail_open / 启动清扫 / 保留轮数裁剪）；`npx eslint .` 0/0、`npm run typecheck`、`npm run build` ✅、`cargo check` 0 警告
+- [x] GUI 人工确认（2026-12-17 用户实测）：导入 / 重新处理后重启应用，卡片「处理记录」与详情抽屉仍能回看各轮步骤、时间、耗时与失败原因 ✅
 
 ### A-14 Tauri CSP 收口 `P2`·阶段 4（发布前必做）
 

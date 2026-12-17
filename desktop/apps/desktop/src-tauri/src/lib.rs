@@ -51,6 +51,8 @@ fn bootstrap_state() -> (AppState, std::path::PathBuf) {
 
     let conn =
         db::open(&paths::db_path().expect("无法定位数据库目录")).expect("数据库初始化失败");
+    // 启动收口：上个进程遗留的 running 处理运行记录都是退出 / 崩溃断尾（A-19）
+    kb::sweep_stale_runs(&conn).expect("处理运行记录收口失败");
     let fts_dir = paths::fts_dir().expect("无法创建全文索引目录");
     let mut fts = fts::FtsIndex::open(&fts_dir).expect("全文索引初始化失败");
     if migrated_from.is_some() {
@@ -110,6 +112,7 @@ pub fn run() {
             commands::kb_import,
             commands::kb_reprocess,
             commands::kb_chunks,
+            commands::kb_process_history,
             commands::pick_files,
             commands::pick_directory,
             commands::pick_skill_zip,

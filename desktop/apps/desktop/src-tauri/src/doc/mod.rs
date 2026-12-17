@@ -136,10 +136,25 @@ pub fn parse_for_preview(path: &Path, file_name: &str) -> AppResult<DocContent> 
     }
 }
 
+/// pdf → 纯文本（panic 防护，摄入与预览共用）。
+/// pdf_extract 对损坏 / 特殊构造的 PDF（如缺 MediaBox 的纯图扫描件）会直接
+/// panic——发生在 tauri 同步命令里时嵌在 WebView2 的 FFI 回调边界内
+/// （panic in a function that cannot unwind）会直接 abort 整个进程（闪退），
+/// 发生在 async 管线任务里则静默炸死该轮处理，因此必须 catch_unwind 防穿透。
+pub fn extract_pdf_text_guarded(path: &Path) -> AppResult<String> {
+    let outcome = std::panic::catch_unwind(|| pdf_extract::extract_text(path));
+    match outcome {
+        Ok(Ok(text)) => Ok(text),
+        Ok(Err(error)) => Err(AppError::msg(format!("PDF 解析失败：{error}"))),
+        Err(_) => Err(AppError::msg(
+            "PDF 文本层解析异常（可能为纯图扫描件或已损坏）",
+        )),
+    }
+}
+
 /// pdf → 段落块流（pdf-extract 无稳定逐页 API，按空行分段；页数从换页符估算）
 pub fn parse_pdf(path: &Path) -> AppResult<DocContent> {
-    let text = pdf_extract::extract_text(path)
-        .map_err(|error| AppError::msg(format!("PDF 解析失败：{error}")))?;
+    let text = extract_pdf_text_guarded(path)?;
     let normalized = text.trim_start_matches('\u{feff}').replace("\r\n", "\n").replace('\r', "\n");
     let pages = normalized.matches('\u{c}').count() + 1;
     let mut blocks: Vec<Block> = Vec::new();
@@ -163,6 +178,33 @@ pub fn parse_pdf(path: &Path) -> AppResult<DocContent> {
         data_url: None,
         meta: DocMeta { pages: Some(pages), truncated },
     })
+}
+
+/// 已有纯文本 → pdf 型段落块流（扫描 PDF 预览回退）：pdf_extract 对纯图扫描件
+/// 解不出文本层必然报错，但视觉转写文本已落 doc_texts——预览回退展示转写内容。
+pub fn text_as_pdf_content(text: &str) -> DocContent {
+    let normalized = text.trim_start_matches('\u{feff}').replace("\r\n", "\n").replace('\r', "\n");
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut truncated = false;
+    for paragraph in normalized.split("\n\n") {
+        let trimmed = paragraph.trim_matches('\u{c}').trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if blocks.len() >= MAX_BLOCKS {
+            truncated = true;
+            break;
+        }
+        blocks.push(Block::Paragraph { text: trimmed.to_string() });
+    }
+    DocContent {
+        kind: "pdf",
+        blocks,
+        sheets: Vec::new(),
+        slides: Vec::new(),
+        data_url: None,
+        meta: DocMeta { pages: None, truncated },
+    }
 }
 
 /// 图片 → base64 data URL（≤4MB；超限报友好错误，前端占位可展示原因）

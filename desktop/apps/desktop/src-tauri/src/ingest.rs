@@ -131,11 +131,10 @@ fn html_to_text(html: &str) -> String {
         .replace("&#39;", "'")
 }
 
-/// pdf → 纯文本
+/// pdf → 纯文本。pdf_extract 的 panic 防护收敛在 doc::extract_pdf_text_guarded
+/// （预览通道共用同一防护；Err 由调用方按「无文本层」兜底走视觉转写）。
 fn pdf_to_text(path: &Path) -> AppResult<String> {
-    let text = pdf_extract::extract_text(path)
-        .map_err(|error| AppError::msg(format!("PDF 解析失败：{error}")))?;
-    Ok(clean_text(&text))
+    Ok(clean_text(&crate::doc::extract_pdf_text_guarded(path)?))
 }
 
 /* ============ 父子切片 ============ */
@@ -799,6 +798,55 @@ mod tests {
             let (_, extracted) = image.as_ref().unwrap_or_else(|| panic!("页 {number} 无图"));
             assert_eq!(extracted, &bytes);
         }
+    }
+
+    /// 回归（2026-12-17 真实缺陷）：pdf_extract 对缺 MediaBox 的纯图扫描 PDF
+    /// 直接 panic（pdf-extract 0.12.1 内部 unwrap MediaBox）——panic 发生在
+    /// async 管线任务里会静默炸死整轮处理（步骤条永远 running、失败收口与
+    /// 落库全不执行）。pdf_to_text 必须把它转成 Err，由视觉转写兜底。
+    #[test]
+    fn pdf_to_text_survives_scanned_pdf_without_mediabox() {
+        use lopdf::{Dictionary as Dict, Object, Stream};
+        let page_jpeg: Vec<u8> = vec![0xFFu8, 0xD8, 0xFF, 0xE0].into_iter().chain(0..100u8).collect();
+        let mut doc = lopdf::Document::new();
+        let img = doc.add_object(Object::Stream(Stream::new(
+            Dict::from_iter([
+                ("Type", Object::Name(b"XObject".to_vec())),
+                ("Subtype", Object::Name(b"Image".to_vec())),
+                ("Width", Object::Integer(1654)),
+                ("Height", Object::Integer(2339)),
+                ("ColorSpace", Object::Name(b"DeviceRGB".to_vec())),
+                ("BitsPerComponent", Object::Integer(8)),
+                ("Filter", Object::Name(b"DCTDecode".to_vec())),
+            ]),
+            page_jpeg,
+        )));
+        let page = doc.add_object(Object::Dictionary(Dict::from_iter([
+            ("Type", Object::Name(b"Page".to_vec())),
+            (
+                "Resources",
+                Object::Dictionary(Dict::from_iter([(
+                    "XObject",
+                    Object::Dictionary(Dict::from_iter([("Im0", Object::Reference(img))])),
+                )])),
+            ),
+        ])));
+        let pages = doc.add_object(Object::Dictionary(Dict::from_iter([
+            ("Type", Object::Name(b"Pages".to_vec())),
+            ("Kids", Object::Array(vec![Object::Reference(page)])),
+            ("Count", Object::Integer(1)),
+        ])));
+        let catalog = doc.add_object(Object::Dictionary(Dict::from_iter([
+            ("Type", Object::Name(b"Catalog".to_vec())),
+            ("Pages", Object::Reference(pages)),
+        ])));
+        doc.trailer.set("Root", Object::Reference(catalog));
+        let path = std::env::temp_dir().join("sanctum-pdf-no-mediabox.pdf");
+        doc.save(&path).expect("写出缺 MediaBox 的扫描 PDF 夹具");
+        // 守护的本质属性：不 panic（返回 Ok/Err 皆可，由视觉路径兜底定性）
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pdf_to_text(&path)));
+        assert!(outcome.is_ok(), "pdf_to_text 不应让 panic 穿透");
+        let _ = std::fs::remove_file(&path);
     }
 
     /// 用 lopdf 程序化构造「扫描 PDF」夹具：

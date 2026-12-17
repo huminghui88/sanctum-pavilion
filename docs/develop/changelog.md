@@ -2,6 +2,54 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。设计决策见 docs/design/。
 
+## 2026-12-17 · 第十四轮：A-02 验收反馈修复（检索预算被吃光 + 扫描 PDF panic 静默卡死）
+
+**目标**：修复用户验收实测暴露的两个真实缺陷——①kb_search 一直报「上下文余量不足（预留 0 tokens）」；②扫描 PDF 导入永远卡在「解析」步骤条。
+
+### 根因
+
+1. **召回预算恒为 0**：用户私有网关把模型的 `maxOutput` 配成与 `contextWindow` 同量级（128K/128K），`compute_recall_budget` 的输出预留 `min(maxOutput, window)` 直接吃光整个窗口 → 召回预算 saturating 归零 → 命中切片全部 dropped → 模型如实转述「预留 0 tokens」（前端 popover 只显示 used/total，不扣预留，所以「余量 123.9K」与报错并存）。
+2. **pdf_extract panic 穿透**：`pdf_extract::extract_text` 对缺 MediaBox 的纯图扫描 PDF（验收资产为程序化构造，页字典只有 Type/Resources）直接 panic（0.12.1 内部 unwrap）。**两条路径、两种死法**：①摄入管线（async 任务）——panic 静默炸死整轮处理，extract failed / finish_failed / 落库收口全不执行、Channel 再无事件，前端步骤条永远停在「解析 · 进行中」（doc_process_runs 恰好留下铁证：两条 `extract: running`、detail 为空的断尾记录）；②预览通道（`doc/mod.rs::parse_pdf` 同样裸调）——tauri 同步命令嵌在 WebView2 COM 回调调用栈内，panic 跨 FFI 边界（panic in a function that cannot unwind）直接 **abort 整个进程**（STATUS_STACK_BUFFER_OVERRUN 闪退）。
+
+### 变更清单
+
+1. **`agent/tools/kb.rs`**：输出预留加窗口比例上限钳制（新增 `OUTPUT_RESERVE_CAP_RATIO = 0.4`）——`min(maxOutput, window, 40% 窗口)`；maxOutput ≤ 40% 窗口的既有行为不变。128K/128K 场景下召回预算从 0 修复为约 47K。新增回归测试 `budget_caps_output_reserve_when_max_output_equals_window`。
+2. **`doc/mod.rs` + `ingest.rs`**：新增共享防护 `doc::extract_pdf_text_guarded`（catch_unwind 包 `pdf_extract::extract_text`，panic 一律转 Err「PDF 文本层解析异常（可能为纯图扫描件或已损坏）」）——预览 `parse_pdf` 与摄入 `pdf_to_text` 两处调用收敛到同一防护。新增回归测试 `pdf_to_text_survives_scanned_pdf_without_mediabox`（程序化构造缺 MediaBox + DCTDecode 图的夹具，守护「不 panic 穿透」）。
+3. **扫描 PDF 预览回退**（`commands.rs::doc_preview_doc` + `doc::text_as_pdf_content`）：纯图扫描件的预览解析必然报错，但视觉转写文本已落 `doc_texts`——预览失败且为 PDF 时回退读转写文本构造段落块流（`kind: "pdf"`，前端按既有渲染兼容），展示转写内容而非「解析异常」占位。
+4. **`kb.rs`**：`needs_visual` 的 PDF 分支从「错误文案等于『未从文件中提取到文本内容』」放宽为**恒 true**——文本层缺失是 PDF 解析失败的最常见原因，且视觉路径首步就是 lopdf 结构解析，对加密 / 损坏文件自会给出准确错误（无整页扫描图也有专门文案），不再依赖脆弱的文案字符串匹配。
+4. **`kb.rs` sweep_stale_runs 补全**：启动清扫在收口遗留 running 运行记录之外，同步把 `status='processing'` 的文档节点置 `failed`——进程被杀 / 管线任务炸死后卡片不再永远「处理中」，可重新处理或删除（测试 `sweep_stale_runs_converts_leftover_running` 补节点收口断言）。
+
+### 验证
+
+- `cargo test --lib` 131 项全绿（新增 2 项回归）；`cargo check` 0 警告；`npx eslint .` 0/0、`npm run typecheck`、`npm run build` ✅
+- 探针实测：修复前 `pdf_extract::extract_text` 对验收资产 `acceptance-scan.pdf` 在 MediaBox unwrap 处 panic；修复后同构夹具走 Err → 视觉兜底路径
+- 图片导入链路验收实测正常（`acceptance-shot.png` 转写成功入库 1 切片），VLM 配置与视觉请求链路无需改动
+
+### 待办
+
+- [x] GUI 人工确认（2026-12-17 用户实测）：重启后卡死记录与 processing 文档被收口；重新导入 `acceptance-scan.pdf` 解析逐页转写完成、预览展示转写文本不再闪退；会话检索正常注入 ✅
+
+---
+
+## 2026-12-17 · 第十三轮：A-19 文档处理步骤持久化 + 进度弹窗（阶段 3）
+
+**目标**：处理六步从「只推不存」变为按轮持久化（何时做了哪步、成败、耗时），卡片与详情抽屉的内联步骤条改为文字按钮 + 弹窗展示。
+
+### 变更清单
+
+1. **`db.rs` 新增 `doc_process_runs` 表**：一轮导入 / 重新处理一行（`kind` 触发类型 / `from_step` / `status` / `started_at` / `ended_at` 真实列，步骤明细数组存 `data` JSON——`trigger` 是 SQL 保留字故列名取 `kind`）；`kb.rs` 新增 `RunRecorder`（状态迁移整行回库；running 中间进度如视觉转写逐页只刷内存不落库、finish 事件收口整轮、`fail_open` 兜底错误传播路径、id 含进程内序号防同毫秒冲突）+ `load_process_runs`（时间倒序）+ `sweep_stale_runs`（启动把上个进程遗留的 running 断尾置失败，中断时刻未知不伪造 ended_at/duration）；每文档保留最近 20 轮，`delete_docs_cascade` 级联清理
+2. **`commands.rs` 引入 `StepSink`**：Channel 推送 + 落库双写单出口；`run_doc_steps` 拆壳（建 recorder / 收口）与内层、`extract_with_visual` / `finish_failed` 改走 sink；新 IPC `kb_process_history`（lib.rs 注册；bootstrap 启动清扫）
+3. **前端新增 `doc-process-dialog.tsx`**：本轮实时步骤（kb-store `docProcess` Channel 驱动）+ 持久化历史（每轮头部时间 / 触发 / 状态徽标 / 总耗时，步骤行时刻 HH:MM:SS + 耗时 + 说明，done/failed/skipped 节点带「从此步重跑」，进行中禁用）；打开拉历史、本轮 running→结束自动刷新；复用 `formatDuration` / `formatMessageTime`
+4. **面板收口**：卡片内联 `DocStepBar` → 「处理进度（running，accent+spinner）/ 处理记录」文字按钮；详情抽屉信息条同入口、删内联步骤条；删 `DocStepBar` / `StepStatusIcon` / `stepDotClass` 与 `DocProcessState.expanded` / `setDocProcessExpanded`；重跑失败 toast 指向「处理记录」弹窗
+
+### 验证
+
+- `cargo test --lib` 129 项全绿（新增 4 项：recorder 落库与 finish 收口 / fail_open 标记 running 步失败 / 启动清扫遗留 running / 保留轮数裁剪）；`cargo check` 0 警告
+- `npx eslint .` 0/0、`npm run typecheck`、`npm run build` ✅
+- [x] GUI 人工确认（2026-12-17 用户实测，随第十四轮验收反馈一并确认）：导入 / 重处理后重启应用，卡片与详情「处理记录」仍可见各轮时间 / 耗时 / 失败原因；处理中弹窗实时推进 ✅
+
+---
+
 ## 2026-12-17 · 第十二轮：A-02 OCR / VLM 摄入管线（阶段 1 第二项）
 
 **目标**：图片与无文本层扫描 PDF 不再被摄入管线拒绝——接通知库「文档模型」里早已就绪的 VLM / OCR 配置，在 `extract` 步骤内走视觉转写。
@@ -19,7 +67,7 @@
 - `cargo test --lib` 125 项全绿（新增 10 项：net vision 4 + ingest 视觉 4 含 lopdf 程序化构造双页扫描 PDF 夹具反向校验 + kb 视觉 2）；`cargo check` 0 警告
 - `npx eslint .` 0/0、`npm run typecheck`、`npm run build` ✅
 - 验收资产已生成（`e2e_scan_pdf_fixture --ignored`）：`D:\Cache\ZCode\vision-acceptance\` 下截图 PNG/JPEG（含唯一标记码 QZ-9F4K-X2）与两页扫描 PDF
-- 待办：GUI 人工确认（导入两资产 → kb_search 命中标记码；未配置视觉模型时的失败指引）；wire 级自动化脚本被 Mimosa SSRF 规则拦截（VLM 端点为内网 http），实际 HTTP 验证随 GUI 验收进行
+- [x] GUI 人工确认（2026-12-17 用户实测，经第十四轮修复后通过）：导入两资产转写成功、kb_search 命中注入正常；wire 级自动化脚本被 Mimosa SSRF 规则拦截（VLM 端点为内网 http），实际 HTTP 验证随 GUI 验收完成 ✅
 
 ---
 
