@@ -930,6 +930,12 @@ pub async fn run_agent_turn(
         .iter()
         .map(|server| (server.name.clone(), server.tools.len()))
         .collect();
+    // 专家 persona（A-03）：与 MCP 同口径——kv 为权威、轮首现读（编辑 / 删除即时
+    // 生效）；入参只带 id，找不到（已删除）自然回退无专家态
+    let expert = input
+        .expert_id
+        .as_deref()
+        .and_then(|id| crate::experts::load_expert(&state.db.lock(), id));
     let shell = if cfg!(windows) { prompt::SHELL_WINDOWS } else { prompt::SHELL_UNIX };
     let system = prompt::build_system_prompt(&prompt::PromptContext {
         plan_mode: input.plan_mode,
@@ -939,6 +945,7 @@ pub async fn run_agent_turn(
         skills: &input.skills,
         shell_name: shell,
         mcp_servers: &mcp_summary,
+        expert: expert.as_ref(),
     });
 
     let mut ctx = TurnCtx {

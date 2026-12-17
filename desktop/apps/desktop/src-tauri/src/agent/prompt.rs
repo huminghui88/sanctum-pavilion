@@ -1,10 +1,12 @@
 //! 会话系统提示词构建（此前会话完全没有 system prompt——两段式请求只带
-//! kbContext）。分段：身份与环境 → 工作方式 → 知识库纪律 → 计划模式 → 完成工作。
+//! kbContext）。分段：身份与环境 → 当前专家（A-03，可选）→ 工作方式 →
+//! 知识库纪律 → 计划模式 → 完成工作。
 //! 「完成工作」段改写自 ZCode 的 `# Finishing work` 契约，并按通用工作台
 //! 场景追加「已写入的文件不要重复粘贴完整内容」——这是防止模型把工具刚
 //! 落盘的内容再生成一份贴进回复的关键约束（机制保证在工具调用循环本身）。
 
 use super::protocol::SkillRef;
+use crate::experts::ExpertConfig;
 
 /// Windows 终端说明（run_command 工具的口径提示）
 pub const SHELL_WINDOWS: &str = "PowerShell";
@@ -22,6 +24,8 @@ pub struct PromptContext<'a> {
     pub shell_name: &'static str,
     /// 已接入的 MCP 服务器（名称, 工具数）——外部工具面说明（A-01）
     pub mcp_servers: &'a [(String, usize)],
+    /// 会话选用的专家（A-03）——persona 与领域约束段；None = 无专家态
+    pub expert: Option<&'a ExpertConfig>,
 }
 
 pub fn build_system_prompt(ctx: &PromptContext<'_>) -> String {
@@ -43,6 +47,22 @@ pub fn build_system_prompt(ctx: &PromptContext<'_>) -> String {
         workspace = workspace,
         shell = ctx.shell_name,
     ));
+
+    // 当前专家（A-03）：persona 与领域约束紧随身份段生效；只影响表达与领域方法，
+    // 不覆盖后文工作方式 / 安全 / 审批纪律（约束句写明优先级，防专家 prompt 越权）
+    if let Some(expert) = ctx.expert {
+        let mut lines = vec![format!("# 当前专家\n- 本次会话启用了专家「{}」", expert.name)];
+        let desc = expert.desc.trim();
+        if !desc.is_empty() {
+            lines.push(format!("- 领域定位：{desc}"));
+        }
+        let persona = expert.prompt.trim();
+        if !persona.is_empty() {
+            lines.push(format!("- 人格与领域约束：\n{persona}"));
+        }
+        lines.push("- 专家约束在本会话内优先于你的默认表达风格，但不覆盖下述工作方式、安全与审批规则；冲突时以后者为准。".to_string());
+        sections.push(lines.join("\n"));
+    }
 
     // 知识库
     if !ctx.kb_names.is_empty() {
@@ -166,7 +186,50 @@ mod tests {
             skills,
             shell_name: SHELL_WINDOWS,
             mcp_servers: &[],
+            expert: None,
         }
+    }
+
+    #[test]
+    fn prompt_injects_expert_persona() {
+        let roots = vec!["D:/proj".to_string()];
+        let expert = ExpertConfig {
+            id: "ex-1".into(),
+            name: "翻译专家".into(),
+            desc: "中英互译与本地化".into(),
+            prompt: "回答一律中英对照，术语保留原文括注。".into(),
+        };
+        let mut base = ctx(&roots, &[], &[], false, false);
+        base.expert = Some(&expert);
+        let prompt = build_system_prompt(&base);
+        // 验收口径：系统提示词包含专家名称、描述与 persona 原文
+        assert!(prompt.contains("# 当前专家"), "{prompt}");
+        assert!(prompt.contains("「翻译专家」"), "{prompt}");
+        assert!(prompt.contains("中英互译与本地化"), "{prompt}");
+        assert!(prompt.contains("回答一律中英对照，术语保留原文括注。"), "{prompt}");
+        // persona 段位于身份段之后、工作方式段之前（先立人格再谈纪律）
+        let persona_at = prompt.find("# 当前专家").unwrap();
+        assert!(persona_at > prompt.find("# 环境").unwrap());
+        assert!(persona_at < prompt.find("# 工作方式").unwrap());
+        // 无专家态：段不出现（验收：删除专家后回退无专家）
+        let bare = build_system_prompt(&ctx(&roots, &[], &[], false, false));
+        assert!(!bare.contains("# 当前专家"), "{bare}");
+    }
+
+    #[test]
+    fn prompt_expert_tolerates_empty_fields() {
+        let roots = vec!["D:/proj".to_string()];
+        let expert = ExpertConfig {
+            id: "ex-2".into(),
+            name: "空字段专家".into(),
+            desc: "  ".into(),
+            prompt: String::new(),
+        };
+        let mut base = ctx(&roots, &[], &[], false, false);
+        base.expert = Some(&expert);
+        let prompt = build_system_prompt(&base);
+        assert!(prompt.contains("「空字段专家」"));
+        assert!(!prompt.contains("领域定位"), "空白 desc 不输出行");
     }
 
     #[test]

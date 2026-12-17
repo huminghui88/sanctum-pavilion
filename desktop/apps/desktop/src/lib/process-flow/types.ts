@@ -372,6 +372,8 @@ export type AgentFlowInput = {
   turns: ChatTurn[]
   /** 已启用技能（SKILL.md 原文随行） */
   skills: SkillRef[]
+  /** 会话选用的专家 id（A-03）：persona 全文不过 IPC，后端轮首按 id 读 kv；null/缺省 = 无专家态 */
+  expertId?: string | null
   /** 上一轮任务清单快照（todo_read 的跨轮数据源；无清单时省略） */
   todos?: PlanTodo[]
   /** 过程流事件出口（seq 由调用方维护；桥接层负责 confirm.request 分发） */

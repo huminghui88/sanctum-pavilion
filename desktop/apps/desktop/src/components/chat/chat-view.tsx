@@ -1459,12 +1459,15 @@ export function ChatView({
       plan: typeof session.plan === "boolean" ? session.plan : prefs.plan,
       modelId: session.modelId ?? prefs.modelId ?? null,
       thinking: session.modelId ? session.thinking ?? "" : prefs.thinking ?? "",
+      // 专家（A-03）：undefined = 无记录回退全局默认；null = 用户显式不用专家，不回落
+      expertId:
+        session.expertId === undefined ? prefs.expertId : session.expertId ?? null,
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.id, session?.modelId, session?.thinking, session?.mode, session?.plan])
+  }, [session?.id, session?.modelId, session?.thinking, session?.mode, session?.plan, session?.expertId])
 
   // 会话级隔离 —— 恢复：切回该会话 / 刷新时，composer 恢复为该会话的偏好配置
-  //（权限模式 / 计划模式 / 模型 / 推理强度）
+  //（权限模式 / 计划模式 / 模型 / 推理强度 / 专家）
   React.useEffect(() => {
     if (!preferredComposer) {
       return
@@ -1493,6 +1496,9 @@ export function ChatView({
     if (preferredComposer.plan !== composer.plan) {
       patch.plan = preferredComposer.plan
     }
+    if (preferredComposer.expertId !== composer.expertId) {
+      patch.expertId = preferredComposer.expertId
+    }
     if (Object.keys(patch).length > 0) {
       setComposer(patch)
     }
@@ -1516,10 +1522,15 @@ export function ChatView({
     if (syncedSessionRef.current !== session.id) {
       syncedSessionRef.current = session.id
       if (preferredComposer) {
-        if (session.mode === undefined || session.plan === undefined) {
+        if (
+          session.mode === undefined ||
+          session.plan === undefined ||
+          session.expertId === undefined
+        ) {
           setSessionComposer(sessionId, {
             mode: preferredComposer.mode,
             plan: preferredComposer.plan,
+            expertId: preferredComposer.expertId,
           })
         }
         if (
@@ -1547,6 +1558,13 @@ export function ChatView({
         composer.thinking !== (session.thinking ?? ""))
     ) {
       setSessionModel(sessionId, composer.modelId, composer.thinking ?? "")
+    }
+    // 专家选择独立回写（A-03）：与模式 / 计划分开判断，互不牵连
+    if (
+      composer.expertId !== prev.expertId &&
+      composer.expertId !== (session.expertId ?? null)
+    ) {
+      setSessionComposer(sessionId, { expertId: composer.expertId })
     }
   }, [session, composer, sessionId, preferredComposer, providers, setSessionComposer, setSessionModel])
 
@@ -1939,6 +1957,7 @@ export function ChatView({
         reasoningLevelMappings: model.reasoningLevelMappings,
         turns,
         skills: enabledSkills,
+        expertId: composer.expertId,
         todos: lastTodos,
         emit: liveEvent,
         signal: controller.signal,

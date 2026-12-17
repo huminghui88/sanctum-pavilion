@@ -50,6 +50,7 @@ import { ComposerEditor, type ComposerEditorHandle } from "./composer-editor"
 import { ProjectPickerTrigger } from "./project-picker"
 import { ModePicker } from "./mode-picker"
 import { ModelPicker } from "./model-picker"
+import { ExpertPicker } from "./expert-picker"
 
 /** 输入区最大高度（px，约 7 行），超出后内部滚动 */
 const MAX_EDITOR_HEIGHT = 168
@@ -895,6 +896,8 @@ export const Composer = React.forwardRef<ComposerHandle, {
           </Popover>
 
           <ModePicker />
+          {/* 专家选择（A-03）：persona 随会话记录，后端按 id 读 kv 注入系统提示词 */}
+          <ExpertPicker />
         </div>
 
         <div className="ml-auto flex shrink-0 items-center justify-end gap-1">

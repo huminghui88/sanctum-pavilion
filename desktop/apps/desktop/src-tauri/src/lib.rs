@@ -9,6 +9,7 @@ mod commands;
 mod db;
 mod doc;
 mod error;
+mod experts;
 mod fsops;
 mod fts;
 mod ingest;

@@ -191,4 +191,5 @@ export const defaultComposer = {
   providerId: "bigmodel",
   modelId: "glm-5.4",
   thinking: "",
+  expertId: null,
 }

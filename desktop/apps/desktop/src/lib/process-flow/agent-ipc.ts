@@ -105,6 +105,7 @@ export async function runAgentFlow(input: AgentFlowInput): Promise<TurnResult> {
         reasoningLevelMappings: input.reasoningLevelMappings ?? null,
         turns: input.turns,
         skills: input.skills,
+        expertId: input.expertId ?? null,
         todos: input.todos ?? [],
       },
       onEvent: channel,

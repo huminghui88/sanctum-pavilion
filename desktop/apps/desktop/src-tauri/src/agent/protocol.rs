@@ -203,6 +203,10 @@ pub struct AgentRunInput {
     /// 已启用技能（SKILL.md 原文随行）
     #[serde(default)]
     pub skills: Vec<SkillRef>,
+    /// 会话选用的专家 id（A-03）：persona 全文不过 IPC——后端轮首按 id 读 kv
+    /// （`experts::load_expert`，kv 为权威）；专家已删除时取不到，自然回退无专家态
+    #[serde(default)]
+    pub expert_id: Option<String>,
     /// 上一轮任务清单快照（前端从最近一条带过程流的消息回填；todo_read 的跨轮数据源）
     #[serde(default)]
     pub todos: Vec<PlanTodo>,
@@ -371,7 +375,8 @@ mod tests {
             "turns": [
                 { "role": "user", "content": "修复登录报错", "refs": [{ "kind": "skill", "name": "commit", "id": "sk-1" }] }
             ],
-            "skills": [{ "name": "commit", "content": "---\n说明" }]
+            "skills": [{ "name": "commit", "content": "---\n说明" }],
+            "expertId": "ex-1"
         }))
         .unwrap();
         assert_eq!(input.session_id, "s-1");
@@ -381,6 +386,7 @@ mod tests {
         assert_eq!(input.thinking, "high");
         assert!(input.max_output.is_none());
         assert_eq!(input.used_tokens, 1234);
+        assert_eq!(input.expert_id.as_deref(), Some("ex-1"), "expertId camelCase 直通");
         assert!(input.todos.is_empty(), "todos 缺省为空（旧输入兼容）");
     }
 

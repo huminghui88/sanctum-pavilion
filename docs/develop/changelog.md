@@ -2,6 +2,30 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。设计决策见 docs/design/。
 
+## 2026-12-17 · 第二十一轮：A-03 专家（领域 Agent）接入会话
+
+**目标**：设置页专家 CRUD 已真实落 kv（`fangcun-experts`）但会话侧零消费——无切换入口、prompt 不进系统提示词，「可在会话中切换」承诺未接通。本轮打通全链路：composer 专家 chip → 会话级隔离/回显 → `agent_run` 携带 → 后端 persona 注入。
+
+### 变更清单
+
+1. **携带口径（与 A-01 MCP 同构）**：IPC 入参只带 `expertId`（`AgentRunInput.expert_id`），persona 全文不逐轮跨 IPC——后端轮首按 id 现读 kv（`experts.rs::load_expert`，仿 `mcp/config.rs` 容错读取：单条坏数据跳过、整体坏 JSON 返回空）；专家编辑 / 删除在下一轮即时生效，id 取不到自然回退无专家态
+2. **后端 persona 注入**：`prompt.rs` 新增 `# 当前专家` 段（身份段后、工作方式段前——先立人格再谈纪律），含专家名称、领域定位（desc 空白不输出行）与 persona 原文，尾附「专家约束不覆盖工作方式 / 安全 / 审批规则，冲突时以后者为准」防越权；`loop.rs` 轮首装载传入 `PromptContext.expert`；`lib.rs` 注册 `mod experts`
+3. **前端 chip**：新建 `workbench/expert-picker.tsx`（仿 ModePicker Popover chip 范式：Bot 图标 + 选中名 / 无选中回退「专家」；列表仿 `useComposerSkills`——`readStored` 异步装载 + 设置页关闭后重拉；弹层含「不使用专家」清除项与「管理专家…」`openSettings("experts")` 直达；空列表给创建引导文案）；composer 底行 ModePicker 右侧渲染
+4. **会话级隔离全链路**（与 mode/plan/modelId 同口径）：`ComposerState.expertId: string | null`、`Session.expertId?: string | null`（落 `sessions.data` JSON，零 schema 改动）；`createSession` 快照主页草稿选择；`loadComposerPrefs` / `fangcun-composer` 持久化补字段（旧 kv 无字段回退 null）；chat-view `preferredComposer` 三态语义——undefined = 无记录回退全局默认、null = 显式不用专家不回落；恢复 / 回写两 effect 并列接入（回写独立判断 expertId 变化，不与模式分支牵连）；workbench「退出会话回主页恢复全局默认」patch 补 expertId（会话选择不带进草稿）
+5. **发送链路**：`AgentFlowInput.expertId` → `agent-ipc.ts` invoke 载荷透传 → `runAgentFlow` 调用点取 `composer.expertId`
+
+### 验证
+
+- `cargo test --lib` 151 项全绿（新增 5 项：experts 按 id 命中 + 缺字段容错 + 已删除 None / 坏条目跳过不整体失效 / 空与坏 JSON；prompt 专家段注入断言名称·描述·persona 原文·段序·无专家不出现 / 空白字段不输出行）；`cargo check` 0 警告；协议 serde 形状守护测试扩 `expertId` camelCase 断言
+- 三件套：`tsc -b`（build 内）+ `npx eslint .` 0/0 + `npm run build` ✅（修复一处接口声明滞后：`WorkbenchActions.setSessionComposer` patch 类型补 `expertId`——`tsc --noEmit` 与 `tsc -b` 覆盖差异暴露，build 为准）
+- 后端无 schema / 新 IPC 命令改动（复用 `agent_run`）；门控 / 审批矩阵与专家正交零牵动
+
+### 待办
+
+- [ ] GUI 人工验收：创建「翻译专家」→ 新会话 chip 选中 → 回复体现 persona；切换会话不串档；删除专家回退无专家态；重启回显仍在
+
+---
+
 ## 2026-12-17 · 第二十轮：A-24 重处理索引冻结修复（锁重入死锁 + 瞬时占用自愈）
 
 **目标**：用户实测「重新处理文档卡在索引步骤、报拒绝访问、之后整个应用冻结」。定位两层根因并分别修复——冻结是**代码红线**（必修），拒绝访问是**环境性瞬时锁**（自愈 + 可诊断化）。
