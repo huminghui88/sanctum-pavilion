@@ -6,36 +6,73 @@
 
 use std::path::Path;
 
-use calamine::{open_workbook_auto, Data, ExcelDateTime, Reader};
+use calamine::{
+    open_workbook_auto, Data, Dimensions, ExcelDateTime, Range, Reader, Xls, Xlsx,
+};
 
 use super::{DocContent, DocMeta, MAX_SHEET_COLS, MAX_SHEET_ROWS, MAX_SHEETS, Sheet};
 use crate::error::{AppError, AppResult};
 
-/// 打开表格文件 → sheets（多 sheet 保序）
+/// 打开表格文件 → sheets（多 sheet 保序）。
+/// xlsx/xls 手动按类型打开并读取合并区填充（A-23：calamine 只在合并区左上
+/// 给值，纵向合并的分类列后续行为空、横向合并列错位）；ods 无合并区 API，
+/// 走 open_workbook_auto 降级现状。
 pub fn parse_spreadsheet(path: &Path) -> AppResult<DocContent> {
-    let mut workbook = open_workbook_auto(path)
-        .map_err(|error| AppError::msg(format!("表格文件打开失败：{error}")))?;
-    let names: Vec<String> = workbook.sheet_names().to_vec();
-
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_lowercase();
     let mut sheets: Vec<Sheet> = Vec::new();
     let mut truncated = false;
-    for name in names.into_iter().take(MAX_SHEETS) {
-        let Ok(range) = workbook.worksheet_range(&name) else {
-            continue;
-        };
-        let width = range.width();
-        let height = range.height();
-        let sheet_truncated = width > MAX_SHEET_COLS || height > MAX_SHEET_ROWS;
-        truncated |= sheet_truncated;
-        let rows: Vec<Vec<String>> = range
-            .rows()
-            .take(MAX_SHEET_ROWS)
-            .map(|row| row.iter().take(MAX_SHEET_COLS).map(cell_text).collect())
-            .collect();
-        if rows.is_empty() {
-            continue;
+    match extension.as_str() {
+        "xlsx" => {
+            let file = std::fs::File::open(path)
+                .map_err(|error| AppError::msg(format!("表格文件打开失败：{error}")))?;
+            let mut workbook = Xlsx::new(file)
+                .map_err(|error| AppError::msg(format!("表格文件打开失败：{error}")))?;
+            for name in workbook.sheet_names().to_vec() {
+                let Ok(range) = workbook.worksheet_range(&name) else {
+                    continue;
+                };
+                let merges = workbook
+                    .merge_cells_by_sheet_name(&name)
+                    .unwrap_or_default();
+                if let Some(sheet) = collect_sheet(&name, &range, Some(&merges), &mut truncated) {
+                    sheets.push(sheet);
+                }
+            }
         }
-        sheets.push(Sheet { name, rows, truncated: sheet_truncated });
+        "xls" => {
+            let file = std::fs::File::open(path)
+                .map_err(|error| AppError::msg(format!("表格文件打开失败：{error}")))?;
+            let mut workbook = Xls::new(file)
+                .map_err(|error| AppError::msg(format!("表格文件打开失败：{error}")))?;
+            for name in workbook.sheet_names().to_vec() {
+                let Ok(range) = workbook.worksheet_range(&name) else {
+                    continue;
+                };
+                let merges = workbook
+                    .merge_cells_by_sheet_name(&name)
+                    .unwrap_or_default();
+                if let Some(sheet) = collect_sheet(&name, &range, Some(&merges), &mut truncated) {
+                    sheets.push(sheet);
+                }
+            }
+        }
+        _ => {
+            let mut workbook = open_workbook_auto(path)
+                .map_err(|error| AppError::msg(format!("表格文件打开失败：{error}")))?;
+            let names: Vec<String> = workbook.sheet_names().to_vec();
+            for name in names.into_iter().take(MAX_SHEETS) {
+                let Ok(range) = workbook.worksheet_range(&name) else {
+                    continue;
+                };
+                if let Some(sheet) = collect_sheet(&name, &range, None, &mut truncated) {
+                    sheets.push(sheet);
+                }
+            }
+        }
     }
     Ok(DocContent {
         kind: "xlsx",
@@ -45,6 +82,62 @@ pub fn parse_spreadsheet(path: &Path) -> AppResult<DocContent> {
         data_url: None,
         meta: DocMeta { pages: None, truncated },
     })
+}
+
+/// range → 字符串矩阵 + 合并区填充 + 规模钳制；空 sheet 返回 None
+fn collect_sheet(
+    name: &str,
+    range: &Range<Data>,
+    merges: Option<&[Dimensions]>,
+    truncated: &mut bool,
+) -> Option<Sheet> {
+    let width = range.width();
+    let height = range.height();
+    let sheet_truncated = width > MAX_SHEET_COLS || height > MAX_SHEET_ROWS;
+    *truncated |= sheet_truncated;
+    let mut rows: Vec<Vec<String>> = range
+        .rows()
+        .take(MAX_SHEET_ROWS)
+        .map(|row| row.iter().take(MAX_SHEET_COLS).map(cell_text).collect())
+        .collect();
+    if let Some(merges) = merges {
+        fill_merged(&mut rows, merges);
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    Some(Sheet { name: name.to_string(), rows, truncated: sheet_truncated })
+}
+
+/// 合并区左上值填充区格全部单元（A-23）：纵向合并 → 分类列每行自包含；
+/// 横向合并 → 修正列错位，且标题行呈现「全列同值」特征供投影识别。
+/// 钳制范围外的区格自然跳过（get_mut 越界返回 None）；左上为空不填。纯函数。
+pub(crate) fn fill_merged(rows: &mut [Vec<String>], merges: &[Dimensions]) {
+    for region in merges {
+        let (start_row, start_col) = region.start;
+        let (end_row, end_col) = region.end;
+        if start_row == end_row && start_col == end_col {
+            continue;
+        }
+        let value = rows
+            .get(start_row as usize)
+            .and_then(|row| row.get(start_col as usize))
+            .cloned()
+            .unwrap_or_default();
+        if value.trim().is_empty() {
+            continue;
+        }
+        for row_index in start_row..=end_row {
+            for col_index in start_col..=end_col {
+                if let Some(cell) = rows
+                    .get_mut(row_index as usize)
+                    .and_then(|row| row.get_mut(col_index as usize))
+                {
+                    *cell = value.clone();
+                }
+            }
+        }
+    }
 }
 
 /// 单元格 → 展示字符串
@@ -84,29 +177,18 @@ fn datetime_text(dt: &ExcelDateTime) -> String {
 }
 
 /// Markdown 投影（摄入用）：每 sheet 一节（# 名称 + 管道表）。
-/// 全空行（整行单元格都是空串）过滤——xlsx 模板常有几十行空单元格，
-/// 输出 `|  |  |  |` 会把语义文本淹没在噪声里
+/// 表格投影走全格式共享的 rows_to_markdown_table（A-23：标题拆出、
+/// 多级表头识别、分隔行置于表头块后——xlsx/docx/pptx 单一事实源）
 pub fn sheets_to_markdown(sheets: &[Sheet]) -> String {
     let mut out = String::new();
     for sheet in sheets {
         out.push_str(&format!("# {}\n\n", sheet.name));
-        let non_empty_rows: Vec<&Vec<String>> = sheet
-            .rows
-            .iter()
-            .filter(|row| row.iter().any(|cell| !cell.trim().is_empty()))
-            .collect();
-        let mut rows = non_empty_rows.into_iter();
-        if let Some(header) = rows.next() {
-            out.push_str(&format!("| {} |\n", header.join(" | ")));
-            out.push_str(&format!(
-                "| {} |\n",
-                (0..header.len()).map(|_| "---").collect::<Vec<_>>().join(" | ")
-            ));
-            for row in rows {
-                out.push_str(&format!("| {} |\n", row.join(" | ")));
-            }
-            out.push('\n');
+        let table = super::rows_to_markdown_table(&sheet.rows);
+        if table.is_empty() {
+            continue;
         }
+        out.push_str(table.trim_end());
+        out.push_str("\n\n");
     }
     while out.ends_with("\n\n") {
         out.pop();
@@ -294,11 +376,49 @@ mod tests {
             truncated: false,
         }];
         let md = sheets_to_markdown(&sheets);
-        assert!(md.contains("| 标题 |  |"), "{md}");
-        assert!(md.contains("| 密级：A |  |"), "{md}");
+        // 单一值行拆为粗体标题文本（A-23），不再输出成噪声管道表
+        assert!(md.contains("**标题**"), "{md}");
+        assert!(md.contains("**密级：A**"), "{md}");
         // 全空行不得输出（避免几十行 |  |  | 噪声淹没文本）
         let empty_rows = md.lines().filter(|l| l.trim() == "|  |  |").count();
         assert_eq!(empty_rows, 0, "{md}");
+    }
+
+    #[test]
+    fn fill_merged_spreads_region_values() {
+        use calamine::Dimensions;
+        let mut rows = vec![
+            vec!["订单跟踪表".to_string(), String::new(), String::new()],
+            vec!["箱体".to_string(), "CB001".to_string(), "100kg".to_string()],
+            vec![String::new(), "CB002".to_string(), "125kg".to_string()],
+        ];
+        fill_merged(
+            &mut rows,
+            &[
+                Dimensions::new((0, 0), (0, 2)), // 横向合并标题
+                Dimensions::new((1, 0), (2, 0)), // 纵向合并分类列
+            ],
+        );
+        assert_eq!(
+            rows[0],
+            vec!["订单跟踪表".to_string(), "订单跟踪表".to_string(), "订单跟踪表".to_string()]
+        );
+        assert_eq!(rows[2][0], "箱体", "纵向合并分类列后续行应自包含");
+    }
+
+    #[test]
+    fn fill_merged_skips_empty_and_out_of_range() {
+        use calamine::Dimensions;
+        let mut rows = vec![vec![String::new(), String::new()], vec!["x".to_string()]];
+        fill_merged(
+            &mut rows,
+            &[
+                Dimensions::new((0, 0), (1, 1)), // 左上为空 → 不填
+                Dimensions::new((5, 5), (6, 6)), // 钳制范围外 → 跳过
+            ],
+        );
+        assert_eq!(rows[0][0], "");
+        assert_eq!(rows[0][1], "");
     }
 
     #[test]

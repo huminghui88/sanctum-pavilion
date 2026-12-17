@@ -2,6 +2,30 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。设计决策见 docs/design/。
 
+## 2026-12-17 · 第十九轮：A-23 全格式表格语义保护（合并单元格 + 多级表头）
+
+**目标**：A-22 后用户实测遗留两类问题——「订单跟踪表」首行跨列合并标题占了表头位（真实表头沦为数据行随切片丢失）、合并单元格语义残缺（纵向分类列后续行空、横向列错位）；并按用户口径把表格保护推广到**所有文档类型**（xlsx/docx/pptx/html/图片转写）。
+
+### 变更清单
+
+1. **共享投影 `doc::rows_to_markdown_table`**（新增，xlsx/docx/pptx/html 单一事实源）：前导「单一值行」（横向合并标题）拆为 `**标题**` 文本行脱离表格块（使切片层表格首行=真实表头）；首表头行含相邻重复值（大类合并）且次行多样 → 两行多级表头；分隔行置于表头块后；无表头特征维持首行现状。`sheets_to_markdown` 与 `blocks_to_markdown` 的 Table 分支改为调用
+2. **Excel（`doc/spreadsheet.rs`）**：`parse_spreadsheet` 按扩展名手动打开（xlsx→`Xlsx`/xls→`Xls` 读 `merge_cells_by_sheet_name()`，ods 无 API 走 `open_workbook_auto` 降级）；新增 `fill_merged`——合并区左上值填充区格全部单元（纵→分类列每行自包含；横→修列错位；越界钳制自然跳过、左上空不填）
+3. **docx（`doc/ooxml.rs`）**：`tc` 增读 `tcPr/gridSpan`（补空列对齐参差行）与 `tcPr/vMerge`（continue 格填上一行同列值，`last_table_row` 跟踪）
+4. **pptx（`doc/ooxml.rs::parse_slide`）**：识别 `tbl/tr/tc`（单元格文本归集不再散入段落）+ `a:gridSpan/a:vMerge`（pptx 语义 val≠false=延续），整表经共享投影进 `Slide.paragraphs`
+5. **html（`ingest.rs`）**：剥标签前 `<table>` 块先经 `html_table_rows`（colspan 补列、rowspan 值延续到后续行）转行矩阵走共享投影
+6. **切片层（`ingest.rs`）**：`split_table_block` 表头提取升级为「分隔行前全部连续表格行 + 分隔行本身」（多级表头整体重复）；`OCR_PROMPT` 补管道表要求（与 VLM 对齐，转写文本才能被切片层表格保护命中）
+
+### 验证
+
+- `cargo test --lib` 144 项全绿（新增 9 项：fill_merged 横/纵/越界、共享投影标题拆出+多级表头+普通表、split_table_block 多行表头重复、html colspan/rowspan、docx/pptx 合并 fixture、端到端「订单跟踪表」场景）；`cargo check` 0 警告；三件套 ✅；前端与 IPC 零改动
+- 既有测试适配：`sheets_to_markdown_filters_empty_rows` 断言更新（单值行拆为粗体标题行是预期新行为）
+
+### 待办
+
+- [ ] GUI 人工确认：「订单跟踪表」xlsx 从提取重跑 → 各分段带真实表头（`| 序号 | 客户名称 |…`）无标题孤行；合并列表格每行分类列有值；含表格 pptx/html 导入后切片同样完整
+
+---
+
 ## 2026-12-17 · 第十八轮：A-22 表格切片红线修复 + A-21 Office 版式原文预览（阶段 3）
 
 **目标**：修复用户实测发现的切片数据异常（大表行被切断、数字按小数点切开），并补齐 A-20 遗留的 Office 原文预览。

@@ -175,6 +175,11 @@ pub fn parse_docx(path: &Path) -> AppResult<DocContent> {
     let mut table_row: Vec<String> = Vec::new();
     let mut in_cell = false;
     let mut cell_text = String::new();
+    // 合并单元格（A-23）：gridSpan 横向占列数、vMerge continue 纵向延续格、
+    // 上一行值矩阵（continue 填值来源）
+    let mut cell_grid_span = 1usize;
+    let mut cell_vmerge_continue = false;
+    let mut last_table_row: Vec<String> = Vec::new();
 
     let mut reader = Reader::from_str(&xml);
     reader.config_mut().check_end_names = false;
@@ -223,6 +228,19 @@ pub fn parse_docx(path: &Path) -> AppResult<DocContent> {
                 b"tc" => {
                     in_cell = true;
                     cell_text.clear();
+                    cell_grid_span = 1;
+                    cell_vmerge_continue = false;
+                }
+                // 横向合并占列数（<w:tcPr><w:gridSpan w:val="2"/>）
+                b"gridSpan" if in_cell => {
+                    cell_grid_span = attr_val(&e)
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(1)
+                        .max(1);
+                }
+                // 纵向合并延续格（vMerge 无 val 或 val≠restart = continue）
+                b"vMerge" if in_cell => {
+                    cell_vmerge_continue = attr_val(&e).map(|v| v != "restart").unwrap_or(true);
                 }
                 _ => {}
             },
@@ -240,6 +258,15 @@ pub fn parse_docx(path: &Path) -> AppResult<DocContent> {
                 }
                 b"tab" if in_paragraph => para_text.push(' '),
                 b"br" if in_paragraph => para_text.push('\n'),
+                b"gridSpan" if in_cell => {
+                    cell_grid_span = attr_val(&e)
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(1)
+                        .max(1);
+                }
+                b"vMerge" if in_cell => {
+                    cell_vmerge_continue = attr_val(&e).map(|v| v != "restart").unwrap_or(true);
+                }
                 _ => {}
             },
             Event::Text(e) => {
@@ -297,10 +324,22 @@ pub fn parse_docx(path: &Path) -> AppResult<DocContent> {
                 }
                 b"tc" => {
                     in_cell = false;
-                    table_row.push(std::mem::take(&mut cell_text));
+                    // vMerge 延续格：取上一行同列值（分类列每行自包含，A-23）；
+                    // gridSpan：值 + 补空列对齐网格（消除参差行）
+                    let value = if cell_vmerge_continue {
+                        let col = table_row.len();
+                        last_table_row.get(col).cloned().unwrap_or_default()
+                    } else {
+                        std::mem::take(&mut cell_text)
+                    };
+                    table_row.push(value);
+                    for _ in 1..cell_grid_span {
+                        table_row.push(String::new());
+                    }
                 }
                 b"tr" => {
                     if in_table {
+                        last_table_row = table_row.clone();
                         table_rows.push(std::mem::take(&mut table_row));
                     }
                 }
@@ -421,6 +460,16 @@ fn parse_slide(xml: &str) -> Slide {
     let mut para = String::new();
     let mut in_para = false;
     let mut in_run = false;
+    // 幻灯片表格（A-23）：graphicFrame 里的 tbl/tr/tc 识别为管道表——
+    // 此前表格文本经 txBody 散成普通段落，行列结构全丢
+    let mut in_table = false;
+    let mut in_tc = false;
+    let mut table_rows: Vec<Vec<String>> = Vec::new();
+    let mut table_row: Vec<String> = Vec::new();
+    let mut last_table_row: Vec<String> = Vec::new();
+    let mut cell_text = String::new();
+    let mut cell_grid_span = 1usize;
+    let mut cell_vmerge_continue = false;
 
     let mut reader = Reader::from_str(xml);
     reader.config_mut().check_end_names = false;
@@ -433,6 +482,27 @@ fn parse_slide(xml: &str) -> Slide {
         match event {
             Event::Start(e) => match e.local_name().as_ref() {
                 b"txBody" => in_shape_text = true,
+                b"tbl" => {
+                    in_table = true;
+                    table_rows.clear();
+                }
+                b"tr" if in_table => table_row.clear(),
+                b"tc" if in_table => {
+                    in_tc = true;
+                    cell_text.clear();
+                    cell_grid_span = 1;
+                    cell_vmerge_continue = false;
+                }
+                b"gridSpan" if in_tc => {
+                    cell_grid_span = attr_val(&e)
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(1)
+                        .max(1);
+                }
+                // pptx 语义：val="true"（或无 val）= 纵向延续格，val="false" = 起始格
+                b"vMerge" if in_tc => {
+                    cell_vmerge_continue = attr_val(&e).map(|v| v != "false").unwrap_or(true);
+                }
                 b"ph" => {
                     if let Some(kind) = attr_val(&e) {
                         if kind == "title" || kind == "ctrTitle" {
@@ -446,6 +516,19 @@ fn parse_slide(xml: &str) -> Slide {
                 }
                 b"t" if in_para => in_run = true,
                 b"br" if in_para => para.push(' '),
+                _ => {}
+            },
+            // pptx 的 gridSpan / vMerge 是自闭合标签（<a:gridSpan val="2"/>）
+            Event::Empty(e) => match e.local_name().as_ref() {
+                b"gridSpan" if in_tc => {
+                    cell_grid_span = attr_val(&e)
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(1)
+                        .max(1);
+                }
+                b"vMerge" if in_tc => {
+                    cell_vmerge_continue = attr_val(&e).map(|v| v != "false").unwrap_or(true);
+                }
                 _ => {}
             },
             Event::Text(e) => {
@@ -474,11 +557,42 @@ fn parse_slide(xml: &str) -> Slide {
                     in_para = false;
                     let text = para.trim().to_string();
                     if !text.is_empty() {
-                        if shape_is_title && title.is_empty() {
+                        if in_tc {
+                            // 单元格内多段落：换行拼接，整表投影时再压平
+                            if !cell_text.is_empty() {
+                                cell_text.push(' ');
+                            }
+                            cell_text.push_str(&text);
+                        } else if shape_is_title && title.is_empty() {
                             title = text;
                         } else {
                             paragraphs.push(text);
                         }
+                    }
+                }
+                b"tc" if in_tc => {
+                    in_tc = false;
+                    // vMerge 延续格填上一行同列值；gridSpan 补空列对齐
+                    let value = if cell_vmerge_continue {
+                        let col = table_row.len();
+                        last_table_row.get(col).cloned().unwrap_or_default()
+                    } else {
+                        std::mem::take(&mut cell_text)
+                    };
+                    table_row.push(value);
+                    for _ in 1..cell_grid_span {
+                        table_row.push(String::new());
+                    }
+                }
+                b"tr" if in_table => {
+                    last_table_row = table_row.clone();
+                    table_rows.push(std::mem::take(&mut table_row));
+                }
+                b"tbl" if in_table => {
+                    in_table = false;
+                    let table = crate::doc::rows_to_markdown_table(&table_rows);
+                    if !table.is_empty() {
+                        paragraphs.push(table.trim_end().to_string());
                     }
                 }
                 _ => {}
@@ -690,6 +804,67 @@ mod tests {
         // 无标题占位符：首段兜底为标题
         assert_eq!(doc.slides[1].title, "第二页唯一文本");
         assert!(doc.slides[1].paragraphs.is_empty());
+    }
+
+    /// A-23：docx 表格合并单元格——gridSpan 补空列对齐、vMerge 延续格填上一行值
+    #[test]
+    fn docx_table_gridspan_vmerge() {
+        let document = r#"<?xml version="1.0"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+ <w:body>
+  <w:tbl>
+   <w:tr>
+    <w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>类别甲</w:t></w:r></w:p></w:tc>
+    <w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>跨列标题</w:t></w:r></w:p></w:tc>
+   </w:tr>
+   <w:tr>
+    <w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:t>残留文本</w:t></w:r></w:p></w:tc>
+    <w:tc><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc>
+    <w:tc><w:p><w:r><w:t>y</w:t></w:r></w:p></w:tc>
+   </w:tr>
+  </w:tbl>
+ </w:body>
+</w:document>"#;
+        let path = write_fixture("merged.docx", &[("word/document.xml", document)]);
+        let doc = parse_docx(&path).expect("docx fixture 解析成功");
+        let rows = match &doc.blocks[0] {
+            Block::Table { rows } => rows,
+            other => panic!("期望表格块，实际 {other:?}"),
+        };
+        // 行 1：gridSpan=2 → 值 + 补一空列（3 列对齐）
+        assert_eq!(rows[0], vec!["类别甲".to_string(), "跨列标题".to_string(), String::new()]);
+        // 行 2：vMerge 延续格 → 填上一行同列值（残留文本被丢弃）
+        assert_eq!(rows[1], vec!["类别甲".to_string(), "x".to_string(), "y".to_string()]);
+    }
+
+    /// A-23：pptx 表格（graphicFrame 的 tbl/tr/tc）投影为管道表，
+    /// 不再把单元格文本散成普通段落
+    #[test]
+    fn pptx_slide_table_projects_markdown() {
+        let slide = r#"<?xml version="1.0"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:x="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing">
+ <p:cSld><p:spTree>
+  <p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+   <p:txBody><a:p><a:r><a:t>设备清单</a:t></a:r></a:p></p:txBody></p:sp>
+  <p:graphicFrame><a:graphic><a:graphicData>
+   <x:tbl>
+    <a:tr><a:tc><a:txBody><a:p><a:r><a:t>名称</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>数量</a:t></a:r></a:p></a:txBody></a:tc></a:tr>
+    <a:tr><a:tc><a:txBody><a:p><a:r><a:t>箱体</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>3</a:t></a:r></a:p></a:txBody></a:tc></a:tr>
+   </x:tbl>
+  </a:graphicData></a:graphic></p:graphicFrame>
+ </p:spTree></p:cSld>
+</p:sld>"#;
+        let path = write_fixture("table.pptx", &[("ppt/slides/slide1.xml", slide)]);
+        let doc = parse_pptx(&path).expect("pptx fixture 解析成功");
+        let slide = &doc.slides[0];
+        assert_eq!(slide.title, "设备清单");
+        let table_text = slide
+            .paragraphs
+            .iter()
+            .find(|p| p.contains("| 名称 | 数量 |"))
+            .unwrap_or_else(|| panic!("表格应投影为管道表段落，实际 {:?}", slide.paragraphs));
+        assert!(table_text.contains("| --- | --- |"), "{table_text}");
+        assert!(table_text.contains("| 箱体 | 3 |"), "{table_text}");
     }
 
     #[test]

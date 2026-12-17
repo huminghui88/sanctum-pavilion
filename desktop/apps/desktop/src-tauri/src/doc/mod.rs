@@ -243,6 +243,80 @@ fn mime_of(file_name: &str) -> &'static str {
 
 /* ============ Markdown 投影（摄入复用） ============ */
 
+/// 行矩阵 → Markdown 表格投影（全格式共享单一事实源，A-23：xlsx/docx/pptx
+/// 的表格都经此投影，配合切片层 split_table_block 保证行完整 + 表头重复）：
+/// - 全空行过滤；
+/// - 前导「单一值行」（横向合并的标题，合并填充后全列同值）→ `**标题**` 文本行，
+///   脱离表格块——使切片层表格块首行 = 真实表头而非标题孤行；
+/// - 表头区：首个多样行（distinct ≥ 2）为一级表头；若该行含相邻重复值
+///   （大类横向合并行）且次行也多样 → 两行多级表头，分隔行置于表头块之后；
+/// - 无表头特征时首行作表头（维持旧行为）。
+pub fn rows_to_markdown_table(rows: &[Vec<String>]) -> String {
+    let rows: Vec<&Vec<String>> = rows
+        .iter()
+        .filter(|row| row.iter().any(|cell| !cell.trim().is_empty()))
+        .collect();
+    if rows.is_empty() {
+        return String::new();
+    }
+    let width = rows.iter().map(|row| row.len()).max().unwrap_or(0);
+    let distinct = |row: &[String]| -> usize {
+        let mut seen: Vec<&str> = Vec::new();
+        for cell in row {
+            let t = cell.trim();
+            if !t.is_empty() && !seen.contains(&t) {
+                seen.push(t);
+            }
+        }
+        seen.len()
+    };
+    let mut out = String::new();
+    let mut index = 0;
+    // 前导标题行拆出
+    while index < rows.len() && width >= 2 && distinct(rows[index]) == 1 {
+        let title = rows[index]
+            .iter()
+            .map(|cell| cell.trim())
+            .find(|cell| !cell.is_empty())
+            .unwrap_or("");
+        out.push_str(&format!("**{title}**\n\n"));
+        index += 1;
+    }
+    if index >= rows.len() {
+        // 纯标题无表体
+        while out.ends_with('\n') {
+            out.pop();
+        }
+        return out;
+    }
+    // 多级表头：首行相邻重复（大类横向合并）且次行也是表头形态
+    let first = rows[index].as_slice();
+    let merged_major_row = distinct(first) >= 2
+        && first.windows(2).any(|pair| {
+            let (a, b) = (pair[0].trim(), pair[1].trim());
+            !a.is_empty() && a == b
+        });
+    let header_rows = if merged_major_row
+        && index + 1 < rows.len()
+        && distinct(rows[index + 1]) >= 2
+    {
+        2
+    } else {
+        1
+    };
+    for header_row in &rows[index..index + header_rows] {
+        out.push_str(&format!("| {} |\n", header_row.join(" | ")));
+    }
+    out.push_str(&format!(
+        "| {} |\n",
+        (0..width).map(|_| "---").collect::<Vec<_>>().join(" | ")
+    ));
+    for row in &rows[index + header_rows..] {
+        out.push_str(&format!("| {} |\n", row.join(" | ")));
+    }
+    out
+}
+
 /// blocks → Markdown 文本：标题→#、表格→管道表、列表→- / 1.
 /// 摄入管线把投影结果喂给 chunk_text（其标题切节只认 Markdown #）。
 pub fn blocks_to_markdown(blocks: &[Block]) -> String {
@@ -271,12 +345,10 @@ pub fn blocks_to_markdown(blocks: &[Block]) -> String {
                 lines.push(String::new());
             }
             Block::Table { rows } => {
-                if let Some((header, body)) = rows.split_first() {
-                    lines.push(format!("| {} |", header.join(" | ")));
-                    lines.push(format!("| {} |", header.iter().map(|_| "---").collect::<Vec<_>>().join(" | ")));
-                    for row in body {
-                        lines.push(format!("| {} |", row.join(" | ")));
-                    }
+                // 全格式共享投影（标题拆出 + 多级表头 + 分隔行，A-23）
+                let table = rows_to_markdown_table(rows);
+                if !table.is_empty() {
+                    lines.push(table.trim_end().to_string());
                     lines.push(String::new());
                 }
             }
@@ -340,6 +412,35 @@ mod tests {
         assert!(value.get("sheets").is_none());
         assert!(value.get("dataUrl").is_none());
         assert!(value["meta"]["pages"].is_null());
+    }
+
+    /// A-23：共享表格投影——标题行拆出、多级表头识别、普通表维持首行表头
+    #[test]
+    fn rows_to_markdown_table_title_and_multi_header() {
+        let rows = vec![
+            vec!["订单跟踪表".to_string(); 3],
+            vec!["基本信息".to_string(), "基本信息".to_string(), "测试信息".to_string()],
+            vec!["序号".to_string(), "客户".to_string(), "时间".to_string()],
+            vec!["1".to_string(), "HB".to_string(), "2024".to_string()],
+        ];
+        let md = rows_to_markdown_table(&rows);
+        assert!(md.starts_with("**订单跟踪表**\n\n"), "{md}");
+        assert!(
+            md.contains("| 基本信息 | 基本信息 | 测试信息 |\n| 序号 | 客户 | 时间 |\n| --- | --- | --- |"),
+            "两级表头 + 分隔行应连续，实际：{md}"
+        );
+        assert!(md.contains("| 1 | HB | 2024 |"), "{md}");
+        assert!(!md.contains("| 订单跟踪表 |"), "标题行不得留在表内：{md}");
+    }
+
+    #[test]
+    fn rows_to_markdown_table_plain_header() {
+        let rows = vec![
+            vec!["名称".to_string(), "数量".to_string()],
+            vec!["物料A".to_string(), "3".to_string()],
+        ];
+        let md = rows_to_markdown_table(&rows);
+        assert_eq!(md, "| 名称 | 数量 |\n| --- | --- |\n| 物料A | 3 |\n");
     }
 
     #[test]

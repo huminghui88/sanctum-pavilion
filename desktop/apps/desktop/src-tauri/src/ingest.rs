@@ -117,11 +117,23 @@ fn clean_text(text: &str) -> String {
         .replace('\r', "\n")
 }
 
-/// HTML → 纯文本：去 script/style、去标签、还原常见实体
+/// HTML → 纯文本：表格块先转 Markdown 管道表（A-23——此前剥标签把表格
+/// 拍平成文本流，行列结构全丢），其余去 script/style、去标签、还原常见实体
 fn html_to_text(html: &str) -> String {
     let script = Regex::new(r"(?is)<(script|style)[^>]*>.*?</(script|style)>").expect("正则有效");
     let tags = Regex::new(r"(?s)<[^>]*>").expect("正则有效");
-    let without = script.replace_all(html, "");
+    let table = Regex::new(r"(?is)<table[^>]*>.*?</table>").expect("正则有效");
+    // 表格块 → rows → 共享投影（标题拆出 / 多级表头 / 分隔行）
+    let replaced = table.replace_all(html, |caps: &regex::Captures| {
+        let rows = html_table_rows(&caps[0]);
+        let md = crate::doc::rows_to_markdown_table(&rows);
+        if md.is_empty() {
+            String::new()
+        } else {
+            format!("\n\n{}\n\n", md.trim_end())
+        }
+    });
+    let without = script.replace_all(&replaced, "");
     let text = tags.replace_all(&without, "\n");
     text.replace("&nbsp;", " ")
         .replace("&amp;", "&")
@@ -129,6 +141,76 @@ fn html_to_text(html: &str) -> String {
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
+}
+
+/// `<table>` 块 → 行矩阵：按 `<tr>` / `<td|th>` 拆单元格（内部标签剥离），
+/// colspan 补空列、rowspan 值延续到后续行（A-23 合并单元格语义）
+fn html_table_rows(block: &str) -> Vec<Vec<String>> {
+    let tr = Regex::new(r"(?is)<tr[^>]*>(.*?)</tr>").expect("正则有效");
+    // rust regex 不支持反向引用：闭合标签放宽为 </td> | </th>（实践中不成对极少）
+    let td = Regex::new(r"(?is)<t([dh])([^>]*)>(.*?)</t[dh]>").expect("正则有效");
+    let span = Regex::new(r#"(?i)(colspan|rowspan)\s*=\s*["']?(\d+)"#).expect("正则有效");
+    let inner_tags = Regex::new(r"(?s)<[^>]*>").expect("正则有效");
+    let span_value = |attrs: &str, name: &str| -> usize {
+        span.captures_iter(attrs)
+            .find(|c| c[1].eq_ignore_ascii_case(name))
+            .and_then(|c| c[2].parse::<usize>().ok())
+            .unwrap_or(1)
+            .max(1)
+    };
+    let mut rows_out: Vec<Vec<String>> = Vec::new();
+    // (列, 剩余延续行数, 值)——rowspan 跨行延续
+    let mut pending: Vec<(usize, usize, String)> = Vec::new();
+    for tr_caps in tr.captures_iter(block) {
+        let mut cells: Vec<(String, usize, usize)> = Vec::new();
+        for c in td.captures_iter(&tr_caps[1]) {
+            let text = inner_tags
+                .replace_all(&c[3], "")
+                .trim()
+                .replace("&nbsp;", " ")
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .to_string();
+            cells.push((text, span_value(&c[2], "colspan"), span_value(&c[2], "rowspan")));
+        }
+        if cells.is_empty() {
+            continue;
+        }
+        // 先铺 rowspan 延续值，再按列序跳过已占位放本行单元格
+        let mut row: Vec<Option<String>> = Vec::new();
+        let mut next_pending: Vec<(usize, usize, String)> = Vec::new();
+        for (col, remaining, value) in std::mem::take(&mut pending) {
+            if col >= row.len() {
+                row.resize(col + 1, None);
+            }
+            row[col] = Some(value.clone());
+            if remaining > 1 {
+                next_pending.push((col, remaining - 1, value));
+            }
+        }
+        for (text, colspan, rowspan) in cells {
+            let cursor = row.iter().position(|slot| slot.is_none()).unwrap_or(row.len());
+            if cursor >= row.len() {
+                row.resize(cursor + colspan, None);
+            }
+            row[cursor] = Some(text.clone());
+            if colspan > 1 {
+                let end = cursor + colspan;
+                if row.len() < end {
+                    row.resize(end, None);
+                }
+            }
+            if rowspan > 1 {
+                next_pending.push((cursor, rowspan - 1, text));
+            }
+        }
+        pending = next_pending;
+        rows_out.push(row.into_iter().map(|slot| slot.unwrap_or_default()).collect());
+    }
+    rows_out
 }
 
 /// pdf → 纯文本。pdf_extract 的 panic 防护收敛在 doc::extract_pdf_text_guarded
@@ -293,7 +375,8 @@ fn split_table_block(block: &str, max_tokens: usize) -> Option<Vec<String>> {
     if lines.len() < 2 || table_lines * 2 < lines.len() {
         return None;
     }
-    // 表头 = 首行（+ 次行为 | --- | 分隔行时连带）；首行不是表格行则无表头
+    // 表头 = 分隔行之前的全部连续表格行（投影层把分隔行放在表头块末尾，
+    // 多级表头整体随单元重复，A-23）；首行不是表格行则无表头
     let is_separator_row = |line: &str| {
         let t = line.trim();
         t.starts_with('|')
@@ -303,10 +386,12 @@ fn split_table_block(block: &str, max_tokens: usize) -> Option<Vec<String>> {
     let has_header = is_table_line(lines[0]);
     let header_end = if !has_header {
         0
-    } else if lines.len() >= 2 && is_separator_row(lines[1]) {
-        2
     } else {
-        1
+        match lines.iter().position(|line| is_separator_row(line)) {
+            // 表头块 = 分隔行及其之前的全部连续表格行（整体随单元重复）
+            Some(index) if index >= 1 => index + 1,
+            _ => 1,
+        }
     };
     let header = if has_header { lines[..header_end].join("\n") } else { String::new() };
     let header_tokens = estimate_tokens(&header);
@@ -648,8 +733,10 @@ const PAGE_IMAGE_MIN_SIDE: i64 = 300;
 pub const VLM_PROMPT: &str = "请把这张图片转写为 Markdown 文本：保留标题层级、列表、表格（管道表）与段落结构；\
 只输出转写内容本身，不要添加解释或代码围栏。图中的文字保持原语言。";
 
-/// OCR 转写提示词：逐字全文
+/// OCR 转写提示词：逐字全文（表格按管道表输出，A-23 与 VLM 对齐——
+/// 投影为 markdown 表后切片层的行完整性 / 表头重复保护才能生效）
 pub const OCR_PROMPT: &str = "请识别这张图片中的全部文字内容，逐行输出，保持原有顺序与换行。\
+遇到表格时按 Markdown 管道表输出（每行一条 | 分隔的记录，保留表头行）。\
 只输出识别出的文字，不要添加解释、翻译或代码围栏。";
 
 /// 视觉模型类别 → 提示词
@@ -1411,6 +1498,73 @@ mod tests {
             }
             if piece.contains("1,") {
                 assert!(piece.contains("1,234.56"), "千分位被切断：{piece}");
+            }
+        }
+    }
+
+    /// A-23：多级表头（大类行 + 子表头行 + 分隔行）整体随每个行组单元重复
+    #[test]
+    fn split_table_block_repeats_multirow_header() {
+        let block = "| 大类 | 大类 | 值 |\n| 名称 | 规格 | 数量 |\n| --- | --- | --- |\n\
+| 物料甲 | 规格型号AAA | 100 |\n| 物料乙 | 规格型号BBB | 200 |\n| 物料丙 | 规格型号CCC | 300 |\n| 物料丁 | 规格型号DDD | 400 |";
+        let units = split_table_block(block, 48).expect("应识别为表格块");
+        assert!(units.len() >= 2, "应拆出多个行组单元，实际 {}", units.len());
+        for unit in &units {
+            assert!(unit.contains("| 大类 | 大类 | 值 |"), "多级表头首行应整体重复：{unit}");
+            assert!(unit.contains("| 名称 | 规格 | 数量 |"), "二级表头缺失：{unit}");
+            assert!(unit.contains("| --- | --- | --- |"), "分隔行缺失：{unit}");
+        }
+    }
+
+    /// A-23：html 表格 → 行矩阵（colspan 补空列、rowspan 值延续后续行）
+    #[test]
+    fn html_table_rows_handles_colspan_rowspan() {
+        let html = r#"<table>
+<tr><th rowspan="2">箱体</th><th>型号</th><th>重量</th></tr>
+<tr><td>CB001</td><td>100kg</td></tr>
+<tr><td>设备</td><td colspan="2">DV001 配置组</td></tr>
+</table>"#;
+        let rows = html_table_rows(html);
+        assert_eq!(rows[0], vec!["箱体".to_string(), "型号".to_string(), "重量".to_string()]);
+        assert_eq!(
+            rows[1],
+            vec!["箱体".to_string(), "CB001".to_string(), "100kg".to_string()],
+            "rowspan 延续值应填入下一行同列"
+        );
+        assert_eq!(
+            rows[2],
+            vec!["设备".to_string(), "DV001 配置组".to_string(), String::new()],
+            "colspan 应补空列对齐"
+        );
+    }
+
+    /// A-23 端到端（用户截图场景）：投影层输出的「**标题** + 多级表头 + 大表」
+    /// 经 chunk_text 后——标题不进表格、每个分段/子切片的表头是真实表头
+    #[test]
+    fn chunk_text_order_tracking_title_not_as_header() {
+        let mut text = String::from(
+            "# 订单跟踪\n\n**订单跟踪表**\n\n| 序号 | 客户名称 | 金额 |\n| --- | --- | --- |\n",
+        );
+        for i in 0..30 {
+            text.push_str(&format!("| {i} | 客户{i} | {}.{} |\n", i, i * 3 % 10));
+        }
+        let segments = chunk_text(&text, 140, 70);
+        assert!(segments.len() >= 2, "大表应跨多分段");
+        for segment in &segments {
+            let rows: Vec<&str> = segment
+                .content
+                .lines()
+                .map(str::trim)
+                .filter(|l| l.starts_with('|'))
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            assert_eq!(rows[0], "| 序号 | 客户名称 | 金额 |", "真实表头必须领衔：{:?}", &rows[0..2.min(rows.len())]);
+            assert!(!segment.content.contains("| **订单跟踪表** |"), "标题不得混入表格行");
+            for child in &segment.children {
+                let first = child.content.lines().map(str::trim).find(|l| l.starts_with('|'));
+                assert_eq!(first, Some("| 序号 | 客户名称 | 金额 |"), "子切片表头异常：{:?}", child.content);
             }
         }
     }
