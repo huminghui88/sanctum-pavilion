@@ -2,6 +2,26 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。设计决策见 docs/design/。
 
+## 2026-12-17 · 第十五轮：A-20 知识文档预览「原文档 / 解析结果」双视图（阶段 3）
+
+**目标**：文档详情抽屉像会话 HTML 预览一样支持原文与解析结果切换——PDF / 图片 / HTML / 纯文本可看原件版式，解析结果与知识库实际入库内容同源。
+
+### 变更清单
+
+1. **后端 `commands.rs`**：新 IPC `doc_preview_raw`（原件字节经 `tauri::ipc::Response` raw 返回 → 前端 ArrayBuffer，免 base64 膨胀；20MB 上限，超限给「请在文件管理器中打开」中文引导）；`PreviewPayload::Doc` 附 `transcript`（读 `doc_texts` 入库正文——解析结果视图与检索命中同源，图片 / 扫描 PDF 的转写文本由此而来）；副本定位抽 `doc_copy_path` 共用；`doc_preview_doc` 重构为「副本缺失有正文也展示解析结果 / Unsupported 时 PDF 回退转写文本 / Doc 一律附 transcript」
+2. **前端 `knowledge-docs-panel.tsx`**：详情抽屉预览页签右侧加「原文档 / 解析结果」切换组——原件可内嵌渲染（pdf / 图片 / html / txt / md）默认原文，office 系默认解析结果且不出切换钮；用户选择按文档 id 键控派生（A-09 口径，无 setState-in-effect）；原文渲染 pdf→blob URL iframe（WebView2 内置 PDF 查看器）、图片→复用解析载荷的 dataUrl（免二次 IPC）、html→srcDoc 沙箱 iframe、纯文本→pre；blob URL 重加载前回收 + 卸载兜底
+3. **`tauri.ts` / `doc-view.ts`**：`docPreviewRaw` 桥 + `PreviewPayload` 类型对齐（doc 变体 `transcript?: string | null`）
+
+### 验证
+
+- `cargo test --lib` 131 项全绿（`preview_payload_wire_shape` 覆盖 transcript 形状）；`npx eslint .` 0/0、`npm run typecheck`、`npm run build` ✅
+
+### 待办
+
+- [ ] GUI 人工确认：扫描 PDF 原文视图可见整页版式、切「解析结果」见转写文本；图片 / HTML / docx 切换正常；office 系无切换钮
+
+---
+
 ## 2026-12-17 · 第十四轮：A-02 验收反馈修复（检索预算被吃光 + 扫描 PDF panic 静默卡死）
 
 **目标**：修复用户验收实测暴露的两个真实缺陷——①kb_search 一直报「上下文余量不足（预留 0 tokens）」；②扫描 PDF 导入永远卡在「解析」步骤条。

@@ -47,10 +47,11 @@ export type DocContent = {
   meta: DocMeta
 }
 
-/** 预览载荷（与 Rust commands::PreviewPayload 对齐，mode 判别） */
+/** 预览载荷（与 Rust commands::PreviewPayload 对齐，mode 判别）。
+ *  doc.transcript = 入库正文（doc_texts，含视觉转写）——「解析结果」视图优先用它 */
 export type PreviewPayload =
   | { mode: "text"; content: { name: string; path: string; content: string; truncated: boolean; size: number } }
-  | { mode: "doc"; doc: DocContent }
+  | { mode: "doc"; doc: DocContent; transcript?: string | null }
   | { mode: "unsupported"; name: string; reason: string }
 
 /* ============ 展示投影助手 ============ */

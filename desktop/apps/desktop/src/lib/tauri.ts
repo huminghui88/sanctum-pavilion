@@ -278,6 +278,12 @@ export function docPreviewDoc(docId: string): Promise<PreviewPayload> {
   return invoke<PreviewPayload>("doc_preview_doc", { docId })
 }
 
+/** 知识库文档原件字节（原文预览：PDF / 图片 / HTML / 纯文本转 blob URL 渲染；
+ *  后端 raw 响应 → ArrayBuffer，超上限报错引导外部打开） */
+export function docPreviewRaw(docId: string): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("doc_preview_raw", { docId })
+}
+
 /** MCP 工具同步（A-01 真实握手）：后端 initialize → tools/list；
  *  失败按 进程启动 / 超时 / 协议 / 连接 分类返回中文诊断（invoke 已展平 message） */
 export function mcpSyncTools(server: unknown): Promise<{

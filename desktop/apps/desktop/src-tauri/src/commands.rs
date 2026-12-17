@@ -1204,12 +1204,19 @@ pub(crate) fn read_workspace_text(roots: &[String], rel_path: &str) -> AppResult
 
 /* ============ 文档预览（doc 解析核心分发） ============ */
 
-/// 文件预览载荷：文本（沿用 fs_read_file 语义）/ 结构化文档 / 不可预览原因
+/// 文件预览载荷：文本（沿用 fs_read_file 语义）/ 结构化文档 / 不可预览原因。
+/// Doc 变体附 transcript（doc_texts 入库正文 = 知识库实际内容，含视觉转写），
+/// 前端「解析结果」视图优先用它——与检索命中的内容同源，图片 / 扫描 PDF 的
+/// 转写文本也由此而来（其 DocContent 本身只有版式块或仅 dataUrl）。
 #[derive(Debug, Serialize)]
 #[serde(tag = "mode", rename_all = "camelCase")]
 pub enum PreviewPayload {
     Text { content: FsFileContent },
-    Doc { doc: crate::doc::DocContent },
+    Doc {
+        doc: crate::doc::DocContent,
+        #[serde(default)]
+        transcript: Option<String>,
+    },
     Unsupported { name: String, reason: String },
 }
 
@@ -1230,7 +1237,7 @@ fn build_preview(path: &std::path::Path, rel: &str) -> PreviewPayload {
             Err(error) => fallback_unsupported(error),
         },
         _ => match crate::doc::parse_for_preview(path, &name) {
-            Ok(doc) => PreviewPayload::Doc { doc },
+            Ok(doc) => PreviewPayload::Doc { doc, transcript: None },
             Err(error) => fallback_unsupported(error),
         },
     }
@@ -1313,48 +1320,84 @@ pub fn fs_reveal_file(roots: Vec<String>, rel_path: String) -> AppResult<()> {
     }
 }
 
-/// 知识库文档预览：读 data/docs/<doc_id>/ 原始副本（原文件可能已被移动）
+/// 定位知识库文档的原始副本（data/docs/<doc_id>/ 下唯一文件；原文件可能已被移动）
+fn doc_copy_path(doc_id: &str) -> AppResult<Option<std::path::PathBuf>> {
+    let dir = crate::paths::docs_dir()?.join(doc_id);
+    Ok(std::fs::read_dir(&dir)
+        .ok()
+        .and_then(|entries| entries.flatten().map(|e| e.path()).find(|p| p.is_file())))
+}
+
+/// 知识库文档预览：解析结果（DocContent）+ 入库正文（doc_texts transcript）。
+/// 扫描 PDF 等解析失败场景由 transcript 兜底展示转写内容。
 #[tauri::command]
 pub fn doc_preview_doc(state: State<'_, AppState>, doc_id: String) -> AppResult<PreviewPayload> {
-    let name: Option<String> = {
+    let (name, transcript) = {
         let conn = state.db.lock();
         let data = db::read_json::<Value>(
             &conn,
             "SELECT data FROM doc_nodes WHERE id = ?1",
             rusqlite::params![doc_id],
         )?;
-        data.and_then(|d| d.get("name").and_then(|n| n.as_str()).map(String::from))
+        let name = data.and_then(|d| d.get("name").and_then(|n| n.as_str()).map(String::from));
+        let transcript = crate::kb::load_doc_text(&conn, &doc_id)
+            .ok()
+            .flatten()
+            .filter(|text| !text.trim().is_empty());
+        (name, transcript)
     };
     let name = name.ok_or_else(|| AppError::msg("未找到文档记录"))?;
-    let dir = crate::paths::docs_dir()?.join(&doc_id);
-    let file = std::fs::read_dir(&dir)
-        .ok()
-        .and_then(|entries| entries.flatten().map(|e| e.path()).find(|p| p.is_file()));
-    let Some(path) = file else {
+    let Some(path) = doc_copy_path(&doc_id)? else {
+        // 副本缺失但有入库正文（较早导入未留副本 / 副本被清理）：展示解析结果
+        if let Some(text) = transcript {
+            return Ok(PreviewPayload::Doc {
+                doc: crate::doc::text_as_pdf_content(&text),
+                transcript: Some(text),
+            });
+        }
         return Ok(PreviewPayload::Unsupported {
             name,
             reason: "原件副本缺失（较早导入的文档未保留副本）".to_string(),
         });
     };
-    let payload = build_preview(&path, &name);
-    // 扫描 PDF 预览回退：pdf_extract 解不出纯图扫描件的文本层必然报错，
-    // 但视觉转写文本已落 doc_texts——回退展示转写内容而非「解析异常」占位
-    if matches!(payload, PreviewPayload::Unsupported { .. })
-        && crate::doc::detect_format(&name) == crate::doc::DocFormat::Pdf
-    {
-        let transcribed = {
-            let conn = state.db.lock();
-            crate::kb::load_doc_text(&conn, &doc_id)
-        };
-        if let Ok(Some(text)) = transcribed {
-            if !text.trim().is_empty() {
-                return Ok(PreviewPayload::Doc {
-                    doc: crate::doc::text_as_pdf_content(&text),
-                });
+    match build_preview(&path, &name) {
+        PreviewPayload::Doc { doc, .. } => Ok(PreviewPayload::Doc { doc, transcript }),
+        PreviewPayload::Unsupported { name, reason } => {
+            // 扫描 PDF 预览回退：pdf_extract 解不出纯图扫描件的文本层必然报错，
+            // 但视觉转写文本已落 doc_texts——回退展示转写内容而非「解析异常」占位
+            if let Some(text) = transcript {
+                if crate::doc::detect_format(&name) == crate::doc::DocFormat::Pdf {
+                    return Ok(PreviewPayload::Doc {
+                        doc: crate::doc::text_as_pdf_content(&text),
+                        transcript: Some(text),
+                    });
+                }
             }
+            Ok(PreviewPayload::Unsupported { name, reason })
         }
+        other => Ok(other),
     }
-    Ok(payload)
+}
+
+/// 原文内嵌预览上限（字节）：IPC 二进制进内存转 blob URL，超限引导外部打开
+const RAW_PREVIEW_MAX_BYTES: u64 = 20 * 1024 * 1024;
+
+/// 知识库文档原件字节（原文预览：PDF / 图片 / HTML / 纯文本按类型渲染）。
+/// 返回原始字节（tauri IPC raw → 前端 ArrayBuffer），不经 base64 膨胀。
+#[tauri::command]
+pub async fn doc_preview_raw(doc_id: String) -> AppResult<tauri::ipc::Response> {
+    let path = doc_copy_path(&doc_id)?
+        .ok_or_else(|| AppError::msg("原件副本缺失（较早导入的文档未保留副本）"))?;
+    let meta = std::fs::metadata(&path)?;
+    if meta.len() > RAW_PREVIEW_MAX_BYTES {
+        return Err(AppError::msg(format!(
+            "原件过大（{} MB），超出内嵌原文预览上限 {} MB，请在文件管理器中打开查看",
+            (meta.len() as f64 / 1024.0 / 1024.0 * 10.0).round() / 10.0,
+            RAW_PREVIEW_MAX_BYTES / 1024 / 1024
+        )));
+    }
+    let bytes = std::fs::read(&path)?;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 // ============ 智能体轮次循环（tool-calling loop） ============
@@ -1475,11 +1518,13 @@ mod tests {
                 data_url: None,
                 meta: crate::doc::DocMeta { pages: None, truncated: false },
             },
+            transcript: Some("入库正文".into()),
         };
         let value = serde_json::to_value(&payload).unwrap();
         assert_eq!(value["mode"], "doc");
         assert_eq!(value["doc"]["kind"], "docx");
         assert_eq!(value["doc"]["blocks"][0]["type"], "heading");
+        assert_eq!(value["transcript"], "入库正文");
         assert!(value["doc"].get("sheets").is_none());
 
         let payload = PreviewPayload::Unsupported {

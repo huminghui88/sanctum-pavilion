@@ -132,6 +132,7 @@ pub fn run() {
             commands::fs_reveal_file,
             commands::fs_preview_file,
             commands::doc_preview_doc,
+            commands::doc_preview_raw,
             commands::mcp_sync_tools,
         ])
         .setup(move |app| {

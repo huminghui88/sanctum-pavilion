@@ -59,7 +59,7 @@ import {
 import { formatBytes, formatTokensCompact } from "@/lib/format"
 import { docToMarkdown } from "@/lib/doc-view"
 import { nextId, nowStamp } from "@/lib/local-store"
-import { docPreviewDoc, kbImport, kbReprocess, kbState, pickFiles } from "@/lib/tauri"
+import { docPreviewDoc, docPreviewRaw, kbImport, kbReprocess, kbState, pickFiles } from "@/lib/tauri"
 import {
   applyDocProcessEvent,
   beginDocProcess,
@@ -1296,6 +1296,28 @@ function DocModelsDialog({
 /** 文档详情抽屉的页签 */
 type DrawerTabId = "preview" | "chunks"
 
+/** 预览视图模式：原文档（按类型内嵌渲染）/ 解析结果（入库正文 markdown） */
+type DrawerViewMode = "raw" | "parsed"
+
+/** 原文内嵌预览的渲染形态（按扩展名分类；与后端 doc::detect_format 同源口径） */
+type RawPreviewKind = "pdf" | "image" | "html" | "text" | "office" | "none"
+
+function rawPreviewKind(name: string): RawPreviewKind {
+  const ext = name.slice(name.lastIndexOf(".") + 1).toLowerCase()
+  if (ext === "pdf") return "pdf"
+  if (["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"].includes(ext)) return "image"
+  if (ext === "html" || ext === "htm") return "html"
+  if (ext === "txt" || ext === "md" || ext === "markdown") return "text"
+  if (["docx", "doc", "xlsx", "xls", "ods", "pptx", "ppt"].includes(ext)) return "office"
+  return "none"
+}
+
+/** 原文可内嵌预览（决定切换钮是否出现与默认模式）：office 系 WebView2 无法渲染原件 */
+function supportsRawPreview(name: string): boolean {
+  const kind = rawPreviewKind(name)
+  return kind === "pdf" || kind === "image" || kind === "html" || kind === "text"
+}
+
 /** 旧版导入（无分段信息）的切片归入的虚拟分组键 */
 const LEGACY_GROUP_KEY = "__legacy__"
 
@@ -1362,6 +1384,18 @@ function DocDetailDrawer({
   const ready = file.status === "ready"
   const enabledCount = chunks.filter((chunk) => chunk.enabled).length
   const disabledCount = chunks.length - enabledCount
+
+  // 预览视图模式：原件可内嵌渲染（pdf / 图片 / html / 纯文本）默认「原文」，
+  // 其余（office 系等）默认「解析结果」。用户选择按文档 id 键控（A-09 口径：
+  // 派生而非 effect 同步——切换文档自动回落默认，无需 setState in effect）
+  const [viewChoice, setViewChoice] = useState<{ id: string; mode: DrawerViewMode } | null>(null)
+  const viewMode: DrawerViewMode =
+    viewChoice?.id === file.id
+      ? viewChoice.mode
+      : supportsRawPreview(file.name)
+        ? "raw"
+        : "parsed"
+  const setViewMode = (mode: DrawerViewMode) => setViewChoice({ id: file.id, mode })
 
   // 分组派生：真实分段（按 seq）+ 旧数据（segmentId 为空）虚拟组
   const groups = useMemo<SegmentGroup[]>(() => {
@@ -1432,10 +1466,13 @@ function DocDetailDrawer({
         if (payload.mode === "text") {
           setPreviewState({ id: targetId, text: payload.content.content })
         } else if (payload.mode === "doc") {
+          // 解析结果优先入库正文（transcript，与检索命中同源；图片 / 扫描 PDF 的
+          // 视觉转写文本即在此），无缓存时回退结构化投影
+          const parsedText = payload.transcript?.trim() || docToMarkdown(payload.doc)
           if (payload.doc.kind === "image" && payload.doc.dataUrl) {
-            setPreviewState({ id: targetId, text: "", dataUrl: payload.doc.dataUrl })
+            setPreviewState({ id: targetId, text: parsedText, dataUrl: payload.doc.dataUrl })
           } else {
-            setPreviewState({ id: targetId, text: docToMarkdown(payload.doc) })
+            setPreviewState({ id: targetId, text: parsedText })
           }
         } else {
           setPreviewState({ id: targetId, text: "", error: payload.reason })
@@ -1460,6 +1497,65 @@ function DocDetailDrawer({
       ? { loading: false, ...previewState }
       : { loading: true, text: "" as string, dataUrl: undefined, error: undefined }
     : { loading: false, text: "", dataUrl: undefined, error: undefined }
+
+  // 原文预览：切到「原文」时懒读原件字节（图片复用解析载荷的 dataUrl，免二次 IPC）；
+  // blob URL 在重新加载与组件卸载时回收
+  const [rawState, setRawState] = useState<{
+    id: string
+    url?: string
+    text?: string
+    error?: string
+  } | null>(null)
+  const rawUrlRef = React.useRef<string | null>(null)
+  const revokeRawUrl = () => {
+    if (rawUrlRef.current) {
+      URL.revokeObjectURL(rawUrlRef.current)
+      rawUrlRef.current = null
+    }
+  }
+  // 切换文档无需显式清 rawState：消费端一律按 rawState?.id === file.id 判定，
+  // 旧文档缓存自然失效；旧 blob URL 在下一次 pdf 加载前回收 + 卸载时兜底回收
+  React.useEffect(() => {
+    if (!ready || viewMode !== "raw") {
+      return
+    }
+    const kind = rawPreviewKind(file.name)
+    if (kind === "image" || kind === "office" || kind === "none") {
+      return
+    }
+    if (rawState?.id === file.id) {
+      return
+    }
+    let cancelled = false
+    void docPreviewRaw(file.id)
+      .then((buffer) => {
+        if (cancelled) {
+          return
+        }
+        if (kind === "pdf") {
+          revokeRawUrl()
+          const url = URL.createObjectURL(new Blob([buffer], { type: "application/pdf" }))
+          rawUrlRef.current = url
+          setRawState({ id: file.id, url })
+        } else {
+          setRawState({ id: file.id, text: new TextDecoder("utf-8").decode(buffer) })
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setRawState({
+            id: file.id,
+            error: error instanceof Error ? error.message : "原件读取失败",
+          })
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+    // rawState.id 不入依赖：加载完成即命中缓存分支，避免自触发循环
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [file.id, file.name, ready, viewMode])
+  React.useEffect(() => revokeRawUrl, [])
 
   const infoChipClass =
     "flex min-w-0 items-center gap-1 rounded-full border border-border bg-surface-tint px-2 py-0.5 text-caption font-semibold text-text-2"
@@ -1594,40 +1690,117 @@ function DocDetailDrawer({
             onClick={() => setTab("chunks")}
             label={`切片管理 · ${chunks.length}`}
           />
+          {/* 原文 / 解析结果切换（仅预览页签且原件可内嵌渲染时出现） */}
+          {tab === "preview" && ready && supportsRawPreview(file.name) ? (
+            <div
+              role="group"
+              aria-label="切换预览视图"
+              className="ml-auto flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-surface-tint p-0.5"
+            >
+              {(
+                [
+                  ["raw", "原文档"],
+                  ["parsed", "解析结果"],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={viewMode === mode}
+                  onClick={() => setViewMode(mode)}
+                  className={cn(
+                    "h-6 cursor-pointer rounded px-2 text-caption font-semibold transition-colors duration-(--duration-instant) ease-glass outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    viewMode === mode
+                      ? "bg-surface-selected text-text-1 shadow-sm"
+                      : "text-text-3 hover:text-text-1"
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          ) : null}
         </nav>
 
         {/* 内容区 */}
         {tab === "preview" ? (
-          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-            {ready ? (
-              preview.loading ? (
-                <div className="flex h-full flex-col items-center justify-center gap-2 text-text-3">
-                  <Loader2 className="size-5 animate-spin" />
-                  <p className="text-body-sm">正在解析预览内容…</p>
-                </div>
-              ) : preview.dataUrl ? (
-                <img
-                  src={preview.dataUrl}
-                  alt={file.name}
-                  className="mx-auto block max-w-full"
-                />
-              ) : preview.text ? (
-                <MdLite text={preview.text} />
-              ) : (
-                <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
-                  <Info className="size-5 text-text-3" />
-                  <p className="max-w-[24rem] text-body-sm text-text-2">
-                    {preview.error ?? "文档没有可提取的文本内容。"}
-                  </p>
-                </div>
-              )
-            ) : (
+          <div
+            className={cn(
+              "min-h-0 flex-1",
+              viewMode === "raw" && rawPreviewKind(file.name) === "pdf"
+                ? "flex flex-col"
+                : "overflow-y-auto px-5 py-4"
+            )}
+          >
+            {!ready ? (
               <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
                 <Info className="size-5 text-text-3" />
                 <p className="text-body-sm text-text-2">
                   {file.status === "processing"
                     ? "文档解析中，解析完成后可在此预览全文。"
                     : "文档解析失败，请重新导入或调整切片策略。"}
+                </p>
+              </div>
+            ) : viewMode === "raw" ? (
+              rawPreviewKind(file.name) === "image" ? (
+                preview.dataUrl ? (
+                  <img
+                    src={preview.dataUrl}
+                    alt={file.name}
+                    className="mx-auto block max-w-full"
+                  />
+                ) : (
+                  <div className="flex h-full flex-col items-center justify-center gap-2 text-text-3">
+                    <Loader2 className="size-5 animate-spin" />
+                    <p className="text-body-sm">正在读取原件…</p>
+                  </div>
+                )
+              ) : rawState?.id !== file.id ? (
+                <div className="flex h-full flex-col items-center justify-center gap-2 text-text-3">
+                  <Loader2 className="size-5 animate-spin" />
+                  <p className="text-body-sm">正在读取原件…</p>
+                </div>
+              ) : rawState.error ? (
+                <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
+                  <Info className="size-5 text-text-3" />
+                  <p className="max-w-[24rem] text-body-sm text-text-2">{rawState.error}</p>
+                </div>
+              ) : rawPreviewKind(file.name) === "pdf" ? (
+                <iframe
+                  src={rawState.url}
+                  title="原件 PDF 预览"
+                  className="min-h-0 w-full flex-1 rounded-md border border-border bg-white"
+                />
+              ) : rawPreviewKind(file.name) === "html" ? (
+                <iframe
+                  srcDoc={rawState.text}
+                  title="原件 HTML 预览"
+                  sandbox="allow-scripts"
+                  className="min-h-[32rem] w-full rounded-md border border-border bg-white"
+                />
+              ) : (
+                <pre className="font-mono text-body-sm leading-relaxed whitespace-pre-wrap break-words text-text-1">
+                  {rawState.text}
+                </pre>
+              )
+            ) : preview.loading ? (
+              <div className="flex h-full flex-col items-center justify-center gap-2 text-text-3">
+                <Loader2 className="size-5 animate-spin" />
+                <p className="text-body-sm">正在解析预览内容…</p>
+              </div>
+            ) : preview.text ? (
+              <MdLite text={preview.text} />
+            ) : preview.dataUrl ? (
+              <img
+                src={preview.dataUrl}
+                alt={file.name}
+                className="mx-auto block max-w-full"
+              />
+            ) : (
+              <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
+                <Info className="size-5 text-text-3" />
+                <p className="max-w-[24rem] text-body-sm text-text-2">
+                  {preview.error ?? "文档没有可提取的文本内容。"}
                 </p>
               </div>
             )}
