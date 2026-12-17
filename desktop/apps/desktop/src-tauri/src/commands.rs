@@ -477,15 +477,20 @@ async fn run_doc_steps_inner(
     // —— 4) index：落库分段 / 子切片 + 全文索引（替换旧数据）——
     if at(kb::STEP_INDEX) {
         send(kb::STEP_INDEX, "running", None);
-        {
+        // 锁纪律（第二十轮死锁回归）：事件出口（send 内 RunRecorder::flush 与
+        // finish_failed）都会再锁 db；三把全局锁均为不可重入的 parking_lot Mutex，
+        // 持锁调事件 = 自死锁且攥住全部锁（全应用冻结）。
+        // 唯一安全模式：锁作用域内只产出 Result，释放锁后再发事件。
+        let index_result = {
             let conn = state.db.lock();
             let mut fts = state.fts.lock();
             let mut vectors = state.vectors.lock();
-            if let Err(error) = kb::write_doc_segments(&conn, &mut fts, &mut vectors, &doc_id, &segments) {
-                let message = error.to_string();
-                send(kb::STEP_INDEX, "failed", Some(message.clone()));
-                return finish_failed(state, job, kb::STEP_INDEX, message, sink);
-            }
+            kb::write_doc_segments(&conn, &mut fts, &mut vectors, &doc_id, &segments)
+        };
+        if let Err(error) = index_result {
+            let message = error.to_string();
+            send(kb::STEP_INDEX, "failed", Some(message.clone()));
+            return finish_failed(state, job, kb::STEP_INDEX, message, sink);
         }
         send(kb::STEP_INDEX, "done", Some("分段与分片已落库，全文索引已更新".to_string()));
     }
@@ -532,7 +537,8 @@ async fn run_doc_steps_inner(
     Ok(node)
 }
 
-/// 失败收尾：当前步骤之后（含 finish）全部推 skipped / failed，文档置 failed，返回节点
+/// 失败收尾：当前步骤之后（含 finish）全部推 skipped / failed，文档置 failed，返回节点。
+/// 锁纪律：内部会锁 db——调用方**不得持有任何全局锁**（parking_lot 不可重入，持锁再入即自死锁）。
 fn finish_failed(
     state: &AppState,
     job: &kb::DocJob,

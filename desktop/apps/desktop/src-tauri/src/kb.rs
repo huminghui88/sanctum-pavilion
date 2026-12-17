@@ -1297,7 +1297,13 @@ impl<'a> RunRecorder<'a> {
         let Ok(data) = serde_json::to_string(&*run) else {
             return;
         };
-        let conn = self.db.lock();
+        // 旁路观测绝不允许阻塞管线：这里用限时 try_lock 而非硬锁——
+        // 调用方若持 db 锁再入（parking_lot 不可重入），硬锁会自死锁并攥住全局锁冻结应用；
+        // 超时视为异常竞争，跳过本次落库（内存态仍正确，下一次 flush / 启动清扫兜底收口）。
+        let Some(conn) = self.db.try_lock_for(std::time::Duration::from_secs(2)) else {
+            eprintln!("[sanctum] 运行记录落库跳过：db 锁 2s 内不可得（疑似持锁再入或重竞争）");
+            return;
+        };
         let _ = conn.execute(
             "UPDATE doc_process_runs SET status = ?2, ended_at = ?3, data = ?4 WHERE id = ?1",
             params![run.id, run.status, run.ended_at, data],
@@ -1731,7 +1737,29 @@ pub fn chunk_doc_text(job: &DocJob, text: &str) -> Result<Vec<ingest::SegmentChu
 
 /// 阶段四（锁库 + 索引 + 向量库）：用新分段 / 子切片替换文档旧数据并更新 FTS/向量。
 /// 幂等：旧分段、切片、FTS 条目、向量行全部清掉再写入（重新处理 / 重导走同一路径）。
+/// index 步骤全量替换写入（幂等：先删旧行再写新行）。
+/// 失败原地等待 400ms 重试一次——Windows 上索引目录的刚写文件（tantivy 段 / .mvec）
+/// 常被杀软实时扫描、系统索引器或残留实例瞬时占用，报「拒绝访问 (os error 5)」，
+/// 短暂等待后重试基本自愈；持久性故障二次失败后合并上报（含首错便于诊断）。
 pub fn write_doc_segments(
+    conn: &Connection,
+    fts: &mut FtsIndex,
+    vectors: &mut VectorStore,
+    doc_id: &str,
+    segments: &[ingest::SegmentChunk],
+) -> AppResult<()> {
+    match write_doc_segments_once(conn, fts, vectors, doc_id, segments) {
+        Ok(()) => Ok(()),
+        Err(first) => {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            write_doc_segments_once(conn, fts, vectors, doc_id, segments).map_err(|second| {
+                AppError::Index(format!("{second}（重试仍失败，首次错误：{first}）"))
+            })
+        }
+    }
+}
+
+fn write_doc_segments_once(
     conn: &Connection,
     fts: &mut FtsIndex,
     vectors: &mut VectorStore,
@@ -1747,8 +1775,11 @@ pub fn write_doc_segments(
     conn.execute("DELETE FROM doc_chunks WHERE doc_id = ?1", params![doc_id])?;
     conn.execute("DELETE FROM doc_segments WHERE doc_id = ?1", params![doc_id])?;
     if !old_chunk_ids.is_empty() {
-        fts.delete_chunks(&old_chunk_ids)?;
-        vectors.delete_chunks(conn, &old_chunk_ids)?;
+        fts.delete_chunks(&old_chunk_ids)
+            .map_err(|e| AppError::Index(format!("清理旧全文索引条目失败：{e}")))?;
+        vectors
+            .delete_chunks(conn, &old_chunk_ids)
+            .map_err(|e| AppError::Index(format!("清理旧向量索引失败：{e}")))?;
     }
 
     // 写入新分段与子切片
@@ -1790,7 +1821,8 @@ pub fn write_doc_segments(
             });
         }
     }
-    fts.upsert_chunks(&fts_docs)?;
+    fts.upsert_chunks(&fts_docs)
+        .map_err(|e| AppError::Index(format!("全文索引写入失败：{e}")))?;
     Ok(())
 }
 
@@ -2275,6 +2307,65 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM doc_chunks WHERE doc_id = 'd1'", params![], |r| r.get(0))
             .unwrap();
         assert_eq!(count as usize, segments.iter().map(|s| s.children.len()).sum::<usize>());
+
+        let _ = std::fs::remove_dir_all(&fts_dir);
+        let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+
+    #[test]
+    fn reprocess_index_after_embed_and_search_windows() {
+        // 复刻用户场景：导入（含 embed 向量落盘 .mvec）→ 检索（reader 存活）→
+        // 重新处理再走 index（先删旧切片索引再写新）。Windows 上曾报「拒绝访问」：
+        // 本测试在本机（win32）跑通即证明纯库内路径无共享句柄问题。
+        let conn = test_db();
+        insert_doc_row(&conn, "d1");
+        let fts_dir = temp_dir("reproc-fts");
+        let vectors_dir = temp_dir("reproc-vecs");
+        let mut fts = FtsIndex::open(&fts_dir).expect("打开 FTS");
+        let mut vectors = VectorStore::new(vectors_dir.clone());
+
+        // 第一轮：切片落库 + 向量写入（模拟 embed 完成）
+        let segments1 = sample_doc();
+        write_doc_segments(&conn, &mut fts, &mut vectors, "d1", &segments1).expect("首轮落库");
+        let chunk_ids: Vec<String> = conn
+            .prepare("SELECT id FROM doc_chunks WHERE doc_id = 'd1'")
+            .unwrap()
+            .query_map(params![], |r| r.get(0))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert!(!chunk_ids.is_empty());
+        let vectors_in: Vec<(String, Vec<f32>)> = chunk_ids
+            .iter()
+            .map(|id| (id.clone(), vec![0.25f32, 0.5, -0.25, 1.0, 0.0, 0.125, -0.5, 0.75]))
+            .collect();
+        vectors.upsert_vectors(&conn, "m-repro", &vectors_in).expect("向量落盘");
+
+        // 检索一轮（fts / vectors reader 均被实例化并留在状态里）
+        let hits = fts.search("安装 解压", &chunk_ids, 5).expect("FTS 检索");
+        assert!(!hits.is_empty(), "首轮检索应有命中");
+        let _ = vectors
+            .search(&conn, "m-repro", &[0.25f32, 0.5, -0.25, 1.0, 0.0, 0.125, -0.5, 0.75], 5, &chunk_ids)
+            .expect("向量检索");
+
+        // 第二轮（重新处理）：更少的新切片覆盖写
+        let segments2 = vec![SegmentChunk {
+            seq: 1,
+            title: "安装（重跑）".into(),
+            content: "重新处理后的单一分段。".into(),
+            tokens: 10,
+            children: vec![ChildChunk { seq: 1, title: "安装（重跑）".into(), content: "重新处理后的单一分片。".into(), tokens: 8 }],
+        }];
+        write_doc_segments(&conn, &mut fts, &mut vectors, "d1", &segments2)
+            .expect("重新处理 index 不应失败（拒绝访问回归守卫）");
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM doc_chunks WHERE doc_id = 'd1'", params![], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        let leftover: i64 = conn
+            .query_row("SELECT COUNT(*) FROM doc_vectors", params![], |r| r.get(0))
+            .unwrap();
+        assert_eq!(leftover, 0, "旧向量行应已清空");
 
         let _ = std::fs::remove_dir_all(&fts_dir);
         let _ = std::fs::remove_dir_all(&vectors_dir);
@@ -2864,6 +2955,37 @@ mod tests {
         // 中断时刻未知：不伪造 ended_at
         assert!(extract.ended_at.is_none());
         // 补记 finish 失败
+        assert!(run.steps.iter().any(|s| s.step == STEP_FINISH && s.status == "failed"));
+    }
+
+    #[test]
+    fn run_recorder_flush_survives_reentrant_db_lock() {
+        // 第二十轮死锁回归：调用方持 db 锁再入 flush——若硬锁会自死锁，
+        // 且死锁线程攥着 db/fts/vectors 三把全局锁，整个应用冻结。
+        // 护栏语义：限时 try_lock，超时放弃落库立即返回（内存态仍正确，启动清扫兜底）。
+        let db = parking_lot::Mutex::new(test_db());
+        let recorder = RunRecorder::start(&db, "doc-reenter", "import", "prepare");
+        recorder.step(STEP_EXTRACT, "running", None);
+        // 模拟「持 db 锁时推 index/failed 事件」（旧版 index 失败分支的真实形态）
+        let guard = db.lock();
+        let began = std::time::Instant::now();
+        recorder.step(STEP_INDEX, "failed", Some("拒绝访问 (os error 5)".into()));
+        let elapsed = began.elapsed();
+        drop(guard);
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "持锁再入不得死锁，实际阻塞 {elapsed:?}"
+        );
+        // 确实经历了「等待→超时→跳过」而非瞬间获得（锁一直被本线程握着）
+        assert!(
+            elapsed >= std::time::Duration::from_millis(1_500),
+            "try_lock 应等待至超时后跳过，实际 {elapsed:?}"
+        );
+        // 释放锁后下一次 flush 恢复正常（旁路观测可丢一轮，不可永久哑）
+        recorder.step(STEP_FINISH, "failed", Some("收口".into()));
+        let runs = load_process_runs(&db.lock(), "doc-reenter").expect("查询历史");
+        let run = &runs[0];
+        assert_eq!(run.status, "failed");
         assert!(run.steps.iter().any(|s| s.step == STEP_FINISH && s.status == "failed"));
     }
 
