@@ -57,7 +57,12 @@ import {
   type FileViewerKind,
 } from "./session-drawer"
 import { useToast } from "@/components/toast"
-import { formatMessageTime, formatTokensCompact, stripContextTokens } from "@/lib/format"
+import {
+  formatBytes,
+  formatMessageTime,
+  formatTokensCompact,
+  stripContextTokens,
+} from "@/lib/format"
 import type { DocContent } from "@/lib/doc-view"
 import {
   createLocalMessage,
@@ -147,11 +152,14 @@ function UsageChip({ message }: { message: ChatMessage }) {
       <PopoverTrigger asChild>
         <button
           type="button"
-          aria-label={`查看消息用量明细，共 ${total} tokens`}
+          aria-label={`查看消息用量明细：本轮输入 ${input} tokens、输出 ${output} tokens，合计 ${total}`}
+          title={`本轮输入 ${formatTokensCompact(input)} · 输出 ${formatTokensCompact(output)}（合计 ${formatTokensCompact(total)}；上下文环形只计输入侧）`}
           className="mt-0.5 flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-transparent px-2 py-1 text-label font-medium text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring aria-expanded:border-border aria-expanded:bg-surface-selected aria-expanded:text-text-1"
         >
           <Database className="size-3" />
-          用量 {formatTokensCompact(total)} tok
+          <span className="tabular-nums">
+            ↑{formatTokensCompact(input)} ↓{formatTokensCompact(output)}
+          </span>
           {stats.interrupted ? <span className="text-[var(--text-3)]">· 已中断</span> : null}
         </button>
       </PopoverTrigger>
@@ -193,7 +201,7 @@ function UsageChip({ message }: { message: ChatMessage }) {
         ) : stats.roundInputTokens !== undefined ? (
           <p className="px-1 pt-1.5 text-label leading-relaxed text-text-3">
             本轮输入按新增内容（消息 + 注入上下文）估算；请求上下文为接口上报的完整
-            prompt（含历史）。
+            prompt（含历史）。输入与输出合计为本轮用量，上下文环形只计输入侧。
           </p>
         ) : null}
       </PopoverContent>
@@ -1319,9 +1327,10 @@ export function ChatView({
     expand: expandProcess,
     collapse: collapseProcess,
     snapshot: snapshotProcess,
-    generatingSessionId,
-    setGeneratingSession,
-    pendingConfirm,
+    generatingSessionIds,
+    startGeneratingSession,
+    stopGeneratingSession,
+    pendingConfirms,
     requestSessionConfirm,
     resolveSessionConfirm,
     clearSessionConfirm,
@@ -1332,12 +1341,14 @@ export function ChatView({
   const [knowledgeBases] = useKnowledgeBases()
   const { toast } = useToast()
   /**
-   * busy 从全局「正在生成的会话」派生：切到其它会话再切回，
-   * 生成中的会话仍显示停止按钮（修复切会话后按钮回到待发送态）。
+   * busy 按会话派生（A-18 并行）：切到其它会话再切回，
+   * 生成中的会话仍显示停止按钮；其它会话的生成不影响本会话。
    */
-  const busy = generatingSessionId === sessionId
-  /** 全局是否有任一生成在进行（跨会话并发守卫） */
-  const anyGenerating = generatingSessionId !== null
+  const busy = generatingSessionIds.includes(sessionId)
+  /** 并行生成上限（超出时提示等待，避免同时堆太多轮请求打爆端点） */
+  const MAX_PARALLEL_GENERATIONS = 3
+  const atParallelLimit =
+    !busy && generatingSessionIds.length >= MAX_PARALLEL_GENERATIONS
   /** 达到模型上下文 85% 时自动压缩（用户可在上下文面板里关闭） */
   const [autoCompact, setAutoCompact] = useLocalState("fangcun-auto-compact", true)
   /** 批量管理模式：按轮勾选删除 */
@@ -1419,8 +1430,9 @@ export function ChatView({
     window.addEventListener("resize", onResize)
     return () => window.removeEventListener("resize", onResize)
   }, [drawerOpen, drawerFull, sidebarCollapsed])
-  /** 「本轮不再询问」记忆（每轮生成开始时重置） */
-  const allowAllRef = React.useRef(false)
+  /** 「本轮不再询问」记忆（按会话索引：A-18 并行时一个会话的放行授权绝不外溢到
+   *  另一会话的审批；每轮生成开始时重置本会话） */
+  const allowAllRef = React.useRef<Record<string, boolean>>({})
   const scrollRef = React.useRef<HTMLDivElement>(null)
   /** 消息流内容列（ResizeObserver 观察其高度：异步块渲染完成后保持吸底） */
   const contentRef = React.useRef<HTMLDivElement>(null)
@@ -1606,23 +1618,22 @@ export function ChatView({
         }
       : undefined
   /**
-   * confirm 档的待确认请求：挂在发起它的会话上（切走再切回卡片仍在），
-   * 其它会话不可见；按钮经全局落定通道回写结论。
+   * confirm 档的待确认请求：按会话索引（A-18 并行时各会话各自挂起，切走再切回
+   * 卡片仍在，其它会话不可见）；按钮经按会话的落定通道回写结论。
    */
-  const activeConfirm: ActiveConfirm | null =
-    pendingConfirm && pendingConfirm.sessionId === sessionId
-      ? {
-          ...pendingConfirm.req,
-          onAllow: () => resolveSessionConfirm("approved"),
-          onAllowAll: () => {
-            allowAllRef.current = true
-            resolveSessionConfirm("approved")
-          },
-          onSkip: () => resolveSessionConfirm("skipped"),
-          onReject: () => resolveSessionConfirm("rejected"),
-          onAnswer: (answers) => resolveSessionConfirm("approved", answers),
-        }
-      : null
+  const activeConfirm: ActiveConfirm | null = pendingConfirms[sessionId]
+    ? {
+        ...pendingConfirms[sessionId].req,
+        onAllow: () => resolveSessionConfirm(sessionId, "approved"),
+        onAllowAll: () => {
+          allowAllRef.current[sessionId] = true
+          resolveSessionConfirm(sessionId, "approved")
+        },
+        onSkip: () => resolveSessionConfirm(sessionId, "skipped"),
+        onReject: () => resolveSessionConfirm(sessionId, "rejected"),
+        onAnswer: (answers) => resolveSessionConfirm(sessionId, "approved", answers),
+      }
+    : null
   React.useEffect(() => {
     const el = scrollRef.current
     if (el && !userScrolledRef.current) {
@@ -1797,7 +1808,7 @@ export function ChatView({
     const controller = new AbortController()
     // 中断控制器按会话索引：切走再切回仍可停止（生成状态在全局派生）
     abortControllers.set(sessionId, controller)
-    setGeneratingSession(sessionId)
+    startGeneratingSession(sessionId)
     updateMessage(sessionId, assistantId, {
       status: "streaming",
       content: "",
@@ -1846,17 +1857,17 @@ export function ChatView({
 
     // confirm 模式的审批通道：请求挂到全局（按会话存续，切走再切回卡片仍在）；
     // 「本轮不再询问」的记忆每轮重置（不覆盖高风险操作）；中断时按「跳过」落定
-    allowAllRef.current = false
+    allowAllRef.current[sessionId] = false
     // 本轮内计划审批已获批（exit_plan_mode 批准自动关闭计划模式）——
     // 轮末不再回写 enter_plan_mode 的计划开关（同轮先进后批时以最终态为准）
     let planApprovedThisRun = false
     const requestConfirm = (req: ConfirmRequest): Promise<ConfirmResolution> => {
       // question 类是结构化问答，不属于「本轮不再询问」可豁免的权限询问
-      if (allowAllRef.current && req.risk !== "high" && req.kind !== "question") {
+      if (allowAllRef.current[sessionId] && req.risk !== "high" && req.kind !== "question") {
         return Promise.resolve({ verdict: "approved" as const })
       }
       return new Promise<ConfirmResolution>((resolve) => {
-        const onAbort = () => resolveSessionConfirm("skipped")
+        const onAbort = () => resolveSessionConfirm(sessionId, "skipped")
         controller.signal.addEventListener("abort", onAbort, { once: true })
         requestSessionConfirm(sessionId, req).then((resolution) => {
           controller.signal.removeEventListener("abort", onAbort)
@@ -2114,10 +2125,10 @@ export function ChatView({
           process: toMessageProcess(finalState, interrupted),
         })
       }
-      // 生成态与审批挂起清场（未决审批按「跳过」落定）
+      // 生成态与审批挂起清场（未决审批按「跳过」落定；只移除本会话，并行中的其它会话不受影响）
       abortControllers.delete(sessionId)
       clearSessionConfirm(sessionId)
-      setGeneratingSession(null)
+      stopGeneratingSession(sessionId)
     }
   }
 
@@ -2173,8 +2184,22 @@ export function ChatView({
 
   // 主页发送创建的会话（autoStart）：进入会话页后自动发起首轮生成。
   // 原先主页发送只把输入当会话标题，消息本身不入库，表现为「输入被吞、会话无反应」。
+  // A-18：只受本会话自身生成态与并行上限约束（其它会话在跑不影响本会话首轮）；
+  // 达到上限时保持 autoStart 等待（上限释放后 effect 重跑自动开跑），并提示一次。
+  const autoStartQueuedRef = React.useRef<string | null>(null)
   React.useEffect(() => {
-    if (!session?.autoStart || anyGenerating) {
+    if (!session?.autoStart || busy) {
+      return
+    }
+    if (atParallelLimit) {
+      if (autoStartQueuedRef.current !== session.id) {
+        autoStartQueuedRef.current = session.id
+        toast(
+          "info",
+          `并行任务已达上限（${MAX_PARALLEL_GENERATIONS} 个）`,
+          "本轮将在其它会话完成后自动开始"
+        )
+      }
       return
     }
     if (autoStartConsumedRef.current === session.id) {
@@ -2219,9 +2244,9 @@ export function ChatView({
     queueMicrotask(() => {
       void runStream(assistantMsg.id, turns, plan)
     })
-    // 发送链路的闭包均在本组件体稳定声明（effect 之前），仅响应会话切换与运行态变化
+    // 发送链路的闭包均在本组件体稳定声明（effect 之前），仅响应会话切换与运行态 / 上限变化
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.id, session?.autoStart, anyGenerating])
+  }, [session?.id, session?.autoStart, busy, atParallelLimit])
 
   /* ———— 以下 hook（useEffect / useCallback / useMemo）及其依赖函数必须先于下方
      `if (!session)` 早退声明：session 缺失时早退会跳过后面的 hook，两种渲染的
@@ -2469,9 +2494,18 @@ export function ChatView({
   }
 
   const handleSend = (text: string, options: ComposerSendOptions) => {
-    if (anyGenerating) {
-      // 同一时间只允许一条生成：全局生成态与停止按钮共用同一事实源（多会话并行为 A-18）
-      toast("info", "已有任务在生成中", "等待当前任务完成后再发送新消息")
+    if (busy) {
+      // 本会话生成中：等待完成或先停止（A-18：其它会话的生成不阻塞本会话）
+      toast("info", "当前会话正在生成", "等待完成或点击停止后再发送新消息")
+      return
+    }
+    if (atParallelLimit) {
+      // 并行上限：提示等待而非静默拒绝
+      toast(
+        "info",
+        `并行任务已达上限（${MAX_PARALLEL_GENERATIONS} 个）`,
+        "等待其它会话的生成完成后再发送"
+      )
       return
     }
     if (!provider || !model) {
@@ -2481,6 +2515,18 @@ export function ChatView({
         "请在输入框下方选择模型，或前往 设置 → 模型 配置供应商"
       )
       return
+    }
+
+    // 大附件会整段内联进本轮请求：提示首帧可能较慢（避免误判卡死）
+    const largeAttach = options.refs.find(
+      (ref) => ref.kind === "attach" && (ref.size ?? 0) > 32 * 1024
+    )
+    if (largeAttach && largeAttach.size) {
+      toast(
+        "info",
+        "已内联大附件",
+        `「${largeAttach.name}」（${formatBytes(largeAttach.size)}）随本轮请求发送，模型首帧可能需要较长时间`
+      )
     }
 
     let outgoingText = text
@@ -2558,7 +2604,7 @@ export function ChatView({
   }
 
   const handleRetry = (assistantMsg: ChatMessage) => {
-    if (anyGenerating) {
+    if (busy || atParallelLimit) {
       return
     }
     const index = messages.findIndex((item) => item.id === assistantMsg.id)

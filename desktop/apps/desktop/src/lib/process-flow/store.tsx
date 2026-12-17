@@ -29,15 +29,23 @@ export type SessionConfirmRequest = {
 type ProcessFlowContextValue = {
   /** 按 sessionId 索引的过程流状态 */
   states: Record<string, ProcessState>
-  /** 正在生成的会话 id（busy = generatingSessionId === 当前会话；跨会话切换不丢） */
-  generatingSessionId: string | null
-  setGeneratingSession: (sessionId: string | null) => void
-  /** 当前挂起的审批请求（confirm 档；按会话存续） */
-  pendingConfirm: SessionConfirmRequest | null
+  /** 正在生成的会话 id（A-18 多会话并行：数组承载，多个会话可同时生成；
+   *  切走再切回据此恢复停止按钮状态） */
+  generatingSessionIds: string[]
+  /** 标记某会话开始生成（幂等） */
+  startGeneratingSession: (sessionId: string) => void
+  /** 标记某会话生成结束（只移除该会话，不影响并行中的其它会话） */
+  stopGeneratingSession: (sessionId: string) => void
+  /** 各会话挂起的审批请求（confirm 档；并行时多个会话可各有一条） */
+  pendingConfirms: Record<string, SessionConfirmRequest>
   /** 发起一条审批请求（confirm 档；Promise 在用户操作或中断时落定） */
   requestSessionConfirm: (sessionId: string, req: ConfirmRequest) => Promise<ConfirmResolution>
-  /** 落定当前审批请求（允许 / 跳过 / 拒绝；question 类附带答案） */
-  resolveSessionConfirm: (verdict: ConfirmVerdict, answers?: ConfirmAnswers) => void
+  /** 落定某会话的审批请求（允许 / 跳过 / 拒绝；question 类附带答案） */
+  resolveSessionConfirm: (
+    sessionId: string,
+    verdict: ConfirmVerdict,
+    answers?: ConfirmAnswers
+  ) => void
   /** 清除某会话的审批请求（轮次结束兜底；未决时按「跳过」落定） */
   clearSessionConfirm: (sessionId: string) => void
   /** 统一事件入口（去重/缓冲/聚合/流转） */
@@ -68,42 +76,72 @@ const ProcessFlowContext = React.createContext<ProcessFlowContextValue | undefin
 export function ProcessFlowProvider({ children }: { children: React.ReactNode }) {
   const [states, setStates] = React.useState<Record<string, ProcessState>>({})
   const [expanded, setExpanded] = React.useState<Record<string, boolean>>({})
-  /** 正在生成的会话 id（与「停止按钮 = busy」共用同一事实源，跨会话切换不丢） */
-  const [generatingSessionId, setGeneratingSessionId] = React.useState<string | null>(null)
-  /** confirm 档的挂起审批（挂在发起会话上；resolver 存 ref 以便落定 Promise） */
-  const [pendingConfirm, setPendingConfirm] = React.useState<SessionConfirmRequest | null>(null)
-  const confirmResolveRef = React.useRef<((resolution: ConfirmResolution) => void) | null>(null)
+  /** 正在生成的会话 id 集合（A-18：多会话并行；停止按钮按会话派生） */
+  const [generatingSessionIds, setGeneratingSessionIds] = React.useState<string[]>([])
+  /** confirm 档的挂起审批（按会话索引：并行时多个会话可各自等待用户答复） */
+  const [pendingConfirms, setPendingConfirms] = React.useState<
+    Record<string, SessionConfirmRequest>
+  >({})
+  const confirmResolvers = React.useRef<Map<string, (resolution: ConfirmResolution) => void>>(
+    new Map()
+  )
   /** 同步真值：事件先落到这里（可同步读取快照），再镜像给 React 渲染 */
   const statesRef = React.useRef<Record<string, ProcessState>>({})
   const reconnectRef = React.useRef<ReconnectFn | null>(null)
   const reconnectTimers = React.useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
   const dispatchers = React.useRef<Map<string, ReturnType<typeof createRafDispatcher>>>(new Map())
 
+  const startGeneratingSession = React.useCallback((sessionId: string) => {
+    setGeneratingSessionIds((current) =>
+      current.includes(sessionId) ? current : [...current, sessionId]
+    )
+  }, [])
+
+  const stopGeneratingSession = React.useCallback((sessionId: string) => {
+    setGeneratingSessionIds((current) =>
+      current.includes(sessionId) ? current.filter((id) => id !== sessionId) : current
+    )
+  }, [])
+
   /** 发起审批：同一条 Promise 在 resolveSessionConfirm / clearSessionConfirm 时落定 */
   const requestSessionConfirm = React.useCallback(
     (sessionId: string, req: ConfirmRequest) => {
       return new Promise<ConfirmResolution>((resolve) => {
-        confirmResolveRef.current = resolve
-        setPendingConfirm({ sessionId, req })
+        confirmResolvers.current.set(sessionId, resolve)
+        setPendingConfirms((current) => ({ ...current, [sessionId]: { sessionId, req } }))
       })
     },
     []
   )
 
   const resolveSessionConfirm = React.useCallback(
-    (verdict: ConfirmVerdict, answers?: ConfirmAnswers) => {
-      setPendingConfirm(null)
-      const resolve = confirmResolveRef.current
-      confirmResolveRef.current = null
+    (sessionId: string, verdict: ConfirmVerdict, answers?: ConfirmAnswers) => {
+      setPendingConfirms((current) => {
+        if (!(sessionId in current)) {
+          return current
+        }
+        const next = { ...current }
+        delete next[sessionId]
+        return next
+      })
+      const resolve = confirmResolvers.current.get(sessionId)
+      confirmResolvers.current.delete(sessionId)
       resolve?.({ verdict, answers })
     },
     []
   )
 
   const clearSessionConfirm = React.useCallback((sessionId: string) => {
-    setPendingConfirm((current) => (current?.sessionId === sessionId ? null : current))
-    const resolve = confirmResolveRef.current
-    confirmResolveRef.current = null
+    setPendingConfirms((current) => {
+      if (!(sessionId in current)) {
+        return current
+      }
+      const next = { ...current }
+      delete next[sessionId]
+      return next
+    })
+    const resolve = confirmResolvers.current.get(sessionId)
+    confirmResolvers.current.delete(sessionId)
     resolve?.({ verdict: "skipped" })
   }, [])
 
@@ -233,9 +271,10 @@ export function ProcessFlowProvider({ children }: { children: React.ReactNode })
   const value = React.useMemo(
     () => ({
       states,
-      generatingSessionId,
-      setGeneratingSession: setGeneratingSessionId,
-      pendingConfirm,
+      generatingSessionIds,
+      startGeneratingSession,
+      stopGeneratingSession,
+      pendingConfirms,
       requestSessionConfirm,
       resolveSessionConfirm,
       clearSessionConfirm,
@@ -250,8 +289,10 @@ export function ProcessFlowProvider({ children }: { children: React.ReactNode })
     }),
     [
       states,
-      generatingSessionId,
-      pendingConfirm,
+      generatingSessionIds,
+      startGeneratingSession,
+      stopGeneratingSession,
+      pendingConfirms,
       requestSessionConfirm,
       resolveSessionConfirm,
       clearSessionConfirm,

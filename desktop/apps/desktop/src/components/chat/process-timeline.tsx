@@ -894,7 +894,19 @@ export function ProcessTimeline({
   // 运行中走秒计时（useNow 每秒刷新；渲染期不允许直接读 Date.now()）
   const now = useNow(running)
   if (steps.length === 0) {
-    return null
+    // 尚无任何后端步骤（大附件 / 长思考时首帧等待可达数分钟）：先给出运行中
+    // 状态与计时，避免「发送后界面毫无反馈」的假死观感（步骤到达后自动切换）
+    if (!running) {
+      return null
+    }
+    return (
+      <BlockHeader
+        running
+        elapsedMs={Math.max(0, now - startedAt)}
+        expanded={false}
+        onToggle={onExpand}
+      />
+    )
   }
   const elapsedMs = running
     ? Math.max(0, now - startedAt)
