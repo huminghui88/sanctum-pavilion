@@ -21,6 +21,7 @@ mod vecs;
 use std::collections::HashMap;
 
 use parking_lot::Mutex;
+use tauri::Manager;
 
 pub struct AppState {
     /// SQLite 元数据（项目 / 会话 / 消息 / 供应商 / 知识库配置 / kv）
@@ -35,8 +36,10 @@ pub struct AppState {
     pub agents: Mutex<HashMap<String, agent::AgentEntry>>,
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
+/// 启动副作用装配（数据层初始化，见 run 内调用处注释）：
+/// 全部推迟到 setup 钩子执行——插件初始化先于 setup，第二实例在 single-instance
+/// 插件阶段即退出，绝不会重复打开 SQLite / Tantivy 锁或重放迁移。
+fn bootstrap_state() -> (AppState, std::path::PathBuf) {
     // 数据目录约束：稳定数据落 <root>/data，可重建缓存落 <root>/cache（root 默认运行目录）
     let root = paths::storage_root();
     paths::fold_legacy_layout(&root); // 老单 cache 布局一次性折叠到 data / cache 分层
@@ -72,10 +75,22 @@ pub fn run() {
         client: reqwest::Client::new(),
         agents: Mutex::new(HashMap::new()),
     };
+    (state, webview_dir)
+}
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
     tauri::Builder::default()
+        // 单实例锁必须最先注册：第二实例在插件初始化阶段即退出（不建窗口、不跑
+        // setup 里的数据层副作用），并把请求转给首实例回调——唤起并聚焦已有主窗口
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
-        .manage(state)
         .invoke_handler(tauri::generate_handler![
             commands::db_load_all,
             commands::db_save_projects,
@@ -112,6 +127,11 @@ pub fn run() {
             commands::doc_preview_doc,
         ])
         .setup(move |app| {
+            // 数据层副作用（storage 根折叠 / 迁移 / SQLite / Tantivy / MonaVec）
+            // 全部在本钩子执行——插件初始化已在此之前完成单实例拦截
+            let (state, webview_dir) = bootstrap_state();
+            app.manage(state);
+
             // 主窗口代码创建：webview 数据目录（localStorage 等）指向存储根下的 cache/webview
             let mut builder =
                 tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
