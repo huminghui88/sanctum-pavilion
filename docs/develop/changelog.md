@@ -2,6 +2,22 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。设计决策见 docs/design/。
 
+## 2026-12-17 · 第十轮：顶栏去「返回主页」钮
+
+**目标**：按用户要求删除窗口顶栏「返回主页」按钮及相关代码。
+
+### 变更清单
+
+1. `title-bar.tsx`：删按钮块（含 Tooltip）与 `ArrowLeft` 导入、`selectedSessionId` / `selectSession` 解构；头注释同步——顶栏入口收敛为侧栏折叠钮 + 新建任务
+2. 回主页路径不受影响：侧栏选中态切换与「新建任务」（`requestNewTask` → startDraft → `selectSession(null)`）均可回到草稿态；「从会话返回主页」的 composer 恢复逻辑（workbench）保持原样（事件触发源仍在）
+3. architecture.md §6.1 顶栏描述同步
+
+### 验证
+
+- `npx eslint .` 0/0、`npm run typecheck`、`npm run build` ✅；grep「返回主页」src 内仅剩行为描述注释 ✅
+
+---
+
 ## 2026-12-17 · 第九轮：阶段 0 止血（A-09 / A-13 / A-10 / A-16 / A-17）
 
 **目标**：按 [todo.md](./todo.md) §0 阶段 0 顺序，消除真实缺陷与工程空白：条件 Hook 崩溃隐患、多开数据竞争风险、CI 缺位、死代码与过时文案。

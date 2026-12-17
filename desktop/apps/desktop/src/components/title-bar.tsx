@@ -2,7 +2,6 @@ import * as React from "react"
 
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import {
-  ArrowLeft,
   Minus,
   PanelLeftClose,
   PanelLeftOpen,
@@ -25,7 +24,7 @@ const TOP_BUTTON =
 
 /**
  * 自绘标题栏（decorations: false 的窗口壳）：侧栏折叠钮（logo 即按钮）+
- * 返回主页 / 新建任务 + 拖拽区 + 窗口控制钮。
+ * 新建任务 + 拖拽区 + 窗口控制钮。
  * 品牌收敛为 logo 一处（侧栏不再有品牌行）；双击标题栏切换最大化。
  */
 export function TitleBar() {
@@ -33,8 +32,6 @@ export function TitleBar() {
   const {
     sidebarCollapsed,
     toggleSidebar,
-    selectedSessionId,
-    selectSession,
     closeSettings,
     requestNewTask,
   } = useWorkbench()
@@ -97,24 +94,6 @@ export function TitleBar() {
         aria-hidden="true"
         className="mx-1 h-4 w-px shrink-0 bg-border-strong"
       />
-      {selectedSessionId !== null ? (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label="返回主页"
-              onClick={() => {
-                closeSettings()
-                selectSession(null)
-              }}
-              className={TOP_BUTTON}
-            >
-              <ArrowLeft className="size-4" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">返回主页</TooltipContent>
-        </Tooltip>
-      ) : null}
       <Tooltip>
         <TooltipTrigger asChild>
           <button

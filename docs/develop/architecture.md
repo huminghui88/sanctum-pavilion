@@ -136,7 +136,7 @@ apps/web/src/assets/brand-icons/*.svg
 
 | 层 | 选型 | 职责 |
 | --- | --- | --- |
-| 壳 | Tauri 2.13 | 无边框窗口 + 自绘标题栏（`TitleBar`，decorations: false，挂在 Provider 链内以复用 store 与 Tooltip）；**窗口布局（本轮改版）**：品牌收敛为顶栏 logo 一处——logo 即侧栏折叠钮（悬浮浮现 PanelLeftClose/Open 覆盖层，Ctrl+B 等价），其右依次为分隔线、返回主页（仅选中会话时显示，`selectSession(null)` + 关设置覆盖层）、新建任务（store `requestNewTask()` 信号 → 工作台消费 `newTaskRequest` 走 startDraft 链路）；侧栏不再有 h-14 品牌行（顶部直接「新建任务」），折叠即完全隐藏（CollapsedRail 窄栏已移除，主区全幅），折叠态收敛于 store（`sidebarCollapsed/toggleSidebar`，持久化 localStorage `fangcun-sidebar`，无记录时窄窗自动折叠）；webview 数据目录指向 `<R>/cache/webview`（R 为可迁移的存储根）；**单实例（A-13）**：`tauri-plugin-single-instance` 最先注册，第二实例在插件初始化阶段（先于 `setup` 钩子）即退出，并把请求转给首实例回调唤起聚焦主窗口 `main`；启动数据层副作用（存储根折叠 / 迁移标记 / SQLite / Tantivy / MonaVec / AppState 装配，`bootstrap_state()`）全部在 `setup` 内执行——多开不再竞争 WAL / 索引锁，也不会重放迁移 |
+| 壳 | Tauri 2.13 | 无边框窗口 + 自绘标题栏（`TitleBar`，decorations: false，挂在 Provider 链内以复用 store 与 Tooltip）；**窗口布局（本轮改版）**：品牌收敛为顶栏 logo 一处——logo 即侧栏折叠钮（悬浮浮现 PanelLeftClose/Open 覆盖层，Ctrl+B 等价），其右依次为分隔线、新建任务（store `requestNewTask()` 信号 → 工作台消费 `newTaskRequest` 走 startDraft 链路）；顶栏「返回主页」钮已移除（回主页经侧栏点击未选中态 / 新建任务草稿态）；侧栏不再有 h-14 品牌行（顶部直接「新建任务」），折叠即完全隐藏（CollapsedRail 窄栏已移除，主区全幅），折叠态收敛于 store（`sidebarCollapsed/toggleSidebar`，持久化 localStorage `fangcun-sidebar`，无记录时窄窗自动折叠）；webview 数据目录指向 `<R>/cache/webview`（R 为可迁移的存储根）；**单实例（A-13）**：`tauri-plugin-single-instance` 最先注册，第二实例在插件初始化阶段（先于 `setup` 钩子）即退出，并把请求转给首实例回调唤起聚焦主窗口 `main`；启动数据层副作用（存储根折叠 / 迁移标记 / SQLite / Tantivy / MonaVec / AppState 装配，`bootstrap_state()`）全部在 `setup` 内执行——多开不再竞争 WAL / 索引锁，也不会重放迁移 |
 | 前端 | React 19 + Vite 8（dev 端口 5183） | 只做 UI 与过程流呈现：组件、状态编排、审批卡片、Markdown 渲染 |
 | 后端 | Rust（`apps/desktop/src-tauri`） | 持久化、检索、供应商 HTTP 的唯一执行者 |
 
