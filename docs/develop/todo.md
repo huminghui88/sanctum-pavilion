@@ -9,7 +9,7 @@
 | 阶段 | 主题 | 任务 | 说明 |
 | --- | --- | --- | --- |
 | 0 | 止血 | A-09 → A-13 → A-10 → A-16 → A-17 | ✅ 2026-12-17 全部完成（CI 首跑两 job 全绿）；先消除真实缺陷与工程空白 |
-| 1 | 补齐已承诺能力 | A-01 → A-02 → A-03 → A-05 → A-04+B-03 | 路线图承诺过 / UI 已就绪只差接线 |
+| 1 | 补齐已承诺能力 | A-01 → A-02 → A-03 → A-05 → A-04+B-03 | ✅ A-01（2026-12-17）；路线图承诺过 / UI 已就绪只差接线 |
 | 2 | 智能体循环强化 | B-01 → B-02 → B-04 | 对标收益最大的三件 |
 | 3 | 体验扩展 | B-10 → B-11 → B-05 → B-12/B-13 → A-06~A-08、A-11、A-12、A-18 → B-16/B-18 | 按需穿插 |
 | 4 | 平台化（按需） | B-21/B-22 → B-24 → 其余 P3 | 有真实个人需求再做 |
@@ -77,18 +77,20 @@
 **验收**：
 - [x] grep「原型」仅剩有意保留的边界说明（workbench 对原型 web 版的对比注释、store 启动边界说明共 2 处）；UI 无「模拟 / 演示」自嘲字样（过程流「模拟」角标为持久化快照兼容字段，模型不可用回退时属实显示）
 
-### A-01 MCP 真实握手并入工具注册表 `P1`·阶段 1
+### A-01 MCP 真实握手并入工具注册表 `P1`·阶段 1 ✅ 2026-12-17
 
 **现状**：README 路线图第 2 项。前端 MCP 子页 UI 完整（接入/导入/详情），但 `extensions-data.ts` 的 `deriveMcpTools` 用种子哈希伪造工具列表（700ms setTimeout 假装同步）；后端零 MCP 代码；**已同步的「工具」完全不进 agent 循环**——「接入 MCP 三步」承诺缺第三步。
 
 **动作**：
-- [ ] Rust 侧 MCP 客户端：stdio + HTTP/SSE 传输、initialize / tools-list / tools-call 握手（评估官方 rust-sdk vs 轻量自研 JSON-RPC）
-- [ ] MCP 配置以后端为权威落库（前端 `parseMcpConfig` 的 mcpServers JSON 解析可复用）
-- [ ] agent/tools 注册表按「已启用 MCP 服务器」动态并入外部工具：命名空间前缀防冲突、能力门控、外部工具默认中风险走审批矩阵
-- [ ] 前端删除 `deriveMcpTools`，同步按钮改真实握手，失败给诊断文案（进程退出 / 超时 / 协议错误分类）
+- [x] Rust 侧 MCP 客户端：选型定案官方 rmcp SDK（3.15，client + stdio/Streamable HTTP 传输 + which-command 解析 Windows .cmd shim）；新增 `mcp/client.rs`（连接/握手/工具映射/调用转发/错误分类，命令白名单校验、argv 直传不经 shell）、`mcp/mod.rs` 连接池（按配置指纹复用/重建，Drop 回收子进程）、`mcp/config.rs`（kv 键 `fangcun-mcp-servers` 结构化 command/args/env/url + 旧 endpoint 拍平数据迁移）
+- [x] MCP 配置以后端为权威落库：agent 轮次循环直接读 kv 装配外部工具面；前端 `parseMcpConfig` 保留导入解析职责并升级为结构化输出
+- [x] agent/tools 注册表按「已启用 MCP 服务器」动态并入外部工具：命名空间 `mcp__<serverId>__<tool>`（限长 64、索引表保留原名）、能力门控（未启用/无工具不进面）、readOnlyHint→低风险计划模式可用否则中风险走审批矩阵、结果文本 20K 钳制；新 IPC `mcp_sync_tools` + 系统提示词「外部工具（MCP）」段
+- [x] 前端删除 `deriveMcpTools`，同步按钮改真实握手（`mcpSyncTools` → 后端 initialize → tools/list），失败按 配置/进程/握手/列表 分类给诊断 toast；McpDialog 拆结构化表单（命令单 token + 参数逐行 + env KEY=VALUE / URL 校验），编辑连接目标变更自动清工具重同步
 
 **验收**：
-- [ ] 配置一个真实 stdio MCP server（如 filesystem）后：同步列出真实工具；会话内模型调用返回真实结果；禁用服务器后工具面即时收缩；`grep deriveMcpTools` 无结果
+- [x] 协议级端到端测试（`mcp/client.rs::e2e_filesystem_stdio_roundtrip`，`--ignored` 本机跑）：npx 真实拉起 `@modelcontextprotocol/server-filesystem` → initialize 握手 → tools/list 列出真实工具（read_file 的 readOnlyHint=true 正确映射）→ tools/call 读回真实文件内容；cargo test 115 项全绿
+- [x] `grep deriveMcpTools` 无结果（源码内；`.mimosa/hook-state` 基线快照除外）；eslint 0/0 + typecheck + build 全绿
+- [ ] GUI 人工确认（沿阶段 0 回归流程）：设置页接入 filesystem server 同步真实工具 → 会话内模型调用返回真实结果 → 禁用后下一轮工具面即时收缩
 
 ### A-02 OCR / VLM 摄入管线 `P1`·阶段 1
 

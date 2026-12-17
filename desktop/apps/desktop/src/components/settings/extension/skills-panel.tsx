@@ -36,8 +36,9 @@ import {
 import { Input } from "@workspace/ui/components/input"
 import { Switch } from "@workspace/ui/components/switch"
 import { Textarea } from "@workspace/ui/components/textarea"
-import { deriveMcpTools, parseMcpConfig } from "@/lib/extensions-data"
-import { pickSkillZip } from "@/lib/tauri"
+import { parseMcpConfig, toMcpToolMeta } from "@/lib/extensions-data"
+import { mcpSyncTools, pickSkillZip } from "@/lib/tauri"
+import { mcpServerTarget } from "@/lib/types"
 import type {
   McpImportEntry,
   McpServer,
@@ -440,25 +441,36 @@ function McpSection() {
   const [syncingIds, setSyncingIds] = useState<string[]>([])
   const [importOpen, setImportOpen] = useState(false)
 
-  /** 同步工具列表（当前为确定性推导的演示数据；真实 MCP 握手见 docs/develop/todo.md A-01） */
+  /** 同步工具列表（A-01 真实握手）：后端 initialize → tools/list，失败给分类诊断 */
   const syncTools = (server: McpServer) => {
-    setSyncingIds((current) =>
-      current.includes(server.id) ? current : [...current, server.id]
-    )
-    setTimeout(() => {
-      const tools = deriveMcpTools({ name: server.name, endpoint: server.endpoint })
-      const syncedAt = nowStamp()
-      setServers((current) =>
-        current.map((item) =>
-          item.id === server.id ? { ...item, tools, syncedAt } : item
+    if (syncingIds.includes(server.id)) {
+      return
+    }
+    setSyncingIds((current) => [...current, server.id])
+    void mcpSyncTools(server)
+      .then((result) => {
+        const tools = result.tools.map(toMcpToolMeta)
+        const syncedAt = result.syncedAt || nowStamp()
+        setServers((current) =>
+          current.map((item) =>
+            item.id === server.id ? { ...item, tools, syncedAt } : item
+          )
         )
-      )
-      setSyncingIds((current) => current.filter((id) => id !== server.id))
-      if (detail?.id === server.id) {
-        setDetail((current) => (current ? { ...current, tools, syncedAt } : current))
-      }
-      toast("success", "工具列表已同步", `「${server.name}」提供 ${tools.length} 个工具`)
-    }, 700)
+        setDetail((current) =>
+          current?.id === server.id ? { ...current, tools, syncedAt } : current
+        )
+        toast("success", "工具列表已同步", `「${server.name}」提供 ${tools.length} 个工具`)
+      })
+      .catch((error: unknown) => {
+        toast(
+          "danger",
+          "MCP 同步失败",
+          error instanceof Error ? error.message : "无法与该服务器握手"
+        )
+      })
+      .finally(() => {
+        setSyncingIds((current) => current.filter((id) => id !== server.id))
+      })
   }
 
   /** 批量接入（来自导入配置）：登记后逐个连接并同步工具列表 */
@@ -558,7 +570,7 @@ function McpSection() {
                     )}
                   </div>
                   <p className="mt-0.5 truncate font-mono text-label text-text-3">
-                    {server.endpoint}
+                    {mcpServerTarget(server)}
                   </p>
                 </div>
                 <div
@@ -634,13 +646,23 @@ function McpSection() {
               setDialog(null)
               syncTools(created)
             } else {
+              // 连接目标（transport + command/args 或 url）变更时旧工具清单作废，需重连重同步
+              const targetChanged = mcpServerTarget(draft) !== mcpServerTarget(dialog.server)
+              const updated: McpServer = {
+                ...dialog.server,
+                ...draft,
+                ...(targetChanged ? { tools: [], syncedAt: undefined } : {}),
+              }
               setServers((current) =>
-                current.map((item) =>
-                  item.id === dialog.server.id ? { ...item, ...draft } : item
-                )
+                current.map((item) => (item.id === updated.id ? updated : item))
               )
-              toast("success", "接入配置已保存", `「${draft.name}」的连接信息已更新`)
               setDialog(null)
+              if (targetChanged) {
+                toast("info", "连接信息已更新", `正在重新连接「${draft.name}」并同步工具列表…`)
+                syncTools(updated)
+              } else {
+                toast("success", "接入配置已保存", `「${draft.name}」的连接信息已更新`)
+              }
             }
           }}
           onClose={() => setDialog(null)}
@@ -661,7 +683,7 @@ function McpSection() {
               <div className="lite flex items-center gap-2 rounded-lg px-3 py-2 text-label">
                 <Badge>{TRANSPORT_LABELS[detail.transport]}</Badge>
                 <span className="min-w-0 flex-1 truncate font-mono text-text-2">
-                  {detail.endpoint}
+                  {mcpServerTarget(detail)}
                 </span>
                 <span className="shrink-0 text-text-3">
                   {detail.tools.length > 0
@@ -682,6 +704,9 @@ function McpSection() {
                         <span className="font-mono text-body-sm font-semibold text-text-1">
                           {tool.name}
                         </span>
+                        {tool.readOnly ? (
+                          <Badge variant="info">只读</Badge>
+                        ) : null}
                       </div>
                       <p className="mt-1 text-caption leading-relaxed text-text-3">
                         {tool.description}
@@ -862,7 +887,7 @@ function McpImportDialog({
                   </span>
                   <Badge>{TRANSPORT_LABELS[entry.transport]}</Badge>
                   <span className="min-w-0 flex-1 truncate font-mono text-label text-text-3">
-                    {entry.endpoint}
+                    {mcpServerTarget(entry)}
                   </span>
                   {existingNames.has(entry.name) ? <Badge>已接入</Badge> : null}
                 </div>
@@ -888,7 +913,22 @@ function McpImportDialog({
   )
 }
 
-/** 接入 / 编辑外部 MCP 服务器弹窗 */
+/** 接入 / 编辑弹窗的保存草稿：与后端 McpServerConfig 的结构化字段对齐 */
+type McpDraft = {
+  name: string
+  transport: McpTransport
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  url?: string
+  enabled: boolean
+}
+
+/**
+ * 接入 / 编辑外部 MCP 服务器弹窗。
+ * stdio：命令须为单个可执行文件名（参数逐行填写，避免整行空格拆分歧义）；
+ * http / sse：端点须为 http(s) 地址。
+ */
 function McpDialog({
   mode,
   server,
@@ -897,18 +937,41 @@ function McpDialog({
 }: {
   mode: "create" | "edit"
   server: McpServer | null
-  onSave: (draft: { name: string; transport: McpTransport; endpoint: string; enabled: boolean }) => void
+  onSave: (draft: McpDraft) => void
   onClose: () => void
 }) {
   const [name, setName] = useState(server?.name ?? "")
   const [transport, setTransport] = useState<McpTransport>(server?.transport ?? "stdio")
-  const [endpoint, setEndpoint] = useState(server?.endpoint ?? "")
+  const [command, setCommand] = useState(server?.command ?? "")
+  const [argsText, setArgsText] = useState((server?.args ?? []).join("\n"))
+  const [envText, setEnvText] = useState(
+    Object.entries(server?.env ?? {})
+      .map(([key, value]) => `${key}=${value}`)
+      .join("\n")
+  )
+  const [url, setUrl] = useState(server?.url ?? "")
   const [enabled, setEnabled] = useState(server?.enabled ?? true)
 
-  const endpointValid =
-    transport === "stdio"
-      ? endpoint.trim().length > 0
-      : /^https?:\/\//i.test(endpoint.trim())
+  const commandTrimmed = command.trim()
+  // 与后端 client.rs 的校验对齐：单个 token、不含空白（参数走 args 列表）
+  const commandValid = commandTrimmed.length > 0 && !/\s/.test(commandTrimmed)
+  const urlValid = /^https?:\/\//i.test(url.trim())
+  const targetValid = transport === "stdio" ? commandValid : urlValid
+
+  /** 参数：每行一个（直传给子进程 argv，不经 shell 拆分） */
+  const args = argsText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+
+  /** 环境变量：KEY=VALUE 每行一个 */
+  const env: Record<string, string> = {}
+  for (const line of envText.split(/\r?\n/)) {
+    const eq = line.indexOf("=")
+    if (eq > 0) {
+      env[line.slice(0, eq).trim()] = line.slice(eq + 1).trim()
+    }
+  }
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -947,31 +1010,73 @@ function McpDialog({
               triggerClassName="h-9 w-full"
             />
           </div>
-          <div className="flex flex-col gap-1.5">
-            <span className="text-body-sm font-semibold text-text-2">
-              {transport === "stdio" ? "启动命令" : "服务地址"}
-            </span>
-            <Input
-              value={endpoint}
-              onChange={(event) => setEndpoint(event.target.value)}
-              placeholder={
-                transport === "stdio"
-                  ? "如：npx -y @modelcontextprotocol/server-postgres"
-                  : "https://mcp.example.com/mcp"
-              }
-              className="h-9 rounded-lg font-mono text-body-sm"
-            />
-            <span className="text-label leading-relaxed text-text-3">
-              {transport === "stdio"
-                ? "在本机启动外部 MCP 服务进程（如由 npx / uvx 拉起）。"
-                : "外部 MCP 服务提供的端点地址，须为 http(s) 地址。"}
-            </span>
-            {transport !== "stdio" && endpoint.trim() && !endpointValid ? (
-              <span className="text-label text-status-danger">
-                端点必须为 http(s) 地址
+          {transport === "stdio" ? (
+            <>
+              <div className="flex flex-col gap-1.5">
+                <span className="text-body-sm font-semibold text-text-2">启动命令</span>
+                <Input
+                  value={command}
+                  onChange={(event) => setCommand(event.target.value)}
+                  placeholder="如：npx、uvx 或 node"
+                  className="h-9 rounded-lg font-mono text-body-sm"
+                />
+                <span className="text-label leading-relaxed text-text-3">
+                  只填可执行文件本身，在本机启动外部 MCP 服务进程；参数填到下面。
+                </span>
+                {commandTrimmed && !commandValid ? (
+                  <span className="text-label text-status-danger">
+                    命令不能含空格，请把参数逐行填到「命令参数」。
+                  </span>
+                ) : null}
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <span className="text-body-sm font-semibold text-text-2">命令参数</span>
+                <Textarea
+                  value={argsText}
+                  onChange={(event) => setArgsText(event.target.value)}
+                  rows={3}
+                  placeholder={"-y\n@modelcontextprotocol/server-filesystem\nD:\\shared-docs"}
+                  className="min-h-0 rounded-lg font-mono text-body-sm"
+                />
+                <span className="text-label leading-relaxed text-text-3">
+                  每行一个参数，直传给进程（不经 shell 拆分）。
+                </span>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <span className="text-body-sm font-semibold text-text-2">
+                  环境变量（可选）
+                </span>
+                <Textarea
+                  value={envText}
+                  onChange={(event) => setEnvText(event.target.value)}
+                  rows={2}
+                  placeholder={"API_KEY=..."}
+                  className="min-h-0 rounded-lg font-mono text-body-sm"
+                />
+                <span className="text-label leading-relaxed text-text-3">
+                  每行 KEY=VALUE，附加给子进程环境。
+                </span>
+              </div>
+            </>
+          ) : (
+            <div className="flex flex-col gap-1.5">
+              <span className="text-body-sm font-semibold text-text-2">服务地址</span>
+              <Input
+                value={url}
+                onChange={(event) => setUrl(event.target.value)}
+                placeholder="https://mcp.example.com/mcp"
+                className="h-9 rounded-lg font-mono text-body-sm"
+              />
+              <span className="text-label leading-relaxed text-text-3">
+                外部 MCP 服务提供的端点地址，须为 http(s) 地址。
               </span>
-            ) : null}
-          </div>
+              {url.trim() && !urlValid ? (
+                <span className="text-label text-status-danger">
+                  端点必须为 http(s) 地址
+                </span>
+              ) : null}
+            </div>
+          )}
           <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2.5">
             <span className="text-body-sm font-semibold text-text-1">
               接入后启用
@@ -988,9 +1093,29 @@ function McpDialog({
             取消
           </Button>
           <Button
-            disabled={!name.trim() || !endpointValid}
+            disabled={!name.trim() || !targetValid}
             onClick={() =>
-              onSave({ name: name.trim(), transport, endpoint: endpoint.trim(), enabled })
+              onSave(
+                transport === "stdio"
+                  ? {
+                      name: name.trim(),
+                      transport,
+                      command: commandTrimmed,
+                      ...(args.length > 0 ? { args } : {}),
+                      ...(Object.keys(env).length > 0 ? { env } : {}),
+                      url: undefined,
+                      enabled,
+                    }
+                  : {
+                      name: name.trim(),
+                      transport,
+                      url: url.trim(),
+                      command: undefined,
+                      args: undefined,
+                      env: undefined,
+                      enabled,
+                    }
+              )
             }
           >
             保存

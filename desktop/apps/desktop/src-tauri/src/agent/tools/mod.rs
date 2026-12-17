@@ -117,12 +117,14 @@ fn tool(name: &str, description: &str, schema: Value) -> ToolSpec {
 }
 
 /// 组装本轮可用的工具面。has_workspace 决定文件 / 命令工具；kb_enabled 决定
-/// 知识库工具；plan_mode 决定是否暴露 exit_plan_mode；has_skills 决定 load_skill。
+/// 知识库工具；plan_mode 决定是否暴露 exit_plan_mode；has_skills 决定 load_skill；
+/// mcp_specs 为已启用 MCP 服务器的外部工具面（A-01，命名空间 mcp__ 前缀）。
 pub fn registry(
     has_workspace: bool,
     kb_enabled: bool,
     plan_mode: bool,
     has_skills: bool,
+    mcp_specs: &[ToolSpec],
 ) -> Vec<ToolSpec> {
     let mut specs = Vec::new();
     if has_workspace {
@@ -346,6 +348,8 @@ pub fn registry(
             }),
         ));
     }
+    // 外部 MCP 工具（A-01）：命名空间名已在 mcp 层装配，这里原样并入
+    specs.extend(mcp_specs.iter().cloned());
     specs
 }
 
@@ -374,8 +378,14 @@ fn file_exists(roots: &[String], rel: &str) -> bool {
     false
 }
 
-/// 工具调用 → 步骤描述；未知工具返回 None（循环据此回错误结果）
-pub fn describe(name: &str, args: &Value, roots: &[String]) -> Option<Descriptor> {
+/// 工具调用 → 步骤描述；未知工具返回 None（循环据此回错误结果）。
+/// mcp_index 为外部 MCP 工具索引（键 = 模型可见的 mcp__ 命名空间名）。
+pub fn describe(
+    name: &str,
+    args: &Value,
+    roots: &[String],
+    mcp_index: &std::collections::HashMap<String, crate::mcp::client::McpToolRef>,
+) -> Option<Descriptor> {
     let descriptor = match name {
         "list_files" => Descriptor {
             kind: crate::agent::protocol::step_kind::TOOL_CALL,
@@ -506,9 +516,34 @@ pub fn describe(name: &str, args: &Value, roots: &[String]) -> Option<Descriptor
             risk: Risk::Low,
             control: Control::ExitPlan,
         },
-        _ => return None,
+        _ => {
+            // 外部 MCP 工具（A-01）：readOnlyHint 降为低风险（计划模式可用），
+            // 其余默认中风险走审批矩阵
+            let reference = mcp_index.get(name)?;
+            Descriptor {
+                kind: crate::agent::protocol::step_kind::TOOL_CALL,
+                title: format!("MCP · {} · {}", reference.server.name, reference.tool),
+                payload: json!({
+                    "args": brief_args(args),
+                    "mcp": { "server": reference.server.name, "tool": reference.tool },
+                }),
+                risk: if reference.read_only { Risk::Low } else { Risk::Medium },
+                control: Control::None,
+            }
+        }
     };
     Some(descriptor)
+}
+
+/// MCP 步骤卡入参摘要（紧凑 JSON，120 字截断）
+fn brief_args(args: &Value) -> String {
+    let text = args.to_string();
+    let head: String = text.chars().take(120).collect();
+    if head.chars().count() < text.chars().count() {
+        format!("{head}…")
+    } else {
+        head
+    }
 }
 
 fn summarize_args(args: &Value) -> String {
@@ -543,14 +578,45 @@ impl command::CommandVerdict {
 /* ============ 执行分发 ============ */
 
 /// 执行一次工具调用（除控制类工具）。入参 JSON 解析失败（_unparsed）回
-/// InputValidationError，让模型自行修正。
-pub async fn execute(state: &AppState, input: &AgentRunInput, call: &ToolCall) -> ToolOutcome {
+/// InputValidationError，让模型自行修正。mcp__ 前缀的外部工具经连接池转发。
+pub async fn execute(
+    state: &AppState,
+    input: &AgentRunInput,
+    call: &ToolCall,
+    mcp_index: &std::collections::HashMap<String, crate::mcp::client::McpToolRef>,
+) -> ToolOutcome {
     let args = &call.arguments;
     if let Some(raw) = args.get("_unparsed").and_then(Value::as_str) {
         let head: String = raw.chars().take(160).collect();
         return ToolOutcome::error(format!(
             "InputValidationError: 工具入参不是合法 JSON（原文开头：{head}）。请修正入参后重试。"
         ));
+    }
+    // 外部 MCP 工具（A-01）
+    if let Some(reference) = mcp_index.get(call.name.as_str()) {
+        let payload = json!({
+            "mcp": { "server": reference.server.name, "tool": reference.tool },
+        });
+        return match crate::mcp::call_tool(&state.mcp, &reference.server, &reference.tool, args).await {
+            Ok((text, is_error)) => {
+                if is_error {
+                    ToolOutcome::error(format!(
+                        "MCP 工具 {}·{} 返回错误：{text}",
+                        reference.server.name, reference.tool
+                    ))
+                    .with_payload(payload)
+                } else {
+                    ToolOutcome::simple(text).with_payload(payload)
+                }
+            }
+            Err(error) => ToolOutcome::error(format!(
+                "MCP 调用失败（{}·{}）：{}",
+                reference.server.name,
+                reference.tool,
+                error.user_text()
+            ))
+            .with_payload(payload),
+        };
     }
     match call.name.as_str() {
         "list_files" => workspace::list_files(&input.workspace_roots, args),
@@ -679,7 +745,7 @@ mod tests {
 
     #[test]
     fn registry_respects_capabilities() {
-        let full = registry(true, true, true, true);
+        let full = registry(true, true, true, true, &[]);
         let names: Vec<&str> = full.iter().map(|t| t.name.as_str()).collect();
         for expected in [
             "list_files", "glob", "grep", "read_file", "write_file", "edit_file",
@@ -689,49 +755,86 @@ mod tests {
             assert!(names.contains(&expected), "缺工具 {expected}：{names:?}");
         }
         // 无工作区 → 无文件 / 命令工具
-        let bare = registry(false, false, false, false);
+        let bare = registry(false, false, false, false, &[]);
         let bare_names: Vec<&str> = bare.iter().map(|t| t.name.as_str()).collect();
         assert!(!bare_names.contains(&"run_command"));
         assert!(!bare_names.contains(&"write_file"));
         assert!(!bare_names.contains(&"kb_search"));
         assert!(!bare_names.contains(&"exit_plan_mode"));
+        // MCP 外部工具并入（A-01）
+        let external = vec![ToolSpec {
+            name: "mcp__fs__read".into(),
+            description: "d".into(),
+            input_schema: json!({ "type": "object" }),
+        }];
+        let with_mcp = registry(false, false, false, false, &external);
+        assert!(with_mcp.iter().any(|t| t.name == "mcp__fs__read"));
     }
 
     #[test]
     fn describe_maps_kinds_and_risks() {
         let roots = vec!["D:/proj".to_string()];
-        let desc = describe("read_file", &json!({ "path": "a.md" }), &roots).unwrap();
+        let empty_index = std::collections::HashMap::new();
+        let desc = describe("read_file", &json!({ "path": "a.md" }), &roots, &empty_index).unwrap();
         assert_eq!(desc.kind, "file_read");
         assert_eq!(desc.title, "读取 a.md");
         assert_eq!(desc.risk, Risk::Low);
 
-        let desc = describe("write_file", &json!({ "path": "new.md", "content": "x" }), &roots).unwrap();
+        let desc = describe("write_file", &json!({ "path": "new.md", "content": "x" }), &roots, &empty_index).unwrap();
         // 标题按文件存在性区分（roots 不在磁盘上 → 一律视为新建；重写标题依赖真实文件系统，不在此断言）
         assert_eq!(desc.title, "新建 new.md");
         assert_eq!(desc.risk, Risk::Medium);
 
-        let desc = describe("run_command", &json!({ "command": "rm -rf /" }), &roots).unwrap();
+        let desc = describe("run_command", &json!({ "command": "rm -rf /" }), &roots, &empty_index).unwrap();
         assert_eq!(desc.risk, Risk::High);
 
-        let desc = describe("run_command", &json!({ "command": "git status" }), &roots).unwrap();
+        let desc = describe("run_command", &json!({ "command": "git status" }), &roots, &empty_index).unwrap();
         assert_eq!(desc.risk, Risk::Low);
 
-        let desc = describe("todo_write", &json!({ "todos": [] }), &roots).unwrap();
+        let desc = describe("todo_write", &json!({ "todos": [] }), &roots, &empty_index).unwrap();
         assert_eq!(desc.control, Control::TodoWrite);
 
-        let desc = describe("todo_read", &json!({}), &roots).unwrap();
+        let desc = describe("todo_read", &json!({}), &roots, &empty_index).unwrap();
         assert_eq!(desc.control, Control::TodoRead);
 
-        let desc = describe("enter_plan_mode", &json!({}), &roots).unwrap();
+        let desc = describe("enter_plan_mode", &json!({}), &roots, &empty_index).unwrap();
         assert_eq!(desc.control, Control::EnterPlan);
 
-        let desc = describe("ask_user_question", &json!({ "questions": [] }), &roots).unwrap();
+        let desc = describe("ask_user_question", &json!({ "questions": [] }), &roots, &empty_index).unwrap();
         assert_eq!(desc.control, Control::AskUser);
 
-        let desc = describe("exit_plan_mode", &json!({ "plan": "x" }), &roots).unwrap();
+        let desc = describe("exit_plan_mode", &json!({ "plan": "x" }), &roots, &empty_index).unwrap();
         assert_eq!(desc.control, Control::ExitPlan);
 
-        assert!(describe("unknown_tool", &json!({}), &roots).is_none());
+        assert!(describe("unknown_tool", &json!({}), &roots, &empty_index).is_none());
+
+        // MCP 外部工具：readOnlyHint 低风险、默认中风险、标题含服务器与工具名
+        let mut index = std::collections::HashMap::new();
+        let server = crate::mcp::config::McpServerConfig {
+            id: "mcp-1".into(),
+            name: "文件".into(),
+            transport: "stdio".into(),
+            command: Some("npx".into()),
+            args: vec![],
+            env: Default::default(),
+            url: None,
+            enabled: true,
+            tools: vec![],
+            synced_at: None,
+        };
+        index.insert(
+            "mcp__mcp-1__read".to_string(),
+            crate::mcp::client::McpToolRef { server: server.clone(), tool: "read".into(), read_only: true },
+        );
+        index.insert(
+            "mcp__mcp-1__write".to_string(),
+            crate::mcp::client::McpToolRef { server, tool: "write".into(), read_only: false },
+        );
+        let desc = describe("mcp__mcp-1__read", &json!({ "p": 1 }), &roots, &index).unwrap();
+        assert_eq!(desc.risk, Risk::Low);
+        assert_eq!(desc.title, "MCP · 文件 · read");
+        let desc = describe("mcp__mcp-1__write", &json!({}), &roots, &index).unwrap();
+        assert_eq!(desc.risk, Risk::Medium);
     }
 
     #[test]

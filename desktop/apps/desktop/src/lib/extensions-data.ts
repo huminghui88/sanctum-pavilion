@@ -6,37 +6,11 @@ import type {
 } from "./types"
 
 /**
- * 扩展功能的静态数据：MCP 工具列表的确定性推导（当前未接入真实 MCP 握手，
- * 见 docs/develop/todo.md A-01）与外部 MCP 配置解析。技能已收口为手动导入
- * （SKILL.md / zip），不再有内置广场目录。
+ * 扩展功能的数据层（A-01 起）：外部 MCP 配置（mcpServers JSON）解析。
+ * 工具列表不再本地推导——真实握手由后端 mcp_sync_tools（rmcp SDK）完成；
+ * 本文件仅保留导入解析与「JSON Schema → 展示摘要」的纯函数。
+ * 技能已收口为手动导入（SKILL.md / zip），不再有内置广场目录。
  */
-
-let mcpSeedBase = 0
-
-/** 确定性派生 MCP 工具列表（当前未接入真实 MCP 握手；同参数结果稳定） */
-export function deriveMcpTools(server: {
-  name: string
-  endpoint: string
-}): McpToolMeta[] {
-  let seed = mcpSeedBase
-  mcpSeedBase = (mcpSeedBase + 1) % 97
-  for (const ch of server.name + server.endpoint) {
-    seed = (seed * 31 + ch.charCodeAt(0)) % 9973
-  }
-  const pool: McpToolMeta[] = [
-    { name: "list_resources", description: "列出服务器暴露的资源清单", params: ["cursor?: string"] },
-    { name: "query_database", description: "对已连接的数据库执行只读查询", params: ["sql: string", "limit?: number"] },
-    { name: "fetch_page", description: "抓取网页并转为 Markdown", params: ["url: string", "timeoutMs?: number"] },
-    { name: "search_files", description: "在工作区按名称与内容检索文件", params: ["pattern: string", "glob?: string"] },
-    { name: "run_command", description: "在工作区运行命令并返回输出", params: ["command: string", "cwd?: string"] },
-    { name: "get_schema", description: "读取数据表结构定义", params: ["table: string"] },
-    { name: "memory_write", description: "写入长期记忆条目", params: ["key: string", "value: string"] },
-    { name: "memory_read", description: "按 key 读取长期记忆", params: ["key: string"] },
-  ]
-  const count = 3 + (seed % 4)
-  const start = seed % pool.length
-  return Array.from({ length: count }, (_, index) => pool[(start + index) % pool.length])
-}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -44,27 +18,48 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null
 }
 
-/** 单条外部配置：command / args → 本机进程（stdio）；url → 远程端点（type 为 sse 时走 SSE，否则 HTTP） */
+/**
+ * 单条外部配置：command / args → 本机进程（stdio，含 env 透传）；
+ * url → 远程端点（type 为 sse 标记旧 SSE，否则 http；后端统一按
+ * Streamable HTTP 优先 + 旧 SSE 兼容处理）。
+ */
 function parseMcpEntry(
   entry: Record<string, unknown>
-): { transport: McpTransport; endpoint: string } | null {
+): Omit<McpImportEntry, "name"> | null {
   const command = typeof entry.command === "string" ? entry.command.trim() : ""
   if (command) {
     const args = Array.isArray(entry.args)
       ? entry.args.filter((arg): arg is string => typeof arg === "string")
       : []
-    return { transport: "stdio", endpoint: [command, ...args].join(" ") }
+    const env: Record<string, string> = {}
+    const rawEnv = asRecord(entry.env)
+    if (rawEnv) {
+      for (const [key, value] of Object.entries(rawEnv)) {
+        if (typeof value === "string") {
+          env[key] = value
+        }
+      }
+    }
+    return {
+      transport: "stdio" as McpTransport,
+      command,
+      args,
+      ...(Object.keys(env).length > 0 ? { env } : {}),
+    }
   }
   const url = typeof entry.url === "string" ? entry.url.trim() : ""
   if (/^https?:\/\//i.test(url)) {
-    return { transport: entry.type === "sse" ? "sse" : "http", endpoint: url }
+    return {
+      transport: (entry.type === "sse" ? "sse" : "http") as McpTransport,
+      url,
+    }
   }
   return null
 }
 
 /**
- * 解析外部 MCP 配置（Claude Desktop / Cursor 等工具通用的 mcpServers JSON）。
- * 兼容两种写法：`{ "mcpServers": { 名称: 配置 } }`，或直接给出 `{ 名称: 配置 }` 的服务器表。
+ * 解析外部 MCP 配置文本：兼容 `{ mcpServers: { 名称: 配置 } }` 与
+ * 裸 `{ 名称: 配置 }` 两种顶层形状；缺命令 / 地址的条目计入 skipped。
  */
 export function parseMcpConfig(text: string): McpImportResult {
   if (!text.trim()) {
@@ -103,4 +98,41 @@ export function parseMcpConfig(text: string): McpImportResult {
     entries.push({ name, ...parsed })
   }
   return { ok: true, entries, skipped }
+}
+
+/**
+ * 后端同步结果（McpToolEntry 形状：name/description/inputSchema/readOnly）
+ * → 前端 McpToolMeta：补 `名称: 类型` 展示摘要。
+ */
+export function toMcpToolMeta(raw: {
+  name: string
+  description?: string
+  inputSchema?: Record<string, unknown>
+  readOnly?: boolean
+}): McpToolMeta {
+  return {
+    name: raw.name,
+    description: raw.description ?? "",
+    params: summarizeSchema(raw.inputSchema),
+    inputSchema: raw.inputSchema,
+    readOnly: raw.readOnly,
+  }
+}
+
+/** JSON Schema properties → `名称: 类型` 摘要（无 properties 时返回空） */
+export function summarizeSchema(schema: unknown): string[] {
+  const record = asRecord(schema)
+  const properties = record ? asRecord(record.properties) : null
+  if (!properties) {
+    return []
+  }
+  const required = Array.isArray(record?.required) ? (record!.required as unknown[]) : []
+  return Object.entries(properties).map(([key, value]) => {
+    const entry = asRecord(value)
+    const type =
+      (entry?.type as string | undefined) ??
+      (Array.isArray(entry?.anyOf) ? "any" : entry ? "object" : "any")
+    const optional = required.includes(key) ? "" : "?"
+    return `${key}${optional}: ${type}`
+  })
 }

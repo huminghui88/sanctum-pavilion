@@ -1305,6 +1305,32 @@ pub fn agent_abort(state: State<'_, AppState>, session_id: String) -> AppResult<
     Ok(())
 }
 
+/* ============ MCP（A-01：真实握手） ============ */
+
+/// 同步 MCP 服务器工具列表：真实 initialize → tools/list。
+/// server 传前端 McpServer 形状（后端 config 层兼容旧 endpoint 拍平字段）；
+/// 失败按 进程启动 / 超时 / 协议 / 连接 分类返回中文诊断。
+/// 工具清单落库由前端写回 kv（fangcun-mcp-servers），agent 循环以 kv 为权威读取。
+#[tauri::command]
+pub async fn mcp_sync_tools(
+    state: State<'_, AppState>,
+    server: Value,
+) -> AppResult<Value> {
+    let config: crate::mcp::config::McpServerConfig = serde_json::from_value(server)
+        .map_err(|e| AppError::msg(format!("服务器配置解析失败：{e}")))?;
+    if !config.has_target() {
+        return Err(AppError::msg("缺少启动命令或服务地址，无法同步"));
+    }
+    let tools = crate::mcp::sync_tools(&state.mcp, &config)
+        .await
+        .map_err(|e| AppError::msg(e.user_text()))?;
+    let synced_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    Ok(json!({ "tools": tools, "syncedAt": synced_at }))
+}
+
 // 抑制未使用告警占位（AppError 在宏展开的诊断路径中可能未被直接引用）
 #[allow(dead_code)]
 fn _unused(_: AppError) {}

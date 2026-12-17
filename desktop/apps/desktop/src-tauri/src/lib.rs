@@ -13,6 +13,7 @@ mod fsops;
 mod fts;
 mod ingest;
 mod kb;
+mod mcp;
 mod net;
 mod paths;
 mod reasoning;
@@ -34,6 +35,8 @@ pub struct AppState {
     pub client: reqwest::Client,
     /// 进行中的智能体轮次（sessionId → 取消标记 + 审批应答通道）
     pub agents: Mutex<HashMap<String, agent::AgentEntry>>,
+    /// MCP 服务器连接池（serverId → 常驻连接；A-01）
+    pub mcp: mcp::McpPool,
 }
 
 /// 启动副作用装配（数据层初始化，见 run 内调用处注释）：
@@ -74,6 +77,7 @@ fn bootstrap_state() -> (AppState, std::path::PathBuf) {
         vectors: Mutex::new(vectors),
         client: reqwest::Client::new(),
         agents: Mutex::new(HashMap::new()),
+        mcp: mcp::McpPool::new(),
     };
     (state, webview_dir)
 }
@@ -125,6 +129,7 @@ pub fn run() {
             commands::fs_reveal_file,
             commands::fs_preview_file,
             commands::doc_preview_doc,
+            commands::mcp_sync_tools,
         ])
         .setup(move |app| {
             // 数据层副作用（storage 根折叠 / 迁移 / SQLite / Tantivy / MonaVec）

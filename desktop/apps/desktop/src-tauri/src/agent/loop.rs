@@ -14,7 +14,7 @@
 //! - 模式控制走权限闸门（计划模式拒绝非只读调用），不裁剪工具定义；
 //! - 安全阀以提醒为主：连续相同调用注入提醒；硬上限仅在失控时收口。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -29,10 +29,11 @@ use super::protocol::{
 };
 use super::prompt;
 use super::tools;
+use crate::mcp::client::McpToolRef;
 use crate::net::{
     ModelMessage, ModelStepRequest, StepError, StepStreamEvent, ThinkingBlock, ToolCall,
 };
-use crate::{kb, AppState};
+use crate::{kb, mcp, AppState};
 
 /* ============ 节奏（毫秒） ============ */
 
@@ -118,6 +119,9 @@ struct TurnCtx<'a> {
     // 重复调用检测（同工具 + 同入参 连续计数）
     last_call: Option<String>,
     same_call_count: usize,
+    // 外部 MCP 工具面与索引（A-01；轮首从 kv 装载，命名空间名 → 真实 server/tool）
+    mcp_specs: Vec<crate::net::ToolSpec>,
+    mcp_index: HashMap<String, McpToolRef>,
 }
 
 impl TurnCtx<'_> {
@@ -272,6 +276,8 @@ fn plan_mode_allowed(name: &str, risk: tools::Risk) -> bool {
         "list_files" | "glob" | "grep" | "read_file" | "kb_list" | "kb_search"
             | "todo_write" | "todo_read" | "load_skill"
     ) || (name == "run_command" && risk == tools::Risk::Low)
+        // 外部 MCP 工具：服务器声明 readOnlyHint 的按只读放行（A-01）
+        || (name.starts_with("mcp__") && risk == tools::Risk::Low)
 }
 
 const PLAN_MODE_DENY_TEXT: &str =
@@ -309,7 +315,12 @@ async fn execute_batch(
             return outcome;
         }
         // 控制类工具
-        let descriptor = tools::describe(&call.name, &call.arguments, &ctx.input.workspace_roots);
+        let descriptor = tools::describe(
+            &call.name,
+            &call.arguments,
+            &ctx.input.workspace_roots,
+            &ctx.mcp_index,
+        );
         let Some(descriptor) = descriptor else {
             // 未知工具：错误结果 + 失败卡片（保持 call/result 配对）
             let step_id = ctx.create_step(
@@ -484,7 +495,7 @@ async fn execute_batch(
         ctx.update_step(&step_id, json!({ "confirm": "approved", "risk": descriptor.risk.as_str() }));
 
         // 真实执行
-        let execution = tools::execute(ctx.state, ctx.input, call).await;
+        let execution = tools::execute(ctx.state, ctx.input, call, &ctx.mcp_index).await;
         if !execution.payload_extra.is_null() {
             ctx.update_step(&step_id, execution.payload_extra.clone());
         }
@@ -903,6 +914,15 @@ pub async fn run_agent_turn(
     let kb_names = if kb_enabled { load_kb_names(state) } else { Vec::new() };
     let kb_unavailable = kb_enabled && kb_names.is_empty();
     let has_skills = !input.skills.is_empty();
+    // MCP 外部工具（A-01）：kv 为权威数据源；轮首按当前清单裁剪连接池
+    // （禁用 / 删除 / 配置变更即时生效），工具面与索引随轮次上下文传递
+    let mcp_servers = mcp::config::load_usable_servers(&state.db.lock());
+    state.mcp.prune(&mcp_servers).await;
+    let (mcp_specs, mcp_index) = mcp::client::build_tool_surface(&mcp_servers);
+    let mcp_summary: Vec<(String, usize)> = mcp_servers
+        .iter()
+        .map(|server| (server.name.clone(), server.tools.len()))
+        .collect();
     let shell = if cfg!(windows) { prompt::SHELL_WINDOWS } else { prompt::SHELL_UNIX };
     let system = prompt::build_system_prompt(&prompt::PromptContext {
         plan_mode: input.plan_mode,
@@ -911,6 +931,7 @@ pub async fn run_agent_turn(
         kb_unavailable,
         skills: &input.skills,
         shell_name: shell,
+        mcp_servers: &mcp_summary,
     });
 
     let mut ctx = TurnCtx {
@@ -934,6 +955,8 @@ pub async fn run_agent_turn(
         written: Vec::new(),
         last_call: None,
         same_call_count: 0,
+        mcp_specs,
+        mcp_index,
     };
 
     // 历史：轮首 system 提示词 + 前端 turns（压缩摘要 system 轮 / 历史 assistant /
@@ -992,7 +1015,7 @@ pub async fn run_agent_turn(
             });
         }
         let specs = if tools_enabled && model_steps < SOFT_STEP_CAP {
-            tools::registry(has_workspace, kb_enabled, plan_mode_current, has_skills)
+            tools::registry(has_workspace, kb_enabled, plan_mode_current, has_skills, &ctx.mcp_specs)
         } else {
             Vec::new()
         };
@@ -1211,6 +1234,9 @@ mod tests {
         assert!(!plan_mode_allowed("run_command", tools::Risk::Medium));
         assert!(!plan_mode_allowed("write_file", tools::Risk::Medium));
         assert!(!plan_mode_allowed("edit_file", tools::Risk::Medium));
+        // MCP 外部工具：readOnlyHint（低风险）放行，其余按改动拒绝（A-01）
+        assert!(plan_mode_allowed("mcp__fs__read", tools::Risk::Low));
+        assert!(!plan_mode_allowed("mcp__fs__write", tools::Risk::Medium));
     }
 
     #[test]

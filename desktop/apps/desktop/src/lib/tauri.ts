@@ -272,3 +272,17 @@ export function fsPreviewFile(roots: string[], relPath: string): Promise<Preview
 export function docPreviewDoc(docId: string): Promise<PreviewPayload> {
   return invoke<PreviewPayload>("doc_preview_doc", { docId })
 }
+
+/** MCP 工具同步（A-01 真实握手）：后端 initialize → tools/list；
+ *  失败按 进程启动 / 超时 / 协议 / 连接 分类返回中文诊断（invoke 已展平 message） */
+export function mcpSyncTools(server: unknown): Promise<{
+  tools: Array<{
+    name: string
+    description?: string
+    inputSchema?: Record<string, unknown>
+    readOnly?: boolean
+  }>
+  syncedAt: number
+}> {
+  return invoke("mcp_sync_tools", { server })
+}

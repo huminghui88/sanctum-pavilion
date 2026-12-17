@@ -318,32 +318,58 @@ export type Skill = {
 /** MCP 传输方式 */
 export type McpTransport = "stdio" | "sse" | "http"
 
-/** MCP 工具（同步后展示在卡片与详情中） */
+/** MCP 工具（同步后展示在卡片与详情中；inputSchema 为服务器声明的 JSON Schema） */
 export type McpToolMeta = {
   name: string
   description: string
-  /** 入参摘要（`名称: 类型` 形式） */
+  /** 入参摘要（`名称: 类型` 形式，由 inputSchema.properties 推导展示） */
   params: string[]
+  /** 原始 JSON Schema（后端落库与 agent 工具面使用） */
+  inputSchema?: Record<string, unknown>
+  /** 服务器声明 annotations.readOnlyHint（低风险、计划模式可用） */
+  readOnly?: boolean
 }
 
-/** 外部 MCP 服务器的接入配置（接入后连接并同步其工具列表） */
+/** 外部 MCP 服务器的接入配置（接入后连接并同步其工具列表；A-01 真实握手） */
 export type McpServer = {
   id: string
   name: string
   transport: McpTransport
-  /** stdio 命令行，或 sse / http 的端点 URL */
-  endpoint: string
+  /** stdio：可执行文件（单 token，参数放 args） */
+  command?: string
+  /** stdio：命令参数 */
+  args?: string[]
+  /** stdio：附加环境变量 */
+  env?: Record<string, string>
+  /** sse / http：端点 URL */
+  url?: string
   enabled: boolean
   /** 最近一次同步到的工具列表 */
   tools: McpToolMeta[]
   syncedAt?: number
 }
 
-/** 从外部 MCP 配置中解析出的一条待接入信息 */
+/** 服务器连接目标的展示串（卡片与详情共用） */
+export function mcpServerTarget(server: {
+  transport: McpTransport
+  command?: string
+  args?: string[]
+  url?: string
+}): string {
+  if (server.transport === "stdio") {
+    return [server.command ?? "", ...(server.args ?? [])].filter(Boolean).join(" ")
+  }
+  return server.url ?? ""
+}
+
+/** 从外部 MCP 配置中解析出的一条待接入信息（结构化，不再拍平命令行） */
 export type McpImportEntry = {
   name: string
   transport: McpTransport
-  endpoint: string
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  url?: string
 }
 
 /** 外部 MCP 配置（mcpServers JSON）的解析结果 */

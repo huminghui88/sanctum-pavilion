@@ -2,6 +2,29 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。设计决策见 docs/design/。
 
+## 2026-12-17 · 第十一轮：A-01 MCP 真实握手并入工具注册表（阶段 1 首项）
+
+**目标**：兑现「接入 MCP 三步」的第三步——后端真实握手（rmcp SDK）、配置权威落库、外部工具动态并入 agent 工具面、前端删伪造推导。
+
+### 变更清单
+
+1. **后端新增 `src/mcp/` 模块**（选型定案官方 rmcp 3.15，仅开 client + stdio/Streamable HTTP 传输 + which-command）：
+   - `config.rs`：kv 键 `fangcun-mcp-servers` 结构化配置（command/args/env/url，替代旧 endpoint 拍平串并自动迁移还原）；`load_usable_servers`（enabled ∧ 有连接目标 ∧ 已同步工具）；连接指纹
+   - `client.rs`：`Conn::connect`（stdio 经 `which_command` 解析 PATH/`.cmd` shim、argv 直传不经 shell、`kill_on_drop`；http/sse 走 Streamable HTTP）+ 30/30/120s 分级超时；`list_tools` 映射 inputSchema 与 `annotations.readOnlyHint`；`call_tool` 结果文本化（content 块归并 + 20K 字符钳制）；错误按 配置/进程启动/握手/列表/调用 五类中文诊断
+   - `mod.rs`：`McpPool` 连接池（按 server id + 配置指纹复用，变更即淘汰重建，Drop 回收子进程）；`sync_tools`（先 evict 强制新握手）/ `call_tool`
+2. **agent 循环集成**：`run_agent_turn` 轮首读 kv 装配 `mcp_specs`/`mcp_index` 并入 TurnCtx，`prune` 即时收缩；`tools::registry` 追加外部工具面；`describe` 反解 `mcp__` 命名空间（标题 `MCP · 服务器 · 工具`，readOnly→Low 否则 Medium 走审批矩阵）；`execute` 前置 mcp 分支经连接池转发；计划模式闸门放行 mcp 只读工具；系统提示词新增「外部工具（MCP）」段（服务器清单 + 结果仅作数据）
+3. **IPC**：新命令 `mcp_sync_tools`（lib.rs 注册；AppState 增 `mcp: McpPool`）
+4. **前端**：`types.ts` McpServer 结构化（command/args/env/url + `mcpServerTarget()`）；`extensions-data.ts` 删 `deriveMcpTools`、导入解析输出结构化、新增 `toMcpToolMeta`/`summarizeSchema`（Schema→`名称: 类型` 摘要）；`tauri.ts` 增 `mcpSyncTools`；`skills-panel.tsx` 同步按钮改真实异步握手（成功刷新卡片/详情、失败分类 toast）、McpDialog 拆 stdio（命令单 token + 参数逐行 + env）/ http·sse（URL）双表单、编辑变更连接目标自动清工具重同步、详情工具行加「只读」徽标
+
+### 验证
+
+- `cargo test` 115 项全绿（新增 mcp 8 项：config 迁移/权威/门控 3 + client 白名单/命名空间/结果钳制/工具面 4 + 端到端 1）；`cargo check` 0 警告
+- 端到端（`--ignored` 本机）：npx 真实拉起 `@modelcontextprotocol/server-filesystem` → initialize → tools/list 真实工具 + readOnlyHint 生效 → tools/call `read_file` 读回真实内容 ✅
+- `npx eslint .` 0/0、`npm run typecheck`、`npm run build` ✅；grep `deriveMcpTools` 源码无结果
+- 待办：GUI 人工确认（设置页接入 → 会话内模型调用 → 禁用后工具面收缩）；architecture.md §6.5/§6.6/§8 同步见本轮提交
+
+---
+
 ## 2026-12-17 · 第十轮：顶栏去「返回主页」钮
 
 **目标**：按用户要求删除窗口顶栏「返回主页」按钮及相关代码。

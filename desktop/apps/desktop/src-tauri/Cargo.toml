@@ -16,6 +16,17 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-dialog = "2"
+# MCP 官方 Rust SDK（A-01）：仅客户端 + stdio / Streamable HTTP 传输
+rmcp = { version = "3.15", default-features = false, features = [
+    "client",
+    "transport-child-process",
+    "transport-streamable-http-client-reqwest",
+    # Windows 上 npx.cmd 一类 shim 需按 PATH 解析绝对路径
+    "which-command",
+] }
+# rmcp 的 Streamable HTTP 泛型锚定 reqwest 0.13（与项目主用的 0.12 并存），
+# 这里以别名引入同版本供 transport 类型参数使用
+rmcp-reqwest = { package = "reqwest", version = "0.13", default-features = false, features = ["json", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.44", features = ["bundled"] }
