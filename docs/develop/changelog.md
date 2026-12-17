@@ -43,7 +43,7 @@
 
 ### 待办
 
-- [ ] A-10 的 GitHub 首跑确认（push 后看 Actions 两 job 绿灯；windows cargo 冷缓存首轮较慢属预期）
+- [x] A-10 的 GitHub 首跑确认（2026-12-17：run 49945576848 两 job 全绿——前端 ubuntu 三查 + Windows `cargo test --locked` 107 项，约 10 分钟；后续轮次走 rust-cache 增量）
 - [ ] 「主页→会话→返回→再进会话」反复切换的人工回归（条件 Hook 已由 rules-of-hooks 清零结构性消除）
 - [ ] 下一项按 §0 进入阶段 1：A-01 MCP 真实握手并入工具注册表
 
