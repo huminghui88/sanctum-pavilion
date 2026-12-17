@@ -16,6 +16,8 @@ pub const SHELL_UNIX: &str = "bash";
 pub struct PromptContext<'a> {
     pub plan_mode: bool,
     pub workspace_roots: &'a [String],
+    /// 本轮 / 历史消息带附件（无工作区时 read_file / grep 仍可用）
+    pub has_attachments: bool,
     /// 本轮可检索的知识库名（retrieval_plan.mode != none 且非空）
     pub kb_names: &'a [String],
     /// 本轮未配置任何可检索范围（用户要求检索但没有知识库）
@@ -33,7 +35,11 @@ pub fn build_system_prompt(ctx: &PromptContext<'_>) -> String {
     let mut sections: Vec<String> = Vec::new();
 
     let workspace = if ctx.workspace_roots.is_empty() {
-        "未关联项目工作区（文件与命令工具不可用，无法读写文件）".to_string()
+        if ctx.has_attachments {
+            "未关联项目工作区（写文件 / 命令工具不可用；附件在只读附件库，可用 read_file / grep 读取）".to_string()
+        } else {
+            "未关联项目工作区（文件与命令工具不可用，无法读写文件）".to_string()
+        }
     } else {
         format!(
             "已关联 {} 个工作区根目录：{}（文件路径一律用相对路径）",
@@ -181,6 +187,7 @@ mod tests {
         PromptContext {
             plan_mode,
             workspace_roots: roots,
+            has_attachments: false,
             kb_names: kb,
             kb_unavailable,
             skills,
@@ -214,6 +221,20 @@ mod tests {
         // 无专家态：段不出现（验收：删除专家后回退无专家）
         let bare = build_system_prompt(&ctx(&roots, &[], &[], false, false));
         assert!(!bare.contains("# 当前专家"), "{bare}");
+    }
+
+    #[test]
+    fn prompt_mentions_read_only_attachments_without_workspace() {
+        // 无工作区但带附件：写文件 / 命令仍不可用，附件可用 read_file / grep 读取
+        let roots: Vec<String> = Vec::new();
+        let mut base = ctx(&roots, &[], &[], false, false);
+        base.has_attachments = true;
+        let prompt = build_system_prompt(&base);
+        assert!(prompt.contains("只读附件库"), "{prompt}");
+        assert!(prompt.contains("read_file / grep"), "{prompt}");
+        // 无附件时保持原文案
+        let bare = build_system_prompt(&ctx(&roots, &[], &[], false, false));
+        assert!(bare.contains("文件与命令工具不可用"), "{bare}");
     }
 
     #[test]

@@ -1,10 +1,12 @@
 //! 会话附件库（A-05）：选中文件材料化复制到 `data/attachments/<id>/<name>`，
 //! 轮次渲染时按 id 现读——
-//! - 纯文本 ≤256KB：正文内联进本轮 user 消息（`net::turn_text_with_attachments`）；
-//! - 超限文本：只给附件库相对路径，提示模型用 `read_file` 分页读取；
-//! - 图片：复用 A-02 视觉能力（VLM 优先 / OCR 兜底）转写文本注入，未配模型给明确说明；
-//! - 二进制 / 办公格式：说明性占位（预览仍可由 `attachment_preview` 走 doc 解析）。
+//! - 纯文本 ≤64 KiB：正文内联进本轮 user 消息（`net::turn_text_with_attachments`）；
+//! - 超大文本 / PDF / Office / 图片：只给附件库相对路径，提示模型用 `read_file`
+//!   按需读取（文档自动提取正文、图片触发视觉转写，见 `agent::tools::read_file`）；
+//! - 二进制：路径 + 说明性提示（预览仍可由 `attachment_preview` 走 doc 解析）。
 //!
+//! 阈值对齐 ZCode（`INLINE_TEXT_ATTACHMENT_MAX_BYTES = 64 KiB`）：大内容不塞进
+//! 首帧 prompt，避免首 token 被拖慢；模型必须走 read_file 也让读取过程可见。
 //! 落盘而复用原件路径的理由：会话恢复后预览不依赖原件是否被移动 / 删除，
 //! 消息 SQLite 也不存正文（refs 只带 id / name / size）。
 
@@ -16,16 +18,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
-use crate::{commands, ingest, kb, net, paths};
+use crate::{commands, ingest, paths};
 
-/// 内联进模型的文本上限（与 todo A-05 口径一致）
-pub const INLINE_MAX_BYTES: u64 = 256 * 1024;
+/// 内联进模型的纯文本上限（对齐 ZCode INLINE_TEXT_ATTACHMENT_MAX_BYTES）
+pub const INLINE_TEXT_MAX_BYTES: u64 = 64 * 1024;
 /// 材料化复制的单文件上限
 pub const IMPORT_MAX_BYTES: u64 = 50 * 1024 * 1024;
-/// 图片视觉转写单张上限（与 ingest::read_image_for_vision 的 8MB 一致）
-pub const IMAGE_MAX_BYTES: u64 = 8 * 1024 * 1024;
-/// 单轮最多转写的图片数（视觉调用串行且 180s 超时，防一轮拖太久）
-pub const MAX_IMAGES_PER_TURN: usize = 4;
 
 /// 附件库内文件的元信息（IPC 返回；前端据此插 token 与估算）
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -152,7 +150,7 @@ fn classify(path: &Path, ext: &str) -> &'static str {
     }
 }
 
-fn format_size(bytes: u64) -> String {
+pub(crate) fn format_size(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = 1024.0 * 1024.0;
     let b = bytes as f64;
@@ -378,30 +376,30 @@ fn text_block(name: &str, size: u64, content: &str) -> String {
 
 fn oversize_block(name: &str, size: u64, rel: &str) -> String {
     format!(
-        "{}\n- 超过 {} 内联上限，正文未内联。\n- 附件库相对路径：{rel}（用 read_file 读取，offset/limit 分页，单次默认 2000 行）",
+        "{}\n- 超过 {} 内联上限，正文未内联。\n- 附件库相对路径：{rel}\n- 回答前必须先用 read_file 读取（输出带行号；默认 2000 行 / 25000 tokens；用 offset/limit 分页；单行过长时先读开头，或用 grep 定位）。",
         header(name, Some(format!("{} · 超大附件", format_size(size)))),
-        format_size(INLINE_MAX_BYTES)
+        format_size(INLINE_TEXT_MAX_BYTES)
     )
 }
 
-fn binary_block(name: &str, size: u64) -> String {
+fn document_block(name: &str, size: u64, rel: &str, label: &str) -> String {
     format!(
-        "{}\n- 该格式不支持内容内联（当前支持纯文本与图片）；如需其内容，请让用户先导入知识库，或将关键内容粘贴到对话中。",
-        header(name, Some(format_size(size)))
+        "{}\n- 文档正文未内联。\n- 附件库相对路径：{rel}\n- 用 read_file 读取：会自动提取 Markdown 正文（标题 / 列表 / 表格结构保留），按行号输出，可用 offset/limit 分页。回答前先读取，不要只凭文件名猜测内容。",
+        header(name, Some(format!("{} · {label}", format_size(size))))
     )
 }
 
-fn image_block(name: &str, size: u64, transcript: &str) -> String {
+fn image_block(name: &str, size: u64, rel: &str) -> String {
     format!(
-        "{}\n以下是视觉模型对该图片的转写内容：\n{transcript}",
-        header(name, Some(format!("图片 · {} · 视觉转写", format_size(size))))
-    )
-}
-
-fn image_notice(name: &str, size: u64, notice: &str) -> String {
-    format!(
-        "{}\n- {notice}",
+        "{}\n- 图片内容未内联。\n- 附件库相对路径：{rel}\n- 需要查看图片内容时用 read_file 读取该路径，会调用视觉模型转写为文本（需在 设置 → 知识库 → 文档模型 配置 VLM / OCR；未配置会返回明确提示）。",
         header(name, Some(format!("图片 · {}", format_size(size))))
+    )
+}
+
+fn binary_block(name: &str, size: u64, rel: &str) -> String {
+    format!(
+        "{}\n- 该格式正文未内联。\n- 附件库相对路径：{rel}\n- 可先用 read_file 尝试读取；仍无法解析时，请让用户导入知识库或提供可读格式。",
+        header(name, Some(format_size(size)))
     )
 }
 
@@ -409,16 +407,28 @@ fn missing_block(name: &str) -> String {
     format!("{}\n- 附件已不存在（可能已被删除），内容不可用。", header(name, None))
 }
 
+/// 文档类附件给模型看的格式名（read_file 会按扩展名自动提取正文）
+fn doc_label(kind: ingest::DocKind) -> &'static str {
+    match kind {
+        ingest::DocKind::Pdf => "PDF 文档",
+        ingest::DocKind::Docx => "Word 文档",
+        ingest::DocKind::Xlsx => "表格文档",
+        ingest::DocKind::Pptx => "演示文稿",
+        _ => "文档",
+    }
+}
+
 /* ============ 轮次解析（loop 轮首调用） ============ */
 
 /// 解析本轮 user 消息的 attach refs，产出 id → 附件块（模型可见文本）。
 /// 只处理调用方传入的 refs（loop 只传最后一条 user 消息的）——历史轮次的
-/// 附件只保留名字行，避免每轮重复内联全文。
-pub async fn resolve_for_turn(state: &crate::AppState, refs: &[Value]) -> HashMap<String, String> {
+/// 附件只保留名字 / 路径行，避免每轮重复内联全文。
+///
+/// 口径对齐 ZCode：仅 ≤64 KiB 纯文本内联；大文本 / PDF / Office / 图片只给
+/// 附件库路径，由模型用 read_file 按需读取（文档提取正文、图片触发视觉转写）。
+/// 同步函数：轮首不再做视觉网络调用，避免图片附件把首帧拖到数分钟。
+pub fn resolve_for_turn(refs: &[Value]) -> HashMap<String, String> {
     let mut blocks: HashMap<String, String> = HashMap::new();
-    let mut image_seen = 0usize;
-    // 视觉模型惰性解析：只有遇到图片才读 kv（避免无图轮次无谓加锁 / 解析失败噪音）
-    let mut vision: Option<Result<kb::VisionPlan, String>> = None;
 
     for item in refs {
         if item.get("kind").and_then(Value::as_str) != Some("attach") {
@@ -439,72 +449,34 @@ pub async fn resolve_for_turn(state: &crate::AppState, refs: &[Value]) -> HashMa
             blocks.insert(id.to_string(), missing_block(&label));
             continue;
         };
-        let ext = extension_of(&located.name);
-        if is_image_ext(&ext) {
-            image_seen += 1;
-            if image_seen > MAX_IMAGES_PER_TURN {
+        let rel = format!("{id}/{}", located.name);
+        let doc_kind = ingest::detect_doc_type(&located.name);
+
+        // 文档 / 图片：不内联，read_file 按需提取或视觉转写
+        match doc_kind {
+            ingest::DocKind::Image => {
+                blocks.insert(id.to_string(), image_block(&located.name, located.size, &rel));
+                continue;
+            }
+            ingest::DocKind::Pdf
+            | ingest::DocKind::Docx
+            | ingest::DocKind::Xlsx
+            | ingest::DocKind::Pptx => {
                 blocks.insert(
                     id.to_string(),
-                    image_notice(
-                        &located.name,
-                        located.size,
-                        &format!("本轮图片数量超出视觉转写上限（{MAX_IMAGES_PER_TURN} 张），该图片未转写。"),
-                    ),
+                    document_block(&located.name, located.size, &rel, doc_label(doc_kind)),
                 );
                 continue;
             }
-            if located.size > IMAGE_MAX_BYTES {
-                blocks.insert(
-                    id.to_string(),
-                    image_notice(
-                        &located.name,
-                        located.size,
-                        &format!(
-                            "图片超过视觉转写上限（{}），未转写；如需处理请压缩后重新添加。",
-                            format_size(IMAGE_MAX_BYTES)
-                        ),
-                    ),
-                );
+            ingest::DocKind::DocLegacy => {
+                blocks.insert(id.to_string(), binary_block(&located.name, located.size, &rel));
                 continue;
             }
-            if vision.is_none() {
-                vision = Some(kb::resolve_vision_model(&state.db.lock()));
-            }
-            let block = match vision.as_ref().expect("vision 已填充") {
-                Err(reason) => image_notice(&located.name, located.size, &format!("图片内容未转写：{reason}")),
-                Ok(plan) => match ingest::read_image_for_vision(&located.file) {
-                    Err(error) => image_notice(
-                        &located.name,
-                        located.size,
-                        &format!("图片读取失败：{error}"),
-                    ),
-                    Ok((mime, bytes)) => {
-                        use base64::Engine as _;
-                        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                        let prompt = ingest::vision_prompt(plan.kind);
-                        match net::vision_transcribe(&state.client, &plan.provider, &plan.model, prompt, &[(&mime, b64)]).await {
-                            Err(error) => image_notice(
-                                &located.name,
-                                located.size,
-                                &format!("图片转写失败：{error}"),
-                            ),
-                            Ok(text) if text.trim().is_empty() => image_notice(
-                                &located.name,
-                                located.size,
-                                "视觉模型未识别出任何文字内容。",
-                            ),
-                            Ok(text) => image_block(&located.name, located.size, text.trim()),
-                        }
-                    }
-                },
-            };
-            blocks.insert(id.to_string(), block);
-            continue;
+            _ => {}
         }
 
-        // 非图片：≤256KB 文本内联；超限给路径；二进制给说明
-        if located.size > INLINE_MAX_BYTES {
-            let rel = format!("{id}/{}", located.name);
+        // 纯文本：≤64 KiB 内联；超限给路径；二进制给说明
+        if located.size > INLINE_TEXT_MAX_BYTES {
             blocks.insert(id.to_string(), oversize_block(&located.name, located.size, &rel));
             continue;
         }
@@ -516,7 +488,7 @@ pub async fn resolve_for_turn(state: &crate::AppState, refs: &[Value]) -> HashMa
                 );
             }
             Ok(bytes) if looks_binary(&bytes) => {
-                blocks.insert(id.to_string(), binary_block(&located.name, located.size));
+                blocks.insert(id.to_string(), binary_block(&located.name, located.size, &rel));
             }
             Ok(bytes) => {
                 let content = String::from_utf8_lossy(&bytes);
@@ -614,16 +586,26 @@ mod tests {
         assert!(over.contains("超大附件"), "{over}");
         assert!(over.contains("read_file"), "{over}");
         assert!(over.contains("att-1-1/big.log"), "{over}");
+        assert!(over.contains("offset/limit"), "{over}");
 
-        let bin = binary_block("report.docx", 1234);
-        assert!(bin.contains("不支持内容内联"), "{bin}");
+        let bin = binary_block("archive.zip", 1234, "att-1-1/archive.zip");
+        assert!(bin.contains("read_file"), "{bin}");
+        assert!(bin.contains("att-1-1/archive.zip"), "{bin}");
 
-        let image = image_block("shot.png", 1024, "识别到的文字");
-        assert!(image.contains("视觉转写"), "{image}");
-        assert!(image.contains("识别到的文字"), "{image}");
+        let image = image_block("shot.png", 1024, "att-1-1/shot.png");
+        assert!(image.contains("视觉模型转写"), "{image}");
+        assert!(image.contains("read_file"), "{image}");
+        assert!(image.contains("att-1-1/shot.png"), "{image}");
 
-        let notice = image_notice("shot.png", 1024, "未配置视觉模型");
-        assert!(notice.contains("未配置视觉模型"), "{notice}");
+        let doc = document_block(
+            "report.docx",
+            1234,
+            "att-1-1/report.docx",
+            doc_label(ingest::DocKind::Docx),
+        );
+        assert!(doc.contains("Word 文档"), "{doc}");
+        assert!(doc.contains("read_file"), "{doc}");
+        assert!(doc.contains("att-1-1/report.docx"), "{doc}");
 
         assert!(missing_block("gone.ts").contains("附件已不存在"));
     }

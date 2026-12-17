@@ -917,6 +917,17 @@ pub async fn run_agent_turn(
     };
 
     let has_workspace = !input.workspace_roots.is_empty();
+    // 附件库是只读附加根：无工作区的会话也应暴露 read_file / grep（A-05）
+    let has_attachments = input.turns.iter().any(|turn| {
+        turn.get("refs")
+            .and_then(Value::as_array)
+            .map_or(false, |refs| {
+                refs.iter().any(|item| {
+                    item.get("kind").and_then(Value::as_str) == Some("attach")
+                        && item.get("id").and_then(Value::as_str).is_some()
+                })
+            })
+    });
     let kb_enabled = input.retrieval_plan.mode != "none";
     let kb_names = if kb_enabled { load_kb_names(state) } else { Vec::new() };
     let kb_unavailable = kb_enabled && kb_names.is_empty();
@@ -940,6 +951,7 @@ pub async fn run_agent_turn(
     let system = prompt::build_system_prompt(&prompt::PromptContext {
         plan_mode: input.plan_mode,
         workspace_roots: &input.workspace_roots,
+        has_attachments,
         kb_names: &kb_names,
         kb_unavailable,
         skills: &input.skills,
@@ -976,9 +988,9 @@ pub async fn run_agent_turn(
     // 历史：轮首 system 提示词 + 前端 turns（压缩摘要 system 轮 / 历史 assistant /
     // 本轮 user；投影时 system 消息统一合并进 system 字段）
     ctx.history.push(ModelMessage::System { content: system });
-    // 附件（A-05）：只解析最后一条 user 消息的 attach refs——本轮正文等量内联；
-    // 历史轮次仅保留名字行（避免每轮重复内联全文，上下文按轮累积会失控）。
-    // 图片走 A-02 视觉转写（VLM 优先 / OCR 兜底），失败 / 未配置给说明性占位不阻断。
+    // 附件（A-05，ZCode 口径）：只给最后一条 user 消息内联 ≤64 KiB 纯文本；更大
+    // 文本 / PDF / Office / 图片只给附件库路径，由模型用 read_file 按需读取。
+    // 轮首不再做视觉转写（图片读取会作为工具步在轮内可见），避免首帧被拖慢。
     let last_user_index = input
         .turns
         .iter()
@@ -991,7 +1003,7 @@ pub async fn run_agent_turn(
                 .cloned()
                 .unwrap_or_default();
             if refs.iter().any(|r| r.get("kind").and_then(Value::as_str) == Some("attach")) {
-                crate::attach::resolve_for_turn(state, &refs).await
+                crate::attach::resolve_for_turn(&refs)
             } else {
                 std::collections::HashMap::new()
             }
@@ -1054,7 +1066,14 @@ pub async fn run_agent_turn(
             });
         }
         let specs = if tools_enabled && model_steps < SOFT_STEP_CAP {
-            tools::registry(has_workspace, kb_enabled, plan_mode_current, has_skills, &ctx.mcp_specs)
+            tools::registry(
+                has_workspace,
+                has_attachments,
+                kb_enabled,
+                plan_mode_current,
+                has_skills,
+                &ctx.mcp_specs,
+            )
         } else {
             Vec::new()
         };

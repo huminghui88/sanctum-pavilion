@@ -2,6 +2,37 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。设计决策见 docs/design/。
 
+## 2026-12-17 · 第二十五轮：附件文档按需读取（ZCode 对齐）+ 过程流 TDZ 修复
+
+**目标**：用户实测：① 任意文档附件（即使小文档）发送后过程块只有「工作中」，直到整轮结束才消失，无任何步骤；无附件时正常。② 74 KB HTML 首帧 5~6 分钟，像会话卡死。要求参考 ZCode 源码优化文档读取。
+
+### 根因
+
+1. **过程流 TDZ**：`chat-view.tsx` 的 `onReasoning` 读取 `turn.ran`，而 `turn` 是 `const turn = await runAgentFlow(...)` 的绑定——流式 reasoning 在 await 挂起期间到达，`turn` 处于 TDZ，每个 reasoning chunk 抛 `ReferenceError`。Tauri Channel（≥2.12.3）吞异常续投，但 `ensureAnswerStep` / `reasoningAcc` / `step.delta` 全部跳过。附件使 `hasContextRefs=true` → auto 思考档升到最高 → reasoning 帧必到；内联附件又让模型无需调工具 → 整轮零步骤。无附件时思考档较低且模型常调工具，所以看起来正常。
+2. **重试不重置过程流**：`handleRetry` 不调用 `startProcess`，上一轮 `lastSeq` 把新一轮 `session.start`（固定 seq=1）和前段事件当重复丢弃；`autoStart` 同路径（新会话无旧状态未暴露）。
+3. **附件策略与 ZCode 不一致**：我们 256 KiB 全量内联且轮首串行视觉转写（最多 4 张 × 180s）；ZCode 文本附件 64 KiB 内联、超出只给路径 + Read 工具按需读取（2000 行 / 25k tokens / 256 KiB 整读上限），PDF/图片也走 Read。
+4. **思考步骤不轮换**：工具步只 `closeAnswerStep`，不重置 `answerStepCreated`；后续 reasoning 写入已 done 的 step 被 reducer 终态规则丢弃。
+
+### 变更清单
+
+1. **过程流修复（`chat-view.tsx`）**：`onReasoning` 改用本地 `toolsRan` 标志（彻底移除 `turn.ran` TDZ）；开启思考的模型在发请求前即创建「模型思考」条目（首帧可见，不再只靠兜底「工作中」）；思考条目收口后再次 reasoning 会递增 `answerStepSeq` 开新条目（工具步后的思考不再被吞）；`startProcess(sessionId)` 移入 `runStream`，覆盖 send / retry / autoStart 三条入口，重置 `lastSeq`。
+2. **附件策略（`attach.rs`）**：内联上限 256 KiB → **64 KiB**（对齐 ZCode `INLINE_TEXT_ATTACHMENT_MAX_BYTES`）；`resolve_for_turn` 改同步并删除轮首视觉转写——纯文本 ≤64 KiB 内联，大文本给路径 + read_file 分页指引，PDF/docx/xlsx/pptx 给路径 + 自动提取正文指引，图片给路径 + read_file 视觉转写指引，旧版 Office / 未知二进制给明确说明。
+3. **附件清单（`net.rs`）**：`turn_text` 对所有 user 轮渲染「名称（大小，路径：id/name）」与只读附加根提示（历史轮也能重新读取）；同一附件重复引用去重；最后一轮继续追加内联正文块。
+4. **read_file 统一读取器（`tools/mod.rs` / `tools/workspace.rs`）**：文本 / 代码 / HTML 原样读取；PDF / docx / xlsx / pptx 经 `ingest::extract_text` 提取 Markdown 后分页（`spawn_blocking` + 路径/mtime/size 进程内缓存）；图片经 `kb::resolve_vision_model` + `ingest::read_image_for_vision` + `net::vision_transcribe` 转写（轮内按需，未配置给明确提示）；**单次输出 25k tokens 上限**（对齐 ZCode `READ_MAX_OUTPUT_TOKENS`），超限缩行 / 单行按字符截断并给下一页 offset；`grep` 也挂附件库只读根；无工作区但带附件的会话同样暴露 read_file / grep；工具描述同步。
+5. **前端估算**：`attachmentTokens` 只对「≤64 KiB 纯文本」按字节 / 4 计内联，其余按路径清单小常量计；新增 `lib/attach-limits.ts` 共享 64 KiB 阈值；大附件 toast 按内联 / 按需读取分别提示。
+
+### 验证
+
+- 后端 `cargo test --lib` 167 项全绿（新增 64 KiB 口径块、附件清单路径、分页/token 截断、最小 docx 提取、无工作区附件工具门控）；`cargo check` 0 warning
+- 前端 `npx eslint .` 0/0、`npm run typecheck`、`npm run build` ✅
+- 待 GUI 人工验收：小文档附件即时出现思考步骤；74 KB HTML 首帧加快且出现 read_file 步骤；docx/pdf 可读；图片按需转写；重试步骤从 0 开始；并行会话互不影响
+
+### 待办
+
+- [ ] 按上方场景做 GUI 验收（含未配置 VLM 的图片提示、旧版 .doc 明确报错）
+- [ ] A-08 PDF 页码 / 结构化大纲（本轮 PDF 走整文提取 + 行分页，未做 pages 参数）
+
+
 ## 2026-12-17 · 第二十四轮：反馈三连修复——长等待无反馈 / 多会话并行 / 用量口径
 
 **目标**：用户实测反馈三问题：① 发送 74KB HTML 附件后会话 5~6 分钟无任何工作过程与反馈；② 会话之间本应隔离并行，实际一个任务未完成另一个无法发起；③ 用量 chip 显示 50.7K 与上下文环形 27.5K 看似矛盾。

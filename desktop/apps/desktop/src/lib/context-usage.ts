@@ -1,3 +1,4 @@
+import { isInlineTextAttachment } from "./attach-limits"
 import { estimateTokens, turnText, type ChatTurn } from "./chat-service"
 import type { MessageProcess } from "./process-flow/types"
 import type { ChatMessage, ContextUsageInfo, MessageContextRef } from "./types"
@@ -78,13 +79,23 @@ export function groupRounds(messages: ChatMessage[]): MessageRound[] {
   return rounds
 }
 
-/** 附件正文的近似 tokens（A-05）：后端按 refs 内联附件正文，前端估算若只算
- *  「附件：名称」一行会严重低估，自动压缩阈值随之失真——按字节 / 4 计入 */
+/** 附件正文的近似 tokens（A-05）：仅 ≤64 KiB 的纯文本会随请求内联，
+ * 按字节 / 4 计入；大文本 / 文档 / 图片走附件库路径，只计清单一小段，
+ * 避免把「按需读取」误当全文内联导致自动压缩阈值失真 */
 export function attachmentTokens(refs: MessageContextRef[]): number {
-  const bytes = refs
-    .filter((ref) => ref.kind === "attach" && typeof ref.size === "number")
-    .reduce((sum, ref) => sum + (ref.size ?? 0), 0)
-  return Math.ceil(bytes / 4)
+  let tokens = 0
+  for (const ref of refs) {
+    if (ref.kind !== "attach") {
+      continue
+    }
+    if (isInlineTextAttachment(ref)) {
+      tokens += Math.ceil((ref.size ?? 0) / 4)
+    } else {
+      // 名称 + 大小 + 路径 + 读取提示（约一小段说明）
+      tokens += 48
+    }
+  }
+  return tokens
 }
 
 /** 单条消息计入上下文的 tokens（user 消息含「本轮上下文」说明行与附件正文估算） */

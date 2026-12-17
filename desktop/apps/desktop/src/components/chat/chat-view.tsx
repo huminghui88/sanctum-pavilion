@@ -70,6 +70,10 @@ import {
   turnText,
   type ChatTurn,
 } from "@/lib/chat-service"
+import {
+  ATTACH_NOTICE_BYTES,
+  isInlineTextAttachment,
+} from "@/lib/attach-limits"
 import { parseContextTokens } from "@/lib/composer-context"
 import { classifyWrittenArtifact } from "@/lib/artifact-classify"
 import { planCompaction } from "@/lib/context-compact"
@@ -82,7 +86,11 @@ import {
   type MessageRound,
 } from "@/lib/context-usage"
 import { readStored, useLocalState } from "@/lib/local-store"
-import { resolveAutoThinking, THINKING_AUTO } from "@/lib/model-thinking"
+import {
+  isNoThinkLevel,
+  resolveAutoThinking,
+  THINKING_AUTO,
+} from "@/lib/model-thinking"
 import { runAgentFlow } from "@/lib/process-flow/agent-ipc"
 import { useProcessFlow } from "@/lib/process-flow/store"
 import type {
@@ -1809,6 +1817,9 @@ export function ChatView({
     // 中断控制器按会话索引：切走再切回仍可停止（生成状态在全局派生）
     abortControllers.set(sessionId, controller)
     startGeneratingSession(sessionId)
+    // 每轮必须重置过程流：lastSeq 归零，否则上一轮（尤其 retry）会把本轮
+    // session.start(seq=1) 与早段事件当重复丢弃——send / retry / autoStart 共用本函数
+    startProcess(sessionId)
     updateMessage(sessionId, assistantId, {
       status: "streaming",
       content: "",
@@ -1821,6 +1832,9 @@ export function ChatView({
     })
     let acc = ""
     let reasoningAcc = ""
+    // 本轮是否已有工具/技能类步骤（思考条目标题用；不能读 await 返回的 turn，
+    // 流式回调期间 turn 仍处于 TDZ）
+    let toolsRan = false
     // 过程流事件统一从本地计数器发出（seq 单调递增，去重 / 乱序由 reducer 处理）
     let liveSeq = 0
     const liveEvent = (type: ProcessEnvelope["type"], data: unknown) => {
@@ -1837,6 +1851,7 @@ export function ChatView({
       if (type === "step.created") {
         const kind = (data as { kind?: string }).kind
         if (kind && kind !== "thinking") {
+          toolsRan = true
           closeAnswerStep("done")
         }
       }
@@ -1885,15 +1900,24 @@ export function ChatView({
     }
 
     // 模型思考步骤（工具调用循环可能有多个模型步；每个模型步的 reasoning
-    // 都汇入当前思考条目，工具步骤创建时收口、后续 reasoning 再开新条目）。
-    // 惰性创建：不支持思考的端点全程无 reasoning，不残留空「思考」块
+    // 汇入当前思考条目，工具步 / 正文开始时收口，后续 reasoning 再开新条目）。
+    // 开启思考的模型在发请求前就创建首条（首帧即可见）；关闭思考 / 无思考档
+    // 的模型不创建，避免残留空「思考」块。
     let answerStepSeq = 0
     let answerStepId = "answer-thinking-0"
     let answerStepStartedAt = 0
     let answerStepCreated = false
+    let answerStepClosed = false
     const ensureAnswerStep = (title: string) => {
-      if (answerStepCreated) {
+      if (answerStepCreated && !answerStepClosed) {
         return
+      }
+      if (answerStepClosed) {
+        // 上一个思考条目已收口（工具步或正文已开始）：换新 stepId 重开，
+        // 否则后续 reasoning 会写进 done 步骤并被 reducer 的终态规则丢弃
+        answerStepSeq += 1
+        answerStepCreated = false
+        answerStepClosed = false
       }
       answerStepCreated = true
       answerStepId = `answer-thinking-${answerStepSeq}`
@@ -1901,7 +1925,6 @@ export function ChatView({
       answerStepStartedAt = Date.now()
     }
     // 思考步骤收敛（幂等）：工具步骤开始 / 正文开始 / 轮次结束都视为思考结束
-    let answerStepClosed = false
     const closeAnswerStep = (status: "done" | "failed", error?: string) => {
       if (answerStepClosed || !answerStepCreated) {
         return
@@ -1913,6 +1936,12 @@ export function ChatView({
         durationMs: Math.max(1, Date.now() - answerStepStartedAt),
         error,
       })
+    }
+    // 首帧即可见：不依赖模型是否先吐 reasoning（附件内联后模型可能直接作答，
+    // 后端不会产生工具步；此前整轮只剩兜底「工作中」）。注意不要在流式回调里
+    // 引用下方 await 的返回值，否则回调触发时该 const 处于 TDZ。
+    if (resolvedThinking && !isNoThinkLevel(resolvedThinking)) {
+      ensureAnswerStep("模型思考")
     }
 
     try {
@@ -1985,7 +2014,9 @@ export function ChatView({
           updateMessage(sessionId, assistantId, { content: acc })
         },
         onReasoning: (chunk) => {
-          ensureAnswerStep(turn.ran ? "整理回答" : "模型思考")
+          // 注意：这里不能读 turn（await 返回值，流式回调期间处于 TDZ）；
+          // 标题只依赖本轮是否已执行过工具步骤
+          ensureAnswerStep(toolsRan ? "整理回答" : "模型思考")
           reasoningAcc += chunk
           updateMessage(sessionId, assistantId, { reasoning: reasoningAcc })
           liveEvent("step.delta", { stepId: answerStepId, text: chunk })
@@ -2517,15 +2548,19 @@ export function ChatView({
       return
     }
 
-    // 大附件会整段内联进本轮请求：提示首帧可能较慢（避免误判卡死）
+    // 附件读取策略提示：≤64 KiB 文本仍内联（首帧可能稍慢）；更大文本 / 文档 /
+    // 图片只给附件库路径，由模型用 read_file 按需读取（读取步骤会出现在工作过程）
     const largeAttach = options.refs.find(
-      (ref) => ref.kind === "attach" && (ref.size ?? 0) > 32 * 1024
+      (ref) => ref.kind === "attach" && (ref.size ?? 0) > ATTACH_NOTICE_BYTES
     )
     if (largeAttach && largeAttach.size) {
+      const inline = isInlineTextAttachment(largeAttach)
       toast(
         "info",
-        "已内联大附件",
-        `「${largeAttach.name}」（${formatBytes(largeAttach.size)}）随本轮请求发送，模型首帧可能需要较长时间`
+        inline ? "已内联大附件" : "附件改为按需读取",
+        inline
+          ? `「${largeAttach.name}」（${formatBytes(largeAttach.size)}）随本轮请求发送，模型首帧可能稍慢`
+          : `「${largeAttach.name}」（${formatBytes(largeAttach.size)}）未整体内联；模型会用 read_file 按需读取，读取步骤会出现在工作过程`
       )
     }
 
@@ -2599,7 +2634,7 @@ export function ChatView({
     forceStickToBottom()
     appendMessage(sessionId, userMsg)
     appendMessage(sessionId, assistantMsg)
-    startProcess(sessionId)
+    // 过程流在 runStream 内统一重置（send / retry / autoStart 同一入口）
     void runStream(assistantMsg.id, turns, plan)
   }
 

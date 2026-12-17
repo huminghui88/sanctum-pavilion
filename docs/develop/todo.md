@@ -127,9 +127,11 @@
 - [x] 附件选择（`pick_attachments` 原生多选 + Tauri 原生拖拽 `onDragDropEvent`）→ `attach_import` 材料化到 `data/attachments/<id>/<name>`，token 改 `[name](attach:<id>)`（旧 `attach:name` 兼容降级为仅名称）；读内容：纯文本 ≤256KB 内联；超限走路径引用并提示 `read_file`（附件库挂为只读附加根，`read_file` 上限提至 8MB 修复原 256KB 死路）；图片复用 A-02 视觉转写（VLM 优先 / OCR 兜底，未配模型给明确说明不阻断）
 - [x] `turn_text` 渲染附件块（`turn_text_with_attachments`：文件名 + 大小 + 正文 / 路径引用 / 视觉转写 / 占位说明；随本轮 user 消息入史，历史轮次只留名字行）
 - [x] 会话恢复后附件引用仍可预览（气泡附件 pill 点击 → `attachment_preview` 按 id 复用 `build_preview`（office / pdf / 图片 / 文本）；附件 GC：会话删除即时清理 + 启动 `sweep_stale` 回收无引用目录）
+- [x] 第二十五轮修订（2026-12-17，ZCode 对齐 + 过程流修复）：文本内联上限 256 KiB → **64 KiB**；大文本 / PDF / Office / 图片只给附件库路径，由 `read_file` 按需读取（PDF/Office 提取 Markdown 正文、图片触发视觉转写、单次 25k tokens 截断并给下一页 offset）；轮首不再做视觉转写；`turn_text` 所有历史轮渲染附件大小与 `id/name` 路径。前端修复 `onReasoning` 读 `turn.ran` 的 TDZ（附件高思考档下 reasoning 帧全抛 ReferenceError → 零步骤）、开启思考时首帧即建思考条目、工具步后思考条目轮换、`startProcess` 移入 `runStream`（retry / autoStart 不再被上一轮 lastSeq 吞事件）
 
 **验收**：
 - [ ] 拖入一个 ts 文件提问「这个文件有什么问题」，回答引用真实内容；超大文件自动降级路径引用；刷新后会话内附件可再预览（待 GUI 实测）
+- [ ] 第二十五轮场景：小文档附件发送即出现思考/读取步骤；74 KB HTML 首帧明显加快且过程流出现 read_file 步骤；docx/pdf 可读；图片按需转写（未配 VLM 给明确提示）；重试步骤从 0 开始（待 GUI 实测）
 
 ### A-04 + B-03 上下文压缩体系（模型摘要 + 三层防线）`P1`·阶段 1
 

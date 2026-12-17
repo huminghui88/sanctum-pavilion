@@ -10,6 +10,8 @@ pub mod search;
 pub mod workspace;
 
 use serde_json::{json, Value};
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 
 use crate::agent::protocol::{AgentRunInput, RetrievalRecord};
 use crate::net::{ToolCall, ToolSpec};
@@ -116,11 +118,55 @@ fn tool(name: &str, description: &str, schema: Value) -> ToolSpec {
     }
 }
 
-/// 组装本轮可用的工具面。has_workspace 决定文件 / 命令工具；kb_enabled 决定
-/// 知识库工具；plan_mode 决定是否暴露 exit_plan_mode；has_skills 决定 load_skill；
+fn read_file_spec() -> ToolSpec {
+    tool(
+        "read_file",
+        "读取工作区或附件库文件内容，输出为「行号 + TAB + 行内容」。默认最多 2000 行、单次输出上限 25000 tokens，超出用 offset/limit 分页。文本 / 代码 / HTML 原样读取；PDF / docx / xlsx / pptx 自动提取 Markdown 正文；图片会触发视觉转写（需在 设置 → 知识库 → 文档模型 配置 VLM / OCR）。同一轮不要重复读取同一文件（结果已在上文）。修改任何文件前必须先 read_file。",
+        json!({
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "description": "工作区 / 附件库相对路径" },
+                "offset": { "type": "integer", "description": "起始行号（1 起）" },
+                "limit": { "type": "integer", "description": "读取行数（默认 2000，最大 4000）" }
+            },
+            "required": ["path"]
+        }),
+    )
+}
+
+fn grep_spec() -> ToolSpec {
+    tool(
+        "grep",
+        "用正则在文件内容中搜索（ripgrep 引擎；Rust regex 语法：不支持环视与反向引用）。找名字用 glob，找内容用本工具，不要用 run_command 搜索。入参：pattern（必填）、path（可选，文件或目录）、glob（可选，逗号分隔的文件名过滤如 \"*.rs,*.md\"）、type（可选文件类型：rust ts py json md 等）、output_mode（content | files_with_matches | count，默认 files_with_matches）、-i（忽略大小写）、-n（content 模式显示行号，默认 true）、-A/-B/-C（content 模式上下文行数）、multiline（跨行匹配）、head_limit（输出行上限，默认 250，0 不限）、offset（先跳过前 N 行再截断）。",
+        json!({
+            "type": "object",
+            "properties": {
+                "pattern": { "type": "string", "description": "正则表达式（Rust regex 语法）" },
+                "path": { "type": "string", "description": "搜索的文件或目录（工作区相对路径，可选）" },
+                "glob": { "type": "string", "description": "文件名过滤，逗号分隔（如 *.rs,*.md）" },
+                "type": { "type": "string", "description": "文件类型（rust/js/ts/py/java/go/cpp/json/yaml/md 等）" },
+                "output_mode": { "type": "string", "enum": ["content", "files_with_matches", "count"], "description": "输出模式（默认 files_with_matches）" },
+                "-i": { "type": "boolean", "description": "忽略大小写" },
+                "-n": { "type": "boolean", "description": "content 模式显示行号（默认 true）" },
+                "-A": { "type": "integer", "description": "命中行之后的上下文行数（content 模式）" },
+                "-B": { "type": "integer", "description": "命中行之前的上下文行数（content 模式）" },
+                "-C": { "type": "integer", "description": "命中行两侧上下文行数（-A/-B 未给时的统配）" },
+                "multiline": { "type": "boolean", "description": "允许 . 匹配换行等跨行语义" },
+                "head_limit": { "type": "integer", "description": "输出行上限（默认 250，0 为不限）" },
+                "offset": { "type": "integer", "description": "先跳过前 N 行再截断（默认 0）" }
+            },
+            "required": ["pattern"]
+        }),
+    )
+}
+
+/// 组装本轮可用的工具面。has_workspace 决定文件 / 命令工具；has_attachments
+/// 让无工作区的会话也能用 read_file / grep 读取附件库；kb_enabled 决定知识库
+/// 工具；plan_mode 决定是否暴露 exit_plan_mode；has_skills 决定 load_skill；
 /// mcp_specs 为已启用 MCP 服务器的外部工具面（A-01，命名空间 mcp__ 前缀）。
 pub fn registry(
     has_workspace: bool,
+    has_attachments: bool,
     kb_enabled: bool,
     plan_mode: bool,
     has_skills: bool,
@@ -141,19 +187,7 @@ pub fn registry(
                 "required": []
             }),
         ),
-        tool(
-            "read_file",
-            "读取工作区文件内容，输出为「行号 + TAB + 行内容」格式，超过 2000 行会截断并用 offset 分页。入参：path（必填，工作区相对路径）、offset（起始行号，默认 1）、limit（行数，默认 2000）。修改任何文件前必须先 read_file。",
-            json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "工作区内相对路径" },
-                    "offset": { "type": "integer", "description": "起始行号（1 起）" },
-                    "limit": { "type": "integer", "description": "读取行数（默认 2000）" }
-                },
-                "required": ["path"]
-            }),
-        ),
+        read_file_spec(),
         tool(
             "write_file",
             "新建或覆盖工作区文件（真实写入磁盘）。入参：path（必填）、content（必填，完整文件内容）、temporary（可选，标记过程中的辅助脚本 / 中间文件，不计入会话产出页）。修改既有文件优先用 edit_file；覆盖前先 read_file 了解现状。",
@@ -194,30 +228,13 @@ pub fn registry(
                 "required": ["pattern"]
             }),
         ),
-        tool(
-            "grep",
-            "用正则在文件内容中搜索（ripgrep 引擎；Rust regex 语法：不支持环视与反向引用）。找名字用 glob，找内容用本工具，不要用 run_command 搜索。入参：pattern（必填）、path（可选，文件或目录）、glob（可选，逗号分隔的文件名过滤如 \"*.rs,*.md\"）、type（可选文件类型：rust ts py json md 等）、output_mode（content | files_with_matches | count，默认 files_with_matches）、-i（忽略大小写）、-n（content 模式显示行号，默认 true）、-A/-B/-C（content 模式上下文行数）、multiline（跨行匹配）、head_limit（输出行上限，默认 250，0 不限）、offset（先跳过前 N 行再截断）。",
-            json!({
-                "type": "object",
-                "properties": {
-                    "pattern": { "type": "string", "description": "正则表达式（Rust regex 语法）" },
-                    "path": { "type": "string", "description": "搜索的文件或目录（工作区相对路径，可选）" },
-                    "glob": { "type": "string", "description": "文件名过滤，逗号分隔（如 *.rs,*.md）" },
-                    "type": { "type": "string", "description": "文件类型（rust/js/ts/py/java/go/cpp/json/yaml/md 等）" },
-                    "output_mode": { "type": "string", "enum": ["content", "files_with_matches", "count"], "description": "输出模式（默认 files_with_matches）" },
-                    "-i": { "type": "boolean", "description": "忽略大小写" },
-                    "-n": { "type": "boolean", "description": "content 模式显示行号（默认 true）" },
-                    "-A": { "type": "integer", "description": "命中行之后的上下文行数（content 模式）" },
-                    "-B": { "type": "integer", "description": "命中行之前的上下文行数（content 模式）" },
-                    "-C": { "type": "integer", "description": "命中行两侧上下文行数（-A/-B 未给时的统配）" },
-                    "multiline": { "type": "boolean", "description": "允许 . 匹配换行等跨行语义" },
-                    "head_limit": { "type": "integer", "description": "输出行上限（默认 250，0 为不限）" },
-                    "offset": { "type": "integer", "description": "先跳过前 N 行再截断（默认 0）" }
-                },
-                "required": ["pattern"]
-            }),
-        ),
+        grep_spec(),
         ]);
+    }
+    if !has_workspace && has_attachments {
+        // 无工作区但有附件：read_file / grep 仍可用（附件库为只读附加根）
+        specs.push(read_file_spec());
+        specs.push(grep_spec());
     }
     specs.push(tool(
         "todo_write",
@@ -623,7 +640,14 @@ pub async fn execute(
     match call.name.as_str() {
         "list_files" => workspace::list_files(&input.workspace_roots, args),
         "glob" => search::glob_tool(input.workspace_roots.clone(), args.clone()).await,
-        "grep" => search::grep_tool(input.workspace_roots.clone(), args.clone()).await,
+        "grep" => {
+            // 附件库（A-05）同为只读搜索根：大文本附件可先 grep 定位再分页读取
+            let mut roots = input.workspace_roots.clone();
+            if let Ok(dir) = crate::paths::attachments_dir() {
+                roots.push(dir.to_string_lossy().into_owned());
+            }
+            search::grep_tool(roots, args.clone()).await
+        }
         "read_file" => {
             // 附件库（A-05）作为只读附加根：超大附件在轮次块里给的是
             // `<id>/<name>` 相对路径，模型用 read_file 分页读取（write/edit 不挂）
@@ -631,7 +655,7 @@ pub async fn execute(
             if let Ok(dir) = crate::paths::attachments_dir() {
                 roots.push(dir.to_string_lossy().into_owned());
             }
-            workspace::read_file(&roots, args)
+            read_file_router(state, &roots, args).await
         }
         "write_file" => workspace::write_file(&input.workspace_roots, args),
         "edit_file" => workspace::edit_file(&input.workspace_roots, args),
@@ -650,6 +674,139 @@ pub async fn execute(
         }
         "load_skill" => load_skill(input, args),
         other => ToolOutcome::error(format!("未实现的工具：{other}")),
+    }
+}
+
+/* ============ read_file 统一读取器（文本 / 文档 / 图片） ============ */
+
+/// 文档提取结果缓存（路径 + mtime + size 为键）：PDF / Office 整篇解析较慢，
+/// 模型翻页读取时复用同一份 Markdown，避免每页都重新解析。
+static EXTRACTED_DOC_CACHE: OnceLock<Mutex<std::collections::HashMap<String, String>>> =
+    OnceLock::new();
+const EXTRACTED_DOC_CACHE_MAX: usize = 16;
+
+fn read_cache_key(path: &Path) -> String {
+    let meta = std::fs::metadata(path).ok();
+    let mtime = meta
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let size = meta.map(|m| m.len()).unwrap_or(0);
+    format!("{}|{mtime}|{size}", path.to_string_lossy())
+}
+
+fn cache_get(key: &str) -> Option<String> {
+    EXTRACTED_DOC_CACHE
+        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .ok()
+        .and_then(|map| map.get(key).cloned())
+}
+
+fn cache_put(key: String, text: String) {
+    let cache = EXTRACTED_DOC_CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    if let Ok(mut map) = cache.lock() {
+        if map.len() >= EXTRACTED_DOC_CACHE_MAX {
+            map.clear();
+        }
+        map.insert(key, text);
+    }
+}
+
+/// read_file 的路由（对标 ZCode 单一 Read 工具）：
+/// - 文本 / 代码 / HTML：原样读取 + 行号分页；
+/// - PDF / docx / xlsx / pptx：提取 Markdown 正文后分页；
+/// - 图片：调用文档模型（VLM 优先 / OCR 兜底）转写为文本。
+async fn read_file_router(state: &AppState, roots: &[String], args: &Value) -> ToolOutcome {
+    let Some(path) = args.get("path").and_then(Value::as_str) else {
+        return ToolOutcome::error("缺少必填参数 path");
+    };
+    let rel = match crate::commands::normalize_rel(path) {
+        Ok(rel) => rel,
+        Err(error) => return ToolOutcome::error(error.to_string()),
+    };
+    let resolved = match crate::commands::resolve_workspace_file(roots, &rel) {
+        Ok(path) => path,
+        Err(error) => return ToolOutcome::error(error.to_string()),
+    };
+    let file_name = resolved
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| rel.clone());
+    use crate::ingest::DocKind;
+    match crate::ingest::detect_doc_type(&file_name) {
+        DocKind::Image => read_image_as_text(state, &resolved, &file_name).await,
+        DocKind::Pdf | DocKind::Docx | DocKind::Xlsx | DocKind::Pptx => {
+            read_document_as_text(&resolved, &file_name, args).await
+        }
+        DocKind::DocLegacy => ToolOutcome::error(format!(
+            "旧版二进制 Office 格式无法解析：{file_name}。请让用户在 Office / WPS 中另存为 docx / pptx 后重试。"
+        )),
+        _ => workspace::read_file(roots, args),
+    }
+}
+
+/// 文档（PDF / Office）→ Markdown 正文 → 行号分页
+async fn read_document_as_text(path: &Path, file_name: &str, args: &Value) -> ToolOutcome {
+    let key = read_cache_key(path);
+    let note = format!("文档正文已提取：{file_name}（Markdown 投影，行号仅用于分页定位）");
+    if let Some(text) = cache_get(&key) {
+        return workspace::paginate_text(&text, args, Some(&note));
+    }
+    let kind = crate::ingest::detect_doc_type(file_name);
+    let path_buf = path.to_path_buf();
+    let extracted = tokio::task::spawn_blocking(move || crate::ingest::extract_text(&path_buf, kind)).await;
+    let text = match extracted {
+        Ok(Ok(text)) => text,
+        Ok(Err(error)) => return ToolOutcome::error(format!("文档解析失败：{error}")),
+        Err(error) => return ToolOutcome::error(format!("文档解析任务失败：{error}")),
+    };
+    if text.trim().is_empty() {
+        return ToolOutcome::error(format!(
+            "未能从「{file_name}」提取到正文：可能是扫描件 / 纯图片 PDF，或文档本身为空。可让用户配置文档模型后用图片方式转写，或将文件导入知识库。"
+        ));
+    }
+    cache_put(key, text.clone());
+    workspace::paginate_text(&text, args, Some(&note))
+}
+
+/// 图片 → 视觉模型转写文本（轮内按需调用；轮首不做网络转写）
+async fn read_image_as_text(state: &AppState, path: &Path, file_name: &str) -> ToolOutcome {
+    let plan = match crate::kb::resolve_vision_model(&state.db.lock()) {
+        Ok(plan) => plan,
+        Err(reason) => {
+            return ToolOutcome::error(format!(
+                "图片需要视觉模型转写：{reason}。可在 设置 → 知识库 → 文档模型 配置 VLM / OCR 后重试。"
+            ))
+        }
+    };
+    let (mime, bytes) = match crate::ingest::read_image_for_vision(path) {
+        Ok(result) => result,
+        Err(error) => return ToolOutcome::error(format!("图片读取失败：{error}")),
+    };
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let prompt = crate::ingest::vision_prompt(plan.kind);
+    match crate::net::vision_transcribe(
+        &state.client,
+        &plan.provider,
+        &plan.model,
+        prompt,
+        &[(&mime, b64)],
+    )
+    .await
+    {
+        Ok(text) if text.trim().is_empty() => ToolOutcome::error(format!(
+            "视觉模型未从「{file_name}」识别出任何内容"
+        )),
+        Ok(text) => ToolOutcome::simple(format!(
+            "[图片视觉转写：{file_name}]\n{}",
+            text.trim()
+        ))
+        .with_payload(json!({ "vision": true, "mime": mime })),
+        Err(error) => ToolOutcome::error(format!("图片视觉转写失败：{error}")),
     }
 }
 
@@ -755,7 +912,7 @@ mod tests {
 
     #[test]
     fn registry_respects_capabilities() {
-        let full = registry(true, true, true, true, &[]);
+        let full = registry(true, true, true, true, true, &[]);
         let names: Vec<&str> = full.iter().map(|t| t.name.as_str()).collect();
         for expected in [
             "list_files", "glob", "grep", "read_file", "write_file", "edit_file",
@@ -765,19 +922,26 @@ mod tests {
             assert!(names.contains(&expected), "缺工具 {expected}：{names:?}");
         }
         // 无工作区 → 无文件 / 命令工具
-        let bare = registry(false, false, false, false, &[]);
+        let bare = registry(false, false, false, false, false, &[]);
         let bare_names: Vec<&str> = bare.iter().map(|t| t.name.as_str()).collect();
         assert!(!bare_names.contains(&"run_command"));
         assert!(!bare_names.contains(&"write_file"));
         assert!(!bare_names.contains(&"kb_search"));
         assert!(!bare_names.contains(&"exit_plan_mode"));
+        // 无工作区但有附件 → read_file / grep 仍可用（附件库只读附加根）
+        let attach_only = registry(false, true, false, false, false, &[]);
+        let attach_names: Vec<&str> = attach_only.iter().map(|t| t.name.as_str()).collect();
+        assert!(attach_names.contains(&"read_file"), "{attach_names:?}");
+        assert!(attach_names.contains(&"grep"), "{attach_names:?}");
+        assert!(!attach_names.contains(&"write_file"), "{attach_names:?}");
+        assert!(!attach_names.contains(&"list_files"), "{attach_names:?}");
         // MCP 外部工具并入（A-01）
         let external = vec![ToolSpec {
             name: "mcp__fs__read".into(),
             description: "d".into(),
             input_schema: json!({ "type": "object" }),
         }];
-        let with_mcp = registry(false, false, false, false, &external);
+        let with_mcp = registry(false, false, false, false, false, &external);
         assert!(with_mcp.iter().any(|t| t.name == "mcp__fs__read"));
     }
 
@@ -863,6 +1027,39 @@ mod tests {
         );
         assert!(outcome_text.contains("InputValidationError"));
         let _ = (&input, &call);
+    }
+
+    #[tokio::test]
+    async fn read_document_extracts_docx_text() {
+        // 最小 docx：parse_docx 只依赖 word/document.xml（styles 可选）
+        use std::io::Write as _;
+        let dir = std::env::temp_dir().join(format!(
+            "sanctum-read-doc-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.docx");
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("word/document.xml", options).unwrap();
+        writer
+            .write_all(
+                r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>附件正文示例</w:t></w:r></w:p></w:body></w:document>"#
+                    .as_bytes(),
+            )
+            .unwrap();
+        std::fs::write(&path, writer.finish().unwrap().into_inner()).unwrap();
+
+        let outcome = read_document_as_text(&path, "sample.docx", &json!({})).await;
+        assert!(!outcome.is_error, "{}", outcome.model_text);
+        assert!(outcome.model_text.contains("文档正文已提取"), "{}", outcome.model_text);
+        assert!(outcome.model_text.contains("附件正文示例"), "{}", outcome.model_text);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn test_input() -> AgentRunInput {
