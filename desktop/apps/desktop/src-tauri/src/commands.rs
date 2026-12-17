@@ -280,6 +280,43 @@ pub(crate) async fn run_search(
     Ok(kb::search_finalize(input, &plans, skipped, batches))
 }
 
+/// 提取正文（含视觉转写兜底，A-02）：常规提取失败且属图片 / 无文本层扫描 PDF 时，
+/// 读「文档模型」配置（VLM 优先、OCR 兜底）逐页转写；进度经 extract 步骤 detail 推进。
+async fn extract_with_visual(
+    state: &AppState,
+    job: &kb::DocJob,
+    doc_id: &str,
+    on_event: &tauri::ipc::Channel<kb::ProcessStepEvent>,
+) -> Result<String, String> {
+    let send = |status: &str, detail: Option<String>| {
+        let _ = on_event.send(kb::step_event(doc_id, kb::STEP_EXTRACT, status, detail));
+    };
+    match kb::extract_doc_text(job) {
+        Ok(text) => Ok(text),
+        Err(message) => {
+            if !kb::needs_visual(job, &message) {
+                return Err(message);
+            }
+            let plan = {
+                let conn = state.db.lock();
+                kb::resolve_vision_model(&conn)
+            };
+            let plan = match plan {
+                Ok(plan) => plan,
+                Err(reason) => return Err(format!("{message}（{reason}）")),
+            };
+            let mut progress = |detail: String| send("running", Some(detail));
+            match kb::transcribe_visual(&state.client, job, &plan, &mut progress).await {
+                Ok(text) if text.trim().is_empty() => {
+                    Err("视觉转写完成但未得到文字内容".to_string())
+                }
+                Ok(text) => Ok(text),
+                Err(reason) => Err(format!("视觉转写失败：{reason}（常规提取：{message}）")),
+            }
+        }
+    }
+}
+
 /// 单文档步骤管线：从 `from_step` 起依次执行后续全部步骤，每步状态经 Channel 推送。
 /// 步骤：prepare → extract → chunk → index → embed → finish。
 /// - 前置步骤（from_step 之前）的事件不重发（前端保留原有完成态）；
@@ -320,7 +357,7 @@ async fn run_doc_steps(
     let mut text: Option<String> = None;
     if at(kb::STEP_EXTRACT) {
         send(kb::STEP_EXTRACT, "running", None);
-        match kb::extract_doc_text(job) {
+        match extract_with_visual(state, job, &doc_id, on_event).await {
             Ok(extracted) => {
                 text = Some(extracted);
                 send(kb::STEP_EXTRACT, "done", Some("正文提取完成".to_string()));
@@ -346,8 +383,8 @@ async fn run_doc_steps(
                 match cached {
                     Some(t) => t,
                     None => {
-                        // 文本缓存缺失（旧版本导入的文档）：回退重新提取
-                        match kb::extract_doc_text(job) {
+                        // 文本缓存缺失（旧版本导入的文档）：回退重新提取（含视觉转写）
+                        match extract_with_visual(state, job, &doc_id, on_event).await {
                             Ok(t) => t,
                             Err(message) => {
                                 send(kb::STEP_CHUNK, "failed", Some(message.clone()));

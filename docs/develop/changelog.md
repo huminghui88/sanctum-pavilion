@@ -2,6 +2,27 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。设计决策见 docs/design/。
 
+## 2026-12-17 · 第十二轮：A-02 OCR / VLM 摄入管线（阶段 1 第二项）
+
+**目标**：图片与无文本层扫描 PDF 不再被摄入管线拒绝——接通知库「文档模型」里早已就绪的 VLM / OCR 配置，在 `extract` 步骤内走视觉转写。
+
+### 变更清单
+
+1. **`net.rs` 新增 `vision_transcribe`**：chat-completions（OpenAI 兼容 `image_url` dataURL）与 anthropic-messages（`image.source.base64`）双协议非流式调用；`temperature:0`、maxOutput 缺省 8192、单图 180s 超时；请求体构建 `build_vision_request` 与响应文本提取为纯函数（4 项单测守护，文本块数组 / 字符串两种响应形态都兼容）
+2. **`ingest.rs` 新增「视觉转写支撑」段**：`read_image_for_vision`（png/jpg/jpeg/gif/webp/bmp，≤8MB）、`pdf_page_jpegs`（lopdf 逐页取**最大 DCTDecode 整页图**，≥300×300 过滤图标 / 印章，上限 30 页止损）、`pick_page_image` 纯函数、`pages_to_markdown`（`## 第 N 页` 汇总，失败页留占位说明）、VLM / OCR 双提示词；图片错误文案改指向「文档模型」设置
+3. **`kb.rs` 新增视觉编排**：`resolve_vision_model`（VLM 优先、OCR 兜底；未配置 / 模型删除停用给可展示中文原因）、`needs_visual`（图片必走；PDF 仅无文本层时）、`transcribe_visual`（逐页串行 + `on_progress` 推进步骤条 detail；全页失败汇总首因）；Cargo.toml 直接声明 lopdf 0.42（与 pdf-extract 同版本统一实例）
+4. **`commands.rs`**：`extract_with_visual` 统一入口（常规提取 → 失败且属视觉场景时兜底；DB 锁内解析模型、锁外 HTTP），替换 extract 步骤与 chunk 回退两处调用
+5. **前端**：文档模型弹窗文案与实况对齐（「VLM+OCR 合并」旧愿景表述 → VLM 优先 / OCR 兜底逐页转写）；`DOC_PROCESS_STEPS.extract` desc 补视觉转写说明；步骤条 running 态原生渲染 detail——「视觉转写 · 第 i/n 页」实时可见
+
+### 验证
+
+- `cargo test --lib` 125 项全绿（新增 10 项：net vision 4 + ingest 视觉 4 含 lopdf 程序化构造双页扫描 PDF 夹具反向校验 + kb 视觉 2）；`cargo check` 0 警告
+- `npx eslint .` 0/0、`npm run typecheck`、`npm run build` ✅
+- 验收资产已生成（`e2e_scan_pdf_fixture --ignored`）：`D:\Cache\ZCode\vision-acceptance\` 下截图 PNG/JPEG（含唯一标记码 QZ-9F4K-X2）与两页扫描 PDF
+- 待办：GUI 人工确认（导入两资产 → kb_search 命中标记码；未配置视觉模型时的失败指引）；wire 级自动化脚本被 Mimosa SSRF 规则拦截（VLM 端点为内网 http），实际 HTTP 验证随 GUI 验收进行
+
+---
+
 ## 2026-12-17 · 第十一轮：A-01 MCP 真实握手并入工具注册表（阶段 1 首项）
 
 **目标**：兑现「接入 MCP 三步」的第三步——后端真实握手（rmcp SDK）、配置权威落库、外部工具动态并入 agent 工具面、前端删伪造推导。

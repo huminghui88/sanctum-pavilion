@@ -1296,6 +1296,138 @@ pub fn extract_doc_text(job: &DocJob) -> Result<String, String> {
     Ok(text)
 }
 
+/* ============ 视觉转写（A-02） ============ */
+
+/// 已解析出的视觉模型（provider + model 原文 Value，供 net::vision_transcribe）
+#[derive(Debug, Clone)]
+pub struct VisionPlan {
+    pub provider: Value,
+    pub model: Value,
+    /// "vlm"（图片理解，Markdown 结构转写）| "ocr"（逐字文字识别）
+    pub kind: &'static str,
+}
+
+/// 从「文档模型」配置解析可用的视觉模型：VLM 优先，OCR 兜底。
+/// 未配置 / 所配模型已删除或停用时给出可直接展示的中文原因。
+pub fn resolve_vision_model(conn: &Connection) -> Result<VisionPlan, String> {
+    let models = crate::db::kv_get(conn, "fangcun-doc-models")
+        .map_err(|e| e.to_string())?
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or_else(|| json!({}));
+    let providers = crate::db::read_json_list(
+        conn,
+        "SELECT data FROM providers ORDER BY position",
+        params![],
+    )
+    .map_err(|e| e.to_string())?;
+    for (field, kind) in [("vlmModelId", "vlm"), ("ocrModelId", "ocr")] {
+        let Some(model_id) = models.get(field).and_then(Value::as_str) else {
+            continue;
+        };
+        if model_id.trim().is_empty() {
+            continue;
+        }
+        if let Some((provider, model)) = find_model(&providers, model_id, true, Some(kind)) {
+            return Ok(VisionPlan { provider: provider.clone(), model: model.clone(), kind });
+        }
+        return Err(format!(
+            "文档模型里配置的{}模型已删除或停用，请在知识库「文档模型」重新选择",
+            if kind == "vlm" { "视觉（VLM）" } else { "OCR" }
+        ));
+    }
+    Err("图片与扫描 PDF 需要视觉转写：请先在知识库「文档模型」设置 VLM 或 OCR 模型".to_string())
+}
+
+/// 常规提取失败后是否值得走视觉转写（图片必走；扫描 PDF 仅在无文本层时）
+pub fn needs_visual(job: &DocJob, extract_error: &str) -> bool {
+    match job.kind {
+        ingest::DocKind::Image => true,
+        ingest::DocKind::Pdf => extract_error == "未从文件中提取到文本内容",
+        _ => false,
+    }
+}
+
+/// 视觉转写主流程：图片单张 / 扫描 PDF 逐页（串行，防打爆端点）。
+/// on_progress 回调用于把「转写中 · 第 i/n 页」推进步骤条 detail。
+pub async fn transcribe_visual(
+    client: &reqwest::Client,
+    job: &DocJob,
+    plan: &VisionPlan,
+    on_progress: &mut (dyn FnMut(String) + Send),
+) -> Result<String, String> {
+    use base64::Engine as _;
+    let prompt = ingest::vision_prompt(plan.kind);
+    if job.kind == ingest::DocKind::Image {
+        let (mime, bytes) =
+            ingest::read_image_for_vision(&job.source_path).map_err(|e| e.to_string())?;
+        on_progress(format!(
+            "视觉转写中（{}）…",
+            if plan.kind == "ocr" { "OCR" } else { "VLM" }
+        ));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let text = crate::net::vision_transcribe(
+            client,
+            &plan.provider,
+            &plan.model,
+            prompt,
+            &[(&mime, b64)],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        if text.trim().is_empty() {
+            return Err("视觉模型未识别出任何文字内容".to_string());
+        }
+        return Ok(text);
+    }
+    // 扫描 PDF：逐页取内嵌 JPEG → 转写 → Markdown 汇总
+    let pages = ingest::pdf_page_jpegs(&job.source_path)?;
+    let scannable: Vec<(usize, String, Vec<u8>)> = pages
+        .iter()
+        .filter_map(|(number, image)| {
+            image.as_ref().map(|(mime, bytes)| (*number, mime.clone(), bytes.clone()))
+        })
+        .collect();
+    if scannable.is_empty() {
+        return Err(
+            "PDF 中没有找到可转写的整页扫描图（内嵌 JPEG）；若为矢量 / 特殊编码 PDF 请转图后导入".to_string(),
+        );
+    }
+    let total = scannable.len();
+    let mut results: Vec<(usize, Result<String, String>)> = Vec::with_capacity(total);
+    for (done, (number, _mime, bytes)) in scannable.iter().enumerate() {
+        on_progress(format!("视觉转写 · 第 {}/{total} 页（页 {}）", done + 1, number));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let outcome = crate::net::vision_transcribe(
+            client,
+            &plan.provider,
+            &plan.model,
+            prompt,
+            &[("image/jpeg", b64)],
+        )
+        .await
+        .map(|text| text.trim().to_string())
+        .map_err(|e| e.to_string());
+        // 空文本按失败记（失败页在正文留占位，不阻断其他页）
+        let outcome = match outcome {
+            Ok(text) if text.is_empty() => Err("模型未返回文字内容".to_string()),
+            other => other,
+        };
+        results.push((*number, outcome));
+    }
+    if let Some(summary) = ingest::all_pages_failed(&results) {
+        return Err(summary);
+    }
+    let mut md = ingest::pages_to_markdown(&results);
+    let page_count = pages.len();
+    if page_count >= ingest::VISION_PDF_MAX_PAGES {
+        md.push_str(&format!(
+            "\n> ［页数上限 {} 页，超出部分未转写］\n",
+            ingest::VISION_PDF_MAX_PAGES
+        ));
+    }
+    Ok(md)
+}
+
 /// 读取已持久化的提取文本（供从切片步骤重跑）
 pub fn load_doc_text(conn: &Connection, doc_id: &str) -> AppResult<Option<String>> {
     let mut stmt = conn.prepare("SELECT text FROM doc_texts WHERE doc_id = ?1")?;
@@ -1647,6 +1779,84 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sanctum-kb-{tag}-{stamp}"));
         std::fs::create_dir_all(&dir).expect("临时目录");
         dir
+    }
+
+    fn vision_job(kind: ingest::DocKind) -> DocJob {
+        DocJob {
+            doc_id: "doc-1".into(),
+            kind,
+            source_path: std::path::PathBuf::from("x.png"),
+            copy_path: std::path::PathBuf::from("x.png"),
+            store_copy: false,
+            parent_max: 1024,
+            child_max: 256,
+            embedding: None,
+        }
+    }
+
+    #[test]
+    fn needs_visual_scoped_to_image_and_textless_pdf() {
+        assert!(needs_visual(&vision_job(ingest::DocKind::Image), "任意原因"));
+        // 扫描 PDF：仅在「无文本层」错误时兜底
+        assert!(needs_visual(
+            &vision_job(ingest::DocKind::Pdf),
+            "未从文件中提取到文本内容"
+        ));
+        assert!(!needs_visual(&vision_job(ingest::DocKind::Pdf), "PDF 结构解析失败"));
+        // 其他格式不走视觉
+        assert!(!needs_visual(&vision_job(ingest::DocKind::Docx), "未从文件中提取到文本内容"));
+    }
+
+    #[test]
+    fn resolve_vision_model_prefers_vlm_then_ocr() {
+        let conn = test_db();
+        // 空配置：给出可展示的中文指引
+        let missing = resolve_vision_model(&conn).unwrap_err();
+        assert!(missing.contains("文档模型"), "{missing}");
+
+        // 种子供应商：一个 vlm + 一个 ocr（均启用）
+        let provider = json!({
+            "id": "p1", "name": "P", "enabled": true, "baseUrl": "https://api.example.com/v1",
+            "apiFormat": "chat-completions", "apiKey": "k",
+            "models": [
+                { "id": "m-vlm", "modelId": "qwen-vl", "category": "vlm", "enabled": true },
+                { "id": "m-ocr", "modelId": "paddle-ocr", "category": "ocr", "enabled": true }
+            ]
+        });
+        conn.execute(
+            "INSERT INTO providers (id, name, position, data) VALUES ('p1', 'P', 0, ?1)",
+            params![provider.to_string()],
+        )
+        .unwrap();
+        crate::db::kv_set(
+            &conn,
+            "fangcun-doc-models",
+            Some(&json!({ "vlmModelId": "m-vlm", "ocrModelId": "m-ocr" }).to_string()),
+        )
+        .unwrap();
+        let plan = resolve_vision_model(&conn).expect("应命中 VLM");
+        assert_eq!(plan.kind, "vlm");
+        assert_eq!(plan.model["id"], "m-vlm");
+
+        // VLM 未配置 → OCR 兜底
+        crate::db::kv_set(
+            &conn,
+            "fangcun-doc-models",
+            Some(&json!({ "vlmModelId": null, "ocrModelId": "m-ocr" }).to_string()),
+        )
+        .unwrap();
+        let plan = resolve_vision_model(&conn).expect("应回退 OCR");
+        assert_eq!(plan.kind, "ocr");
+
+        // 配置指向已删除模型 → 明确原因
+        crate::db::kv_set(
+            &conn,
+            "fangcun-doc-models",
+            Some(&json!({ "vlmModelId": "gone" }).to_string()),
+        )
+        .unwrap();
+        let err = resolve_vision_model(&conn).unwrap_err();
+        assert!(err.contains("已删除或停用"), "{err}");
     }
 
     /// 插入 file 节点（白名单 JOIN / 删除级联依赖 doc_nodes）

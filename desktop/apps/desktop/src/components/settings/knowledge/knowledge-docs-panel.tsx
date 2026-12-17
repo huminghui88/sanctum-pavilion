@@ -1208,8 +1208,8 @@ function DocModelsDialog({
         </DialogHeader>
         <DialogBody className="gap-4">
           <p className="text-body-sm leading-relaxed text-text-2">
-            选择用于文档处理的模型。导入后的文档将依次经过：解析 → 图片处理 → 内容整理与清洗 →
-            父子切片。
+            选择用于文档处理的模型。导入后的文档依次经过：解析（含图片 / 扫描页视觉转写）→
+            内容整理与清洗（可选）→ 父子切片。
           </p>
 
           <Field
@@ -1228,11 +1228,15 @@ function DocModelsDialog({
             <div>
               <p className="text-body-sm font-semibold text-text-1">文档中的图片</p>
               <p className="mt-1 text-body-sm leading-relaxed text-text-3">
-                图片可能是实体照片，也可能是文本截图。VLM 与 OCR
-                结合处理：VLM 理解画面内容，OCR 精确转写其中的文字，两者结果合并后写入切片。
+                图片可能是实体照片，也可能是文本截图。导入时若文件没有文本层（图片、扫描
+                PDF），将逐页交由视觉模型转写：优先 VLM（输出保留版式的
+                Markdown），未配置时回退 OCR（逐字识别文字）。
               </p>
             </div>
-            <Field label="图片理解模型（VLM）" desc="识别图片中的实体、场景与图表。">
+            <Field
+              label="图片理解模型（VLM）"
+              desc="转写图片与扫描 PDF 页面，保留标题、列表与表格结构。"
+            >
               <ModelSelect
                 categories={["vlm"]}
                 modelId={vlmModelId}
@@ -1240,7 +1244,10 @@ function DocModelsDialog({
                 noneLabel="不使用"
               />
             </Field>
-            <Field label="文字识别模型（OCR）" desc="转写图片中的文字，适用于文本截图、扫描件与票据。">
+            <Field
+              label="文字识别模型（OCR）"
+              desc="VLM 未配置时的兜底：逐字转写图片中的文字，适用于文本截图、扫描件与票据。"
+            >
               <ModelSelect
                 categories={["ocr"]}
                 modelId={ocrModelId}

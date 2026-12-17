@@ -442,7 +442,7 @@ export type DocProcessStepId = "prepare" | "extract" | "chunk" | "index" | "embe
 /** 处理步骤的展示元数据（步骤条文案） */
 export const DOC_PROCESS_STEPS: { id: DocProcessStepId; label: string; desc: string }[] = [
   { id: "prepare", label: "准备", desc: "创建/定位文档记录，绑定切片策略" },
-  { id: "extract", label: "解析", desc: "读取文件并提取正文" },
+  { id: "extract", label: "解析", desc: "读取文件并提取正文；图片与扫描 PDF 交视觉模型逐页转写" },
   { id: "chunk", label: "切片", desc: "按标题分段并装箱为分段与分片" },
   { id: "index", label: "索引", desc: "分段/分片落库并更新全文索引" },
   { id: "embed", label: "向量化", desc: "按切片策略绑定的 Embedding 模型生成向量" },

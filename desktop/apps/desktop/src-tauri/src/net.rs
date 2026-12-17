@@ -1108,6 +1108,139 @@ pub async fn rerank_documents(
         .collect())
 }
 
+/* ============ 视觉转写（VLM / OCR，A-02） ============ */
+
+/// 单张图转写的响应时限（大图 + 深度模型，比 chat 步更宽）
+const VISION_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// 视觉转写请求体（纯函数便于单测；images 为 (mime, base64)）。
+/// - chat-completions：OpenAI 兼容 `image_url` dataURL 块
+/// - anthropic-messages：Anthropic `image.source.base64` 块
+pub fn build_vision_request(
+    api_format: &str,
+    model_id: &str,
+    max_output: i64,
+    prompt: &str,
+    images: &[(&str, String)],
+) -> Value {
+    if api_format == "anthropic-messages" {
+        let mut content = vec![json!({ "type": "text", "text": prompt })];
+        for (mime, b64) in images {
+            content.push(json!({
+                "type": "image",
+                "source": { "type": "base64", "media_type": mime, "data": b64 },
+            }));
+        }
+        json!({
+            "model": model_id,
+            "max_tokens": max_output,
+            "temperature": 0,
+            "messages": [{ "role": "user", "content": content }],
+        })
+    } else {
+        let mut content = vec![json!({ "type": "text", "text": prompt })];
+        for (mime, b64) in images {
+            content.push(json!({
+                "type": "image_url",
+                "image_url": { "url": format!("data:{mime};base64,{b64}") },
+            }));
+        }
+        json!({
+            "model": model_id,
+            "max_tokens": max_output,
+            "temperature": 0,
+            "messages": [{ "role": "user", "content": content }],
+        })
+    }
+}
+
+/// 从两种协议的响应提取转写文本（string / 文本块数组都兼容）
+fn extract_vision_text(api_format: &str, payload: &Value) -> AppResult<String> {
+    let pick = |value: &Value| -> Option<String> {
+        match value {
+            Value::String(text) => Some(text.clone()),
+            Value::Array(blocks) => {
+                let parts: Vec<&str> = blocks
+                    .iter()
+                    .filter_map(|b| {
+                        if b.get("type").and_then(Value::as_str) == Some("text") {
+                            b.get("text").and_then(Value::as_str)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                if parts.is_empty() {
+                    None
+                } else {
+                    Some(parts.join(""))
+                }
+            }
+            _ => None,
+        }
+    };
+    let text = if api_format == "anthropic-messages" {
+        payload.get("content").and_then(pick)
+    } else {
+        payload
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|items| items.first())
+            .and_then(|item| item.get("message"))
+            .and_then(|message| message.get("content"))
+            .and_then(pick)
+    }
+    .ok_or_else(|| AppError::msg("视觉转写响应缺少可用文本字段"))?;
+    Ok(text.trim().to_string())
+}
+
+/// 调用视觉模型（vlm / ocr 均为 chat 形态）转写图片 → 文本。
+/// max_output 取模型配置 maxOutput，缺省 8192（整页文字量充足）。
+pub async fn vision_transcribe(
+    client: &reqwest::Client,
+    provider: &Value,
+    model: &Value,
+    prompt: &str,
+    images: &[(&str, String)],
+) -> AppResult<String> {
+    let base = resolve_base_url(provider)
+        .ok_or_else(|| AppError::msg("视觉模型的供应商未配置接入端点（Base URL）"))?;
+    let format = api_format(provider);
+    let url = if format == "anthropic-messages" {
+        format!("{base}/messages")
+    } else {
+        format!("{base}/chat/completions")
+    };
+    let model_id = model.get("modelId").and_then(|v| v.as_str()).unwrap_or("");
+    let max_output = model.get("maxOutput").and_then(|v| v.as_i64()).unwrap_or(8192);
+    let body = build_vision_request(&format, model_id, max_output, prompt, images);
+    let response = client
+        .post(&url)
+        .headers(headers_map(&auth_headers(provider, &format)))
+        .timeout(VISION_TIMEOUT)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|error| AppError::Net(format!("视觉转写请求失败：{error}")))?;
+    let status = response.status();
+    if !status.is_success() {
+        let detail = error_detail(response).await;
+        return Err(AppError::msg(format!(
+            "视觉转写失败（HTTP {}）{}",
+            status.as_u16(),
+            if detail.is_empty() {
+                String::new()
+            } else {
+                format!("：{}", detail.chars().take(200).collect::<String>())
+            }
+        )));
+    }
+    let payload: Value = response.json().await.map_err(|error| {
+        AppError::msg(format!("视觉转写响应不是合法 JSON：{error}"))
+    })?;
+    extract_vision_text(&format, &payload)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1136,5 +1269,56 @@ mod tests {
     fn estimate_tokens_cjk_heavy() {
         assert_eq!(estimate_tokens(""), 0);
         assert!(estimate_tokens("你好世界") >= 2);
+    }
+
+    #[test]
+    fn vision_request_openai_shape() {
+        let images = vec![("image/jpeg", "QUJD".to_string())];
+        let body = build_vision_request("chat-completions", "qwen-vl", 4096, "转写", &images);
+        assert_eq!(body["model"], "qwen-vl");
+        assert_eq!(body["max_tokens"], 4096);
+        let content = body["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[1]["type"], "image_url");
+        assert_eq!(content[1]["image_url"]["url"], "data:image/jpeg;base64,QUJD");
+    }
+
+    #[test]
+    fn vision_request_anthropic_shape() {
+        let images = vec![("image/png", "QUJD".to_string())];
+        let body = build_vision_request("anthropic-messages", "claude-x", 8192, "转写", &images);
+        let content = body["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["source"]["type"], "base64");
+        assert_eq!(content[1]["source"]["media_type"], "image/png");
+        assert_eq!(content[1]["source"]["data"], "QUJD");
+    }
+
+    #[test]
+    fn vision_text_extracts_both_protocols() {
+        // openai：content 字符串与文本块数组两种形态
+        let text = extract_vision_text(
+            "chat-completions",
+            &json!({ "choices": [{ "message": { "content": " 结果 " } }] }),
+        )
+        .unwrap();
+        assert_eq!(text, "结果");
+        let blocks = extract_vision_text(
+            "chat-completions",
+            &json!({ "choices": [{ "message": { "content": [
+                { "type": "text", "text": "A" }, { "type": "text", "text": "B" }
+            ] } }] }),
+        )
+        .unwrap();
+        assert_eq!(blocks, "AB");
+        // anthropic：content 块数组
+        let anthropic = extract_vision_text(
+            "anthropic-messages",
+            &json!({ "content": [{ "type": "text", "text": "页面文字" }] }),
+        )
+        .unwrap();
+        assert_eq!(anthropic, "页面文字");
+        // 无文本字段 → 明确错误
+        assert!(extract_vision_text("chat-completions", &json!({ "error": 1 })).is_err());
     }
 }

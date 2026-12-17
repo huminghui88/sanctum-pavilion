@@ -2,7 +2,8 @@
 //!
 //! 支持格式：Markdown / 纯文本 / HTML / docx / pdf / xlsx / pptx；
 //! docx/xlsx/pptx 走 doc 解析核心（结构与预览共享一条路径）；
-//! 图片与其他二进制格式返回明确错误（需要 OCR / VLM 模型接入后支持）。
+//! 图片与无文本层的扫描 PDF 走视觉转写（见本文件「视觉转写支撑」段 +
+//! net::vision_transcribe，模型在知识库「文档模型」设置中选择）。
 
 use std::path::Path;
 
@@ -98,7 +99,7 @@ pub fn extract_text(path: &Path, kind: DocKind) -> AppResult<String> {
         }
         DocKind::Pdf => pdf_to_text(path),
         DocKind::Image => Err(AppError::msg(
-            "图片解析需要 OCR / VLM 模型支持，桌面端暂未接入；请改用文本类文档",
+            "图片文件需视觉转写：请在知识库「文档模型」设置 VLM / OCR 模型",
         )),
         DocKind::DocLegacy => Err(AppError::msg(
             "旧版二进制 Office 格式（.doc / .ppt）无法解析，请在 Office / WPS 中另存为 docx / pptx 后重试",
@@ -531,9 +532,371 @@ fn make_child(content: &str) -> ChildChunk {
     }
 }
 
+/* ============ 视觉转写支撑（A-02） ============ */
+
+/// 送视觉模型的图片字节上限（超限报明确错误，避免请求体爆炸）
+pub const VISION_IMAGE_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// 单个扫描 PDF 的转写页数上限（长文档止损，超出部分在正文标注未转写）
+pub const VISION_PDF_MAX_PAGES: usize = 30;
+
+/// 页图入选的最小边长（低于此值视为图标 / 印章 / 页眉装饰）
+const PAGE_IMAGE_MIN_SIDE: i64 = 300;
+
+/// VLM 转写提示词：保留版式结构的 Markdown
+pub const VLM_PROMPT: &str = "请把这张图片转写为 Markdown 文本：保留标题层级、列表、表格（管道表）与段落结构；\
+只输出转写内容本身，不要添加解释或代码围栏。图中的文字保持原语言。";
+
+/// OCR 转写提示词：逐字全文
+pub const OCR_PROMPT: &str = "请识别这张图片中的全部文字内容，逐行输出，保持原有顺序与换行。\
+只输出识别出的文字，不要添加解释、翻译或代码围栏。";
+
+/// 视觉模型类别 → 提示词
+pub fn vision_prompt(kind: &str) -> &'static str {
+    if kind == "ocr" {
+        OCR_PROMPT
+    } else {
+        VLM_PROMPT
+    }
+}
+
+/// 图片文件 → (mime, 原始字节)。大小超 VISION_IMAGE_MAX_BYTES 拒绝。
+pub fn read_image_for_vision(path: &Path) -> AppResult<(String, Vec<u8>)> {
+    let file_name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let mime = match file_name.rsplit('.').next().unwrap_or("").to_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        other => {
+            return Err(AppError::msg(format!("不支持的图片格式转写：.{other}")));
+        }
+    };
+    let meta = std::fs::metadata(path)?;
+    if meta.len() as usize > VISION_IMAGE_MAX_BYTES {
+        return Err(AppError::msg(format!(
+            "图片过大（{} MB），视觉转写上限 {} MB",
+            meta.len() / 1024 / 1024,
+            VISION_IMAGE_MAX_BYTES / 1024 / 1024
+        )));
+    }
+    Ok((mime.to_string(), std::fs::read(path)?))
+}
+
+/// 页内图像候选（宽高 + 滤镜链 + 原始字节）→ 选中的 JPEG 字节。
+/// 规则：仅 DCTDecode（JPEG 直存）；滤镜链含其余解码（Flate/JPX 等）跳过——
+/// 扫描页主流形态是整页 JPEG；取面积最大者，且宽高均 ≥ 300 过滤图标印章。
+/// 纯函数：pdf_page_jpegs 与单测共用。
+pub fn pick_page_image<'a>(
+    candidates: &[(&'a [u8], i64, i64, &[String])],
+) -> Option<&'a [u8]> {
+    candidates
+        .iter()
+        .filter(|(_, _, _, filters)| filters.iter().any(|f| f == "DCTDecode"))
+        .filter(|(_, w, h, _)| *w >= PAGE_IMAGE_MIN_SIDE && *h >= PAGE_IMAGE_MIN_SIDE)
+        .max_by_key(|(_, w, h, _)| w.saturating_mul(*h))
+        .map(|(bytes, _, _, _)| *bytes)
+}
+
+/// 扫描 PDF → 每页取最大 DCTDecode 图（JPEG）。
+/// 返回按页码升序的 `Vec<Option<(mime, bytes)>>`；文档打不开 / 无页时返回 Err。
+pub fn pdf_page_jpegs(
+    path: &Path,
+) -> Result<Vec<(usize, Option<(String, Vec<u8>)>)>, String> {
+    let document = lopdf::Document::load(path)
+        .map_err(|e| format!("PDF 结构解析失败（加密或损坏？）：{e}"))?;
+    let pages = document.get_pages();
+    if pages.is_empty() {
+        return Err("PDF 中没有可读页面".to_string());
+    }
+    let mut out = Vec::with_capacity(pages.len().min(VISION_PDF_MAX_PAGES));
+    for (index, (_, object_id)) in pages.iter().enumerate() {
+        if index >= VISION_PDF_MAX_PAGES {
+            break;
+        }
+        let page = (index + 1, None);
+        match document.get_page_images(*object_id) {
+            Ok(images) => {
+                let candidates: Vec<(&[u8], i64, i64, &[String])> = images
+                    .iter()
+                    .map(|image| {
+                        (
+                            image.content,
+                            image.width,
+                            image.height,
+                            image.filters.as_deref().unwrap_or(&[]),
+                        )
+                    })
+                    .collect();
+                match pick_page_image(&candidates) {
+                    Some(bytes) => out.push((index + 1, Some(("image/jpeg".to_string(), bytes.to_vec())))),
+                    None => out.push(page),
+                }
+            }
+            // 页结构异常 / 无 XObject：视为该页无扫描图
+            Err(_) => out.push(page),
+        }
+    }
+    Ok(out)
+}
+
+/// 逐页转写结果 → Markdown 正文（页号 1 起；失败页保留占位说明便于溯源）。
+/// 纯函数供 kb 层与单测共用。
+pub fn pages_to_markdown(pages: &[(usize, Result<String, String>)]) -> String {
+    let mut out = String::new();
+    for (number, result) in pages {
+        out.push_str(&format!("## 第 {number} 页\n\n"));
+        match result {
+            Ok(text) => {
+                out.push_str(text.trim());
+                out.push('\n');
+            }
+            Err(message) => {
+                out.push_str(&format!("> ［本页视觉转写失败：{message}］\n"));
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// 扫描文档全部页失败的总结错误（携带首因，供步骤条展示）
+pub fn all_pages_failed(pages: &[(usize, Result<String, String>)]) -> Option<String> {
+    if pages.is_empty() || pages.iter().any(|(_, r)| r.is_ok()) {
+        return None;
+    }
+    let first = pages
+        .iter()
+        .find_map(|(_, r)| r.as_ref().err())
+        .cloned()
+        .unwrap_or_default();
+    Some(format!("全部 {} 页转写失败，首因：{first}", pages.len()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pick_page_image_requires_dct_and_min_side() {
+        let jpeg = b"jpeg-bytes".to_vec();
+        let icon = b"tiny".to_vec();
+        let flat = b"flate".to_vec();
+        let filters_jpg = vec!["DCTDecode".to_string()];
+        let filters_flate = vec!["FlateDecode".to_string()];
+        // 大图 JPEG 中选
+        assert_eq!(
+            pick_page_image(&[(&jpeg, 1600, 2200, &filters_jpg)]),
+            Some(jpeg.as_slice())
+        );
+        // 太小 / 非 DCTDecode 都被过滤
+        assert_eq!(pick_page_image(&[(&icon, 64, 64, &filters_jpg)]), None);
+        assert_eq!(pick_page_image(&[(&flat, 1600, 2200, &filters_flate)]), None);
+        // 多图取面积最大
+        let big = b"big".to_vec();
+        assert_eq!(
+            pick_page_image(&[(&jpeg, 800, 800, &filters_jpg), (&big, 2000, 2000, &filters_jpg)]),
+            Some(big.as_slice())
+        );
+        // 混合滤镜链（DCT + post）仍接受
+        let mixed = vec!["DCTDecode".to_string(), "ASCII85Decode".to_string()];
+        assert_eq!(pick_page_image(&[(&jpeg, 800, 800, &mixed)]), Some(jpeg.as_slice()));
+    }
+
+    #[test]
+    fn pages_to_markdown_numbers_and_flags_failures() {
+        let md = pages_to_markdown(&[
+            (1, Ok("第一页文字".to_string())),
+            (2, Err("HTTP 500".to_string())),
+        ]);
+        assert!(md.contains("## 第 1 页"), "{md}");
+        assert!(md.contains("第一页文字"), "{md}");
+        assert!(md.contains("## 第 2 页"), "{md}");
+        assert!(md.contains("本页视觉转写失败：HTTP 500"), "{md}");
+    }
+
+    #[test]
+    fn all_pages_failed_carries_first_reason() {
+        let pages = vec![
+            (1, Err("超时".to_string())),
+            (2, Err("HTTP 400".to_string())),
+        ];
+        let summary = all_pages_failed(&pages).expect("应有总结");
+        assert!(summary.contains("全部 2 页") && summary.contains("超时"), "{summary}");
+        // 有一页成功 → 不判全败
+        assert!(all_pages_failed(&[(1, Err("x".to_string())), (2, Ok("文".to_string()))]).is_none());
+        assert!(all_pages_failed(&[]).is_none());
+    }
+
+    #[test]
+    fn vision_prompt_routes_by_kind() {
+        assert!(vision_prompt("ocr").contains("识别"));
+        assert!(vision_prompt("vlm").contains("Markdown"));
+    }
+
+    /// A-02 验收资产生成（本机手动跑）：把真实 JPEG 嵌成两页「扫描 PDF」，
+    /// 供 GUI 导入验证逐页转写。环境变量 `SANCTUM_SCAN_JPEG` 指定源图，
+    /// `SANCTUM_SCAN_OUT` 指定输出；跑完用 pdf_page_jpegs 反向校验。
+    /// `cargo test -- --ignored scan_pdf_fixture`
+    #[test]
+    #[ignore]
+    fn e2e_scan_pdf_fixture() {
+        use lopdf::{Dictionary as Dict, Object, Stream};
+        let jpeg_path = std::path::PathBuf::from(
+            std::env::var("SANCTUM_SCAN_JPEG").expect("需要 SANCTUM_SCAN_JPEG"),
+        );
+        let out_path = std::path::PathBuf::from(
+            std::env::var("SANCTUM_SCAN_OUT").expect("需要 SANCTUM_SCAN_OUT"),
+        );
+        let bytes = std::fs::read(&jpeg_path).expect("读取源 JPEG");
+        let mut doc = lopdf::Document::new();
+        let make_img = |doc: &mut lopdf::Document| {
+            doc.add_object(Object::Stream(Stream::new(
+                Dict::from_iter([
+                    ("Type", Object::Name(b"XObject".to_vec())),
+                    ("Subtype", Object::Name(b"Image".to_vec())),
+                    ("Width", Object::Integer(1654)),
+                    ("Height", Object::Integer(2339)),
+                    ("ColorSpace", Object::Name(b"DeviceRGB".to_vec())),
+                    ("BitsPerComponent", Object::Integer(8)),
+                    ("Filter", Object::Name(b"DCTDecode".to_vec())),
+                ]),
+                bytes.clone(),
+            )))
+        };
+        let img1 = make_img(&mut doc);
+        let img2 = make_img(&mut doc);
+        let page = |doc: &mut lopdf::Document, img: lopdf::ObjectId| {
+            doc.add_object(Object::Dictionary(Dict::from_iter([
+                ("Type", Object::Name(b"Page".to_vec())),
+                (
+                    "Resources",
+                    Object::Dictionary(Dict::from_iter([(
+                        "XObject",
+                        Object::Dictionary(Dict::from_iter([("Im0", Object::Reference(img))])),
+                    )])),
+                ),
+            ])))
+        };
+        let p1 = page(&mut doc, img1);
+        let p2 = page(&mut doc, img2);
+        let pages = doc.add_object(Object::Dictionary(Dict::from_iter([
+            ("Type", Object::Name(b"Pages".to_vec())),
+            ("Kids", Object::Array(vec![Object::Reference(p1), Object::Reference(p2)])),
+            ("Count", Object::Integer(2)),
+        ])));
+        let catalog = doc.add_object(Object::Dictionary(Dict::from_iter([
+            ("Type", Object::Name(b"Catalog".to_vec())),
+            ("Pages", Object::Reference(pages)),
+        ])));
+        doc.trailer.set("Root", Object::Reference(catalog));
+        doc.save(&out_path).expect("写出扫描 PDF 夹具");
+        // 反向校验：两页都能提取出与源一致的 DCTDecode 图
+        let pages = pdf_page_jpegs(&out_path).expect("解析夹具");
+        assert_eq!(pages.len(), 2);
+        for (number, image) in &pages {
+            let (_, extracted) = image.as_ref().unwrap_or_else(|| panic!("页 {number} 无图"));
+            assert_eq!(extracted, &bytes);
+        }
+    }
+
+    /// 用 lopdf 程序化构造「扫描 PDF」夹具：
+    /// 页 1 = 整页 JPEG（另有小图标干扰）、页 2 = 仅 FlateDecode 图
+    #[test]
+    fn pdf_page_jpegs_extracts_full_page_dct_images() {
+        use lopdf::{Dictionary as Dict, Object, Stream};
+        let page_jpeg = vec![0xFFu8, 0xD8, 0xFF, 0xE0].into_iter().chain(0..100u8).collect::<Vec<u8>>();
+        let icon_jpeg: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE0];
+        let doc_blob: Vec<u8> = vec![1u8; 50];
+
+        let mut doc = lopdf::Document::new();
+        let img_big = doc.add_object(Object::Stream(Stream::new(
+            Dict::from_iter([
+                ("Type", Object::Name(b"XObject".to_vec())),
+                ("Subtype", Object::Name(b"Image".to_vec())),
+                ("Width", Object::Integer(1654)),
+                ("Height", Object::Integer(2339)),
+                ("ColorSpace", Object::Name(b"DeviceRGB".to_vec())),
+                ("BitsPerComponent", Object::Integer(8)),
+                ("Filter", Object::Name(b"DCTDecode".to_vec())),
+            ]),
+            page_jpeg.clone(),
+        )));
+        let img_icon = doc.add_object(Object::Stream(Stream::new(
+            Dict::from_iter([
+                ("Type", Object::Name(b"XObject".to_vec())),
+                ("Subtype", Object::Name(b"Image".to_vec())),
+                ("Width", Object::Integer(48)),
+                ("Height", Object::Integer(48)),
+                ("Filter", Object::Name(b"DCTDecode".to_vec())),
+            ]),
+            icon_jpeg,
+        )));
+        let img_flate = doc.add_object(Object::Stream(Stream::new(
+            Dict::from_iter([
+                ("Type", Object::Name(b"XObject".to_vec())),
+                ("Subtype", Object::Name(b"Image".to_vec())),
+                ("Width", Object::Integer(1600)),
+                ("Height", Object::Integer(2300)),
+                ("Filter", Object::Name(b"FlateDecode".to_vec())),
+            ]),
+            doc_blob,
+        )));
+        let page1 = doc.add_object(Object::Dictionary(Dict::from_iter([
+            ("Type", Object::Name(b"Page".to_vec())),
+            (
+                "Resources",
+                Object::Dictionary(Dict::from_iter([(
+                    "XObject",
+                    Object::Dictionary(Dict::from_iter([
+                        ("Im0", Object::Reference(img_big)),
+                        ("Im1", Object::Reference(img_icon)),
+                    ])),
+                )])),
+            ),
+        ])));
+        let page2 = doc.add_object(Object::Dictionary(Dict::from_iter([
+            ("Type", Object::Name(b"Page".to_vec())),
+            (
+                "Resources",
+                Object::Dictionary(Dict::from_iter([(
+                    "XObject",
+                    Object::Dictionary(Dict::from_iter([("Im0", Object::Reference(img_flate))])),
+                )])),
+            ),
+        ])));
+        let pages = doc.add_object(Object::Dictionary(Dict::from_iter([
+            ("Type", Object::Name(b"Pages".to_vec())),
+            ("Kids", Object::Array(vec![Object::Reference(page1), Object::Reference(page2)])),
+            ("Count", Object::Integer(2)),
+        ])));
+        let catalog = doc.add_object(Object::Dictionary(Dict::from_iter([
+            ("Type", Object::Name(b"Catalog".to_vec())),
+            ("Pages", Object::Reference(pages)),
+        ])));
+        doc.trailer.set("Root", Object::Reference(catalog));
+
+        let path = std::env::temp_dir().join(format!(
+            "sanctum-vision-fixture-{}-{}.pdf",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        doc.save(&path).expect("保存夹具 PDF");
+        let result = pdf_page_jpegs(&path).expect("解析夹具");
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(result.len(), 2);
+        let (number, image) = &result[0];
+        assert_eq!(*number, 1);
+        let (mime, bytes) = image.as_ref().expect("页 1 应有整页 JPEG");
+        assert_eq!(mime, "image/jpeg");
+        assert_eq!(bytes, &page_jpeg, "应选大图而非图标");
+        assert!(result[1].1.is_none(), "页 2 只有 FlateDecode，应跳过");
+    }
 
     #[test]
     fn estimate_tokens_matches_frontend_heuristic() {

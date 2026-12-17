@@ -92,18 +92,19 @@
 - [x] `grep deriveMcpTools` 无结果（源码内；`.mimosa/hook-state` 基线快照除外）；eslint 0/0 + typecheck + build 全绿
 - [x] GUI 人工确认（2026-12-17 用户实测）：设置页接入 filesystem server 同步真实工具 → 会话内模型调用返回真实结果 → 禁用后下一轮工具面即时收缩 ✅
 
-### A-02 OCR / VLM 摄入管线 `P1`·阶段 1
+### A-02 OCR / VLM 摄入管线 `P1`·阶段 1（进行中 2026-12-17）
 
 **现状**：README 路线图第 1 项。设置页文档模型 UI 与 `kb_state` 的 `ocrModelId` / `vlmModelId` 字段已就绪（`kb.rs`），但 `ingest.rs` 对图片直接拒绝（「桌面端暂未接入」），后端无任何 OCR/VLM 调用路径——只差消费端。
 
 **动作**：
-- [ ] 摄入管线 `extract` 步骤分支：图片（png/jpg/webp）→ VLM 转写；扫描 PDF → 逐页转图 → OCR/VLM
-- [ ] 遵循现有六步管线语义（prepare/extract/chunk/index/embed/finish）与「失败不阻断其他文档」；无 VLM 配置时失败原因明确
-- [ ] VLM 调用走 `net.rs` 现有 HTTP 层（OpenAI 兼容 vision 消息形态）
-- [ ] 前端处理步骤条增加视觉转写子状态
+- [x] 摄入管线 `extract` 步骤分支：图片（png/jpg/jpeg/gif/webp/bmp，≤8MB）→ VLM 转写；扫描 PDF（无文本层）→ lopdf 逐页取最大 DCTDecode 内嵌图（≥300×300 过滤图标印章，上限 30 页）→ 逐页串行转写 → `## 第 N 页` Markdown 汇总，失败页留占位说明不阻断
+- [x] 遵循现有六步管线语义（prepare/extract/chunk/index/embed/finish）与「失败不阻断其他文档」；`extract_with_visual` 统一兜底（chunk 回退路径同口径）；无 VLM/OCR 配置、所配模型删除 / 停用、无扫描图等场景均给具体中文原因
+- [x] VLM 调用走 `net.rs` 新增 `vision_transcribe`（chat-completions `image_url` dataURL 与 anthropic-messages `image.source.base64` 双协议非流式，`temperature:0` + maxOutput 缺省 8192，180s 超时；请求体构建 / 响应提取为纯函数单测守护）；模型选择 VLM 优先、OCR 兜底（prompt 区分版式转写 / 逐字识别）
+- [x] 前端处理步骤条视觉转写子状态：`extract` running 事件携带「视觉转写 · 第 i/n 页（页 N）」detail 逐步推进（`applyProcessEvent` 原生支持）；文档模型弹窗与解析步骤文案与实况对齐
 
 **验收**：
-- [ ] 导入一张含文字截图与一份扫描 PDF，切片包含转写文本且 `kb_search` 可命中；未配置视觉模型时步骤条给出具体原因而非静默
+- [x] 协议级：lopdf 程序化构造双页扫描 PDF 夹具测试（DCTDecode 整页图命中、FlateDecode / 小图标过滤）+ 125 项 cargo test 全绿；`e2e_scan_pdf_fixture`（`--ignored`）生成验收资产 `D:\Cache\ZCode\vision-acceptance\`（截图 PNG/JPEG + 两页扫描 PDF）
+- [ ] GUI 人工确认：导入 `acceptance-shot.png` 与 `acceptance-scan.pdf`，切片包含转写文本且 `kb_search` 可命中「QZ-9F4K-X2」；未配置视觉模型时步骤条给出具体原因而非静默
 
 ### A-03 专家（领域 Agent）接入会话 `P1`·阶段 1
 
