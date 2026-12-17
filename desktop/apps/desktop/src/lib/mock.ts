@@ -15,7 +15,7 @@ function withThinkingPreset<M extends { modelId: string }>(model: M, baseUrl?: s
   return { ...model, ...applyThinkingPreset(model.modelId, baseUrl) }
 }
 
-/** 初始供应商（原型阶段不区分内置/自定义，接入配置按需填写） */
+/** 初始供应商（内置种子配置，接入配置按需填写） */
 export const initialProviders: Provider[] = [
   {
     id: "bigmodel",

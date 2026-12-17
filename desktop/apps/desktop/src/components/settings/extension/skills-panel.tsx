@@ -440,7 +440,7 @@ function McpSection() {
   const [syncingIds, setSyncingIds] = useState<string[]>([])
   const [importOpen, setImportOpen] = useState(false)
 
-  /** 同步工具列表（原型：确定性推导演示数据；Tauri 阶段替换为真实 MCP 握手） */
+  /** 同步工具列表（当前为确定性推导的演示数据；真实 MCP 握手见 docs/develop/todo.md A-01） */
   const syncTools = (server: McpServer) => {
     setSyncingIds((current) =>
       current.includes(server.id) ? current : [...current, server.id]

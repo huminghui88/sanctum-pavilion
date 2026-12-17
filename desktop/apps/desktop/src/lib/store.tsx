@@ -23,7 +23,7 @@ import {
   type SessionStatus,
 } from "./types"
 
-/** Composer 全局默认的持久化键（kv 表；原型阶段为 localStorage 同名键） */
+/** Composer 全局默认的持久化键（kv 表） */
 const COMPOSER_KEY = "fangcun-composer"
 /** 窄窗口断点：低于该宽度侧栏自动折叠、展开以悬浮抽屉呈现（store 初始化与工作台共用） */
 export const NARROW_QUERY = "(max-width: 1023px)"
@@ -142,7 +142,7 @@ function markSessionDirty(id: string) {
 }
 
 /** 全局 composer 偏好的同步快照：boot 装载，持久化 effect 保存时同步更新
- * （原型阶段直接读 localStorage；桌面端 kv 为异步，改由快照提供同步读取口） */
+ * （桌面端 kv 为异步，由快照提供同步读取口） */
 let composerPrefsSnapshot: Partial<ComposerState> | null = null
 
 /**

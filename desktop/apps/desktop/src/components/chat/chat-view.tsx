@@ -668,7 +668,6 @@ function PlanApprovalCard({ req }: { req: ActiveConfirm }) {
           <X className="size-3" />
           拒绝
         </Button>
-        <span className="ml-1 text-caption text-text-3">对应 ZCode 计划审批（原型模拟）</span>
       </div>
     </div>
   )
@@ -702,7 +701,6 @@ function ChangeConfirmCard({ req }: { req: ActiveConfirm }) {
         <Button variant="ghost" size="xs" onClick={req.onSkip}>
           跳过
         </Button>
-        <span className="ml-1 text-caption text-text-3">对应 ZCode 的权限确认（原型模拟）</span>
       </div>
     </div>
   )
@@ -2048,7 +2046,7 @@ export function ChatView({
       })
     } catch (error) {
       if (controller.signal.aborted) {
-        // 中断时把回答思考步骤收敛（工作流步骤由模拟器自行收敛）
+        // 中断时把回答思考步骤收敛（其余过程流步骤由 reducer 收敛）
         closeAnswerStep("done")
         // 用户中断：保留已生成内容与思考过程，tokens 按估算记录
         updateMessage(sessionId, assistantId, {
@@ -2397,7 +2395,7 @@ export function ChatView({
 
   const handleSend = (text: string, options: ComposerSendOptions) => {
     if (anyGenerating) {
-      // 原型阶段同一时间只允许一条生成：全局生成态与停止按钮共用同一事实源
+      // 同一时间只允许一条生成：全局生成态与停止按钮共用同一事实源（多会话并行为 A-18）
       toast("info", "已有任务在生成中", "等待当前任务完成后再发送新消息")
       return
     }

@@ -1,5 +1,6 @@
 import * as React from "react"
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
+import { getVersion } from "@tauri-apps/api/app"
 import { cn } from "cn"
 import {
   AlertTriangle,
@@ -729,11 +730,22 @@ function AppearancePanel() {
 }
 
 function AboutPanel() {
+  // 版本读自打包配置（tauri.conf.json version），避免文案与真实版本漂移；读取失败回退内置版本
+  const [version, setVersion] = useState("0.1.0")
+  useEffect(() => {
+    getVersion()
+      .then((v) => {
+        if (v) {
+          setVersion(v)
+        }
+      })
+      .catch(() => undefined)
+  }, [])
   return (
     <>
       <PanelTitle title="关于" desc="应用信息与版本。" />
       <GroupCard>
-        <SettingRow label="应用" desc="桌面端个人工作台 · 原型阶段">
+        <SettingRow label="应用" desc="桌面端个人工作台">
           <span className="flex items-center gap-3">
             <BrandLogo className="size-8" />
             <span className="leading-tight">
@@ -746,9 +758,9 @@ function AboutPanel() {
             </span>
           </span>
         </SettingRow>
-        <SettingRow label="版本" desc="当前原型版本。">
+        <SettingRow label="版本" desc="应用版本号。">
           <span className="text-body-sm font-semibold text-text-2">
-            v0.1.0
+            v{version}
           </span>
         </SettingRow>
       </GroupCard>

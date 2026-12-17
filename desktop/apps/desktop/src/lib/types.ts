@@ -247,7 +247,7 @@ export type ModelConfig = {
    */
 }
 
-/** 模型供应商（含其模型列表；持久化于 localStorage） */
+/** 模型供应商（含其模型列表；持久化于 SQLite providers 表） */
 export type Provider = {
   id: string
   name: string

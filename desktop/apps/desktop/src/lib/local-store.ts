@@ -3,10 +3,10 @@ import * as React from "react"
 import { kvGet, kvSet } from "./tauri"
 
 /**
- * 轻量状态的持久化基座（桌面端）：原型阶段读写浏览器 localStorage，
- * 桌面端改为读写 SQLite kv 表（经 IPC）。键名保持不变（fangcun-*）。
+ * 轻量状态的持久化基座（桌面端）：读写 SQLite kv 表（经 IPC），
+ * 键名沿用早期浏览器版本（fangcun-*）。
  *
- * 注意：与原型一致，各组件持有同一键的独立状态副本，仅在自己的数据变化时写回。
+ * 注意：各组件持有同一键的独立状态副本，仅在自己的数据变化时写回。
  * hook 在完成异步装载前不回写（防止空值覆盖已存数据）。
  *
  * 「装载中」标记不做成独立 state：数据与「已装载的 key」合并为单一 state，

@@ -414,7 +414,7 @@ function FilesPanel({
   )
 }
 
-/** 终端面板：原型演示终端（支持 ls / clear / help） */
+/** 终端面板：演示终端（ls / clear / help；接入真实终端见 docs/develop/todo.md A-07） */
 function TerminalPanel({
   path,
   entries: workspaceEntries,
@@ -449,7 +449,7 @@ function TerminalPanel({
     } else if (lowered === "help") {
       setLines((current) => [
         ...current,
-        "原型演示终端，可用命令：ls / clear / help",
+        "演示终端，可用命令：ls / clear / help",
       ])
     } else if (lowered === "ls" || lowered === "dir") {
       if (workspaceEntries && workspaceEntries.length > 0) {
@@ -464,7 +464,7 @@ function TerminalPanel({
       const name = command.split(" ")[0]
       setLines((current) => [
         ...current,
-        `${name} : 无法将该项识别为命令（原型演示终端）`,
+        `${name} : 无法将该项识别为命令（演示终端）`,
       ])
     }
   }
@@ -851,7 +851,7 @@ function TablePanel({ code, sheets }: { code: string; sheets?: Sheet[] }) {
   )
 }
 
-/** 富文本视图（docx 原型内容）：空行分段，# / ## 行作小标题 */
+/** 富文本视图（docx 投影文本）：空行分段，# / ## 行作小标题 */
 function RichTextPanel({ code }: { code: string }) {
   const blocks = code
     .replace(/\n$/, "")
@@ -1053,7 +1053,7 @@ function PlaceholderPanel({
         {kindLabel}暂不支持内容预览
       </p>
       <p className="max-w-[20rem] text-label leading-relaxed text-text-3">
-        {reason ?? `「${file.name}」为 ${file.language || kindLabel} 内容（原型阶段展示占位），正式版将按类型接入对应的预览能力。`}
+        {reason ?? `「${file.name}」为 ${file.language || kindLabel} 内容，暂无法内联解析，可下载原文件查看。`}
       </p>
     </div>
   )

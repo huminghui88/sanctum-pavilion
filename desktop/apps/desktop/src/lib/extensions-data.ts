@@ -6,13 +6,14 @@ import type {
 } from "./types"
 
 /**
- * 扩展功能的静态数据：MCP 工具列表的确定性推导（原型阶段无法真实握手 MCP 协议）
- * 与外部 MCP 配置解析。技能已收口为手动导入（SKILL.md / zip），不再有内置广场目录。
+ * 扩展功能的静态数据：MCP 工具列表的确定性推导（当前未接入真实 MCP 握手，
+ * 见 docs/develop/todo.md A-01）与外部 MCP 配置解析。技能已收口为手动导入
+ * （SKILL.md / zip），不再有内置广场目录。
  */
 
 let mcpSeedBase = 0
 
-/** 确定性派生 MCP 工具列表（原型阶段无法真实握手 MCP 协议；同参数结果稳定） */
+/** 确定性派生 MCP 工具列表（当前未接入真实 MCP 握手；同参数结果稳定） */
 export function deriveMcpTools(server: {
   name: string
   endpoint: string

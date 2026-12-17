@@ -27,7 +27,7 @@ export type ProjectDialogState =
   | { type: "create" }
   | { type: "edit"; projectId: string }
 
-/** 创建 / 编辑项目弹窗（原型阶段文件夹选择为 mock，Tauri 阶段接入系统对话框） */
+/** 创建 / 编辑项目弹窗（源文件夹选择走系统原生对话框 pickDirectory） */
 export function ProjectDialog({
   state,
   onClose,
@@ -215,7 +215,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
             <FolderPlus className="size-5 text-text-3" />
             <span className="text-body-sm font-medium">选择文件夹</span>
             <span className="text-label text-text-3">
-              方寸阁可读取和编辑这些文件夹（原型为模拟路径）
+              方寸阁可读取和编辑这些文件夹
             </span>
           </button>
         </Field>
