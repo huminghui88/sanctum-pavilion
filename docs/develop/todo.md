@@ -90,7 +90,7 @@
 **验收**：
 - [x] 协议级端到端测试（`mcp/client.rs::e2e_filesystem_stdio_roundtrip`，`--ignored` 本机跑）：npx 真实拉起 `@modelcontextprotocol/server-filesystem` → initialize 握手 → tools/list 列出真实工具（read_file 的 readOnlyHint=true 正确映射）→ tools/call 读回真实文件内容；cargo test 115 项全绿
 - [x] `grep deriveMcpTools` 无结果（源码内；`.mimosa/hook-state` 基线快照除外）；eslint 0/0 + typecheck + build 全绿
-- [ ] GUI 人工确认（沿阶段 0 回归流程）：设置页接入 filesystem server 同步真实工具 → 会话内模型调用返回真实结果 → 禁用后下一轮工具面即时收缩
+- [x] GUI 人工确认（2026-12-17 用户实测）：设置页接入 filesystem server 同步真实工具 → 会话内模型调用返回真实结果 → 禁用后下一轮工具面即时收缩 ✅
 
 ### A-02 OCR / VLM 摄入管线 `P1`·阶段 1
 

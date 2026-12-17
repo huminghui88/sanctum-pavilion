@@ -21,7 +21,7 @@
 - `cargo test` 115 项全绿（新增 mcp 8 项：config 迁移/权威/门控 3 + client 白名单/命名空间/结果钳制/工具面 4 + 端到端 1）；`cargo check` 0 警告
 - 端到端（`--ignored` 本机）：npx 真实拉起 `@modelcontextprotocol/server-filesystem` → initialize → tools/list 真实工具 + readOnlyHint 生效 → tools/call `read_file` 读回真实内容 ✅
 - `npx eslint .` 0/0、`npm run typecheck`、`npm run build` ✅；grep `deriveMcpTools` 源码无结果
-- 待办：GUI 人工确认（设置页接入 → 会话内模型调用 → 禁用后工具面收缩）；architecture.md §6.5/§6.6/§8 同步见本轮提交
+- GUI 人工确认 ✅（2026-12-17 用户实测：接入 filesystem server 同步真实工具、会话内调用返回真实结果、禁用后工具面收缩均无误）；CI run 49956104507 两 job 全绿
 
 ---
 
