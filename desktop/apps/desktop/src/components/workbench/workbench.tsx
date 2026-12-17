@@ -202,10 +202,10 @@ export function Workbench() {
   // 进入会话即收起主页文件抽屉：右侧边栏全局只允许一个实例
   useEffect(() => {
     if (selectedSessionId !== null) {
-      closeFilesDrawer()
+      // 微任务里执行，避免 effect 内同步 setState（react-hooks/set-state-in-effect）
+      queueMicrotask(closeFilesDrawer)
     }
     // 仅在会话切换时刻生效；closeFilesDrawer 幂等
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedSessionId])
 
   /**

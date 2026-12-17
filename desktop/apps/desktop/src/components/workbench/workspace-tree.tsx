@@ -97,40 +97,44 @@ function buildTree(entries: FsEntry[]): TreeNode[] {
   return root.children
 }
 
-/** 单根清单加载（含 loading / 错误 / 重扫） */
+/** 稳定空引用：派生空态复用，避免每帧新建（Set / 数组按引用比较） */
+const EMPTY_ENTRIES: FsEntry[] = []
+const EMPTY_SET: Set<string> = new Set()
+
+/**
+ * 单根清单加载（含 loading / 错误 / 重扫）：state 存「已完成扫描的键」，
+ * entries / loading 由当前键（root + nonce）派生——effect 内无同步 setState。
+ */
 function useWorkspaceEntries(root: string | null) {
-  const [entries, setEntries] = React.useState<FsEntry[]>([])
-  const [loading, setLoading] = React.useState(false)
+  const [scan, setScan] = React.useState<{ key: string; entries: FsEntry[] } | null>(
+    null
+  )
   const [nonce, setNonce] = React.useState(0)
+  // 路径不含换行符，以 \n 拼接 root 与 nonce 不会歧义
+  const scanKey = root === null ? "" : `${root}\n${nonce}`
   React.useEffect(() => {
-    if (!root) {
-      setEntries([])
+    if (root === null) {
       return
     }
     let cancelled = false
-    setLoading(true)
     fsListFiles([root])
       .then((list) => {
         if (!cancelled) {
-          setEntries(list)
+          setScan({ key: scanKey, entries: list })
         }
       })
+      // 根目录可能被移动 / 删除：按空工作区处理
       .catch(() => {
-        // 根目录可能被移动 / 删除：按空工作区处理
         if (!cancelled) {
-          setEntries([])
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoading(false)
+          setScan({ key: scanKey, entries: EMPTY_ENTRIES })
         }
       })
     return () => {
       cancelled = true
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [root, nonce])
+  }, [root, scanKey])
+  const entries = root !== null && scan?.key === scanKey ? scan.entries : EMPTY_ENTRIES
+  const loading = root !== null && scan?.key !== scanKey
   const refresh = React.useCallback(() => setNonce((n) => n + 1), [])
   return { entries, loading, refresh }
 }
@@ -240,32 +244,58 @@ export function WorkspaceFileBrowser({
   // 单根直接定位；多根未选时保持 null（渲染根选择页）
   const activeRoot = multi ? pickedRoot : roots[0] ?? null
   const { entries, loading, refresh } = useWorkspaceEntries(activeRoot)
-  const [expanded, setExpanded] = React.useState<Set<string>>(new Set())
-  const [keyword, setKeyword] = React.useState("")
-  const [searchOpen, setSearchOpen] = React.useState(false)
+  // expanded / keyword / searchOpen 按 activeRoot 键控：切根时渲染期直接派生初始值
+  // （等效原「切根重置」effect，无同步 setState；同根重扫不重置用户展开态）
+  const activeRootKey = activeRoot ?? ""
+  const [treeUi, setTreeUi] = React.useState<{
+    root: string
+    expanded: Set<string>
+    keyword: string
+    searchOpen: boolean
+  }>({ root: "", expanded: EMPTY_SET, keyword: "", searchOpen: false })
+  const freshUi = treeUi.root === activeRootKey
+  const expanded = freshUi ? treeUi.expanded : EMPTY_SET
+  const keyword = freshUi ? treeUi.keyword : ""
+  const searchOpen = freshUi ? treeUi.searchOpen : false
+  const patchTreeUi = React.useCallback(
+    (
+      updater: (base: {
+        expanded: Set<string>
+        keyword: string
+        searchOpen: boolean
+      }) => Partial<{ expanded: Set<string>; keyword: string; searchOpen: boolean }>
+    ) => {
+      setTreeUi((prev) => {
+        const base =
+          prev.root === activeRootKey
+            ? prev
+            : { root: activeRootKey, expanded: EMPTY_SET, keyword: "", searchOpen: false }
+        return { ...base, root: activeRootKey, ...updater(base) }
+      })
+    },
+    [activeRootKey]
+  )
   const treeScrollRef = React.useRef<HTMLDivElement>(null)
 
-  // 切根重置展开、搜索与搜索框开合
-  React.useEffect(() => {
-    setExpanded(new Set())
-    setKeyword("")
-    setSearchOpen(false)
-  }, [activeRoot])
+  // 预览文件祖先链展开为渲染期派生（activePath 变化即并入可见展开集），
+  // effect 只负责滚动定位这一项 DOM 副作用
+  const visibleExpanded = React.useMemo(() => {
+    if (!activePath) {
+      return expanded
+    }
+    const merged = new Set(expanded)
+    const parts = activePath.split("/")
+    for (let i = 1; i < parts.length; i++) {
+      merged.add(parts.slice(0, i).join("/"))
+    }
+    return merged
+  }, [expanded, activePath])
 
-  // 预览文件变化：展开其祖先链，待展开落到 DOM 后把行滚动进视口
-  // （rAF 等一帧：setState 后本帧 DOM 尚无该行）
   React.useEffect(() => {
     if (!activePath) {
       return
     }
-    const parts = activePath.split("/")
-    setExpanded((current) => {
-      const next = new Set(current)
-      for (let i = 1; i < parts.length; i++) {
-        next.add(parts.slice(0, i).join("/"))
-      }
-      return next
-    })
+    // rAF 等一帧：派生展开落到 DOM 后行才存在
     const frame = requestAnimationFrame(() => {
       const row = treeScrollRef.current?.querySelector(
         `[data-fs-path="${CSS.escape(activePath)}"]`
@@ -276,14 +306,14 @@ export function WorkspaceFileBrowser({
   }, [activePath])
 
   const toggle = (path: string) =>
-    setExpanded((current) => {
-      const next = new Set(current)
+    patchTreeUi((base) => {
+      const next = new Set(base.expanded)
       if (next.has(path)) {
         next.delete(path)
       } else {
         next.add(path)
       }
-      return next
+      return { expanded: next }
     })
 
   /** 搜索结果点文件夹：退回树态并逐级展开祖先链（对标 ZCode） */
@@ -293,8 +323,10 @@ export function WorkspaceFileBrowser({
     for (let i = 1; i <= parts.length; i++) {
       chain.add(parts.slice(0, i).join("/"))
     }
-    setExpanded((current) => new Set([...current, ...chain]))
-    setKeyword("")
+    patchTreeUi((base) => ({
+      expanded: new Set([...base.expanded, ...chain]),
+      keyword: "",
+    }))
   }
 
   if (roots.length === 0) {
@@ -354,10 +386,10 @@ export function WorkspaceFileBrowser({
           <input
             autoFocus
             value={keyword}
-            onChange={(event) => setKeyword(event.target.value)}
+            onChange={(event) => patchTreeUi(() => ({ keyword: event.target.value }))}
             onBlur={() => {
               if (!keyword) {
-                setSearchOpen(false)
+                patchTreeUi(() => ({ searchOpen: false }))
               }
             }}
             placeholder="搜索文件..."
@@ -390,7 +422,7 @@ export function WorkspaceFileBrowser({
               type="button"
               aria-label="搜索文件"
               title="搜索文件"
-              onClick={() => setSearchOpen(true)}
+              onClick={() => patchTreeUi(() => ({ searchOpen: true }))}
               className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Search className="size-3.5" />
@@ -463,7 +495,7 @@ export function WorkspaceFileBrowser({
                 key={node.path}
                 node={node}
                 depth={0}
-                expanded={expanded}
+                expanded={visibleExpanded}
                 activePath={activePath}
                 onToggle={toggle}
                 onOpenFile={onOpenFile}

@@ -2351,6 +2351,42 @@ export function ChatView({
     [workspaceEntries, workspaceRoots.length]
   )
 
+  /** 打开（或聚焦已打开的）抽屉工具页签；tabPatch 在同批状态更新中改写页签属性（如跨项目 roots） */
+  const openDrawerTool = (tool: DrawerTool, tabPatch?: Partial<DrawerTab>) => {
+    const existing = drawerTabsRef.current.find((tab) => tab.tool === tool)
+    if (existing) {
+      setActiveDrawerTabId(existing.id)
+      if (tabPatch) {
+        setDrawerTabs((current) =>
+          current.map((tab) => (tab.id === existing.id ? { ...tab, ...tabPatch } : tab))
+        )
+      }
+    } else {
+      const tab: DrawerTab = { id: nextDrawerTabId(), tool, ...tabPatch }
+      setDrawerTabs((current) => [...current, tab])
+      setActiveDrawerTabId(tab.id)
+    }
+    setDrawerOpen(true)
+  }
+
+  // 侧栏「查看源文件夹」请求（会话内）：开 / 聚焦本会话抽屉的文件页签；
+  // 请求项目 ≠ 会话项目时把该项目 roots 写入页签（跨项目浏览，预览/reveal 随 tab roots）
+  const filesRequestSeqRef = React.useRef(0)
+  React.useEffect(() => {
+    if (!filesRequest || filesRequest.seq === filesRequestSeqRef.current) {
+      return
+    }
+    filesRequestSeqRef.current = filesRequest.seq
+    const project = projects.find((item) => item.id === filesRequest.projectId)
+    const tabPatch =
+      project && project.id !== projectId
+        ? { roots: project.folders.map((folder) => folder.path) }
+        : undefined
+    openDrawerTool("files", tabPatch)
+    // 仅在请求信号推进时消费；openDrawerTool / projects 为渲染期稳定引用
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filesRequest?.seq])
+
   if (!session) {
     return (
       <main className="flex min-w-0 flex-1 items-center justify-center">
@@ -2533,19 +2569,6 @@ export function ChatView({
     }
   }
 
-  /** 打开（或聚焦已打开的）抽屉工具页签 */
-  const openDrawerTool = (tool: DrawerTool) => {
-    const existing = drawerTabsRef.current.find((tab) => tab.tool === tool)
-    if (existing) {
-      setActiveDrawerTabId(existing.id)
-    } else {
-      const tab: DrawerTab = { id: nextDrawerTabId(), tool }
-      setDrawerTabs((current) => [...current, tab])
-      setActiveDrawerTabId(tab.id)
-    }
-    setDrawerOpen(true)
-  }
-
   /**
    * 文件页签树点击 = 原地更新该页签的预览（对标 ZCode navigateFileManagerSidePane：
    * 不新建页签、不改 id、不切激活）；先置 pending 占位，fs_preview_file 完成后原位刷新。
@@ -2599,28 +2622,6 @@ export function ChatView({
         )
       })
   }
-
-  // 侧栏「查看源文件夹」请求（会话内）：开 / 聚焦本会话抽屉的文件页签；
-  // 请求项目 ≠ 会话项目时把该项目 roots 写入页签（跨项目浏览，预览/reveal 随 tab roots）
-  const filesRequestSeqRef = React.useRef(0)
-  React.useEffect(() => {
-    if (!filesRequest || filesRequest.seq === filesRequestSeqRef.current) {
-      return
-    }
-    filesRequestSeqRef.current = filesRequest.seq
-    openDrawerTool("files")
-    const project = projects.find((item) => item.id === filesRequest.projectId)
-    if (project && project.id !== projectId) {
-      const tabRoots = project.folders.map((folder) => folder.path)
-      setDrawerTabs((current) =>
-        current.map((tab) =>
-          tab.tool === "files" ? { ...tab, roots: tabRoots } : tab
-        )
-      )
-    }
-    // 仅在请求信号推进时消费；openDrawerTool / projects 为渲染期稳定引用
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filesRequest?.seq])
 
   /** 打开（或聚焦已打开的）会话 HTML 块的侧边栏预览页签；再次点击会刷新页签内容 */
   const openHtmlPreview = (messageId: string, html: HtmlBlockRef) => {

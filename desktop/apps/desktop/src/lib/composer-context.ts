@@ -31,6 +31,9 @@ export type ProjectFileEntry = {
   kind: "file" | "folder"
 }
 
+/** 无关联根 / 扫描失败时的稳定空引用（避免每帧新建数组触发下游 memo 失效） */
+const EMPTY_FILES: ProjectFileEntry[] = []
+
 /**
  * @ 面板真实文件清单：扫描项目全部关联根目录（fs_list_files，后端限深 8 / 总量 600，
  * 跳过 node_modules 等目录；多根路径自动冠「根名/」前缀，与抽屉清单同一口径）。
@@ -38,10 +41,10 @@ export type ProjectFileEntry = {
  */
 export function useProjectFiles(project: Project | null): ProjectFileEntry[] {
   const rootsKey = (project?.folders ?? []).map((folder) => folder.path).join("\n")
-  const [files, setFiles] = React.useState<ProjectFileEntry[]>([])
+  const [files, setFiles] = React.useState<ProjectFileEntry[]>(EMPTY_FILES)
   React.useEffect(() => {
+    // 无根目录不清空 state（避免 effect 同步 setState）：空根时返回值派生为空
     if (rootsKey === "") {
-      setFiles([])
       return
     }
     let cancelled = false
@@ -54,14 +57,14 @@ export function useProjectFiles(project: Project | null): ProjectFileEntry[] {
       // 根目录可能被移动 / 删除：按空工作区处理
       .catch(() => {
         if (!cancelled) {
-          setFiles([])
+          setFiles(EMPTY_FILES)
         }
       })
     return () => {
       cancelled = true
     }
   }, [rootsKey])
-  return files
+  return rootsKey === "" ? EMPTY_FILES : files
 }
 
 /**

@@ -20,7 +20,7 @@
 
 ## 1. 表 A：项目自身欠账（应实现未开发）
 
-### A-09 修复 ESLint 8 errors（含条件 Hook 真实缺陷）`P1`·阶段 0
+### A-09 修复 ESLint 8 errors（含条件 Hook 真实缺陷）`P1`·阶段 0（进行中 2026-12-17）
 
 **现状**：`chat-view.tsx:2546-2564` 的 `filesRequestSeqRef`（useRef）与对应 useEffect 位于 `if (!session)` 早退 return（2295 行）**之后**，违反本文件 2133 行注释自己立下的规矩——session 空→非空切换时 hook 数量不一致，React 状态槽位错位崩溃。另有 `react-hooks/set-state-in-effect` ×4（`workbench.tsx`、`workspace-tree.tsx` ×2、`composer-context.ts:44`）、失效 eslint-disable 注释 ×2。
 
