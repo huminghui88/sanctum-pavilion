@@ -2,6 +2,25 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。设计决策见 docs/design/。
 
+## 2026-12-17 · 第十七轮：验收夹具修复——扫描 PDF 资产渲染空白（用户验收反馈）
+
+**目标**：`acceptance-scan.pdf` 在 Acrobat / WebView2 等标准渲染器中全白（80+KB 体积与解析结果却正常）——根因是 A-02 的 e2e 生成夹具只把 JPEG 嵌为页面**资源**（Resources/XObject），没写 `/MediaBox` 页面尺寸与 `/Contents` 绘制指令（`/Im0 Do`），渲染器无东西可画；而摄入管线经 lopdf 直接抽内嵌 JPEG 字节、不经渲染器，故转写与检索一直正常。应用无错，夹具不真实。
+
+### 变更清单
+
+1. **`ingest.rs::e2e_scan_pdf_fixture`**：页对象补 `MediaBox`（按源图纵横比缩放，长边贴 A4 量级）+ `Contents` 内容流（`q pw 0 0 ph 0 0 cm /Im0 Do Q` 整页绘制）+ `Parent` 回指（真实扫描器输出形态）
+2. **新增 `ingest.rs::jpeg_size`**：解析 JPEG SOF 帧取真实宽高——旧夹具硬编码 1654×2339 与源图（900×420）不符，渲染会拉伸变形；图像字典尺寸与页面纵横比均改用实际值，配单测
+
+### 验证
+
+- `cargo test --lib` 132 项全绿（新增 jpeg_size 单测）；`e2e_scan_pdf_fixture` 重新生成 `D:\Cache\ZCode\vision-acceptance\acceptance-scan.pdf`（91533 字节，两页 MediaBox/Contents/Do/Parent 齐全，pdf_page_jpegs 反向校验通过）
+
+### 待办
+
+- [ ] 用户用其它工具打开新 `acceptance-scan.pdf` 确认页面可见截图内容；知识库**删除旧文档后重新导入**新资产（旧文档副本仍是空白版），验原文预览可见版式 + 解析结果为转写文本
+
+---
+
 ## 2026-12-17 · 第十六轮：完整仓库安全审计与依赖漏洞清零
 
 **目标**：落实 Mimosa 深度扫描（`scan-2026-12-17T05-35-53.757Z-d6ec1eaf7015`，inconclusive：静态分析对动态派发覆盖有限、0 findings 不等于无漏洞）后建议的依赖审计——`npm audit` 0 漏洞；`cargo audit` 初跑 **17 条漏洞 + 5 条 unmaintained 警告**，全部处置。

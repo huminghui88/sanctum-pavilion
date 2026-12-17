@@ -734,9 +734,54 @@ mod tests {
         assert!(vision_prompt("vlm").contains("Markdown"));
     }
 
+    /// JPEG SOF 帧解析 → (width, height)。夹具生成用：PDF 图像字典的宽高必须
+    /// 与 JPEG 实际数据一致，否则渲染器按元数据拉伸 / 裁切出畸形画面。
+    pub fn jpeg_size(bytes: &[u8]) -> Option<(i64, i64)> {
+        if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+            return None;
+        }
+        let mut i = 2;
+        while i + 9 < bytes.len() {
+            if bytes[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            let marker = bytes[i + 1];
+            // SOF0/1/2、SOF5-7、SOF9-12、SOF13-15：渐进式 / 无损变体同样带尺寸帧
+            if matches!(marker, 0xC0..=0xC2 | 0xC5..=0xC7 | 0xC9..=0xCC | 0xCD..=0xCF) {
+                let h = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as i64;
+                let w = u16::from_be_bytes([bytes[i + 7], bytes[i + 8]]) as i64;
+                return if w > 0 && h > 0 { Some((w, h)) } else { None };
+            }
+            // 无长度字段 marker（填充 / RST / SOI）跳过 2 字节，其余按段长前进
+            if marker == 0x00 || marker == 0x01 || matches!(marker, 0xD0..=0xD9) {
+                i += 2;
+            } else {
+                i += 2 + u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]) as usize;
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn jpeg_size_parses_sof_frame() {
+        // SOI + APP0（带段长）+ SOF0（高 420 · 宽 900）
+        let mut bytes: Vec<u8> = vec![0xFF, 0xD8];
+        bytes.extend_from_slice(&[0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00]);
+        bytes.extend_from_slice(&[
+            0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x01, 0xA4, 0x03, 0x84, 0x03, 0x01, 0x11,
+        ]);
+        assert_eq!(jpeg_size(&bytes), Some((900, 420)));
+        // 非 JPEG / 无 SOF → None
+        assert_eq!(jpeg_size(&[0xFF, 0xD9]), None);
+        assert_eq!(jpeg_size(&[0x89, 0x50, 0x4E, 0x47]), None);
+    }
+
     /// A-02 验收资产生成（本机手动跑）：把真实 JPEG 嵌成两页「扫描 PDF」，
     /// 供 GUI 导入验证逐页转写。环境变量 `SANCTUM_SCAN_JPEG` 指定源图，
     /// `SANCTUM_SCAN_OUT` 指定输出；跑完用 pdf_page_jpegs 反向校验。
+    /// 页结构完整（MediaBox + Contents 绘制指令 + Parent），标准渲染器可见内容；
+    /// 页面纵横比按源图缩放，避免拉伸变形。
     /// `cargo test -- --ignored scan_pdf_fixture`
     #[test]
     #[ignore]
@@ -749,14 +794,21 @@ mod tests {
             std::env::var("SANCTUM_SCAN_OUT").expect("需要 SANCTUM_SCAN_OUT"),
         );
         let bytes = std::fs::read(&jpeg_path).expect("读取源 JPEG");
+        let (iw, ih) = jpeg_size(&bytes).expect("解析源 JPEG 尺寸失败");
+        // 页面尺寸：长边贴 A4（595×842pt 量级），按源图纵横比缩放
+        let (pw, ph) = if iw >= ih {
+            (595, (595 * ih / iw).max(1))
+        } else {
+            ((842 * iw / ih).max(1), 842)
+        };
         let mut doc = lopdf::Document::new();
         let make_img = |doc: &mut lopdf::Document| {
             doc.add_object(Object::Stream(Stream::new(
                 Dict::from_iter([
                     ("Type", Object::Name(b"XObject".to_vec())),
                     ("Subtype", Object::Name(b"Image".to_vec())),
-                    ("Width", Object::Integer(1654)),
-                    ("Height", Object::Integer(2339)),
+                    ("Width", Object::Integer(iw)),
+                    ("Height", Object::Integer(ih)),
                     ("ColorSpace", Object::Name(b"DeviceRGB".to_vec())),
                     ("BitsPerComponent", Object::Integer(8)),
                     ("Filter", Object::Name(b"DCTDecode".to_vec())),
@@ -766,9 +818,27 @@ mod tests {
         };
         let img1 = make_img(&mut doc);
         let img2 = make_img(&mut doc);
+        // 内容流：把 Im0 缩放铺满整页绘制（q/cm/Do/Q）。缺了它页面只是
+        // 「携带未引用资源」——任何标准渲染器都显示空白（2026-12-17 验收
+        // 反馈：旧夹具缺 Contents/MediaBox，WebView2 / Acrobat 打开全白）
+        let content_stream = |doc: &mut lopdf::Document| {
+            let ops = format!("q {pw} 0 0 {ph} 0 0 cm /Im0 Do Q");
+            doc.add_object(Object::Stream(Stream::new(Dict::new(), ops.into_bytes())))
+        };
         let page = |doc: &mut lopdf::Document, img: lopdf::ObjectId| {
+            let contents = content_stream(doc);
             doc.add_object(Object::Dictionary(Dict::from_iter([
                 ("Type", Object::Name(b"Page".to_vec())),
+                (
+                    "MediaBox",
+                    Object::Array(vec![
+                        Object::Integer(0),
+                        Object::Integer(0),
+                        Object::Integer(pw),
+                        Object::Integer(ph),
+                    ]),
+                ),
+                ("Contents", Object::Reference(contents)),
                 (
                     "Resources",
                     Object::Dictionary(Dict::from_iter([(
@@ -785,6 +855,12 @@ mod tests {
             ("Kids", Object::Array(vec![Object::Reference(p1), Object::Reference(p2)])),
             ("Count", Object::Integer(2)),
         ])));
+        // 页回指父节点（真实扫描器输出形态；lopdf 的 get_pages 经 Kids 亦可命中）
+        for id in [p1, p2] {
+            if let Ok(Object::Dictionary(dict)) = doc.get_object_mut(id) {
+                dict.set("Parent", Object::Reference(pages));
+            }
+        }
         let catalog = doc.add_object(Object::Dictionary(Dict::from_iter([
             ("Type", Object::Name(b"Catalog".to_vec())),
             ("Pages", Object::Reference(pages)),
