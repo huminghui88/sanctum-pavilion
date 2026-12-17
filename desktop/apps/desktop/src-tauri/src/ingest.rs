@@ -105,7 +105,7 @@ pub fn extract_text(path: &Path, kind: DocKind) -> AppResult<String> {
             "旧版二进制 Office 格式（.doc / .ppt）无法解析，请在 Office / WPS 中另存为 docx / pptx 后重试",
         )),
         DocKind::File => Err(AppError::msg(
-            "暂不支持该文件格式的解析（支持 md / txt / html / docx / xlsx / pptx / pdf）",
+            "暂不支持该文件格式的解析（支持 md / txt / html / docx / xlsx / pptx / pdf / 图片）",
         )),
     }
 }

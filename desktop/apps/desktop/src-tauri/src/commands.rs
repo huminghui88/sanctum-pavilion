@@ -686,7 +686,8 @@ pub async fn pick_files(app: tauri::AppHandle) -> AppResult<Option<Vec<String>>>
         let dialog = app
             .dialog()
             .file()
-            .add_filter("文档", &["pdf", "md", "markdown", "txt", "html", "htm", "docx", "xlsx", "xls", "ods", "pptx"]);
+            .add_filter("文档", &["pdf", "md", "markdown", "txt", "html", "htm", "docx", "xlsx", "xls", "ods", "pptx"])
+            .add_filter("图片（视觉转写）", &["png", "jpg", "jpeg", "gif", "webp", "bmp"]);
         let picked = dialog.blocking_pick_files();
         Ok(picked.map(|files| files.into_iter().map(|f| f.to_string()).collect()))
     })
