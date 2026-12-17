@@ -133,6 +133,7 @@ pub fn write_file(roots: &[String], args: &Value) -> ToolOutcome {
                 "lineDelta": outcome.line_delta,
                 "created": outcome.created,
                 "action": if outcome.created { "create" } else { "overwrite" },
+                "temporary": args.get("temporary").and_then(Value::as_bool).unwrap_or(false),
                 "patch": serde_json::to_value(&outcome.patch).unwrap_or(Value::Null),
             }))
         }
@@ -163,6 +164,7 @@ pub fn edit_file(roots: &[String], args: &Value) -> ToolOutcome {
                 "lineDelta": outcome.line_delta,
                 "created": false,
                 "action": "edit",
+                "temporary": args.get("temporary").and_then(Value::as_bool).unwrap_or(false),
                 "patch": serde_json::to_value(&outcome.patch).unwrap_or(Value::Null),
             }))
         }

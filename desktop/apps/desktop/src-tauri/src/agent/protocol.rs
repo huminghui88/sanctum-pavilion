@@ -217,6 +217,9 @@ pub struct WrittenFile {
     pub created: bool,
     /// 行数变化摘要（"+12 / -3"；新建为 "+N"）
     pub line_delta: String,
+    /// 模型显式声明的过程文件（辅助脚本 / 中间数据；不进产出页）
+    #[serde(default)]
+    pub temporary: bool,
 }
 
 /// 本轮 tokens 用量（input 取最后一步的 prompt tokens ≈ 最终上下文；
@@ -401,6 +404,7 @@ mod tests {
                 path: "index.html".into(),
                 created: true,
                 line_delta: "+938".into(),
+                temporary: false,
             }],
             tools_unsupported: false,
             plan_entered: None,
@@ -411,6 +415,7 @@ mod tests {
         assert_eq!(value["usage"]["inputTokens"], 1200);
         assert_eq!(value["usage"]["approx"], false);
         assert_eq!(value["written"][0]["lineDelta"], "+938");
+        assert_eq!(value["written"][0]["temporary"], false);
         assert!(value.get("planRejected").is_none());
         assert!(value.get("retrieval").is_none());
         assert!(value.get("planEntered").is_none(), "未进入计划模式时不产生 planEntered 键");

@@ -156,26 +156,28 @@ pub fn registry(
         ),
         tool(
             "write_file",
-            "新建或覆盖工作区文件（真实写入磁盘）。入参：path（必填）、content（必填，完整文件内容）。修改既有文件优先用 edit_file；覆盖前先 read_file 了解现状。",
+            "新建或覆盖工作区文件（真实写入磁盘）。入参：path（必填）、content（必填，完整文件内容）、temporary（可选，标记过程中的辅助脚本 / 中间文件，不计入会话产出页）。修改既有文件优先用 edit_file；覆盖前先 read_file 了解现状。",
             json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "工作区内相对路径（新文件按此创建，父目录自动建立）" },
-                    "content": { "type": "string", "description": "完整文件内容（直接落盘）" }
+                    "content": { "type": "string", "description": "完整文件内容（直接落盘）" },
+                    "temporary": { "type": "boolean", "description": "过程文件标记（辅助脚本、中间数据）；true 时不显示在产出页" }
                 },
                 "required": ["path", "content"]
             }),
         ),
         tool(
             "edit_file",
-            "对工作区文件做精确字符串替换。入参：path、old_string（必填，要替换的原文，须与文件内容逐字符一致并带足够上下文以唯一定位）、new_string（必填，替换后的内容）、replace_all（可选，替换全部命中）。修改前必须先 read_file；old_string 不要带行号前缀。",
+            "对工作区文件做精确字符串替换。入参：path、old_string（必填，要替换的原文，须与文件内容逐字符一致并带足够上下文以唯一定位）、new_string（必填，替换后的内容）、replace_all（可选，替换全部命中）、temporary（可选，标记过程中的辅助脚本 / 中间文件，不计入会话产出页）。修改前必须先 read_file；old_string 不要带行号前缀。",
             json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "工作区内相对路径" },
                     "old_string": { "type": "string", "description": "要替换的原文（逐字符精确匹配）" },
                     "new_string": { "type": "string", "description": "替换后的内容" },
-                    "replace_all": { "type": "boolean", "description": "替换全部命中（默认 false，须唯一命中）" }
+                    "replace_all": { "type": "boolean", "description": "替换全部命中（默认 false，须唯一命中）" },
+                    "temporary": { "type": "boolean", "description": "过程文件标记（辅助脚本、中间数据）；true 时不显示在产出页" }
                 },
                 "required": ["path", "old_string", "new_string"]
             }),

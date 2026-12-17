@@ -513,7 +513,12 @@ async fn execute_batch(
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                record_written(&mut ctx.written, WrittenFile { path: path.to_string(), created, line_delta });
+                let temporary = execution
+                    .payload_extra
+                    .get("temporary")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                record_written(&mut ctx.written, WrittenFile { path: path.to_string(), created, line_delta, temporary });
             }
         }
         if let Some(record) = execution.retrieval {
@@ -607,9 +612,11 @@ fn canonical_args(args: &Value) -> String {
 /// 真实写入登记（同路径覆盖：保留最新一次的状态）
 fn record_written(written: &mut Vec<WrittenFile>, file: WrittenFile) {
     if let Some(existing) = written.iter_mut().find(|item| item.path == file.path) {
-        // 已有记录：新建状态只保留（第一次创建后再次写入仍是「新建」文件）
+        // 已有记录：新建状态只保留（第一次创建后再次写入仍是「新建」文件）；
+        // temporary 以最后一次声明为准（先临时后转正的交付物要能被产出页看到）
         existing.line_delta = file.line_delta;
         existing.created = existing.created || file.created;
+        existing.temporary = file.temporary;
         return;
     }
     written.push(file);
@@ -1292,11 +1299,12 @@ mod tests {
     #[test]
     fn record_written_replaces_same_path() {
         let mut written = Vec::new();
-        record_written(&mut written, WrittenFile { path: "a.md".into(), created: true, line_delta: "+10".into() });
-        record_written(&mut written, WrittenFile { path: "a.md".into(), created: false, line_delta: "+3 / -1".into() });
+        record_written(&mut written, WrittenFile { path: "a.md".into(), created: true, line_delta: "+10".into(), temporary: true });
+        record_written(&mut written, WrittenFile { path: "a.md".into(), created: false, line_delta: "+3 / -1".into(), temporary: false });
         assert_eq!(written.len(), 1);
         assert_eq!(written[0].created, true, "首次创建状态保留");
         assert_eq!(written[0].line_delta, "+3 / -1");
+        assert_eq!(written[0].temporary, false, "temporary 以最后一次声明为准");
     }
 
     #[test]

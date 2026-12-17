@@ -61,6 +61,7 @@ import {
   type ChatTurn,
 } from "@/lib/chat-service"
 import { parseContextTokens } from "@/lib/composer-context"
+import { classifyWrittenArtifact } from "@/lib/artifact-classify"
 import { planCompaction } from "@/lib/context-compact"
 import {
   buildTurns,
@@ -900,6 +901,8 @@ type CodeArtifact = {
   pending?: boolean
   /** 工作区真实文件（智能体本轮写入；点击走 fs_preview_file 预览） */
   workspacePath?: string
+  /** 后端显式声明的临时文件标记（write_file / edit_file 的 temporary 入参） */
+  temporary?: boolean
 }
 
 /** 真实工作区条目 → 抽屉文件列表的图标类别（扩展名粗分类） */
@@ -994,14 +997,18 @@ function collectWrittenFiles(process?: MessageProcess): CodeArtifact[] {
       code: "",
       lines: 0,
       workspacePath: path,
+      ...(step.payload.temporary ? { temporary: true } : {}),
     })
   }
   return [...byPath.values()]
 }
 
 /**
- * 按对话轮次分组提取产出：优先用本轮真实写入的工作区文件；没有真实写入
- * 的轮次回退解析完成回复中的 ``` 围栏（纯字符串解析，无任何执行语义）。
+ * 按对话轮次分组提取产出：优先用本轮真实写入的工作区文件——其中过程文件
+ * （辅助脚本、临时数据等，见 @/lib/artifact-classify）不进产出页，轨迹页签
+ * 仍完整可查；没有真实写入的轮次回退解析完成回复中的 ``` 围栏（纯字符串
+ * 解析，无任何执行语义）。本轮写入全部被判为过程时不回退围栏：有写入动作
+ * 说明产出就是这些文件本身，围栏内容不该被当成文件。
  */
 function extractArtifactRounds(messages: ChatMessage[]): ArtifactRound[] {
   const fence = String.fromCharCode(96).repeat(3)
@@ -1020,13 +1027,28 @@ function extractArtifactRounds(messages: ChatMessage[]): ArtifactRound[] {
       }
     }
     if (written.length > 0) {
-      const last = round.messages[round.messages.length - 1]
-      rounds.push({
-        key: round.key,
-        title: round.title,
-        createdAt: last.createdAt,
-        artifacts: written,
-      })
+      // 引用兜底素材：本轮各 assistant 回复正文（模型按提示词约定引用交付路径）
+      const finalText = round.messages
+        .filter((message) => message.role === "assistant" && !message.compaction)
+        .map((message) => message.content)
+        .join("\n")
+      const artifacts = written.filter(
+        (artifact) =>
+          classifyWrittenArtifact({
+            path: artifact.workspacePath!,
+            temporary: artifact.temporary,
+            finalText,
+          }) === "artifact"
+      )
+      if (artifacts.length > 0) {
+        const last = round.messages[round.messages.length - 1]
+        rounds.push({
+          key: round.key,
+          title: round.title,
+          createdAt: last.createdAt,
+          artifacts,
+        })
+      }
       continue
     }
     // 回退：回复正文的代码围栏

@@ -116,6 +116,8 @@ export type StepPayload = {
   action?: string
   /** 是否新建文件（真实写入步骤） */
   created?: boolean
+  /** 模型显式声明的临时文件（辅助脚本 / 中间数据；不进产出页） */
+  temporary?: boolean
   /** 真实写入的行级 diff（写入后由后端返回，可展开查看改动内容） */
   patch?: DiffHunk[]
   /** 模拟步骤标记（模型不可用时的确定性回退，未真实落盘） */
@@ -320,6 +322,8 @@ export type WrittenFile = {
   created: boolean
   /** 行数变化摘要（"+12 / -3"；新建为 "+N"） */
   lineDelta: string
+  /** 模型显式声明的临时文件（不进产出页，跨轮记忆仍保留） */
+  temporary?: boolean
 }
 
 /** 本轮 tokens 用量 */
