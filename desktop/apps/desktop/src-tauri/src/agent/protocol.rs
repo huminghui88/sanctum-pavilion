@@ -203,8 +203,9 @@ pub struct AgentRunInput {
     /// 已启用技能（SKILL.md 原文随行）
     #[serde(default)]
     pub skills: Vec<SkillRef>,
-    /// 会话选用的专家 id（A-03）：persona 全文不过 IPC——后端轮首按 id 读 kv
-    /// （`experts::load_expert`，kv 为权威）；专家已删除时取不到，自然回退无专家态
+    /// 本轮携带的专家 id（A-03：由消息中 [name](expert:id) token 推导），persona 全文
+    /// 不过 IPC——后端轮首按 id 读 kv（`experts::load_expert`，kv 为权威）；专家已删除
+    /// 时取不到，自然回退无专家态
     #[serde(default)]
     pub expert_id: Option<String>,
     /// 上一轮任务清单快照（前端从最近一条带过程流的消息回填；todo_read 的跨轮数据源）

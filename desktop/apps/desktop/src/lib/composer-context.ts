@@ -1,5 +1,6 @@
 import * as React from "react"
 import {
+  Bot,
   CheckCircle,
   Eye,
   FileArchive,
@@ -141,6 +142,7 @@ export const CONTEXT_REF_META: Record<
   attach: { label: "附件", icon: FileText, color: "text-[var(--text-2)]" },
   file: { label: "文件", icon: FileCode, color: "text-[#4c8bf5]" },
   skill: { label: "技能", icon: Zap, color: "text-[#b07df6]" },
+  expert: { label: "专家", icon: Bot, color: "text-[#d97757]" },
   kb: { label: "知识库", icon: FileText, color: "text-[var(--status-success)]" },
   command: { label: "指令", icon: Terminal, color: "text-[var(--accent)]" },
 }
@@ -203,6 +205,7 @@ export function detectTrigger(text: string, caret: number): ComposerTrigger | nu
  *   文件 / 文件夹  [basename](相对路径)（文件夹路径带尾斜杠）
  *   附件           [name](attach:name)
  *   技能           [name](skill:id)
+ *   专家           [name](expert:id)（A-03：单选，携带它的那条消息本轮注入 persona）
  *   知识库         [name](kb:id)
  *   执行指令       /token（行首或空白后，后随空白或结尾）
  */
@@ -233,6 +236,8 @@ export function buildContextToken(ref: MessageContextRef): string {
       return `[${sanitizeName(ref.name)}](attach:${sanitizeName(ref.name)})`
     case "skill":
       return `[${sanitizeName(ref.name)}](skill:${ref.id ?? ref.name})`
+    case "expert":
+      return `[${sanitizeName(ref.name)}](expert:${ref.id ?? ref.name})`
     case "kb":
       return `[${sanitizeName(ref.name)}](kb:${ref.id ?? ref.name})`
     case "command": {
@@ -247,6 +252,7 @@ export type ContextSegment =
   | { type: "text"; value: string }
   | { type: "file"; value: string; name: string; href: string }
   | { type: "skill"; value: string; name: string; id: string }
+  | { type: "expert"; value: string; name: string; id: string }
   | { type: "kb"; value: string; name: string; id: string }
   | { type: "attach"; value: string; name: string }
   | { type: "command"; value: string; cmd: ExecCommand }
@@ -286,6 +292,8 @@ export function tokenizeContext(text: string): ContextSegment[] {
         segments.push({ type: "attach", value: match[0], name })
       } else if (href.startsWith("skill:")) {
         segments.push({ type: "skill", value: match[0], name, id: href.slice(6) })
+      } else if (href.startsWith("expert:")) {
+        segments.push({ type: "expert", value: match[0], name, id: href.slice(7) })
       } else if (href.startsWith("kb:")) {
         segments.push({ type: "kb", value: match[0], name, id: href.slice(3) })
       } else if (href && !EXTERNAL_HREF_RE.test(href)) {
@@ -320,6 +328,9 @@ export function parseContextTokens(text: string): MessageContextRef[] {
         break
       case "skill":
         refs.push({ kind: "skill", name: segment.name, id: segment.id })
+        break
+      case "expert":
+        refs.push({ kind: "expert", name: segment.name, id: segment.id })
         break
       case "kb":
         refs.push({ kind: "kb", name: segment.name, id: segment.id })

@@ -1459,15 +1459,12 @@ export function ChatView({
       plan: typeof session.plan === "boolean" ? session.plan : prefs.plan,
       modelId: session.modelId ?? prefs.modelId ?? null,
       thinking: session.modelId ? session.thinking ?? "" : prefs.thinking ?? "",
-      // 专家（A-03）：undefined = 无记录回退全局默认；null = 用户显式不用专家，不回落
-      expertId:
-        session.expertId === undefined ? prefs.expertId : session.expertId ?? null,
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.id, session?.modelId, session?.thinking, session?.mode, session?.plan, session?.expertId])
+  }, [session?.id, session?.modelId, session?.thinking, session?.mode, session?.plan])
 
   // 会话级隔离 —— 恢复：切回该会话 / 刷新时，composer 恢复为该会话的偏好配置
-  //（权限模式 / 计划模式 / 模型 / 推理强度 / 专家）
+  //（权限模式 / 计划模式 / 模型 / 推理强度）
   React.useEffect(() => {
     if (!preferredComposer) {
       return
@@ -1496,9 +1493,6 @@ export function ChatView({
     if (preferredComposer.plan !== composer.plan) {
       patch.plan = preferredComposer.plan
     }
-    if (preferredComposer.expertId !== composer.expertId) {
-      patch.expertId = preferredComposer.expertId
-    }
     if (Object.keys(patch).length > 0) {
       setComposer(patch)
     }
@@ -1522,15 +1516,10 @@ export function ChatView({
     if (syncedSessionRef.current !== session.id) {
       syncedSessionRef.current = session.id
       if (preferredComposer) {
-        if (
-          session.mode === undefined ||
-          session.plan === undefined ||
-          session.expertId === undefined
-        ) {
+        if (session.mode === undefined || session.plan === undefined) {
           setSessionComposer(sessionId, {
             mode: preferredComposer.mode,
             plan: preferredComposer.plan,
-            expertId: preferredComposer.expertId,
           })
         }
         if (
@@ -1558,13 +1547,6 @@ export function ChatView({
         composer.thinking !== (session.thinking ?? ""))
     ) {
       setSessionModel(sessionId, composer.modelId, composer.thinking ?? "")
-    }
-    // 专家选择独立回写（A-03）：与模式 / 计划分开判断，互不牵连
-    if (
-      composer.expertId !== prev.expertId &&
-      composer.expertId !== (session.expertId ?? null)
-    ) {
-      setSessionComposer(sessionId, { expertId: composer.expertId })
     }
   }, [session, composer, sessionId, preferredComposer, providers, setSessionComposer, setSessionModel])
 
@@ -1844,6 +1826,9 @@ export function ChatView({
     const lastUserTurn = [...turns].reverse().find((turn) => turn.role === "user")
     const userText = lastUserTurn?.content ?? ""
     const userRefs = lastUserTurn?.refs ?? []
+    // 专家（A-03）：由本轮消息携带的 [name](expert:id) token 决定 persona 注入；
+    // 后端按 id 读 kv（删除专家自然回退无专家态）。取首个专家 token（前端单选约束）
+    const expertId = userRefs.find((ref) => ref.kind === "expert")?.id ?? null
     // 单轮输入口径：本轮新增内容（用户消息 + 随行引用文案）。与 inputTokens
     // （API 全量 prompt，上下文用量锚点）区分
     const roundInputBase = turnText({ role: "user", content: userText, refs: userRefs })
@@ -1957,7 +1942,7 @@ export function ChatView({
         reasoningLevelMappings: model.reasoningLevelMappings,
         turns,
         skills: enabledSkills,
-        expertId: composer.expertId,
+        expertId,
         todos: lastTodos,
         emit: liveEvent,
         signal: controller.signal,

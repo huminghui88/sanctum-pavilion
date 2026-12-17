@@ -73,6 +73,7 @@ const REF_LABELS: Record<ContextRefKind, string> = {
   attach: "附件",
   file: "引用文件",
   skill: "启用技能",
+  expert: "专家",
   kb: "额外知识库",
   command: "执行指令",
 }

@@ -136,7 +136,7 @@ export type RetrievalHit = {
 /* ============ Composer 上下文引用（附件 / 项目文件 / 技能 / 知识库 / 执行指令） ============ */
 
 /** 上下文引用类别 */
-export type ContextRefKind = "attach" | "file" | "skill" | "kb" | "command"
+export type ContextRefKind = "attach" | "file" | "skill" | "expert" | "kb" | "command"
 
 /** 用户随消息携带的一条上下文引用：气泡内展示为 chip，请求时注入上下文说明 */
 export type MessageContextRef = {
@@ -165,8 +165,6 @@ export type Session = {
   mode?: ModeId
   /** 会话的计划模式开关（会话级隔离；计划批准 / 拒绝后自动关闭并落库） */
   plan?: boolean
-  /** 会话选用的专家 id（A-03，会话级隔离：persona 注入系统提示词；专家已删除 / 未选为 null） */
-  expertId?: string | null
   /** 首条消息待自动生成：主页发送创建会话时置位，首轮启动后清除（持久化数据读取时归为 false） */
   autoStart?: boolean
 }
@@ -277,8 +275,6 @@ export type ComposerState = {
   /** 思考强度（取所选模型 reasoningLevels 中的原文档位；"auto" = 按任务特征自动选档，
    *  发送前解析为实际档位；空串 = 该模型不支持思考） */
   thinking: string
-  /** 选用的专家 id（A-03；null = 无专家态。persona 由后端按 id 读 kv 注入系统提示词） */
-  expertId: string | null
 }
 
 /** 上下文用量（Composer 环形进度；used 优先取最近一轮真实 usage，否则估算并标 approx） */

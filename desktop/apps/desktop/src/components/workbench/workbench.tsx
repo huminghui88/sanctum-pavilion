@@ -84,10 +84,6 @@ export function Workbench() {
     if (current.plan !== prefs.plan) {
       patch.plan = prefs.plan
     }
-    // 专家同理（A-03）：会话页的专家选择不带回主页草稿
-    if (current.expertId !== prefs.expertId) {
-      patch.expertId = prefs.expertId
-    }
     // 模型仍存在于当前供应商配置才恢复；已失效（用户删除了该模型）则清空，
     // 绝不把会话页的模型选择带进主页草稿
     const recorded = prefs.modelId

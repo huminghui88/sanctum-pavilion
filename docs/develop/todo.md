@@ -112,12 +112,12 @@
 **现状**：设置页专家 CRUD 真实落 kv（`fangcun-experts`），但会话侧零消费：无切换入口、prompt 不进系统提示词——功能孤岛，「可在会话中切换」的承诺未接通。
 
 **动作**：
-- [x] composer 增加专家选择 chip（选中态随会话记录，与 mode/plan/modelId 同口径隔离；`expert-picker.tsx` 仿 ModePicker chip + useComposerSkills 装载范式，含「不使用专家」清除项与「管理专家…」直达；退出会话回主页同样恢复全局默认不带专家）
-- [x] `AgentRunInput` 增加专家字段；`prompt.rs` 注入专家 persona 与约束段（携带口径与 A-01 MCP 同构：IPC 只传 `expertId`，后端轮首读 kv `experts.rs::load_expert` 取 persona 全文——专家编辑/删除下一轮即时生效；`# 当前专家` 段插在身份段后、工作方式段前，尾附「不覆盖工作方式/安全/审批规则」纪律）
-- [x] 会话恢复时回显该会话的专家选择（preferredComposer / 恢复 / 回写三 effect 并列接入；undefined=无记录回退全局默认，null=显式不用专家不回落）
+- [x] 专家沿用技能入口（验收改造 2026-12-17）：`/` 面板与「+」菜单列出专家，选中写入 `[name](expert:id)` 输入框 token（pill 随消息可见），底栏常驻 chip 已移除；单条消息只保留一个专家（选择即原位替换，同项再选即取消）
+- [x] `AgentRunInput` 增加专家字段；`prompt.rs` 注入专家 persona 与约束段（携带口径与 A-01 MCP 同构：IPC 只传 `expertId`——前端从本轮消息 refs 推导，后端轮首读 kv `experts.rs::load_expert` 取 persona 全文，专家删除下一轮即时失效；`# 当前专家` 段插在身份段后、工作方式段前，尾附「不覆盖工作方式/安全/审批规则」纪律）
+- [x] 生效范围：专家 token 随消息走（每条消息独立，同技能 token 语义）——消息气泡内以 pill 回显，后续消息不带 token 即回默认人格；会话切换无需额外状态（token 在消息文本中天然持久化）
 
 **验收**：
-- [ ] 创建「翻译专家」并在新会话选择，系统提示词包含其名称与描述；切换会话不串档；删除专家后会话回退无专家态（单测已守护提示词注入：`prompt_injects_expert_persona` 断言名称/描述/persona 原文与段序；待 GUI 实测）
+- [ ] 创建「翻译专家」，`/` 或「+」选入后输入框出现专家 pill，发送后系统提示词包含其名称与描述（单测 `prompt_injects_expert_persona` 守护注入与段序）；下一条消息不带 token 恢复默认人格；删除专家后消息 token 不再注入；待 GUI 实测）
 
 ### A-05 附件（attach）落地 `P1`·阶段 1
 

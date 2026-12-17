@@ -308,6 +308,7 @@ fn ref_label(kind: &str) -> &'static str {
         "attach" => "附件",
         "file" => "引用文件",
         "skill" => "启用技能",
+        "expert" => "专家",
         "kb" => "额外知识库",
         "command" => "执行指令",
         _ => "引用",
@@ -321,7 +322,7 @@ pub fn turn_text(turn: &Value) -> String {
     let ops = turn.get("ops").and_then(|v| v.as_array());
     let mut sections: Vec<String> = Vec::new();
     if let Some(items) = refs.filter(|items| !items.is_empty()) {
-        let kinds = ["attach", "file", "skill", "kb", "command"];
+        let kinds = ["attach", "file", "skill", "expert", "kb", "command"];
         let mut lines = Vec::new();
         let mut has_file = false;
         for kind in kinds {
@@ -1263,6 +1264,19 @@ mod tests {
         assert!(text.contains("写入 index.html（新建，+938）"), "{text}");
         // 无附加信息时原样返回
         assert_eq!(turn_text(&json!({ "role": "user", "content": "你好" })), "你好");
+    }
+
+    #[test]
+    fn turn_text_labels_expert_ref() {
+        // A-03：消息携带的专家 token 以「专家：名称」进入本轮上下文说明
+        let turn = json!({
+            "role": "user",
+            "content": "把这段译成英文",
+            "refs": [{ "kind": "expert", "name": "翻译专家", "id": "ex-1" }]
+        });
+        let text = turn_text(&turn);
+        assert!(text.starts_with("把这段译成英文"), "{text}");
+        assert!(text.contains("- 专家：翻译专家"), "{text}");
     }
 
     #[test]

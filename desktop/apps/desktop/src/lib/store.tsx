@@ -149,7 +149,7 @@ let composerPrefsSnapshot: Partial<ComposerState> | null = null
  * 读取 Composer 全局默认（主页 / 新会话的初始配置：模式 / 计划 / 模型选择）；
  * 无有效数据时回退出厂默认。会话页内的改动属于该会话自己（会话级隔离），不回写这里。
  */
-export function loadComposerPrefs(): Pick<ComposerState, "mode" | "plan" | "expertId"> &
+export function loadComposerPrefs(): Pick<ComposerState, "mode" | "plan"> &
   Partial<Pick<ComposerState, "providerId" | "modelId" | "thinking">> {
   const stored = composerPrefsSnapshot
   if (stored) {
@@ -158,7 +158,6 @@ export function loadComposerPrefs(): Pick<ComposerState, "mode" | "plan" | "expe
     return {
       mode: mode === "confirm" || mode === "auto" || mode === "full" ? mode : "confirm",
       plan: typeof stored.plan === "boolean" ? stored.plan : false,
-      expertId: typeof stored.expertId === "string" ? stored.expertId : null,
       ...(modelId
         ? {
             providerId:
@@ -169,7 +168,7 @@ export function loadComposerPrefs(): Pick<ComposerState, "mode" | "plan" | "expe
         : {}),
     }
   }
-  return { mode: "confirm", plan: false, expertId: null }
+  return { mode: "confirm", plan: false }
 }
 
 type WorkbenchState = {
@@ -218,10 +217,10 @@ type WorkbenchActions = {
   replaceMessages: (sessionId: string, messages: ChatMessage[]) => void
   /** 记录会话发起对话时使用的模型配置与推理强度（首次生成时写入，供切换 / 刷新后恢复） */
   setSessionModel: (sessionId: string, modelId: string, thinking: string) => void
-  /** 写入会话级 Composer 偏好（权限模式 / 计划模式 / 专家）：与模型选择同口径按会话隔离 */
+  /** 写入会话级 Composer 偏好（权限模式 / 计划模式）：模式与模型选择按会话隔离，互不影响 */
   setSessionComposer: (
     sessionId: string,
-    patch: Partial<Pick<ComposerState, "mode" | "plan" | "expertId">>
+    patch: Partial<Pick<ComposerState, "mode" | "plan">>
   ) => void
   /** 新增自定义供应商并返回其 id */
   addProvider: () => string
@@ -418,8 +417,6 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         plan: draft.plan,
         ...(draft.modelId ? { modelId: draft.modelId } : {}),
         thinking: draft.thinking,
-        // 主页草稿选好的专家随新会话落地（A-03，与 mode/plan 同口径快照）
-        ...(draft.expertId ? { expertId: draft.expertId } : {}),
         ...(input.autoStart ? { autoStart: true } : {}),
       }
       markSessionDirty(session.id)
@@ -525,12 +522,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     []
   )
 
-  /** 写入会话级权限 / 计划模式与专家选择（会话隔离：一个会话内切换不影响其它会话） */
+  /** 写入会话级权限 / 计划模式（会话隔离：一个会话内切换不影响其它会话） */
   const setSessionComposer = React.useCallback(
-    (
-      sessionId: string,
-      patch: Partial<Pick<ComposerState, "mode" | "plan" | "expertId">>
-    ) => {
+    (sessionId: string, patch: Partial<Pick<ComposerState, "mode" | "plan">>) => {
       markSessionDirty(sessionId)
       setSessions((current) =>
         current.map((session) =>
@@ -824,7 +818,6 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       providerId: composer.providerId,
       modelId: composer.modelId,
       thinking: composer.thinking,
-      expertId: composer.expertId,
     }
     const timer = setTimeout(() => {
       void kvSet(
@@ -835,14 +828,13 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
           providerId: composer.providerId,
           modelId: composer.modelId,
           thinking: composer.thinking,
-          expertId: composer.expertId,
         })
       ).catch((error) => {
         console.error("[sanctum] composer 偏好落库失败", error)
       })
     }, SAVE_DEBOUNCE_MS)
     return () => clearTimeout(timer)
-  }, [composer.mode, composer.plan, composer.providerId, composer.modelId, composer.thinking, composer.expertId, selectedSessionId])
+  }, [composer.mode, composer.plan, composer.providerId, composer.modelId, composer.thinking, selectedSessionId])
 
   return (
     <WorkbenchContext.Provider value={value}>

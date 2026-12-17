@@ -2,6 +2,30 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。设计决策见 docs/design/。
 
+## 2026-12-17 · 第二十二轮：A-03 验收改造——专家改走 `/` 与「+」token 入口
+
+**目标**：第二十一轮底栏专家 chip 经用户实测「基本能力通过」后提出交互改造——专家应参考技能的使用：经 `/` 调用、「+」选择，**回写到会话输入框**以 token 形式可见，而不是在输入框底行直接选。
+
+### 变更清单
+
+1. **token 契约**：`ContextRefKind` 增 `expert`；`composer-context.ts` 原文约定加 `[name](expert:id)`（tokenize / parse / 构建 / 元信息图标 Bot + 赤陶色 `#d97757`）；`composer-inline.tsx` pill 渲染加 expert 分支（title「专家 · 名称」）；`chat-service.ts` REF_LABELS 与 Rust `net::turn_text`（ref_label + kinds）同口径补「专家」——发送时本轮上下文说明出现「- 专家：名称」
+2. **双入口（composer.tsx）**：`/` 浮层新增「专家」分组（与指令 / 技能同列表按触发词过滤，头注改「技能、专家与执行指令」）；「+」菜单新增「专家」二级视图（单选语义、空列表引导、管理专家…直达设置）——选中即把 token 写进输入框，内容区渲染为 pill
+3. **单选替换语义**：新选专家原位替换已有专家 token（位置换算为剔除旧 token 后的偏移，`/` 与 `+` 两路一致）；同项再选 = 取消；专家 token 后随空格便于续写
+4. **生效范围（每条消息独立，同技能 token 语义）**：`chat-view.runStream` 从本轮消息 refs 推导 `expertId`（`kind === "expert"`），经 `AgentFlowInput.expertId` 透传；消息气泡 pill 随历史持久化回显；未带 token 的消息回默认人格；专家删除后后端 `load_expert` 取不到自然失效
+5. **会话级旧接线整体移除**：删除底栏 `expert-picker.tsx`；`ComposerState/Session.expertId`、`preferredComposer` 恢复/回写、`createSession` 快照、`fangcun-composer` 偏好字段、workbench 退出会话恢复 patch 全部回退——专家不再是会话设置，避免两套状态源
+
+### 验证
+
+- `cargo test --lib` 152 项全绿（新增 `turn_text_labels_expert_ref`：专家 ref 渲染为「- 专家：翻译专家」）；`cargo check` 0 警告
+- 前端 `tsc -b`（build 内）+ `npx eslint .` 0/0 + `npm run build` ✅
+- 后端 expert_id / `experts.rs` / persona 注入零改动（协议不变，仅来源从 composer 状态改为消息 token）
+
+### 待办
+
+- [ ] GUI 人工验收：`/` 与「+」选入专家 → 输入框 pill 可见 → 发送后回复体现 persona；下一条不带 token 恢复默认；专家 token 在历史气泡中回显；删除专家后不再注入
+
+---
+
 ## 2026-12-17 · 第二十一轮：A-03 专家（领域 Agent）接入会话
 
 **目标**：设置页专家 CRUD 已真实落 kv（`fangcun-experts`）但会话侧零消费——无切换入口、prompt 不进系统提示词，「可在会话中切换」承诺未接通。本轮打通全链路：composer 专家 chip → 会话级隔离/回显 → `agent_run` 携带 → 后端 persona 注入。
