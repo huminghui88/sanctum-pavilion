@@ -1,0 +1,72 @@
+# 桌面端三件套门禁：typecheck / eslint / cargo test（docs/develop/todo.md A-10）
+# 前端检查在 ubuntu-latest（跨平台无差异、快）；cargo test 在 windows-latest（与开发环境一致）。
+# 本地等价命令（desktop/ 目录）：npm ci && npm run typecheck && npm run lint && npm run build，
+# 随后 src-tauri/ 下 cargo test。
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "prototype/**"
+      - "resource/**"
+      - "README*.md"
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "prototype/**"
+      - "resource/**"
+      - "README*.md"
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Desktop 前端（typecheck / lint / build）
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run build
+      # src-tauri 的 tauri_build::generate_context! 编译期要求 frontendDist(../dist) 存在，
+      # 构建产物传给 rust job 复用（CI 上免装 Node 二次构建）
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-dist
+          path: desktop/apps/desktop/dist
+          retention-days: 1
+          if-no-files-found: error
+
+  rust:
+    name: Desktop 后端（cargo test · Windows）
+    runs-on: windows-latest
+    needs: frontend
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-dist
+          path: desktop/apps/desktop/dist
+      # 缓存 ~/.cargo/registry 与 src-tauri/target，键随 Cargo.lock 变化
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/apps/desktop/src-tauri
+      - run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
