@@ -183,18 +183,8 @@ function tabLabel(tab: DrawerTab): string {
   return TOOL_META[tab.tool].tabLabel
 }
 
-/** 工作区 mock 文件清单（原型演示数据） */
+/** 工作区文件条目（桌面端为 fs_list_files 真实扫描结果；name 为相对路径） */
 type WorkspaceEntry = { name: string; kind: "folder" | "md" | "zip" | "html" | "file" }
-
-const MOCK_WORKSPACE_ENTRIES: WorkspaceEntry[] = [
-  { name: "docs", kind: "folder" },
-  { name: "htmls", kind: "folder" },
-  { name: "probe-me-report", kind: "folder" },
-  { name: "文件分类统计.md", kind: "md" },
-  { name: "EAM 协议审核.zip", kind: "zip" },
-  { name: "lithography_principle_animation.html", kind: "html" },
-  { name: "parallel_circuit_animation.html", kind: "html" },
-]
 
 function EntryIcon({ kind }: { kind: WorkspaceEntry["kind"] }) {
   if (kind === "folder") {
@@ -244,9 +234,8 @@ function DrawerHome({ onOpenTool }: { onOpenTool: (tool: DrawerTool) => void }) 
 }
 
 /** 工作区文件面板：路径行（刷新 / 搜索）+ 文件列表 */
-/**
- * 工作区文件列表：桌面端传入真实扫描条目（entries）并支持点击预览（onOpenFile）；
- * 原型省略 entries 时回退 mock 条目。name 为相对路径（多根带「根名/」前缀）。
+/** 工作区文件列表：桌面端传入真实扫描条目（entries）并支持点击预览（onOpenFile）；
+ * 无 roots / 无条目时显示空态提示。name 为相对路径（多根带「根名/」前缀）。
  */
 function FilesPanel({
   path,
@@ -267,7 +256,7 @@ function FilesPanel({
   onNavigate?: (relPath: string, roots: string[]) => void
 }) {
   // 桌面端真实工作区：左树右预览双栏（对标 ZCode FileManagerPane）；
-  // 原型省略 roots 时回退 mock 平铺列表
+  // 未关联项目（无 roots）时平铺列表退化为空态提示
   // （hooks 先行、分支后置，避免条件 return 打乱 hook 顺序）
   const [searchOpen, setSearchOpen] = React.useState(false)
   const [keyword, setKeyword] = React.useState("")
@@ -329,7 +318,7 @@ function FilesPanel({
       </div>
     )
   }
-  const entries = (realEntries ?? MOCK_WORKSPACE_ENTRIES).filter((entry) =>
+  const entries = (realEntries ?? []).filter((entry) =>
     keyword ? entry.name.toLowerCase().includes(keyword.toLowerCase()) : true
   )
   const refresh = () => {
@@ -381,9 +370,19 @@ function FilesPanel({
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
         {entries.length === 0 ? (
-          <p className="py-10 text-center text-body-sm text-text-3">
-            未找到匹配的文件
-          </p>
+          keyword ? (
+            <p className="py-10 text-center text-body-sm text-text-3">
+              未找到匹配的文件
+            </p>
+          ) : (
+            <div className="flex h-full min-h-[8rem] flex-col items-center justify-center gap-2 text-text-3">
+              <FolderOpen className="size-6" aria-hidden="true" />
+              <span className="text-body-sm">未关联项目工作区</span>
+              <span className="text-label">
+                在项目中绑定源文件夹后可浏览文件
+              </span>
+            </div>
+          )
         ) : (
           <ul className="flex flex-col">
             {entries.map((entry) => (
@@ -416,7 +415,14 @@ function FilesPanel({
 }
 
 /** 终端面板：原型演示终端（支持 ls / clear / help） */
-function TerminalPanel({ path }: { path: string | null }) {
+function TerminalPanel({
+  path,
+  entries: workspaceEntries,
+}: {
+  path: string | null
+  /** 真实工作区条目（ls 输出用；省略时提示未关联） */
+  entries?: WorkspaceEntry[]
+}) {
   const prompt = `PS ${path ?? "D:\\Work"}>`
   const [lines, setLines] = React.useState<string[]>([])
   const [input, setInput] = React.useState("")
@@ -446,10 +452,14 @@ function TerminalPanel({ path }: { path: string | null }) {
         "原型演示终端，可用命令：ls / clear / help",
       ])
     } else if (lowered === "ls" || lowered === "dir") {
-      setLines((current) => [
-        ...current,
-        ...MOCK_WORKSPACE_ENTRIES.map((entry) => entry.name),
-      ])
+      if (workspaceEntries && workspaceEntries.length > 0) {
+        setLines((current) => [
+          ...current,
+          ...workspaceEntries.map((entry) => entry.name),
+        ])
+      } else {
+        setLines((current) => [...current, "(未关联项目工作区)"])
+      }
     } else {
       const name = command.split(" ")[0]
       setLines((current) => [
@@ -1574,7 +1584,7 @@ export function SessionDrawer({
           }
         />
       ) : activeTab.tool === "terminal" ? (
-        <TerminalPanel path={workspacePath} />
+        <TerminalPanel path={workspacePath} entries={workspaceEntries} />
       ) : activeTab.tool === "html" && activeTab.html ? (
         <HtmlPanel html={activeTab.html} />
       ) : activeTab.tool === "mermaid" && activeTab.mermaid ? (
