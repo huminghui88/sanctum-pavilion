@@ -280,6 +280,67 @@ fn split_list_block(block: &str) -> Vec<String> {
     vec![block.to_string()]
 }
 
+/// 表格块按行组拆成独立装箱单元（2026-12-17 红线修复：此前整张表因行间
+/// 无空行被当成一个巨型段落，超限走 split_long_paragraph 逐字符硬切——
+/// 行被拦腰切断分到两个分段，数字按小数点切开 3.14 → "3."+"14"）。
+/// 判定与 split_list_block 同口径：多数行以 `|` 开头才视为表格块。
+/// 每个输出单元 = 表头（首行 + 分隔行）+ 若干数据行，组大小 ≤ max_tokens；
+/// 单行超限时整行独立成单元（行原子性红线，绝不切行内）。
+fn split_table_block(block: &str, max_tokens: usize) -> Option<Vec<String>> {
+    let lines: Vec<&str> = block.lines().collect();
+    let is_table_line = |line: &str| line.trim_start().starts_with('|');
+    let table_lines = lines.iter().filter(|line| is_table_line(line)).count();
+    if lines.len() < 2 || table_lines * 2 < lines.len() {
+        return None;
+    }
+    // 表头 = 首行（+ 次行为 | --- | 分隔行时连带）；首行不是表格行则无表头
+    let is_separator_row = |line: &str| {
+        let t = line.trim();
+        t.starts_with('|')
+            && t.ends_with('|')
+            && t.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))
+    };
+    let has_header = is_table_line(lines[0]);
+    let header_end = if !has_header {
+        0
+    } else if lines.len() >= 2 && is_separator_row(lines[1]) {
+        2
+    } else {
+        1
+    };
+    let header = if has_header { lines[..header_end].join("\n") } else { String::new() };
+    let header_tokens = estimate_tokens(&header);
+    let mut units: Vec<String> = Vec::new();
+    let mut group: Vec<&str> = Vec::new();
+    let mut group_tokens = header_tokens;
+    for line in &lines[header_end..] {
+        let line_tokens = estimate_tokens(line);
+        if !group.is_empty() && group_tokens + line_tokens > max_tokens {
+            units.push(if header.is_empty() {
+                group.join("\n")
+            } else {
+                format!("{header}\n{}", group.join("\n"))
+            });
+            group.clear();
+            group_tokens = header_tokens;
+        }
+        group.push(line);
+        group_tokens += line_tokens;
+    }
+    if !group.is_empty() {
+        units.push(if header.is_empty() {
+            group.join("\n")
+        } else {
+            format!("{header}\n{}", group.join("\n"))
+        });
+    }
+    // 无数据行（只有表头 / 分隔行）：整块保留
+    if units.is_empty() {
+        return Some(vec![block.to_string()]);
+    }
+    Some(units)
+}
+
 /// 把 Markdown 风格正文按标题分段、段落装箱为两级结构：
 /// parentMaxTokens 装出「分段」（语义完整的父级，注入模型上下文），
 /// childMaxTokens 在分段内再装箱「子切片」（检索单元，进 FTS / 向量）。
@@ -337,12 +398,19 @@ pub fn chunk_text(
         if body_lines.iter().all(|line| line.trim().is_empty()) {
             continue;
         }
-        // 段落 = 连续非空行；列表块（连续列表项无空行）按列表项拆成独立单元，
-        // 装箱时在项边界切分，避免整块列表被硬切在列表项中间（分段完整性）
+        // 段落 = 连续非空行；表格块按行组拆单元（每单元自带表头）、列表块按
+        // 列表项拆单元（装箱时在边界切分，避免整块被硬切在行/项中间）；
+        // 表格粒度用 child_max（小者），保证子切片装箱层也不会再切开行组
         let paragraphs: Vec<String> = body_lines
             .split(|line| line.trim().is_empty())
             .filter(|group| !group.is_empty())
-            .flat_map(|group| split_list_block(&group.join("\n")))
+            .flat_map(|group| {
+                let block = group.join("\n");
+                match split_table_block(&block, child_max) {
+                    Some(units) => units,
+                    None => split_list_block(&block),
+                }
+            })
             .map(|p| p.trim().to_string())
             .filter(|p| !p.is_empty())
             .collect();
@@ -442,15 +510,27 @@ pub fn chunk_text(
     segments
 }
 
-/// 超长段落按句边界切成不超过 max_tokens 的片段
+/// 超长段落按句边界切成不超过 max_tokens 的片段。
+/// 双兜底（2026-12-17 红线修复）：
+/// - 表格段落（首行 `|` 开头）只在行边界切——行原子，绝不切行内；
+/// - 数字守卫——`.` `,` `;` `，` `、` 两侧均为数字时不算句边界
+///   （保护 3.14 / 1,234 这类小数与千分位不被拦腰切开）。
 fn split_long_paragraph(paragraph: &str, max_tokens: usize) -> Vec<String> {
+    if paragraph.trim_start().starts_with('|') {
+        return split_table_lines(paragraph, max_tokens);
+    }
+    let chars: Vec<char> = paragraph.chars().collect();
     let mut pieces: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut current_tokens = 0usize;
     let mut sentence = String::new();
-    for c in paragraph.chars() {
+    for (index, &c) in chars.iter().enumerate() {
         sentence.push(c);
-        if SENTENCE_BOUNDARIES.contains(&c) {
+        let numeric_guard = matches!(c, '.' | ',' | ';' | '，' | '、')
+            && index > 0
+            && chars[index - 1].is_ascii_digit()
+            && chars.get(index + 1).is_some_and(|next| next.is_ascii_digit());
+        if SENTENCE_BOUNDARIES.contains(&c) && !numeric_guard {
             let tokens = estimate_tokens(&sentence);
             if !current.is_empty() && current_tokens + tokens > max_tokens {
                 pieces.push(std::mem::take(&mut current));
@@ -466,6 +546,28 @@ fn split_long_paragraph(paragraph: &str, max_tokens: usize) -> Vec<String> {
     }
     if !current.is_empty() {
         pieces.push(current);
+    }
+    pieces
+}
+
+/// 表格段落硬切兜底：只在 `\n` 行边界分组（每组 ≤ max_tokens），
+/// 单行超限原样独立成片——行原子性优先于尺寸上限。
+fn split_table_lines(paragraph: &str, max_tokens: usize) -> Vec<String> {
+    let mut pieces: Vec<String> = Vec::new();
+    let mut group: Vec<&str> = Vec::new();
+    let mut group_tokens = 0usize;
+    for line in paragraph.lines() {
+        let tokens = estimate_tokens(line);
+        if !group.is_empty() && group_tokens + tokens > max_tokens {
+            pieces.push(group.join("\n"));
+            group.clear();
+            group_tokens = 0;
+        }
+        group.push(line);
+        group_tokens += tokens;
+    }
+    if !group.is_empty() {
+        pieces.push(group.join("\n"));
     }
     pieces
 }
@@ -1250,6 +1352,83 @@ mod tests {
             .filter(|l| !l.trim().is_empty())
             .count();
         assert_eq!(total_lines, 12);
+    }
+
+    #[test]
+    fn chunk_text_keeps_table_rows_whole_and_repeats_header() {
+        // 红线回归（2026-12-17）：大表格行不得被拦腰切断、数字不得按小数点
+        // 切开、每个含表格行的分段与子切片都必须自带表头
+        let mut text = String::from("## 费用明细\n\n| 名称 | 单价 | 数量 |\n| --- | --- | --- |\n");
+        for i in 0..40 {
+            text.push_str(&format!("| 物料{i:03}号 | {}.{} | {} |\n", i, (i * 7) % 100, i * 3));
+        }
+        let segments = chunk_text(&text, 160, 80);
+        assert!(segments.len() >= 3, "大表应拆出多个分段，实际 {}", segments.len());
+        let check_rows = |content: &str, where_: &str| {
+            let rows: Vec<&str> = content
+                .lines()
+                .map(str::trim)
+                .filter(|l| l.starts_with('|'))
+                .collect();
+            assert!(!rows.is_empty(), "{where_} 应含表格行");
+            // ① 行完整：每个管道行以 | 收尾——小数被切开（"…3." / "14…"）
+            //    必然导致某行不以 | 结尾，此处一并覆盖数字完整性检查
+            for row in &rows {
+                assert!(row.ends_with('|'), "{where_} 行被切断：{row}");
+            }
+            // ② 表头自带：首个表格行必须是表头行
+            assert!(
+                rows[0].contains("名称") && rows[1].contains("---"),
+                "{where_} 缺表头：首行 {:?}",
+                rows[0]
+            );
+        };
+        for segment in &segments {
+            check_rows(&segment.content, "分段");
+            for child in &segment.children {
+                check_rows(&child.content, "子切片");
+            }
+        }
+        // 数据行不丢失：40 行全部保留（表头重复不计）
+        let data_rows = segments
+            .iter()
+            .flat_map(|s| s.content.lines())
+            .map(str::trim)
+            .filter(|l| l.starts_with("| 物料"))
+            .count();
+        assert_eq!(data_rows, 40, "数据行必须完整且不重复");
+    }
+
+    #[test]
+    fn split_long_paragraph_protects_decimal_numbers() {
+        // 数字守卫：小数 / 千分位中间的 . , 不算句边界
+        let paragraph = "测量结果为 3.14，误差 1,234.56。".repeat(12);
+        let pieces = split_long_paragraph(&paragraph, 40);
+        assert!(pieces.len() >= 2, "应切出多片");
+        for piece in &pieces {
+            if piece.contains("3.") {
+                assert!(piece.contains("3.14"), "小数被切断：{piece}");
+            }
+            if piece.contains("1,") {
+                assert!(piece.contains("1,234.56"), "千分位被切断：{piece}");
+            }
+        }
+    }
+
+    #[test]
+    fn split_long_paragraph_table_lines_atomic() {
+        // 表格段落硬切兜底：只在行边界切，行内绝不切
+        let rows: Vec<String> = (0..20)
+            .map(|i| format!("| 数据行{i:02} | 值{}.{} | 说明内容较长用于触发超限切分 |", i, i * 3 % 10))
+            .collect();
+        let paragraph = format!("| 表头甲 | 表头乙 | 表头丙 |\n| --- | --- | --- |\n{}", rows.join("\n"));
+        let pieces = split_long_paragraph(&paragraph, 60);
+        assert!(pieces.len() >= 2, "应切出多片");
+        for piece in &pieces {
+            for line in piece.lines() {
+                assert!(line.trim().ends_with('|'), "行被切断：{line}");
+            }
+        }
     }
 
     #[test]

@@ -25,6 +25,12 @@ import {
 } from "lucide-react"
 
 import { MdLite } from "@/components/chat/md-lite"
+import {
+  BlocksView,
+  SlidesPanel,
+  TablePanel,
+} from "@/components/doc/doc-viewers"
+import type { DocContent } from "@/lib/doc-view"
 import { useToast } from "@/components/toast"
 import { PopoverSelect, type PopoverSelectOption } from "@/components/popover-select"
 import { Button } from "@workspace/ui/components/button"
@@ -1312,10 +1318,11 @@ function rawPreviewKind(name: string): RawPreviewKind {
   return "none"
 }
 
-/** 原文可内嵌预览（决定切换钮是否出现与默认模式）：office 系 WebView2 无法渲染原件 */
+/** 原文可内嵌预览（决定切换钮是否出现与默认模式）：
+ *  pdf / 图片 / html / 纯文本走原件字节渲染；office 系 WebView2 无法渲染
+ *  OOXML 二进制，原文视图 = 结构化版式渲染（TablePanel/SlidesPanel/BlocksView，A-21） */
 function supportsRawPreview(name: string): boolean {
-  const kind = rawPreviewKind(name)
-  return kind === "pdf" || kind === "image" || kind === "html" || kind === "text"
+  return rawPreviewKind(name) !== "none"
 }
 
 /** 旧版导入（无分段信息）的切片归入的虚拟分组键 */
@@ -1450,6 +1457,8 @@ function DocDetailDrawer({
     id: string
     text: string
     dataUrl?: string
+    /** 结构化解析数据（office 系「原文档」版式渲染用，A-21） */
+    doc?: DocContent
     error?: string
   } | null>(null)
   React.useEffect(() => {
@@ -1467,12 +1476,13 @@ function DocDetailDrawer({
           setPreviewState({ id: targetId, text: payload.content.content })
         } else if (payload.mode === "doc") {
           // 解析结果优先入库正文（transcript，与检索命中同源；图片 / 扫描 PDF 的
-          // 视觉转写文本即在此），无缓存时回退结构化投影
+          // 视觉转写文本即在此），无缓存时回退结构化投影；doc 对象保留给
+          // office 系「原文档」版式渲染（A-21）
           const parsedText = payload.transcript?.trim() || docToMarkdown(payload.doc)
           if (payload.doc.kind === "image" && payload.doc.dataUrl) {
-            setPreviewState({ id: targetId, text: parsedText, dataUrl: payload.doc.dataUrl })
+            setPreviewState({ id: targetId, text: parsedText, dataUrl: payload.doc.dataUrl, doc: payload.doc })
           } else {
-            setPreviewState({ id: targetId, text: parsedText })
+            setPreviewState({ id: targetId, text: parsedText, doc: payload.doc })
           }
         } else {
           setPreviewState({ id: targetId, text: "", error: payload.reason })
@@ -1495,8 +1505,8 @@ function DocDetailDrawer({
   const preview = ready
     ? previewState?.id === file.id
       ? { loading: false, ...previewState }
-      : { loading: true, text: "" as string, dataUrl: undefined, error: undefined }
-    : { loading: false, text: "", dataUrl: undefined, error: undefined }
+      : { loading: true, text: "" as string, dataUrl: undefined, doc: undefined, error: undefined }
+    : { loading: false, text: "", dataUrl: undefined, doc: undefined, error: undefined }
 
   // 原文预览：切到「原文」时懒读原件字节（图片复用解析载荷的 dataUrl，免二次 IPC）；
   // blob URL 在重新加载与组件卸载时回收
@@ -1727,7 +1737,8 @@ function DocDetailDrawer({
           <div
             className={cn(
               "min-h-0 flex-1",
-              viewMode === "raw" && rawPreviewKind(file.name) === "pdf"
+              viewMode === "raw" &&
+                (rawPreviewKind(file.name) === "pdf" || rawPreviewKind(file.name) === "office")
                 ? "flex flex-col"
                 : "overflow-y-auto px-5 py-4"
             )}
@@ -1753,6 +1764,28 @@ function DocDetailDrawer({
                   <div className="flex h-full flex-col items-center justify-center gap-2 text-text-3">
                     <Loader2 className="size-5 animate-spin" />
                     <p className="text-body-sm">正在读取原件…</p>
+                  </div>
+                )
+              ) : rawPreviewKind(file.name) === "office" ? (
+                // office 原文 = 结构化版式渲染（A-21）：真实表格边框 / sheet 切换 /
+                // 幻灯片分页卡片；数据源为解析载荷的 DocContent（非原件字节）
+                preview.loading ? (
+                  <div className="flex h-full flex-col items-center justify-center gap-2 text-text-3">
+                    <Loader2 className="size-5 animate-spin" />
+                    <p className="text-body-sm">正在解析版式数据…</p>
+                  </div>
+                ) : preview.doc?.kind === "xlsx" && (preview.doc.sheets?.length ?? 0) > 0 ? (
+                  <TablePanel sheets={preview.doc.sheets} />
+                ) : preview.doc?.kind === "pptx" && (preview.doc.slides?.length ?? 0) > 0 ? (
+                  <SlidesPanel slides={preview.doc.slides} />
+                ) : (preview.doc?.blocks?.length ?? 0) > 0 ? (
+                  <BlocksView blocks={preview.doc?.blocks ?? []} />
+                ) : (
+                  <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
+                    <Info className="size-5 text-text-3" />
+                    <p className="max-w-[24rem] text-body-sm text-text-2">
+                      该文档没有可展示的版式数据，可切到「解析结果」查看。
+                    </p>
                   </div>
                 )
               ) : rawState?.id !== file.id ? (

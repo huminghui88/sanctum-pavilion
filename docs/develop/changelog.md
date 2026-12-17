@@ -2,6 +2,33 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。设计决策见 docs/design/。
 
+## 2026-12-17 · 第十八轮：A-22 表格切片红线修复 + A-21 Office 版式原文预览（阶段 3）
+
+**目标**：修复用户实测发现的切片数据异常（大表行被切断、数字按小数点切开），并补齐 A-20 遗留的 Office 原文预览。
+
+### A-22 表格切片修复（`ingest.rs`，红线）
+
+**根因**：xlsx/docx 投影的 markdown 表格行间无空行 → 整张表被当成一个巨型段落 → 超限走 `split_long_paragraph` 逐字符硬切；`SENTENCE_BOUNDARIES` 含 `.`/`，` 且无数字上下文守卫 → `3.14` 切成 `3.`+`14`、行被拦腰截断分到两个分段。列表有 `split_list_block` 行级保护而表格没有对应物，单测零表格覆盖。
+
+1. **`split_table_block(block, max_tokens)`**（新增，仿列表判定：多数行以 `|` 开头才拆）：表格块按行组拆独立装箱单元，每单元 = **表头（首行 + `| --- |` 分隔行）+ 行组**（组大小 ≤ child_max，小粒度保证父装箱与子切片两层都不再切开行组）；单行超限时整行独立成单元（行原子性优先于尺寸上限）；首行非表格行则无表头、不重复
+2. **`split_long_paragraph` 双兜底**：数字守卫（`.` `,` `;` `，` `、` 两侧均为数字时不算句边界——非表格路径的小数/千分位同样受保护）；表格段落（首行 `|` 开头）只在 `\n` 行边界切（`split_table_lines`），兜住任何漏过上游识别的表格文本
+3. **3 项守护单测**：`chunk_text_keeps_table_rows_whole_and_repeats_header`（40 行大表跨多分段：每行以 `|` 收尾、每分段/子切片自带表头、数据行不丢不重）、`split_long_paragraph_protects_decimal_numbers`、`split_long_paragraph_table_lines_atomic`
+
+### A-21 Office 版式原文预览（前端，后端零改动）
+
+1. **`components/doc/doc-viewers.tsx`**（新增共享模块）：`TablePanel` / `SlidesPanel` / `BlocksView` / `ImagePanel` 从 session-drawer 抽出导出（`code` 参数改可选）；session-drawer 改 import，`renderListLevel`/`MdListItem` 依赖随组件迁移（循环依赖已验证不存在）
+2. **`knowledge-docs-panel.tsx`**：`previewState` 保留 `payload.doc`（此前结构化数据被丢弃只存投影文本）；`supportsRawPreview` 放行 office → 出切换钮且默认「原文档」；原文渲染 xlsx→TablePanel（多 sheet 切换 + 边框斑马纹表格）、pptx→SlidesPanel（分页卡片）、docx→BlocksView（标题层级/嵌套列表/表格块流）；无版式数据给占位引导
+
+### 验证
+
+- `cargo test --lib` 135 项全绿（新增 3 项表格守护）；`npx eslint .` 0/0、`npm run typecheck`、`npm run build` ✅
+
+### 待办
+
+- [ ] GUI 人工确认（A-21/A-22 一并）：导入大表格 xlsx → 切片管理行完整且各分段带表头、无 `3.`+`14` 碎片；docx/xlsx/pptx 详情抽屉「原文档」显示版式化结构、切「解析结果」回 markdown
+
+---
+
 ## 2026-12-17 · 第十七轮：验收夹具修复——扫描 PDF 资产渲染空白（用户验收反馈）
 
 **目标**：`acceptance-scan.pdf` 在 Acrobat / WebView2 等标准渲染器中全白（80+KB 体积与解析结果却正常）——根因是 A-02 的 e2e 生成夹具只把 JPEG 嵌为页面**资源**（Resources/XObject），没写 `/MediaBox` 页面尺寸与 `/Contents` 绘制指令（`/Im0 Do`），渲染器无东西可画；而摄入管线经 lopdf 直接抽内嵌 JPEG 字节、不经渲染器，故转写与检索一直正常。应用无错，夹具不真实。
@@ -17,7 +44,7 @@
 
 ### 待办
 
-- [ ] 用户用其它工具打开新 `acceptance-scan.pdf` 确认页面可见截图内容；知识库**删除旧文档后重新导入**新资产（旧文档副本仍是空白版），验原文预览可见版式 + 解析结果为转写文本
+- [x] 用户验证（2026-12-17 实测）：新 `acceptance-scan.pdf` 处理、预览全部正常 ✅（过程中发现表格切片红线与 Office 原文缺口，转第十八轮处理）
 
 ---
 
@@ -40,7 +67,7 @@
 ### 待办
 
 - [ ] 可选：CI Windows job 加 `cargo audit`（需 cargo install cargo-audit，约 3-5 分钟编译；策略文件已就位可直接启用）
-- [ ] GUI 回归：xlsx/docx/pptx 文档导入与预览（zip2 / calamine 升级后的解析路径）
+- [x] GUI 回归（2026-12-17 用户实测）：xlsx/docx 等文档解析正常 ✅
 
 ---
 
@@ -60,7 +87,7 @@
 
 ### 待办
 
-- [ ] GUI 人工确认：扫描 PDF 原文视图可见整页版式、切「解析结果」见转写文本；图片 / HTML / docx 切换正常；office 系无切换钮
+- [x] GUI 人工确认（2026-12-17 用户实测）：图片 / PDF / HTML 原文与解析切换正常 ✅；Office 原文预览当时未做，拆出 A-21（第十八轮补齐）
 
 ---
 

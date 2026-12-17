@@ -1,0 +1,258 @@
+/**
+ * 文档结构化渲染组件（共享）：表格 / 幻灯片 / 块流 / 图片四类版式视图。
+ * 从 session-drawer 抽出（A-21）：产出文件查看器与知识库详情抽屉共用——
+ * 后端 doc 解析核心的 DocContent（blocks/sheets/slides/dataUrl）在这里
+ * 渲染为「版式忠实」视图（真实表格边框、多 sheet 切换、分页卡片、块流层级）。
+ */
+import * as React from "react"
+import { cn } from "cn"
+import { renderListLevel, type MdListItem } from "@/components/chat/md-lite"
+import type { Block, Sheet, Slide } from "@/lib/doc-view"
+
+/** 表格视图：有后端解析的 sheets 时按真实行列渲染（多 sheet 切换）；
+ *  无则回退文本约定（首行表头，每行按制表符或逗号切分——产出物 csv/tsv 文本路径） */
+export function TablePanel({ code, sheets }: { code?: string; sheets?: Sheet[] }) {
+  const [active, setActive] = React.useState(0)
+  if (sheets && sheets.length > 0) {
+    const sheet = sheets[Math.min(active, sheets.length - 1)]
+    const [header, ...body] = sheet.rows
+    const columnCount = Math.max(...sheet.rows.map((row) => row.length), 1)
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        {sheets.length > 1 ? (
+          <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-border px-2 py-1.5">
+            {sheets.map((item, index) => (
+              <button
+                key={item.name}
+                type="button"
+                onClick={() => setActive(index)}
+                className={cn(
+                  "shrink-0 cursor-pointer rounded-md px-2 py-0.5 text-caption transition-colors duration-(--duration-instant) ease-glass",
+                  index === Math.min(active, sheets.length - 1)
+                    ? "bg-surface-selected font-semibold text-text-1"
+                    : "text-text-3 hover:text-text-1"
+                )}
+              >
+                {item.name}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        <div className="min-h-0 flex-1 overflow-auto p-3">
+          <table className="w-full border-collapse text-body-sm">
+            <thead>
+              <tr>
+                {Array.from({ length: columnCount }, (_, i) => (
+                  <th
+                    key={i}
+                    className="sticky top-0 border border-border bg-surface-tint px-2.5 py-1.5 text-left font-semibold text-text-1"
+                  >
+                    {header?.[i] ?? `列 ${i + 1}`}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {body.map((row, r) => (
+                <tr key={r} className="odd:bg-surface-tint/40">
+                  {Array.from({ length: columnCount }, (_, c) => (
+                    <td key={c} className="border border-border px-2.5 py-1.5 text-text-2">
+                      {row[c] ?? ""}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {sheet.truncated ? (
+            <p className="mt-2 text-caption text-text-3">超出预览上限，行列已截断</p>
+          ) : null}
+        </div>
+      </div>
+    )
+  }
+  const rows = (code ?? "")
+    .replace(/\n$/, "")
+    .split("\n")
+    .filter((line) => line.trim())
+    .map((line) => line.split(line.includes("\t") ? "\t" : ",").map((cell) => cell.trim()))
+  const [header, ...body] = rows
+  const columnCount = Math.max(...rows.map((row) => row.length), 1)
+  return (
+    <div className="min-h-0 flex-1 overflow-auto p-3">
+      <table className="w-full border-collapse text-body-sm">
+        <thead>
+          <tr>
+            {Array.from({ length: columnCount }, (_, i) => (
+              <th
+                key={i}
+                className="sticky top-0 border border-border bg-surface-tint px-2.5 py-1.5 text-left font-semibold text-text-1"
+              >
+                {header?.[i] ?? `列 ${i + 1}`}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {body.map((row, r) => (
+            <tr key={r} className="odd:bg-surface-tint/40">
+              {Array.from({ length: columnCount }, (_, c) => (
+                <td key={c} className="border border-border px-2.5 py-1.5 text-text-2">
+                  {row[c] ?? ""}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+/** 幻灯片视图：有后端解析的 slides 时按真实分页渲染（标题 + 正文）；
+ *  无则回退文本约定（按 `---` 分页，单页时按一级标题分节——产出物文本路径） */
+export function SlidesPanel({ code, slides }: { code?: string; slides?: Slide[] }) {
+  if (slides && slides.length > 0) {
+    return (
+      <div className="min-h-0 flex-1 overflow-auto px-3 py-3">
+        <div className="flex flex-col gap-3">
+          {slides.map((slide, i) => (
+            <div key={i} className="lite rounded-xl p-4">
+              <div className="mb-2 flex items-center gap-2 text-caption text-text-3">
+                <span className="rounded-md border border-border bg-surface-tint px-1.5 py-0.5 font-medium">
+                  第 {i + 1} 页
+                </span>
+                <span>{slide.paragraphs.length} 段</span>
+              </div>
+              {slide.title ? (
+                <p className="font-heading text-body font-semibold text-text-1">{slide.title}</p>
+              ) : null}
+              {slide.paragraphs.map((paragraph, j) => (
+                <p key={j} className="mt-1.5 text-body-sm leading-relaxed whitespace-pre-wrap text-text-2">
+                  {paragraph}
+                </p>
+              ))}
+            </div>
+          ))}
+        </div>
+      </div>
+    )
+  }
+  const trimmed = (code ?? "").replace(/\n$/, "")
+  let slides2 = trimmed.split(/\n---+\n/).map((s) => s.trim()).filter(Boolean)
+  if (slides2.length <= 1) {
+    slides2 = trimmed
+      .split(/\n(?=#\s)/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+  }
+  return (
+    <div className="min-h-0 flex-1 overflow-auto px-3 py-3">
+      <div className="flex flex-col gap-3">
+        {slides2.map((slide, i) => (
+          <div key={i} className="lite rounded-xl p-4">
+            <div className="mb-2 flex items-center gap-2 text-caption text-text-3">
+              <span className="rounded-md border border-border bg-surface-tint px-1.5 py-0.5 font-medium">
+                第 {i + 1} 页
+              </span>
+              <span>{slide.split("\n").length} 行</span>
+            </div>
+            <div className="text-body-sm leading-relaxed whitespace-pre-wrap text-text-1">
+              {slide}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/** 块流渲染（docx / pdf 真实结构：标题层级 / 段落 / 列表 / 表格） */
+export function BlocksView({ blocks }: { blocks: Block[] }) {
+  return (
+    <div className="min-h-0 flex-1 overflow-auto px-4 py-3">
+      {blocks.map((block, i) => {
+        if (block.type === "heading") {
+          const size =
+            block.level <= 1 ? "text-body" : block.level === 2 ? "text-body-sm" : "text-label"
+          return (
+            <p
+              key={i}
+              className={cn(
+                "mt-3 first:mt-0 font-heading font-semibold text-text-1",
+                size
+              )}
+            >
+              {block.text}
+            </p>
+          )
+        }
+        if (block.type === "list") {
+          // 复用 MdLite 的嵌套列表渲染：ilvl 折算的 depth 还原真实层级
+          // （此前整表拍平到同一层，多级列表不可读）
+          const items: MdListItem[] = block.items.map((item) => ({
+            kind: block.ordered ? "ol" : "ul",
+            text: item.text,
+            depth: item.depth,
+          }))
+          return (
+            <div
+              key={i}
+              className="mt-1.5 flex flex-col gap-1.5 text-body-sm text-text-2"
+            >
+              {renderListLevel(items, 0, 0, `bv-${i}`).nodes}
+            </div>
+          )
+        }
+        if (block.type === "table") {
+          const [header, ...body] = block.rows
+          return (
+            <div key={i} className="mt-2 overflow-x-auto">
+              <table className="w-full border-collapse text-caption">
+                {header ? (
+                  <thead>
+                    <tr>
+                      {header.map((cell, c) => (
+                        <th
+                          key={c}
+                          className="border border-border bg-surface-tint px-2 py-1 text-left font-semibold text-text-1"
+                        >
+                          {cell}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                ) : null}
+                <tbody>
+                  {body.map((row, r) => (
+                    <tr key={r} className="odd:bg-surface-tint/40">
+                      {row.map((cell, c) => (
+                        <td key={c} className="border border-border px-2 py-1 text-text-2">
+                          {cell}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        }
+        return (
+          <p key={i} className="mt-1.5 text-body-sm leading-relaxed whitespace-pre-wrap text-text-2">
+            {block.text}
+          </p>
+        )
+      })}
+    </div>
+  )
+}
+
+/** 图片预览（后端 base64 dataURL 内联；与 svg 同渲染方式） */
+export function ImagePanel({ src, name }: { src: string; name: string }) {
+  return (
+    <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-surface-sunken p-4">
+      <img src={src} alt={name} className="max-h-full max-w-full" />
+    </div>
+  )
+}
