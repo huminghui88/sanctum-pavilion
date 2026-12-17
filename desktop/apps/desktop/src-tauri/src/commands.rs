@@ -816,7 +816,11 @@ fn read_skill_zip(path: &str) -> AppResult<ParsedSkillZip> {
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().to_string();
+        // zip2：条目名可能非法编码，解码失败按损坏条目跳过
+        let Ok(raw_name) = entry.name() else {
+            continue;
+        };
+        let name = raw_name.into_owned();
         let clean = name.replace('\\', "/");
         if clean.starts_with("__MACOSX") || clean.split('/').any(|seg| seg.starts_with('.')) {
             continue;

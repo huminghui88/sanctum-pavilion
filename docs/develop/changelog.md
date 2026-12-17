@@ -2,6 +2,29 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。设计决策见 docs/design/。
 
+## 2026-12-17 · 第十六轮：完整仓库安全审计与依赖漏洞清零
+
+**目标**：落实 Mimosa 深度扫描（`scan-2026-12-17T05-35-53.757Z-d6ec1eaf7015`，inconclusive：静态分析对动态派发覆盖有限、0 findings 不等于无漏洞）后建议的依赖审计——`npm audit` 0 漏洞；`cargo audit` 初跑 **17 条漏洞 + 5 条 unmaintained 警告**，全部处置。
+
+### 根因与处置
+
+1. **calamine 0.30.1 → 0.40.0**（直接依赖）：两条真实攻击面公告（恶意 .xls/.xlsb/.ods 触发 CFB/OLE2 解析 panic 与无界分配 DoS——正是知识文档摄入的输入面）；升级同时消除其传递依赖 quick-xml@0.37.5（2 条 DoS）与 zip@4.6.1（6 条 extract 类）的全部公告。API 兼容零改动。
+2. **zip 1.3.1 → 9.9（zip2 维护线）**（直接依赖，7 条 extract 落盘类公告）：代码审计确认全库仅 `ZipArchive::new` + `by_name` 内存读取与 `ZipWriter` 测试夹具、**无 extract 调用**（公告触发面本不适用），升级后彻底清零。适配 zip2 的 fallible 条目名 API：`file_names()` / `entry.name()` 返回 `Result<Cow<str>, ZipError>`，三处调用点（commands.rs 技能包扫描、doc/ooxml.rs 条目列举、doc/spreadsheet.rs drawing 过滤）改 `filter_map(Result::ok)` / `let Ok(..) else continue`，非法编码条目名按损坏跳过。
+3. **`.cargo/audit.toml`**（新增）：5 条 unmaintained 警告按理由接受——zbus_names/zvariant/zvariant_derive 为 tauri 链的 Linux D-Bus 栈（Windows 目标不编译不使用）、chrono/ttf-parser 为 tantivy/reqwest/pdf-extract 传递依赖且上游仅停止维护无已知漏洞；注意 cargo-audit 0.23 只认 `.cargo/audit.toml`（根级 `audit.toml` 不生效）。
+
+### 验证
+
+- `cargo audit` exit 0 输出干净（ignore 生效后零警告）；`cargo test --lib` 131 项全绿；`cargo check` 0 警告
+- `npm audit` 0 漏洞（desktop/ 工作区，781 包）
+- Mimosa 扫描密封产物：seal `sha256:858f41347ad02ed1aaaf819fc82977107a6a6f37855a4eee6eeb85357d50cf47`（inconclusive 状态如实保留：调用图部分不完整 + 威胁模型 0 入口点，静态审计对本项目动态派发架构覆盖有限，高价值保障仍是 CI + 单测 + 人工验收）
+
+### 待办
+
+- [ ] 可选：CI Windows job 加 `cargo audit`（需 cargo install cargo-audit，约 3-5 分钟编译；策略文件已就位可直接启用）
+- [ ] GUI 回归：xlsx/docx/pptx 文档导入与预览（zip2 / calamine 升级后的解析路径）
+
+---
+
 ## 2026-12-17 · 第十五轮：A-20 知识文档预览「原文档 / 解析结果」双视图（阶段 3）
 
 **目标**：文档详情抽屉像会话 HTML 预览一样支持原文与解析结果切换——PDF / 图片 / HTML / 纯文本可看原件版式，解析结果与知识库实际入库内容同源。

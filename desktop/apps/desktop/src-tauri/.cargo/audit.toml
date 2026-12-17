@@ -1,0 +1,16 @@
+# cargo-audit 策略（见 changelog 第十六轮）
+#
+# 2026-12-17 依赖审计处置：calamine 0.30→0.40、zip 1→9 升级后
+# 全部 17 条漏洞清零；以下 5 条为 unmaintained 警告（非漏洞），
+# 均为传递依赖且上游无修复升级，按理由接受：
+[advisories]
+ignore = [
+  # Linux D-Bus 栈（tauri 依赖链），Windows 目标平台不编译不使用
+  "RUSTSEC-2026-0370", # zvariant
+  "RUSTSEC-2026-0371", # zbus_names
+  "RUSTSEC-2026-0372", # zvariant_derive
+  # tantivy / reqwest / tauri 传递依赖，上游仅停止维护、无已知漏洞
+  "RUSTSEC-2026-0543", # chrono
+  # pdf-extract 传递依赖（字体解析），同上
+  "RUSTSEC-2026-0192", # ttf-parser
+]

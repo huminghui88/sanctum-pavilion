@@ -129,10 +129,12 @@ pub fn xlsx_drawing_text(path: &Path) -> String {
     };
     let drawing_names: Vec<String> = archive
         .file_names()
+        // zip2：fallible 迭代器，解码失败的条目名跳过
+        .filter_map(Result::ok)
         .filter(|name| {
             name.starts_with("xl/drawings/") && name.ends_with(".xml") && !name.contains("_rels")
         })
-        .map(str::to_string)
+        .map(|name| name.into_owned())
         .collect();
     let mut paragraphs: Vec<String> = Vec::new();
     for name in drawing_names {

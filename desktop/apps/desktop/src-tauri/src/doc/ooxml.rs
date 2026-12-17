@@ -518,7 +518,12 @@ fn list_zip_entries(path: &Path) -> AppResult<Vec<String>> {
     let file = std::fs::File::open(path)?;
     let archive =
         zip::ZipArchive::new(file).map_err(|error| AppError::msg(format!("文档解压失败：{error}")))?;
-    Ok(archive.file_names().map(str::to_string).collect())
+    // zip2：file_names 为 fallible 迭代器（条目名可能非法编码），解码失败跳过
+    Ok(archive
+        .file_names()
+        .filter_map(Result::ok)
+        .map(|name| name.into_owned())
+        .collect())
 }
 
 /// 取元素的指定本地名属性（如 styleId / type），解码归一后返回
