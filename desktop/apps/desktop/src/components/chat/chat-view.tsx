@@ -33,7 +33,12 @@ import { cn } from "cn"
 
 import { Composer, type ComposerSendOptions } from "@/components/workbench/composer"
 import { ContextTokensText } from "@/components/workbench/composer-inline"
-import { docPreviewDoc, fsListFiles, fsPreviewFile } from "@/lib/tauri"
+import {
+  attachmentPreview,
+  docPreviewDoc,
+  fsListFiles,
+  fsPreviewFile,
+} from "@/lib/tauri"
 import { Button } from "@workspace/ui/components/button"
 import {
   Popover,
@@ -64,6 +69,7 @@ import { parseContextTokens } from "@/lib/composer-context"
 import { classifyWrittenArtifact } from "@/lib/artifact-classify"
 import { planCompaction } from "@/lib/context-compact"
 import {
+  attachmentTokens,
   buildTurns,
   COMPACT_THRESHOLD,
   computeContextUsage,
@@ -492,6 +498,7 @@ function MessageRow({
   confirmReq,
   onOpenFile,
   onOpenChunkSource,
+  onAttachClick,
 }: {
   message: ChatMessage
   busy: boolean
@@ -506,6 +513,8 @@ function MessageRow({
   confirmReq?: ActiveConfirm | null
   /** 过程文件点击预览 */
   onOpenFile?: (path: string) => void
+  /** 附件 pill 点击预览（A-05：附件库原件） */
+  onAttachClick?: (id: string, name: string) => void
   /** 证据来源点击：以 Markdown 渲染该分段原文预览 */
   onOpenChunkSource?: (hit: RetrievalHit) => void
 }) {
@@ -513,8 +522,9 @@ function MessageRow({
     return (
       <div className="flex flex-col items-end gap-0.5">
         <div className="max-w-[82%] rounded-xl rounded-br-md border border-border-strong bg-surface-2 px-4 py-2.5 text-body leading-relaxed break-words whitespace-pre-wrap text-text-1">
-          {/* 原文含内联上下文 token（文件链接 / 指令），渲染为 pill */}
-          <ContextTokensText text={message.content} />
+          {/* 原文含内联上下文 token（文件链接 / 指令 / 附件），渲染为 pill；
+              附件 pill 可点击预览附件库原件（A-05） */}
+          <ContextTokensText text={message.content} onAttachClick={onAttachClick} />
         </div>
         <MessageFooter message={message} roundSize={roundSize} onDeleteRound={onDeleteRound} />
       </div>
@@ -1829,10 +1839,10 @@ export function ChatView({
     // 专家（A-03）：由本轮消息携带的 [name](expert:id) token 决定 persona 注入；
     // 后端按 id 读 kv（删除专家自然回退无专家态）。取首个专家 token（前端单选约束）
     const expertId = userRefs.find((ref) => ref.kind === "expert")?.id ?? null
-    // 单轮输入口径：本轮新增内容（用户消息 + 随行引用文案）。与 inputTokens
-    // （API 全量 prompt，上下文用量锚点）区分
+    // 单轮输入口径：本轮新增内容（用户消息 + 随行引用文案 + 附件正文估算）。
+    // 与 inputTokens（API 全量 prompt，上下文用量锚点）区分
     const roundInputBase = turnText({ role: "user", content: userText, refs: userRefs })
-    const roundInputTokens = estimateTokens(roundInputBase)
+    const roundInputTokens = estimateTokens(roundInputBase) + attachmentTokens(userRefs)
 
     // confirm 模式的审批通道：请求挂到全局（按会话存续，切走再切回卡片仍在）；
     // 「本轮不再询问」的记忆每轮重置（不覆盖高风险操作）；中断时按「跳过」落定
@@ -2360,8 +2370,47 @@ export function ChatView({
     [rootsKey, toast]
   )
 
-  /** 抽屉「工作区文件」页签的真实条目（有项目根时用扫描结果，空则显示空态） */
-  const drawerWorkspaceEntries = React.useMemo(
+  /**
+   * 附件 pill 点击预览（A-05）：附件库按 id 定位，复用 FilePanel 三态渲染；
+   * 附件不在工作区内，无 path（不显示「在资源管理器查看」）。
+   */
+  const openAttachmentPreview = React.useCallback(
+    (attachId: string, name: string) => {
+      const id = `attach:${attachId}`
+      const language = name.includes(".") ? name.split(".").pop() ?? "" : ""
+      const fileBase = { id, name, language, code: "", lines: 0 }
+      openFilePreview({ ...fileBase, pending: true })
+      void attachmentPreview(attachId)
+        .then((payload) => {
+          if (payload.mode === "text") {
+            const content = payload.content
+            openFilePreview({
+              ...fileBase,
+              name: content.name || name,
+              code:
+                content.content +
+                (content.truncated ? "\n\n…（内容超过 256KB，已截断预览）" : ""),
+              lines: content.content.split("\n").length,
+            })
+          } else if (payload.mode === "doc") {
+            openFilePreview({ ...fileBase, doc: payload.doc })
+          } else {
+            openFilePreview({ ...fileBase, unsupportedReason: payload.reason })
+          }
+        })
+        .catch((error: unknown) => {
+          openFilePreview({
+            ...fileBase,
+            unsupportedReason:
+              error instanceof Error ? error.message : "无法读取该附件",
+          })
+        })
+    },
+    // openFilePreview 是渲染体内函数（经 openFilePreview 的同步镜像去重），无稳定依赖
+    []
+  )
+
+  /** 抽屉「工作区文件」页签的真实条目（有项目根时用扫描结果，空则显示空态） */  const drawerWorkspaceEntries = React.useMemo(
     () =>
       workspaceRoots.length === 0
         ? undefined
@@ -2461,6 +2510,17 @@ export function ChatView({
         .replace(/\s{2,}/g, " ")
         .trim()
       outgoingRefs = parseContextTokens(outgoingText)
+      // 文本重解析只带 token 里的 id：附件大小从原 refs 按 id 回填（估算口径不丢）
+      const sizeById = new Map(
+        options.refs
+          .filter((ref) => ref.kind === "attach" && ref.id)
+          .map((ref) => [ref.id as string, ref.size])
+      )
+      outgoingRefs = outgoingRefs.map((ref) =>
+        ref.kind === "attach" && ref.id && sizeById.has(ref.id)
+          ? { ...ref, size: sizeById.get(ref.id) }
+          : ref
+      )
       if (!outgoingText) {
         return
       }
@@ -2989,6 +3049,7 @@ export function ChatView({
                             confirmReq={message.id === liveAssistantId ? activeConfirm : null}
                             onOpenFile={openWorkspaceFile}
                             onOpenChunkSource={openChunkSource}
+                            onAttachClick={openAttachmentPreview}
                           />
                         ))}
                       </div>

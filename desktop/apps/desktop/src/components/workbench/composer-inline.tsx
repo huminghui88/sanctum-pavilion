@@ -128,17 +128,59 @@ export function PillContent({ segment }: { segment: PillSegment }) {
   )
 }
 
-function SegmentPill({ segment }: { segment: PillSegment }) {
+function SegmentPill({
+  segment,
+  onAttachClick,
+}: {
+  segment: PillSegment
+  onAttachClick?: (id: string, name: string) => void
+}) {
   const { title, color, tint } = pillMeta(segment)
+  // 附件 pill 可点击（A-05：消息气泡点击预览附件库原件；输入框内不传 handler）
+  const attach = segment.type === "attach" ? segment : null
+  const clickable = Boolean(attach && onAttachClick)
+  const open = () => {
+    if (attach && onAttachClick) {
+      onAttachClick(attach.id, attach.name)
+    }
+  }
   return (
-    <span title={title} className={cn(PILL_CLASS, color, tint)}>
+    <span
+      title={clickable ? `${title}（点击预览）` : title}
+      role={clickable ? "button" : undefined}
+      tabIndex={clickable ? 0 : undefined}
+      onClick={clickable ? open : undefined}
+      onKeyDown={
+        clickable
+          ? (event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault()
+                open()
+              }
+            }
+          : undefined
+      }
+      className={cn(
+        PILL_CLASS,
+        color,
+        tint,
+        clickable && "cursor-pointer hover:brightness-110"
+      )}
+    >
       <PillContent segment={segment} />
     </span>
   )
 }
 
 /** 将含内联 token 的文本渲染为「普通文本 + pill」序列；容器需自带 whitespace-pre-wrap */
-export function ContextTokensText({ text }: { text: string }) {
+export function ContextTokensText({
+  text,
+  onAttachClick,
+}: {
+  text: string
+  /** 附件 pill 点击回调（A-05）；不传则 pill 不可点 */
+  onAttachClick?: (id: string, name: string) => void
+}) {
   const segments = React.useMemo(() => tokenizeContext(text), [text])
   return (
     <>
@@ -146,7 +188,7 @@ export function ContextTokensText({ text }: { text: string }) {
         segment.type === "text" ? (
           <React.Fragment key={index}>{segment.value}</React.Fragment>
         ) : (
-          <SegmentPill key={index} segment={segment} />
+          <SegmentPill key={index} segment={segment} onAttachClick={onAttachClick} />
         )
       )}
     </>

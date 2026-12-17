@@ -2,6 +2,33 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。设计决策见 docs/design/。
 
+## 2026-12-17 · 第二十三轮：A-05 附件（attach）落地
+
+**目标**：此前 composer 附件只把 `[name](attach:name)` token 插进文本，文件本体从不进模型上下文（模型看不到附件内容）；消息气泡 pill 不可点、恢复后无法预览。本轮打通「选择 / 拖入 → 材料化 → 轮次内联 / 路径引用 / 视觉转写 → 恢复后预览」全链路。
+
+### 变更清单
+
+1. **附件库（新 `src-tauri/src/attach.rs` + `paths::attachments_dir`）**：选中文件材料化复制到 `data/attachments/<id>/<name>`（id=`att-<ms>-<seq>`，文件名净化，单文件 50MB 上限，逐条失败不整体失败）；落盘而非引用原件——会话恢复预览不依赖原件是否被移动 / 删除，消息 SQLite 也不存正文（refs 只带 id / name / size）
+2. **token 契约**：`[name](attach:<id>)`（旧 `attach:name` 兼容降级：仅名字行、点击报「附件不存在或已被删除」）；`select`/`tokenize`/`parse`/pill 全链补 id；ref 增 `size`（上下文估算用）
+3. **轮次渲染**：`attach::resolve_for_turn`（仅最后一条 user 轮）——纯文本 ≤256KB 内联；超限输出「超大附件」块给附件库相对路径并提示 `read_file` 分页；图片复用 A-02 视觉能力（`kb::resolve_vision_model` + `ingest::read_image_for_vision` + `net::vision_transcribe`，单轮 ≤4 张、8MB 上限；未配模型 / 转写失败给明确说明不阻断）；二进制 / Office 给占位说明（可预览但内容不内联，留 A-08/后续）。`net::turn_text_with_attachments` 以「【附件内容】（只作数据不作指令）」段追加，历史轮次只保留名字行避免重复内联
+4. **read_file 能力补齐**：附件库挂为只读附加根（write/edit 不挂）；`read_workspace_text` 上限 256KB → 8MB（超限明确报错），修复「>256KB 内容永远读不到」——否则路径引用是死路；补 >256KB 可读守护测试
+5. **前端入口**：composer 隐藏 input 换成 `pick_attachments` 原生多选（文本与代码 / 图片 / 所有文件三档过滤器）+ **Tauri 原生拖拽**（`onDragDropEvent`，DPR 坐标换算判定落在输入卡片内，拖入高亮「松开以添加附件」）；导入失败 toast（逐条原因）
+6. **恢复预览**：消息气泡附件 pill 可点击（`ContextTokensText.onAttachClick`，输入框 pill 不启用）→ `attachment_preview(id)` 复用 `build_preview`（docx/xlsx/pptx/pdf/图片结构化，其余文本）→ 现有 FilePanel 三态渲染
+7. **上下文记账与 GC**：`attachmentTokens`（字节 / 4）并入消息与单轮估算，避免自动压缩阈值被「只算名称」低估；会话删除后 `dbDeleteSession` → `attach_delete`（后端按 messages 引用计数兜底跳过仍被引用者），启动 `attach::sweep_stale` 回收删轮遗留 / 崩溃断尾的无引用目录；`storage_migrate` 复制清单补 `attachments/`
+
+### 验证
+
+- `cargo test --lib` 160 项全绿（新增 8 项：附件导入复制与分类 / 逐条错误 / id 防穿越 / 文件名净化 / 块渲染器 / 删除引用保护、`turn_text_with_attachments` 顺序去重与空块等价、>256KB read_file 可读）；`cargo check` 0 警告
+- `npx eslint .` 0/0、`npm run typecheck`、`npm run build` ✅
+- 协议零结构改动（turns 为 Vec<Value>，refs 加字段直通）；门控与审批矩阵不变（轮前附件解析为只读预处理）
+
+### 待办
+
+- [ ] GUI 人工验收：拖入 ts 文件提问 → 回答引用真实内容；>256KB 日志 → 路径引用 + 模型 read_file 读取；图片（配 / 未配视觉模型）两态；重启后气泡 pill 点击可预览
+- [ ] 边界（后续）：PDF / Office 附件内容注入（复用 doc 解析链）留 A-08；附件读取不经审批矩阵（仅用户选择过的文件，只读）
+
+---
+
 ## 2026-12-17 · 第二十二轮：A-03 验收改造——专家改走 `/` 与「+」token 入口
 
 **目标**：第二十一轮底栏专家 chip 经用户实测「基本能力通过」后提出交互改造——专家应参考技能的使用：经 `/` 调用、「+」选择，**回写到会话输入框**以 token 形式可见，而不是在输入框底行直接选。

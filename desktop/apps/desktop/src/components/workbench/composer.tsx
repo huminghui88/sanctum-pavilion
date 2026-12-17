@@ -1,5 +1,6 @@
 import * as React from "react"
 import { cn } from "cn"
+import { getCurrentWebview } from "@tauri-apps/api/webview"
 import {
   ArrowUp,
   BookOpen,
@@ -45,8 +46,15 @@ import { COMPACT_THRESHOLD } from "@/lib/context-usage"
 import { formatTokensCompact } from "@/lib/format"
 import { readStored } from "@/lib/local-store"
 import { useWorkbench } from "@/lib/store"
+import { attachImport, pickAttachments } from "@/lib/tauri"
 import { useKnowledgeBases } from "@/lib/use-knowledge"
-import type { ContextUsageInfo, Expert, MessageContextRef, Skill } from "@/lib/types"
+import type {
+  AttachmentMeta,
+  ContextUsageInfo,
+  Expert,
+  MessageContextRef,
+  Skill,
+} from "@/lib/types"
 import { ComposerEditor, type ComposerEditorHandle } from "./composer-editor"
 import { ProjectPickerTrigger } from "./project-picker"
 import { ModePicker } from "./mode-picker"
@@ -319,7 +327,7 @@ function AddMenu({
           <Paperclip className="size-4 text-text-2" />
           附件
           <span className="ml-auto text-label font-normal text-text-3">
-            图片 / 文档
+            文本 / 图片 / 文档
           </span>
         </PopoverItem>
         <PopoverItem onClick={() => setView("skill")}>
@@ -607,9 +615,26 @@ export const Composer = React.forwardRef<ComposerHandle, {
   const { composer, projects, createSession, selectSession, openSettings } = useWorkbench()
   const { toast } = useToast()
   const [value, setValue] = React.useState("")
+  /** 附件导入元数据（id → 名称 / 大小 / 类别；token 只带 id，发送时补 size） */
+  const [attachmentMeta, setAttachmentMeta] = React.useState<
+    Record<string, AttachmentMeta>
+  >({})
+  /** 文件拖拽悬停在输入卡片上（Tauri 原生拖拽事件；松开即导入附件） */
+  const [dragActive, setDragActive] = React.useState(false)
 
-  /** 引用以 token 原文留在输入文本中；发送时解析入库 */
-  const refs = React.useMemo(() => parseContextTokens(value), [value])
+  /** 引用以 token 原文留在输入文本中；发送时解析入库。
+   *  附件（A-05）按 id 从本会话的导入元数据补 size（上下文估算与展示用） */
+  const refs = React.useMemo(
+    () =>
+      parseContextTokens(value).map((ref) => {
+        if (ref.kind !== "attach" || !ref.id) {
+          return ref
+        }
+        const meta = attachmentMeta[ref.id]
+        return meta ? { ...ref, size: meta.size } : ref
+      }),
+    [value, attachmentMeta]
+  )
   /** @ / / 触发状态（触发符位置与检索词）与浮层键盘焦点 */
   const [trigger, setTrigger] = React.useState<ComposerTrigger | null>(null)
   const [triggerIndex, setTriggerIndex] = React.useState(0)
@@ -618,7 +643,7 @@ export const Composer = React.forwardRef<ComposerHandle, {
   const lastCaretRef = React.useRef(-1)
   /** 「+」菜单开合（旋转加号图标） */
   const [addOpen, setAddOpen] = React.useState(false)
-  const fileInputRef = React.useRef<HTMLInputElement>(null)
+  const cardRef = React.useRef<HTMLDivElement>(null)
   const editorRef = React.useRef<ComposerEditorHandle>(null)
 
   const skills = useComposerSkills()
@@ -675,6 +700,115 @@ export const Composer = React.forwardRef<ComposerHandle, {
     }
     insertToken(token, undefined, { focus: false })
   }
+
+  /** 附件导入（A-05）：材料化到附件库 → 记录元数据 → 光标处插入 token。
+   *  逐条失败给 toast（同批成功的照常插入）。 */
+  const addAttachments = async (paths: string[]) => {
+    if (paths.length === 0) {
+      return
+    }
+    try {
+      const result = await attachImport(paths)
+      if (result.errors.length > 0) {
+        toast(
+          "warning",
+          "部分附件未添加",
+          result.errors.map((item) => `${item.name}：${item.reason}`).join("；")
+        )
+      }
+      if (result.attachments.length === 0) {
+        return
+      }
+      setAttachmentMeta((prev) => {
+        const next = { ...prev }
+        for (const meta of result.attachments) {
+          next[meta.id] = meta
+        }
+        return next
+      })
+      for (const meta of result.attachments) {
+        insertToken(`[${meta.name}](attach:${meta.id}) `)
+      }
+    } catch (error) {
+      toast(
+        "danger",
+        "附件添加失败",
+        error instanceof Error ? error.message : "未知错误"
+      )
+    }
+  }
+  /** 拖拽事件监听在挂载时注册一次：经 ref 调最新闭包里的 addAttachments */
+  const addAttachmentsRef = React.useRef(addAttachments)
+  React.useEffect(() => {
+    addAttachmentsRef.current = addAttachments
+  })
+
+  /** 附件入口：原生对话框多选 → 导入 */
+  const pickAttachmentFiles = () => {
+    void pickAttachments()
+      .then((paths) => {
+        if (paths && paths.length > 0) {
+          void addAttachments(paths)
+        }
+      })
+      .catch((error: unknown) => {
+        toast(
+          "danger",
+          "附件选择失败",
+          error instanceof Error ? error.message : "未知错误"
+        )
+      })
+  }
+
+  /** 文件拖入（Tauri 原生拖拽）：落在输入卡片内才作为附件导入（松开即添加）。
+   *  Windows 下 HTML5 drop 拿不到文件路径，必须走 onDragDropEvent。 */
+  React.useEffect(() => {
+    let disposed = false
+    let unlisten: (() => void) | null = null
+    const insideCard = (position: { x: number; y: number } | undefined) => {
+      const el = cardRef.current
+      if (!el || !position) {
+        return false
+      }
+      const scale = window.devicePixelRatio || 1
+      const rect = el.getBoundingClientRect()
+      const x = position.x / scale
+      const y = position.y / scale
+      return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
+    }
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const payload = event.payload
+        if (payload.type === "leave") {
+          setDragActive(false)
+          return
+        }
+        if (payload.type === "enter" || payload.type === "over") {
+          setDragActive(insideCard(payload.position))
+          return
+        }
+        // drop：落在输入卡片内才导入，避免拖到消息区误触发
+        const hit = insideCard(payload.position)
+        setDragActive(false)
+        if (hit && payload.paths.length > 0) {
+          addAttachmentsRef.current(payload.paths)
+        }
+      })
+      .then((fn) => {
+        if (disposed) {
+          fn()
+        } else {
+          unlisten = fn
+        }
+      })
+      .catch(() => {
+        // 非 Tauri 环境（web 原型）无原生拖拽通道：忽略
+      })
+    return () => {
+      disposed = true
+      unlisten?.()
+    }
+  }, [])
 
   /** 浮层候选项：@ → 项目文件；/ → 执行指令 + 技能 + 专家（均按触发词即时过滤） */
   const triggerItems = React.useMemo<TriggerItem[]>(() => {
@@ -853,7 +987,13 @@ export const Composer = React.forwardRef<ComposerHandle, {
   return (
     // 卡片表面容器；编辑器聚焦时只加强边框，不用彩色辉光。
     // 宽度与会话消息流一致（max-w-[46rem]）；主页草稿态由外层 42.5rem 容器收窄
-    <div className="surface-card w-full max-w-[46rem] rounded-2xl transition-[border-color,box-shadow] duration-(--duration-fast) ease-glass focus-within:border-border-strong">
+    <div
+      ref={cardRef}
+      className={cn(
+        "surface-card w-full max-w-[46rem] rounded-2xl transition-[border-color,box-shadow] duration-(--duration-fast) ease-glass focus-within:border-border-strong",
+        dragActive && "border-border-strong ring-2 ring-[color-mix(in_srgb,var(--accent)_28%,transparent)]"
+      )}
+    >
       {/* 顶行（题签行）：项目关联（会话模式下隐藏 —— 发起对话后项目不可再变更） */}
       {!onSend ? (
         <div className="-mx-px -mt-px flex h-10 shrink-0 items-center rounded-t-2xl border-b border-border bg-surface-1 px-2">
@@ -962,20 +1102,13 @@ export const Composer = React.forwardRef<ComposerHandle, {
         />
       </div>
 
-      {/* 附件选择（隐藏 input；选中后以 [name](attach:name) token 插入文本） */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        className="hidden"
-        onChange={(event) => {
-          const chosen = Array.from(event.target.files ?? [])
-          chosen.forEach((file) => {
-            insertToken(`[${file.name}](attach:${file.name}) `)
-          })
-          event.target.value = ""
-        }}
-      />
+      {/* 文件拖入提示（Tauri 原生拖拽悬停在输入卡片上时显示） */}
+      {dragActive ? (
+        <div className="flex items-center gap-2 border-b border-border bg-surface-1 px-3 py-1.5 text-caption text-text-2">
+          <Paperclip className="size-3.5 shrink-0" />
+          松开以添加附件
+        </div>
+      ) : null}
 
       {/* 底行：左组（附加 + / 模式）+ 右组（上下文 / 模型 / 发送或停止）。
           两段式 + ml-auto：单行时右组靠右；窄容器整组换行后仍右对齐，
@@ -1010,7 +1143,7 @@ export const Composer = React.forwardRef<ComposerHandle, {
                 refs={refs}
                 onToggleRef={toggleRef}
                 onToggleExpert={toggleExpert}
-                onPickAttachment={() => fileInputRef.current?.click()}
+                onPickAttachment={pickAttachmentFiles}
                 onManage={(kind) => {
                   setAddOpen(false)
                   openSettings(

@@ -78,11 +78,22 @@ export function groupRounds(messages: ChatMessage[]): MessageRound[] {
   return rounds
 }
 
-/** 单条消息计入上下文的 tokens（user 消息包含「本轮上下文」说明行） */
+/** 附件正文的近似 tokens（A-05）：后端按 refs 内联附件正文，前端估算若只算
+ *  「附件：名称」一行会严重低估，自动压缩阈值随之失真——按字节 / 4 计入 */
+export function attachmentTokens(refs: MessageContextRef[]): number {
+  const bytes = refs
+    .filter((ref) => ref.kind === "attach" && typeof ref.size === "number")
+    .reduce((sum, ref) => sum + (ref.size ?? 0), 0)
+  return Math.ceil(bytes / 4)
+}
+
+/** 单条消息计入上下文的 tokens（user 消息含「本轮上下文」说明行与附件正文估算） */
 export function messageTokens(message: ChatMessage): number {
   if (message.role === "user" && message.contextRefs && message.contextRefs.length > 0) {
-    return estimateTokens(
-      turnText({ role: "user", content: message.content, refs: message.contextRefs })
+    return (
+      estimateTokens(
+        turnText({ role: "user", content: message.content, refs: message.contextRefs })
+      ) + attachmentTokens(message.contextRefs)
     )
   }
   return estimateTokens(message.content)

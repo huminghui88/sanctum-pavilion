@@ -624,7 +624,15 @@ pub async fn execute(
         "list_files" => workspace::list_files(&input.workspace_roots, args),
         "glob" => search::glob_tool(input.workspace_roots.clone(), args.clone()).await,
         "grep" => search::grep_tool(input.workspace_roots.clone(), args.clone()).await,
-        "read_file" => workspace::read_file(&input.workspace_roots, args),
+        "read_file" => {
+            // 附件库（A-05）作为只读附加根：超大附件在轮次块里给的是
+            // `<id>/<name>` 相对路径，模型用 read_file 分页读取（write/edit 不挂）
+            let mut roots = input.workspace_roots.clone();
+            if let Ok(dir) = crate::paths::attachments_dir() {
+                roots.push(dir.to_string_lossy().into_owned());
+            }
+            workspace::read_file(&roots, args)
+        }
         "write_file" => workspace::write_file(&input.workspace_roots, args),
         "edit_file" => workspace::edit_file(&input.workspace_roots, args),
         "run_command" => run_command_tool(input, args).await,

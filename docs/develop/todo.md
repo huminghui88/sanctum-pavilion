@@ -124,12 +124,12 @@
 **现状**：composer 附件仅把 `[name](attach:name)` token 插入文本，**文件本体不读、不进模型上下文**，模型看不到附件内容。
 
 **动作**：
-- [ ] 附件选择（`pick_files`）→ 读内容：小文本内联；超限（>256KB）走路径引用并提示模型用 read_file；图片 base64 走 vision（与 A-02 共用能力）
-- [ ] `turn_text` 渲染附件块（文件名 + 大小 + 内容）
-- [ ] 会话恢复后附件引用仍可预览（复用 `fs_preview_file`）
+- [x] 附件选择（`pick_attachments` 原生多选 + Tauri 原生拖拽 `onDragDropEvent`）→ `attach_import` 材料化到 `data/attachments/<id>/<name>`，token 改 `[name](attach:<id>)`（旧 `attach:name` 兼容降级为仅名称）；读内容：纯文本 ≤256KB 内联；超限走路径引用并提示 `read_file`（附件库挂为只读附加根，`read_file` 上限提至 8MB 修复原 256KB 死路）；图片复用 A-02 视觉转写（VLM 优先 / OCR 兜底，未配模型给明确说明不阻断）
+- [x] `turn_text` 渲染附件块（`turn_text_with_attachments`：文件名 + 大小 + 正文 / 路径引用 / 视觉转写 / 占位说明；随本轮 user 消息入史，历史轮次只留名字行）
+- [x] 会话恢复后附件引用仍可预览（气泡附件 pill 点击 → `attachment_preview` 按 id 复用 `build_preview`（office / pdf / 图片 / 文本）；附件 GC：会话删除即时清理 + 启动 `sweep_stale` 回收无引用目录）
 
 **验收**：
-- [ ] 拖入一个 ts 文件提问「这个文件有什么问题」，回答引用真实内容；超大文件自动降级路径引用；刷新后会话内附件可再预览
+- [ ] 拖入一个 ts 文件提问「这个文件有什么问题」，回答引用真实内容；超大文件自动降级路径引用；刷新后会话内附件可再预览（待 GUI 实测）
 
 ### A-04 + B-03 上下文压缩体系（模型摘要 + 三层防线）`P1`·阶段 1
 

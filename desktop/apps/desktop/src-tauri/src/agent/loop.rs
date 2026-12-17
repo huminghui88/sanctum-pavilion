@@ -976,7 +976,29 @@ pub async fn run_agent_turn(
     // 历史：轮首 system 提示词 + 前端 turns（压缩摘要 system 轮 / 历史 assistant /
     // 本轮 user；投影时 system 消息统一合并进 system 字段）
     ctx.history.push(ModelMessage::System { content: system });
-    for turn in &input.turns {
+    // 附件（A-05）：只解析最后一条 user 消息的 attach refs——本轮正文等量内联；
+    // 历史轮次仅保留名字行（避免每轮重复内联全文，上下文按轮累积会失控）。
+    // 图片走 A-02 视觉转写（VLM 优先 / OCR 兜底），失败 / 未配置给说明性占位不阻断。
+    let last_user_index = input
+        .turns
+        .iter()
+        .rposition(|turn| turn.get("role").and_then(Value::as_str).unwrap_or("user") == "user");
+    let attachment_blocks = match last_user_index {
+        Some(index) => {
+            let refs: Vec<Value> = input.turns[index]
+                .get("refs")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if refs.iter().any(|r| r.get("kind").and_then(Value::as_str) == Some("attach")) {
+                crate::attach::resolve_for_turn(state, &refs).await
+            } else {
+                std::collections::HashMap::new()
+            }
+        }
+        None => std::collections::HashMap::new(),
+    };
+    for (index, turn) in input.turns.iter().enumerate() {
         let role = turn.get("role").and_then(Value::as_str).unwrap_or("user");
         let content = turn.get("content").and_then(Value::as_str).unwrap_or("");
         match role {
@@ -995,9 +1017,12 @@ pub async fn run_agent_turn(
                 }
             }
             _ => {
-                ctx.history.push(ModelMessage::User {
-                    content: crate::net::turn_text(turn),
-                });
+                let text = if Some(index) == last_user_index {
+                    crate::net::turn_text_with_attachments(turn, &attachment_blocks)
+                } else {
+                    crate::net::turn_text(turn)
+                };
+                ctx.history.push(ModelMessage::User { content: text });
             }
         }
     }

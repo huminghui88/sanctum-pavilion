@@ -143,10 +143,25 @@ export type MessageContextRef = {
   kind: ContextRefKind
   /** 展示名（附件 / 文件为路径，技能 / 知识库为名称，指令为中文名） */
   name: string
-  /** 数据标识（技能 id / 知识库 id；用于去重与检索合并） */
+  /** 数据标识（技能 / 知识库 / 专家 / 附件 id；用于去重与检索合并） */
   id?: string
   /** 辅助说明（指令描述 / 技能简介），tooltip 用 */
   desc?: string
+  /** 附件字节大小（A-05：前端上下文估算与展示用；后端按 id 自行 stat） */
+  size?: number
+}
+
+/** 会话附件库元信息（A-05：attach_import 返回，token 以 id 定位附件） */
+export type AttachmentMeta = {
+  id: string
+  name: string
+  size: number
+  kind: "text" | "image" | "other"
+}
+
+export type AttachmentImportResult = {
+  attachments: AttachmentMeta[]
+  errors: { name: string; reason: string }[]
 }
 
 export type Session = {

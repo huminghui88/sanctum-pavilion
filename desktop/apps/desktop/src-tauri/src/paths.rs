@@ -108,6 +108,14 @@ pub fn docs_dir() -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// 会话附件库目录（A-05）：选中附件材料化复制到 `attachments/<id>/<name>`，
+/// 供轮次内联 / 读文件工具附加根 / 会话恢复后预览共用
+pub fn attachments_dir() -> std::io::Result<PathBuf> {
+    let dir = data_root().join("attachments");
+    ensure_dir(&dir)?;
+    Ok(dir)
+}
+
 /// WebView2 用户数据目录（经 builder.data_directory 注入，见 lib.rs::run）
 pub fn webview_dir() -> std::io::Result<PathBuf> {
     let dir = cache_root().join("webview");

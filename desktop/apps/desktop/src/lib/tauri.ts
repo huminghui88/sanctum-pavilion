@@ -1,7 +1,12 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core"
 import { Channel } from "@tauri-apps/api/core"
 import type { PreviewPayload } from "./doc-view"
-import type { DocFile, DocProcessEvent, DocProcessRun } from "./types"
+import type {
+  AttachmentImportResult,
+  DocFile,
+  DocProcessEvent,
+  DocProcessRun,
+} from "./types"
 
 /**
  * Tauri IPC 桥：前端唯一的后端调用出口。
@@ -141,6 +146,28 @@ export function pickFiles(): Promise<string[] | null> {
 /** 原生文件夹选择（单选；返回绝对路径） */
 export function pickDirectory(): Promise<string | null> {
   return invoke<string | null>("pick_directory")
+}
+
+/* ============ 会话附件（A-05） ============ */
+
+/** 附件选择（多选；文本与代码 / 图片 / 所有文件）——返回绝对路径，随后调 attachImport */
+export function pickAttachments(): Promise<string[] | null> {
+  return invoke<string[] | null>("pick_attachments")
+}
+
+/** 附件材料化：复制到附件库（data/attachments/<id>/<name>），返回元信息（逐条失败不整体失败） */
+export function attachImport(paths: string[]): Promise<AttachmentImportResult> {
+  return invoke<AttachmentImportResult>("attach_import", { paths })
+}
+
+/** 附件预览（附件库内按 id 定位；复用 doc 解析核心：office / pdf / 图片结构化） */
+export function attachmentPreview(id: string): Promise<PreviewPayload> {
+  return invoke<PreviewPayload>("attachment_preview", { id })
+}
+
+/** 附件清理（删除会话 / 轮次后调用；后端对仍被消息引用的 id 跳过） */
+export function attachDelete(ids: string[]): Promise<void> {
+  return invoke<void>("attach_delete", { ids })
 }
 
 /** 原生选择 zip 技能包并解出 SKILL.md（name / description / content / fileName） */

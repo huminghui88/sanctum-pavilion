@@ -3,6 +3,7 @@ import * as React from "react"
 import { nextId } from "./local-store"
 import { defaultComposer, initialProviders } from "./mock"
 import {
+  attachDelete,
   dbDeleteSession,
   dbLoadAll,
   dbMarkBootstrapped,
@@ -22,6 +23,19 @@ import {
   type Session,
   type SessionStatus,
 } from "./types"
+
+/** 收集消息里引用的附件 id（A-05：删除会话后清理附件库；后端对仍有引用者跳过） */
+function collectAttachIds(messages: ChatMessage[]): string[] {
+  const ids = new Set<string>()
+  for (const message of messages) {
+    for (const ref of message.contextRefs ?? []) {
+      if (ref.kind === "attach" && ref.id) {
+        ids.add(ref.id)
+      }
+    }
+  }
+  return Array.from(ids)
+}
 
 /** Composer 全局默认的持久化键（kv 表） */
 const COMPOSER_KEY = "fangcun-composer"
@@ -395,6 +409,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     composerRef.current = composer
   }, [composer])
 
+  // 会话同步镜像：删除会话时同步读取该会话消息里的附件 id（回调保持稳定引用）
+  const sessionsRef = React.useRef(sessions)
+  React.useEffect(() => {
+    sessionsRef.current = sessions
+  }, [sessions])
+
   const createSession = React.useCallback(
     (input: {
       title: string
@@ -540,11 +560,21 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const deleteSession = React.useCallback((id: string) => {
+    const doomed = sessionsRef.current.find((session) => session.id === id)
+    const attachIds = doomed ? collectAttachIds(doomed.messages) : []
     // 立即删除后端行（镜像保存只 upsert，删除须显式同步）
     dirtySessionIds.delete(id)
-    void dbDeleteSession(id).catch((error) => {
-      console.error("[sanctum] 删除会话落库失败", error)
-    })
+    void dbDeleteSession(id)
+      .then(() => {
+        // 行删除后再清理附件（后端按 messages 引用计数兜底：其它会话仍在用的跳过）
+        if (attachIds.length > 0) {
+          return attachDelete(attachIds)
+        }
+        return undefined
+      })
+      .catch((error) => {
+        console.error("[sanctum] 删除会话 / 清理附件失败", error)
+      })
     setSessions((current) => current.filter((session) => session.id !== id))
     // 删除的是当前选中任务时，回到草稿态
     setSelectedSessionId((selected) => (selected === id ? null : selected))

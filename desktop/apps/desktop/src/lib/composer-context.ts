@@ -203,7 +203,7 @@ export function detectTrigger(text: string, caret: number): ComposerTrigger | nu
 /* ============ 内联上下文 token（引用留在输入文本中，镜像层渲染为 pill） ============
  * 原文约定：
  *   文件 / 文件夹  [basename](相对路径)（文件夹路径带尾斜杠）
- *   附件           [name](attach:name)
+ *   附件           [name](attach:<id>)（A-05：id 定位附件库，旧版 attach:name 兼容降级）
  *   技能           [name](skill:id)
  *   专家           [name](expert:id)（A-03：单选，携带它的那条消息本轮注入 persona）
  *   知识库         [name](kb:id)
@@ -233,7 +233,7 @@ export function buildContextToken(ref: MessageContextRef): string {
     case "file":
       return `[${sanitizeName(basename(ref.name))}](${ref.name})`
     case "attach":
-      return `[${sanitizeName(ref.name)}](attach:${sanitizeName(ref.name)})`
+      return `[${sanitizeName(ref.name)}](attach:${ref.id ?? sanitizeName(ref.name)})`
     case "skill":
       return `[${sanitizeName(ref.name)}](skill:${ref.id ?? ref.name})`
     case "expert":
@@ -254,7 +254,7 @@ export type ContextSegment =
   | { type: "skill"; value: string; name: string; id: string }
   | { type: "expert"; value: string; name: string; id: string }
   | { type: "kb"; value: string; name: string; id: string }
-  | { type: "attach"; value: string; name: string }
+  | { type: "attach"; value: string; name: string; id: string }
   | { type: "command"; value: string; cmd: ExecCommand }
 
 /** 扫描文本，切分出可渲染的上下文 token 分段 */
@@ -289,7 +289,7 @@ export function tokenizeContext(text: string): ContextSegment[] {
       const name = match[1]
       const href = match[2]
       if (href.startsWith("attach:")) {
-        segments.push({ type: "attach", value: match[0], name })
+        segments.push({ type: "attach", value: match[0], name, id: href.slice(7) })
       } else if (href.startsWith("skill:")) {
         segments.push({ type: "skill", value: match[0], name, id: href.slice(6) })
       } else if (href.startsWith("expert:")) {
@@ -324,7 +324,7 @@ export function parseContextTokens(text: string): MessageContextRef[] {
         refs.push({ kind: "file", name: segment.href })
         break
       case "attach":
-        refs.push({ kind: "attach", name: segment.name, desc: "本地附件" })
+        refs.push({ kind: "attach", name: segment.name, id: segment.id, desc: "本地附件" })
         break
       case "skill":
         refs.push({ kind: "skill", name: segment.name, id: segment.id })

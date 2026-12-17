@@ -767,6 +767,52 @@ pub async fn pick_directory(app: tauri::AppHandle) -> AppResult<Option<String>> 
     .map_err(|error| AppError::msg(format!("文件夹选择失败：{error}")))?
 }
 
+/* ============ 会话附件（A-05） ============ */
+
+/// 附件选择（多选；文本与代码 / 图片 / 所有文件）——返回绝对路径，
+/// 由前端随后调 attach_import 材料化（拖拽路径同入口）
+#[tauri::command]
+pub async fn pick_attachments(app: tauri::AppHandle) -> AppResult<Option<Vec<String>>> {
+    tokio::task::spawn_blocking(move || {
+        let dialog = app
+            .dialog()
+            .file()
+            .add_filter(
+                "文本与代码",
+                &[
+                    "txt", "md", "markdown", "json", "yaml", "yml", "toml", "csv", "tsv", "log",
+                    "xml", "html", "htm", "css", "js", "jsx", "ts", "tsx", "mjs", "cjs", "py",
+                    "rs", "go", "java", "kt", "c", "h", "cpp", "hpp", "sh", "bat", "ps1", "sql",
+                    "rb", "php", "swift", "lua", "vue", "svelte",
+                ],
+            )
+            .add_filter("图片（视觉转写）", &["png", "jpg", "jpeg", "gif", "webp", "bmp"])
+            .add_filter("所有文件", &["*"]);
+        let picked = dialog.blocking_pick_files();
+        Ok(picked.map(|files| files.into_iter().map(|f| f.to_string()).collect()))
+    })
+    .await
+    .map_err(|error| AppError::msg(format!("附件选择失败：{error}")))?
+}
+
+/// 附件材料化（复制到 data/attachments/<id>/<name>；逐条失败不整体失败）
+#[tauri::command]
+pub fn attach_import(paths: Vec<String>) -> AppResult<crate::attach::AttachmentImportResult> {
+    Ok(crate::attach::import(&paths))
+}
+
+/// 附件预览（附件库内按 id 定位，复用 doc 解析核心）
+#[tauri::command]
+pub fn attachment_preview(id: String) -> AppResult<PreviewPayload> {
+    crate::attach::preview(&id)
+}
+
+/// 附件清理（会话 / 轮次删除时调用；仍被消息引用的 id 后端跳过）
+#[tauri::command]
+pub fn attach_delete(state: tauri::State<crate::AppState>, ids: Vec<String>) -> AppResult<()> {
+    crate::attach::delete(&state.db.lock(), &ids)
+}
+
 /* ============ 技能包（zip）导入 ============ */
 
 /// 解析出的 zip 技能包内容（SKILL.md 原文 + frontmatter 提取的名称 / 描述）
@@ -990,7 +1036,7 @@ pub async fn storage_migrate(
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
     }
 
-    // 复制 data/（sanctum.db + docs/）到新位置；cache/ 有意不复制
+    // 复制 data/（sanctum.db + docs/ + attachments/）到新位置；cache/ 有意不复制
     let old_for_copy = old_root.clone();
     let new_for_copy = new_path.clone();
     tokio::task::spawn_blocking(move || -> AppResult<()> {
@@ -1005,6 +1051,11 @@ pub async fn storage_migrate(
         let old_docs = old_for_copy.join("data").join("docs");
         if old_docs.exists() {
             crate::paths::copy_dir_all(&old_docs, &new_data.join("docs"))?;
+        }
+        // 会话附件库（A-05）：与会话回显 / 预览绑定，属稳定数据
+        let old_attachments = old_for_copy.join("data").join("attachments");
+        if old_attachments.exists() {
+            crate::paths::copy_dir_all(&old_attachments, &new_data.join("attachments"))?;
         }
         Ok(())
     })
@@ -1204,12 +1255,31 @@ fn read_text_content(canonical: &std::path::Path, rel: String) -> AppResult<FsFi
     })
 }
 
+/// 智能体 read_file 的读取上限（A-05：>256KB 附件走路径引用后必须能真正分页读全，
+/// 原 256KB 截断会让「用 read_file 读取」变成死路；8MB 兼顾内存与实用）
+pub(crate) const AGENT_READ_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
 /// 进程内读取工作区文本（agent 编排的真实文件读取步骤用）：
-/// 与 fs_read_file 同一校验链与截断口径，不经 IPC。
+/// 与 fs_read_file 同一校验链；上限 8MB（超限明确报错，不再静默截断），
+/// 二进制按前 8KB NUL 拒绝——read_file 的 offset/limit 分页因此能覆盖全文。
 pub(crate) fn read_workspace_text(roots: &[String], rel_path: &str) -> AppResult<String> {
+    use std::io::Read;
     let rel = normalize_rel(rel_path)?;
     let canonical = resolve_workspace_file(roots, &rel)?;
-    Ok(read_text_content(&canonical, rel)?.content)
+    let meta = std::fs::metadata(&canonical)?;
+    if meta.len() > AGENT_READ_MAX_BYTES {
+        return Err(AppError::msg(format!(
+            "文件过大（{} 字节，上限 8MB）：可先用 grep 定位关键区域，或分段读取后请求用户提供更小的范围",
+            meta.len()
+        )));
+    }
+    let mut file = std::fs::File::open(&canonical)?;
+    let mut buf = Vec::with_capacity(meta.len() as usize);
+    file.read_to_end(&mut buf)?;
+    if buf[..buf.len().min(8192)].contains(&0u8) {
+        return Err(AppError::msg("二进制文件暂不支持预览"));
+    }
+    Ok(String::from_utf8_lossy(&buf).to_string())
 }
 
 /* ============ 文档预览（doc 解析核心分发） ============ */
@@ -1232,7 +1302,7 @@ pub enum PreviewPayload {
 
 /// 按文件名分发预览：文档格式走解析核心，其余按文本读取；
 /// 失败降级为 Unsupported（前端占位卡展示原因，不再弹 toast 了事）
-fn build_preview(path: &std::path::Path, rel: &str) -> PreviewPayload {
+pub(crate) fn build_preview(path: &std::path::Path, rel: &str) -> PreviewPayload {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -1554,6 +1624,22 @@ mod tests {
         assert!(normalize_rel("../out.md").is_err());
         assert!(normalize_rel("a/../../b").is_err());
         assert!(normalize_rel("").is_err());
+    }
+
+    #[test]
+    fn agent_read_reaches_beyond_256kb() {
+        // A-05：read_file 的「>256KB 路径引用」必须真能读全（原 256KB 静默截断是死路）
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("sanctum-read-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let body = "line ".repeat(80_000); // ~400KB > 256KB
+        std::fs::write(dir.join("big.txt"), &body).unwrap();
+        let text = read_workspace_text(&[dir.to_string_lossy().to_string()], "big.txt").unwrap();
+        assert_eq!(text.len(), body.len(), "超过 256KB 的内容应完整可读");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

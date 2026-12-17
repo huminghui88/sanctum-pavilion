@@ -5,6 +5,7 @@
 //! 前端只承担 UI 与过程流呈现。
 
 mod agent;
+mod attach;
 mod commands;
 mod db;
 mod doc;
@@ -54,6 +55,8 @@ fn bootstrap_state() -> (AppState, std::path::PathBuf) {
         db::open(&paths::db_path().expect("无法定位数据库目录")).expect("数据库初始化失败");
     // 启动收口：上个进程遗留的 running 处理运行记录都是退出 / 崩溃断尾（A-19）
     kb::sweep_stale_runs(&conn).expect("处理运行记录收口失败");
+    // 附件库清扫（A-05）：无消息引用的附件目录（删轮遗留 / 崩溃断尾）启动时回收
+    let _ = attach::sweep_stale(&conn);
     let fts_dir = paths::fts_dir().expect("无法创建全文索引目录");
     let mut fts = fts::FtsIndex::open(&fts_dir).expect("全文索引初始化失败");
     if migrated_from.is_some() {
@@ -116,6 +119,10 @@ pub fn run() {
             commands::kb_process_history,
             commands::pick_files,
             commands::pick_directory,
+            commands::pick_attachments,
+            commands::attach_import,
+            commands::attachment_preview,
+            commands::attach_delete,
             commands::pick_skill_zip,
             commands::provider_list_models,
             commands::provider_test_connection,
