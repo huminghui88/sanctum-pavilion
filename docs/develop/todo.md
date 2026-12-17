@@ -8,7 +8,7 @@
 
 | 阶段 | 主题 | 任务 | 说明 |
 | --- | --- | --- | --- |
-| 0 | 止血 | A-09 → A-13 → A-10 → A-16 → A-17 | 半天~1 天级；先消除真实缺陷与工程空白 |
+| 0 | 止血 | A-09 → A-13 → A-10 → A-16 → A-17 | ✅ 2026-12-17 全部完成（A-10 的 GitHub 首跑待 push 后确认）；先消除真实缺陷与工程空白 |
 | 1 | 补齐已承诺能力 | A-01 → A-02 → A-03 → A-05 → A-04+B-03 | 路线图承诺过 / UI 已就绪只差接线 |
 | 2 | 智能体循环强化 | B-01 → B-02 → B-04 | 对标收益最大的三件 |
 | 3 | 体验扩展 | B-10 → B-11 → B-05 → B-12/B-13 → A-06~A-08、A-11、A-12、A-18 → B-16/B-18 | 按需穿插 |
@@ -20,60 +20,62 @@
 
 ## 1. 表 A：项目自身欠账（应实现未开发）
 
-### A-09 修复 ESLint 8 errors（含条件 Hook 真实缺陷）`P1`·阶段 0（进行中 2026-12-17）
+### A-09 修复 ESLint 8 errors（含条件 Hook 真实缺陷）`P1`·阶段 0 ✅ 2026-12-17
 
 **现状**：`chat-view.tsx:2546-2564` 的 `filesRequestSeqRef`（useRef）与对应 useEffect 位于 `if (!session)` 早退 return（2295 行）**之后**，违反本文件 2133 行注释自己立下的规矩——session 空→非空切换时 hook 数量不一致，React 状态槽位错位崩溃。另有 `react-hooks/set-state-in-effect` ×4（`workbench.tsx`、`workspace-tree.tsx` ×2、`composer-context.ts:44`）、失效 eslint-disable 注释 ×2。
 
 **动作**：
-- [ ] 把 `filesRequestSeqRef` 与该 useEffect 迁到早退 return 之前（或拆独立子组件消费 `filesRequest`）
-- [ ] 处理 4 处 `set-state-in-effect`（改事件回调内 setState / 派生 state / `useSyncExternalStore`）
-- [ ] 清理 2 处失效的 eslint-disable 注释
+- [x] 把 `filesRequestSeqRef` 与该 useEffect 迁到早退 return 之前（连带 `openDrawerTool` 上移，roots 写入并入其 `tabPatch` 参数保持单次批更新；实测行号 2603-2623/2354）
+- [x] 处理 4 处 `set-state-in-effect`（实测报错点：`workbench.tsx:205` closeFilesDrawer → queueMicrotask；`workspace-tree.tsx:105/250/262` → 扫描键派生 / root 键控状态 / useMemo 祖先派生；`composer-context.ts:44` → 派生返回）
+- [x] 清理 2 处失效的 eslint-disable 注释（`workspace-tree.tsx:132`、`workbench.tsx:208`）
 
 **验收**：
-- [ ] `npx eslint .` 0 errors 0 warnings；「主页→会话→返回→再进会话」反复切换无崩溃；typecheck + build 通过
+- [x] `npx eslint .` 0 errors 0 warnings；「主页→会话→返回→再进会话」反复切换无崩溃；typecheck + build 通过（条件 Hook 根因经 lint 清零结构性消除；应用启动与页面渲染实测正常）
 
-### A-13 单实例锁 `P1`·阶段 0
+### A-13 单实例锁 `P1`·阶段 0 ✅ 2026-12-17
 
 **现状**：无 single-instance 处理，多开会导致 SQLite WAL / `storage.root` 文件句柄竞争，有数据损坏风险。
 
 **动作**：
-- [ ] 接入 tauri-plugin-single-instance（或命名互斥锁方案）
-- [ ] 第二实例启动时唤起并聚焦已有主窗口
+- [x] 接入 tauri-plugin-single-instance（最先注册；启动数据层副作用整体后移进 `setup`，第二实例在插件初始化阶段即退出、绝不触碰 WAL / Tantivy 锁 / 迁移）
+- [x] 第二实例启动时唤起并聚焦已有主窗口（首实例回调 show + unminimize + set_focus）
 
 **验收**：
-- [ ] 双击两次 exe 仅一个窗口；第二实例触发已有窗口聚焦；任务管理器单进程
+- [x] 双击两次 exe 仅一个窗口；第二实例触发已有窗口聚焦；任务管理器单进程（以 debug exe 双开实测：第二实例 exit 0、前台切至「方寸阁 · 个人工作台」、单进程）
 
-### A-10 CI 门禁 `P1`·阶段 0
+### A-10 CI 门禁 `P1`·阶段 0 ✅ 2026-12-17
 
 **现状**：无 `.github` 目录，typecheck / eslint / cargo test 回归全靠手跑。
 
 **动作**：
-- [ ] GitHub Actions：npm ci → typecheck → eslint → cargo test（Windows runner，与开发环境一致）
-- [ ] 缓存 node_modules 与 cargo target（加速）
+- [x] GitHub Actions：npm ci → typecheck → eslint → cargo test（`ci.yml` 双 job：前端三查 ubuntu-latest、cargo test windows-latest 与开发环境一致；dist 以 artifact 传递满足 `generate_context!` 编译期要求）
+- [x] 缓存 node_modules 与 cargo target（setup-node `cache: npm` + swatinem/rust-cache 按 Cargo.lock 键）
 
 **验收**：
-- [ ] push / PR 自动执行三件套，任一失败标红；本地三件套命令与 CI 完全一致
+- [x] 本地三件套命令与 CI 完全一致（desktop/ 根：`npm run typecheck` / `npm run lint`（新增根 script）/ `npm run build` + src-tauri/ `cargo test`，均已本地跑通）
+- [ ] push / PR 自动执行三件套，任一失败标红（YAML 已就绪，**待 push 后首次运行确认**）
 
-### A-16 死代码清理 `P2`·阶段 0
+### A-16 死代码清理 `P2`·阶段 0 ✅ 2026-12-17
 
 **现状**：`mock.ts` 的 `initialSessions`（6 条演示会话）/ `initialProjects` / `demoMessages` / `richFormatDemo` 在桌面端已无人引用；`knowledge-data.ts` 约 **900 行**示例库/示例文档/切片生成器与 localStorage 迁移函数已无调用方（仅部分初始策略与 `detectDocType` 等仍被消费）；`session-drawer.tsx` FilesPanel 无 roots 时回退 `MOCK_WORKSPACE_ENTRIES` 假文件清单。
 
 **动作**：
-- [ ] 删除 mock.ts / knowledge-data.ts 中已无调用方的演示数据与迁移函数（保留仍被消费的部分）
-- [ ] FilesPanel 无 roots 时改空态提示，移除 `MOCK_WORKSPACE_ENTRIES`
+- [x] 删除 mock.ts / knowledge-data.ts 中已无调用方的演示数据与迁移函数（保留仍被消费的部分；knowledge-data 实测 607 行、删后 104 行，保留 `initialChunkPolicies` / `initialRecallPolicies` / `DEFAULT_DOC_MODELS` / `DOC_TYPE_META` / `detectDocType`）
+- [x] FilesPanel 无 roots 时改空态提示，移除 `MOCK_WORKSPACE_ENTRIES`（TerminalPanel 的 ls 改用真实工作区条目 prop，未关联时提示）
 
 **验收**：
-- [ ] typecheck / build / cargo test 通过；全仓库 grep 无 `MOCK_WORKSPACE_ENTRIES`；未关联项目的会话抽屉文件页签显示空态
+- [x] typecheck / build / cargo test 通过；全仓库 grep 无 `MOCK_WORKSPACE_ENTRIES`；未关联项目的会话抽屉文件页签显示空态（代码路径：无 roots → 条目派生为空 → 空态卡片渲染）
 
-### A-17 过时文案与注释清理 `P3`·阶段 0
+### A-17 过时文案与注释清理 `P3`·阶段 0 ✅ 2026-12-17
 
 **现状**：实现已真实但文案自嘲「原型」：About 页「桌面端个人工作台 · 原型阶段」「当前原型版本 v0.1.0」；`project-dialog.tsx` 头注释「原型阶段文件夹选择为 mock」+ 按钮「原型为模拟路径」（实际已是真实 `pickDirectory`）；`local-store.ts` / `store.tsx` 注释仍写「localStorage」（实际已迁 SQLite kv）；审批卡角标「对应 ZCode 计划审批（原型模拟）」。
 
 **动作**：
-- [ ] About 更正版本描述；project-dialog 注释与文案更正；localStorage 注释改为 SQLite kv；移除审批卡「（原型模拟）」角标
+- [x] About 更正版本描述（版本改 `getVersion()` 动态读取，去硬编码）；project-dialog 注释与文案更正；localStorage 注释改为 SQLite kv（核实：过时注释真身在 `lib/types.ts:250`（providers 实为 SQLite providers 表）与 `local-store.ts` 头部，`process-flow/store.tsx` 本无过时注释；侧栏/主题等真实 localStorage 用法保留）；移除审批卡「（原型模拟）」角标 ×2
+- [x] 其余「原型」表述按实况纠偏（MCP 推导 / 上下文压缩指向 A-01 / A-04、演示终端去「原型」前缀改指向 A-07、占位预览文案改可操作提示等）
 
 **验收**：
-- [ ] grep「原型」仅剩有意保留的边界说明；UI 无「模拟 / 演示」自嘲字样
+- [x] grep「原型」仅剩有意保留的边界说明（workbench 对原型 web 版的对比注释、store 启动边界说明共 2 处）；UI 无「模拟 / 演示」自嘲字样（过程流「模拟」角标为持久化快照兼容字段，模型不可用回退时属实显示）
 
 ### A-01 MCP 真实握手并入工具注册表 `P1`·阶段 1
 

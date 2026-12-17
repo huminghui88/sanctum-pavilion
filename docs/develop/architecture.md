@@ -1,6 +1,6 @@
 # 架构说明
 
-> 更新：2026-12-16（会话重构为 ZCode 式工具调用循环：单一 while 循环取代两段式编排——模型自主调用 list_files / read_file / write_file / edit_file / run_command / kb_list / kb_search / todo_write / load_skill / exit_plan_mode，工具结果回填同一份对话历史，最终回答 = 最后一个无工具调用模型步的文本；产出页签改用真实写入清单；新增会话级系统提示词；修复 verify 步骤 failed 参数传反。桌面端窗口布局改版：顶栏承载侧栏折叠钮 / 返回主页 / 新建任务，侧栏去品牌行、折叠即完全隐藏，见 §6.1。扩展能力收口：技能仅手动导入（移除技能广场 mock；@ 选择器修复 async 误用并与会话装配同口径过滤），系统提示词按「名称：描述」逐技能列出供模型自主决定装载（SkillRef +description），设置「工具」原型展示页移除——真实工具面始终为 Rust `agent/tools/` 注册表。工具面对照 ZCode 补齐（10 → 15）：新增 glob / grep（ripgrep 引擎 crate 族）/ todo_read / enter_plan_mode / ask_user_question（复用 HITL 确认通道做结构化问答），`agent_confirm` 回包增 `answers`，`agent_run` 入参增 `todos`（任务清单跨轮回填），`TurnResult` 增 `planEntered`（模型自主进入计划模式时前端同步会话开关））
+> 更新：2026-12-17（阶段 0 止血完成，见 changelog 第九轮：**A-13 单实例锁**——`tauri-plugin-single-instance` 最先注册、`lib.rs` 启动数据层副作用整体移入 `setup` 钩子（插件初始化先于 setup，第二实例在插件阶段即退出，不触碰 WAL / Tantivy 锁 / 迁移），二次启动唤起并聚焦主窗口；**A-09 条件 Hook 与 effect 同步 setState 清零**——chat-view 早退后 hook 上移、workspace-tree 改键控派生状态、composer-context 派生返回；**A-10 CI 门禁**——`.github/workflows/ci.yml` 双 job（前端三查 ubuntu + cargo test windows），desktop 根新增 `lint` script；**A-16 死代码**——mock.ts 演示会话/项目链与 knowledge-data.ts 示例库/迁移函数删除、FilesPanel mock 回退改空态；**A-17 过时文案**——About/项目弹窗/审批角标与「原型/localStorage」注释表述按实况纠偏，版本改 `getVersion()` 动态读取。此前：会话重构为 ZCode 式工具调用循环：单一 while 循环取代两段式编排——模型自主调用 list_files / read_file / write_file / edit_file / run_command / kb_list / kb_search / todo_write / load_skill / exit_plan_mode，工具结果回填同一份对话历史，最终回答 = 最后一个无工具调用模型步的文本；产出页签改用真实写入清单；新增会话级系统提示词；修复 verify 步骤 failed 参数传反。桌面端窗口布局改版：顶栏承载侧栏折叠钮 / 返回主页 / 新建任务，侧栏去品牌行、折叠即完全隐藏，见 §6.1。扩展能力收口：技能仅手动导入（移除技能广场 mock；@ 选择器修复 async 误用并与会话装配同口径过滤），系统提示词按「名称：描述」逐技能列出供模型自主决定装载（SkillRef +description），设置「工具」原型展示页移除——真实工具面始终为 Rust `agent/tools/` 注册表。工具面对照 ZCode 补齐（10 → 15）：新增 glob / grep（ripgrep 引擎 crate 族）/ todo_read / enter_plan_mode / ask_user_question（复用 HITL 确认通道做结构化问答），`agent_confirm` 回包增 `answers`，`agent_run` 入参增 `todos`（任务清单跨轮回填），`TurnResult` 增 `planEntered`（模型自主进入计划模式时前端同步会话开关））
 
 ## 1. 技术栈
 
@@ -136,7 +136,7 @@ apps/web/src/assets/brand-icons/*.svg
 
 | 层 | 选型 | 职责 |
 | --- | --- | --- |
-| 壳 | Tauri 2.13 | 无边框窗口 + 自绘标题栏（`TitleBar`，decorations: false，挂在 Provider 链内以复用 store 与 Tooltip）；**窗口布局（本轮改版）**：品牌收敛为顶栏 logo 一处——logo 即侧栏折叠钮（悬浮浮现 PanelLeftClose/Open 覆盖层，Ctrl+B 等价），其右依次为分隔线、返回主页（仅选中会话时显示，`selectSession(null)` + 关设置覆盖层）、新建任务（store `requestNewTask()` 信号 → 工作台消费 `newTaskRequest` 走 startDraft 链路）；侧栏不再有 h-14 品牌行（顶部直接「新建任务」），折叠即完全隐藏（CollapsedRail 窄栏已移除，主区全幅），折叠态收敛于 store（`sidebarCollapsed/toggleSidebar`，持久化 localStorage `fangcun-sidebar`，无记录时窄窗自动折叠）；webview 数据目录指向 `<R>/cache/webview`（R 为可迁移的存储根） |
+| 壳 | Tauri 2.13 | 无边框窗口 + 自绘标题栏（`TitleBar`，decorations: false，挂在 Provider 链内以复用 store 与 Tooltip）；**窗口布局（本轮改版）**：品牌收敛为顶栏 logo 一处——logo 即侧栏折叠钮（悬浮浮现 PanelLeftClose/Open 覆盖层，Ctrl+B 等价），其右依次为分隔线、返回主页（仅选中会话时显示，`selectSession(null)` + 关设置覆盖层）、新建任务（store `requestNewTask()` 信号 → 工作台消费 `newTaskRequest` 走 startDraft 链路）；侧栏不再有 h-14 品牌行（顶部直接「新建任务」），折叠即完全隐藏（CollapsedRail 窄栏已移除，主区全幅），折叠态收敛于 store（`sidebarCollapsed/toggleSidebar`，持久化 localStorage `fangcun-sidebar`，无记录时窄窗自动折叠）；webview 数据目录指向 `<R>/cache/webview`（R 为可迁移的存储根）；**单实例（A-13）**：`tauri-plugin-single-instance` 最先注册，第二实例在插件初始化阶段（先于 `setup` 钩子）即退出，并把请求转给首实例回调唤起聚焦主窗口 `main`；启动数据层副作用（存储根折叠 / 迁移标记 / SQLite / Tantivy / MonaVec / AppState 装配，`bootstrap_state()`）全部在 `setup` 内执行——多开不再竞争 WAL / 索引锁，也不会重放迁移 |
 | 前端 | React 19 + Vite 8（dev 端口 5183） | 只做 UI 与过程流呈现：组件、状态编排、审批卡片、Markdown 渲染 |
 | 后端 | Rust（`apps/desktop/src-tauri`） | 持久化、检索、供应商 HTTP 的唯一执行者 |
 
@@ -202,7 +202,7 @@ SQLite 存储策略：可查询字段（id / 归属 / 时间 / 状态）提取�
 
 循环内 kb 检索进程内直调 `kb_search` 五阶段编排（`commands::run_search` 与命令共用实现，免整库切片快照跨 IPC 搬运）；**注入以分段为单位**、**召回预算有下限保护**（`RECALL_FLOOR_TOKENS`）的口径不变；零命中区分「未命中」与「命中但预算不足全部裁减」两种表述。`AppState.agents` 注册进行中的轮次（命令结束经 Drop 守卫清理）。前端侧：`agent-ipc.ts` 桥接 Channel（`confirm.request` 走审批通道、`answer.*` 分流给回调、其余进 reducer）；`session.resume` 事件令过程块从 finishing/collapsing 回到 running。协议 serde 形状、双协议投影线上形状、命令风险分类器由单测守护。
 
-工作区真实化（桌面端）：`fs_list_files` 递归扫描项目关联根目录（深度 ≤ 8、条目 ≤ 600、跳过隐藏与 node_modules/target/dist 等产物目录；多根路径带「根名/」前缀），`fs_read_file` 按根内相对路径读内容（`..`/绝对路径拒绝 + canonicalize 包含校验防符号链接绕过，二进制拒绝，256KB 截断）——真实 Office/PDF/图片预览改走 `fs_preview_file`（共享同一套路径校验 helpers，见上文文档解析核心）。轮次循环的工具（list_files / read_file / run_command 的 cwd 校验）进程内直调同一套 helpers。过程块 file_read/file_write 的路径 chip 与抽屉「工作区文件」页签条目均可点击 → `openWorkspaceFile` 走 `fs_preview_file` 复用产出文件的侧边栏预览页签（FilesPanel 新增可选 `entries`/`onOpenFile` props，原型省略时回退 mock）。
+工作区真实化（桌面端）：`fs_list_files` 递归扫描项目关联根目录（深度 ≤ 8、条目 ≤ 600、跳过隐藏与 node_modules/target/dist 等产物目录；多根路径带「根名/」前缀），`fs_read_file` 按根内相对路径读内容（`..`/绝对路径拒绝 + canonicalize 包含校验防符号链接绕过，二进制拒绝，256KB 截断）——真实 Office/PDF/图片预览改走 `fs_preview_file`（共享同一套路径校验 helpers，见上文文档解析核心）。轮次循环的工具（list_files / read_file / run_command 的 cwd 校验）进程内直调同一套 helpers。过程块 file_read/file_write 的路径 chip 与抽屉「工作区文件」页签条目均可点击 → `openWorkspaceFile` 走 `fs_preview_file` 复用产出文件的侧边栏预览页签（FilesPanel 接收可选 `entries`/`onOpenFile` props；无 roots / 无条目时显示「未关联项目工作区」空态，mock 回退清单已随 A-16 移除）。
 
 ### 6.6 构建与运行
 
@@ -210,11 +210,16 @@ SQLite 存储策略：可查询字段（id / 归属 / 时间 / 状态）提取�
 cd desktop
 npm install
 npm run tauri:dev        # 开发（vite 5183 + cargo run，锁同项目单 dev 进程）
+npm run typecheck        # 类型检查（ui + desktop 两包）
+npm run lint             # ESLint（ui + desktop 两包）
 npm run build            # 前端构建（tsc -b + vite build → apps/desktop/dist）
 npm run tauri:build      # 打包 NSIS 安装包
+# cargo test             # 后端单测（desktop/apps/desktop/src-tauri/ 下执行）
 ```
 
-窗口在 Rust 侧代码创建（`WebviewWindowBuilder` + `data_directory(<R>/cache/webview)`）；应用图标由 `apps/web/public/favicon.svg` 经 `tauri icon` 生成。已知取舍：MCP 工具同步仍为原型内置演示数据（技能已收口为手动导入，广场 mock 移除）；智能体已是真实工具调用循环（文件 / 命令 / 检索 / 技能装载 / 计划审批全真实）——下一步候选：图片与扫描 PDF 的 OCR / VLM 摄入（`fangcun-doc-models` 配置与设置页 UI 已就绪，仅缺摄入管线消费）、MCP 真实握手并入工具注册表。
+三件套（typecheck / lint / cargo test，另加 build）由 GitHub Actions 门禁执行（A-10，`.github/workflows/ci.yml`：前端 ubuntu-latest + cargo test windows-latest，dist 以 artifact 传递；本地与 CI 命令一致，见 docs/develop/README.md）。
+
+窗口在 Rust 侧代码创建（`WebviewWindowBuilder` + `data_directory(<R>/cache/webview)`）；应用图标由 `apps/web/public/favicon.svg` 经 `tauri icon` 生成。已知取舍：MCP 工具同步仍为确定性推导的演示数据（见 §8 与 todo A-01）；智能体已是真实工具调用循环（文件 / 命令 / 检索 / 技能装载 / 计划审批全真实）——下一步候选：图片与扫描 PDF 的 OCR / VLM 摄入（`fangcun-doc-models` 配置与设置页 UI 已就绪，仅缺摄入管线消费）、MCP 真实握手并入工具注册表。
 
 ## 7. UI 开发注意要点（窗口尺寸适配规范）
 
@@ -258,7 +263,7 @@ npm run tauri:build      # 打包 NSIS 安装包
 
 - `radix-ui` 统一包已装但 `@radix-ui/themes` 与 `@radix-ui/react-icons` 仍在 web 依赖中未使用，可在后续清理
 - 项目搜索（picker）与模型搜索为即时过滤，无防抖（数据量小，暂不需要）
-- 「测试连接 / 同步模型」已改为**真实接口**（GET /models 探活与拉取）；MCP 的工具列表同步仍为**确定性推导的演示数据**（原型阶段无法真实握手 MCP 协议），替换为真实 MCP 握手并入工具注册表；技能已收口为手动导入（原技能广场目录与内置工具演示数据已移除）
+- 「测试连接 / 同步模型」已改为**真实接口**（GET /models 探活与拉取）；MCP 的工具列表同步仍为**确定性推导的演示数据**（当前未接入真实 MCP 握手），替换为真实 MCP 握手并入工具注册表（todo A-01）；技能已收口为手动导入（原技能广场目录与内置工具演示数据已移除）
 - 会话真实收发为**浏览器直连**：允许 CORS 的服务（自建 OpenAI 兼容服务、本地 Ollama）可直接对话；不允许的服务（如 BigModel 官方端点）报 CORS 错误 —— Tauri 壳阶段由 Rust 侧 HTTP 转发根治
 - toast/dialog 的 portal 层级：`z-50/60/70`，若新增覆盖层注意排序
 - IAB 自动化环境下 locator click 受限，视觉回归用坐标/脚本点击（仅测试技巧，与产品无关）

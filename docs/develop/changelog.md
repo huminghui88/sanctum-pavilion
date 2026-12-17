@@ -2,6 +2,37 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。设计决策见 docs/design/。
 
+## 2026-12-17 · 第九轮：阶段 0 止血（A-09 / A-13 / A-10 / A-16 / A-17）
+
+**目标**：按 [todo.md](./todo.md) §0 阶段 0 顺序，消除真实缺陷与工程空白：条件 Hook 崩溃隐患、多开数据竞争风险、CI 缺位、死代码与过时文案。
+
+### 变更清单
+
+1. **A-09 ESLint 8 errors + 2 warnings 清零**
+   - `chat-view.tsx`：`filesRequestSeqRef` + 消费 effect 与 `openDrawerTool` 整体迁至 `if (!session)` 早退之前（rules-of-hooks ×2 真实缺陷）；跨项目 roots 写入并入 `openDrawerTool(tool, tabPatch)` 参数，effect 内不再直接 setState 且保持单次批更新
+   - `workbench.tsx`：进会话收起主页抽屉的 `closeFilesDrawer()` 包 `queueMicrotask`（本仓库既定手法）
+   - `workspace-tree.tsx`：`useWorkspaceEntries` 改「扫描键（root+nonce）派生 entries/loading」；切根重置改按 root 键控 `treeUi` 渲染期派生；预览文件祖先链展开改 `useMemo` 派生并集（effect 仅留 rAF 滚动定位）——行为微收紧：正在预览文件的祖先目录不能手动收起（保证活动可见）
+   - `composer-context.ts`：`useProjectFiles` 空根改派生返回 `EMPTY_FILES`，effect 不再同步清空
+   - 删 2 处失效 eslint-disable（`workspace-tree.tsx:132`、`workbench.tsx:208`）
+2. **A-13 单实例锁**：接入 `tauri-plugin-single-instance` 并**最先注册**；`lib.rs` 把 run() 顶部全部数据层副作用（存储根折叠 / 迁移标记 / SQLite / Tantivy 重建 / 向量库 / AppState 装配）抽为 `bootstrap_state()` 移入 `setup` 钩子——Tauri 源码保证插件初始化先于 setup，第二实例在插件阶段即退出，绝不重复打开 WAL / Tantivy 锁或重放迁移；首实例回调 `show + unminimize + set_focus` 主窗口 `main`
+3. **A-10 CI 门禁**：新增 `.github/workflows/ci.yml`——`frontend`（ubuntu-latest：npm ci → typecheck → lint → build，dist 走 artifact）+ `rust`（windows-latest：下载 dist 满足 `generate_context!` 编译期要求 → rust-cache → `cargo test --locked`）；docs/prototype/resource 改动不触发；concurrency 取消旧 run；desktop 根补 `lint` script（与 `typecheck` 对称），本地与 CI 命令字面一致
+4. **A-16 死代码清理**：`mock.ts` 删 `initialSessions/initialProjects/demoMessages/richFormatDemo` 死链（422→178 行）；`knowledge-data.ts` 删 localStorage 键常量、示例知识库/文档树、演示正文与切片生成器、4 个格式迁移读取函数（607→104 行，todo 记「约 900 行」为旧规模）；`session-drawer.tsx` 删 `MOCK_WORKSPACE_ENTRIES`，FilesPanel 无 roots 改空态卡片、TerminalPanel `ls` 改真实条目 prop
+5. **A-17 过时文案**：About 页去「原型阶段」且版本改 `getVersion()` 动态读取；`project-dialog.tsx` 注释与「（原型为模拟路径）」按真实 `pickDirectory` 更正；删审批卡两处「（原型模拟）」角标；`providers` 持久化注释改 SQLite providers 表、`local-store` 基座说明、MCP 推导与上下文压缩注释指向 todo A-01/A-04、演示终端措辞去「原型」指向 A-07 等——grep「原型」仅剩 2 处有意保留的边界说明
+
+### 验证
+
+- `npx eslint .` 0 errors 0 warnings（apps/desktop 与 packages/ui）✅；`npm run typecheck` / `npm run build` ✅；`cargo test` 107 项全过 ✅
+- A-13 双开实测（tauri:dev + 二次启动 debug exe）：第二实例 exit 0 即退、任务管理器单进程、前台窗口切至「方寸阁 · 个人工作台」✅；应用启动渲染正常（主页 / 会话列表 / composer 实测截图）✅
+- A-16/A-17 grep 核查：`MOCK_WORKSPACE_ENTRIES` 全仓无命中；「原型」剩余 2 处均为准确边界说明 ✅
+
+### 待办
+
+- [ ] A-10 的 GitHub 首跑确认（push 后看 Actions 两 job 绿灯；windows cargo 冷缓存首轮较慢属预期）
+- [ ] 「主页→会话→返回→再进会话」反复切换的人工回归（条件 Hook 已由 rules-of-hooks 清零结构性消除）
+- [ ] 下一项按 §0 进入阶段 1：A-01 MCP 真实握手并入工具注册表
+
+---
+
 ## 2026-12-05 · 第八轮：常规页排序与主题预览
 
 **目标**：按用户反馈调整常规页设置顺序，完善外观页主题预览。
