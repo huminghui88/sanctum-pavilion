@@ -234,3 +234,82 @@ pub fn kv_set(conn: &Connection, key: &str, value: Option<&str>) -> AppResult<()
     }
     Ok(())
 }
+
+/* ============ 数据守护：一致性快照备份 ============ */
+
+/// 把当前库一致性快照到 `dir`（`VACUUM INTO`，与运行中的连接互不影响），
+/// 同前缀仅保留最近 `keep` 份。返回快照路径；快照或目录不可用时返回 None。
+///
+/// 两处调用：启动时（`startup-*`，任何一次启动都留档）与「清空型保存」前
+/// （`projects-empty-*` / `providers-empty-*`，全量镜像从有到空是灾难信号）。
+pub fn backup_snapshot(
+    conn: &Connection,
+    dir: &Path,
+    prefix: &str,
+    keep: usize,
+) -> Option<std::path::PathBuf> {
+    std::fs::create_dir_all(dir).ok()?;
+    let stamp: String = conn
+        .query_row("SELECT strftime('%Y%m%d-%H%M%S','now','localtime')", [], |row| {
+            row.get(0)
+        })
+        .ok()?;
+    let target = dir.join(format!("{prefix}-{stamp}.db"));
+    // 同一秒内重复触发（开发环境连续重启）：复用已生成的同名快照
+    if !target.exists() {
+        let escaped = target.to_string_lossy().replace('\'', "''");
+        conn.execute_batch(&format!("VACUUM INTO '{escaped}'")).ok()?;
+    }
+    prune_backups(dir, prefix, keep);
+    Some(target)
+}
+
+/// 清理同前缀快照，仅保留最近 `keep` 份（文件名时间戳的字典序即时间序）
+fn prune_backups(dir: &Path, prefix: &str, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let marker = format!("{prefix}-");
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| name.starts_with(&marker) && name.ends_with(".db"))
+        .collect();
+    names.sort();
+    while names.len() > keep {
+        let oldest = names.remove(0);
+        let _ = std::fs::remove_file(dir.join(oldest));
+    }
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    #[test]
+    fn backup_snapshot_prunes_old_copies() {
+        let dir = std::env::temp_dir().join(format!(
+            "sanctum-backup-test-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (1);")
+            .unwrap();
+
+        assert!(backup_snapshot(&conn, &dir, "startup", 2).is_some());
+        // 造 3 份更旧的同位文件，验证只留最近 keep 份
+        for name in [
+            "startup-20200101-000000.db",
+            "startup-20200102-000000.db",
+            "startup-20200103-000000.db",
+        ] {
+            std::fs::write(dir.join(name), b"old").unwrap();
+        }
+        prune_backups(&dir, "startup", 2);
+        let remain = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(remain, 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

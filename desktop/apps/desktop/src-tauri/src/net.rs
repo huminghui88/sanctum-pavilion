@@ -6,15 +6,19 @@
 //! 经 `agent::history` 投影为 OpenAI 兼容或 Anthropic 线上格式，SSE 增量
 //! （reasoning / 正文 / tool_calls 入参）逐帧回调，循环据此驱动工具执行。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tokio::sync::Notify;
 
 use crate::error::{AppError, AppResult};
+
+/// 模型请求失败分类 / 退避 / Retry-After / 流中断判据（B-01）
+pub mod retry;
 
 /// 预设供应商的官方端点（用户未填 baseUrl 时使用；与前端原 PROVIDER_ENDPOINTS 一致）
 fn preset_endpoint(provider_id: &str) -> &'static str {
@@ -108,25 +112,50 @@ fn models_endpoint(provider: &Value) -> AppResult<String> {
     assert_http_url(&url)
 }
 
-/// 从失败响应体中取供应商给出的错误说明
+/// 从失败响应体中取供应商给出的错误说明（含 code / type）。
+/// 带 code 一起返回有两个用途：超窗错误常只把 `context_length_exceeded` 放在 code
+/// （A-04 reactive 恢复据此判定），以及错误卡片能直接看到供应商错误码。
 async fn error_detail(response: reqwest::Response) -> String {
     let text = response.text().await.unwrap_or_default();
-    match serde_json::from_str::<Value>(&text) {
-        Ok(Value::Object(map)) => {
-            if let Some(message) = map.get("message").and_then(|v| v.as_str()) {
-                return message.to_string();
-            }
-            match map.get("error") {
-                Some(Value::String(message)) => message.clone(),
-                Some(Value::Object(error)) => error
-                    .get("message")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                _ => String::new(),
-            }
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text) else {
+        return String::new();
+    };
+    let nested = map.get("error");
+    let message = map
+        .get("message")
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            nested
+                .and_then(|error| error.get("message"))
+                .and_then(|v| v.as_str())
+        })
+        .or_else(|| match nested {
+            Some(Value::String(message)) => Some(message.as_str()),
+            _ => None,
+        })
+        .unwrap_or("")
+        .to_string();
+    let code = map
+        .get("code")
+        .or_else(|| nested.and_then(|error| error.get("code")))
+        .map(value_to_string)
+        .or_else(|| {
+            nested
+                .and_then(|error| error.get("type"))
+                .and_then(|v| v.as_str())
+                .map(String::from)
+        });
+    match (message.is_empty(), code) {
+        (false, Some(code))
+            if !message
+                .to_ascii_lowercase()
+                .contains(&code.to_ascii_lowercase()) =>
+        {
+            format!("{message}（{code}）")
         }
-        _ => String::new(),
+        (false, _) => message,
+        (true, Some(code)) => code,
+        (true, None) => String::new(),
     }
 }
 
@@ -530,19 +559,33 @@ pub struct ModelStep {
 pub enum StepStreamEvent {
     Reasoning { text: String },
     Delta { text: String },
+    /// 自动重试（B-01）：上一次尝试失败，已按退避等待并即将重放本步。
+    /// `discarded_chars` = 本次失败尝试已流出的正文 + 思考字符数（>0 时前端须丢弃）。
+    Retry {
+        attempt: u32,
+        max_attempts: u32,
+        delay_ms: u64,
+        reason: &'static str,
+        detail: String,
+        status: Option<u16>,
+        discarded_chars: usize,
+    },
 }
 
 /// 模型步错误
+#[derive(Debug)]
 pub enum StepError {
     /// 端点不支持工具调用（HTTP 4xx 且报文指向 tools / function）
     ToolsUnsupported,
     Failed(String),
 }
 
-/// 单次尝试的内部错误（签名重试在 stream_model_step 层处理）
+/// 单次尝试的内部错误（签名重试 / 网络重试在 stream_model_step 层处理）
 enum AttemptError {
     /// Anthropic 思考签名被 400 拒绝（去掉思考块重试一次）
     SignatureRejected,
+    /// 可重试失败（分类结果带 Retry-After 与中文原因）
+    Retryable(retry::Failure),
     Final(StepError),
 }
 
@@ -577,16 +620,72 @@ fn reasoning_injection(
 
 /// 执行一次模型步：流式请求 → SSE 增量回调 → 聚合完整结果。
 /// 取消经 cancelled 置位，读到下一个事件即停止（interrupted = true，保留部分结果）。
+///
+/// 失败重试（B-01，对标 ZCode `runner-stream.ts` + `streaming-recovery.ts`）：
+/// 可重试失败按 [`retry::RetryPolicy`] 指数退避（默认 10 次 / 2s 起 / 60s 封顶 /
+/// equal jitter；`Retry-After` 优先），并整步重放同一份 `request.messages`——
+/// 方寸阁的工具只在模型步成功结束后执行，失败步从未写入 `ctx.history`，所以
+/// 「最近已提交工具结果」锚点就是请求历史的末尾，无需额外快照。已流出的部分正文 /
+/// 思考经 `StepStreamEvent::Retry` 的 `discarded_chars` 告知前端丢弃（`answer.reset`）。
 pub async fn stream_model_step(
     client: &reqwest::Client,
     request: &ModelStepRequest,
     on_event: &impl Fn(StepStreamEvent),
     cancelled: &Arc<AtomicBool>,
+    notify: Option<&Arc<Notify>>,
 ) -> Result<ModelStep, StepError> {
+    stream_model_step_with_policy(
+        client,
+        request,
+        on_event,
+        cancelled,
+        notify,
+        &retry::RetryPolicy::default(),
+    )
+    .await
+}
+
+/// 带策略参数的模型步执行（测试用零延迟策略；生产走默认值）
+async fn stream_model_step_with_policy(
+    client: &reqwest::Client,
+    request: &ModelStepRequest,
+    on_event: &impl Fn(StepStreamEvent),
+    cancelled: &Arc<AtomicBool>,
+    notify: Option<&Arc<Notify>>,
+    policy: &retry::RetryPolicy,
+) -> Result<ModelStep, StepError> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(StepError::Failed("已中断".to_string()));
+    }
     let mut messages = request.messages.clone();
+    // 签名修复不占普通重试预算（对标 ZCode signatureRepairAttempted）
     let mut stripped_once = false;
+    let mut retry_number = 0u32;
     loop {
-        match stream_attempt(client, request, &messages, on_event, cancelled).await {
+        // 统计本次尝试已流出的正文 + 思考字符数：失败重试时前端据此丢弃部分输出
+        let emitted_chars = AtomicUsize::new(0);
+        let counted = |event: StepStreamEvent| {
+            match &event {
+                StepStreamEvent::Reasoning { text } | StepStreamEvent::Delta { text } => {
+                    emitted_chars.fetch_add(text.chars().count(), Ordering::Relaxed);
+                }
+                StepStreamEvent::Retry { .. } => {}
+            }
+            on_event(event);
+        };
+        let idle_timeout = retry::resolve_stream_idle_timeout(retry_number);
+        match stream_attempt(
+            client,
+            request,
+            &messages,
+            &counted,
+            cancelled,
+            notify,
+            idle_timeout,
+        )
+        .await
+        {
+            Ok(step) => return Ok(step),
             Err(AttemptError::SignatureRejected) => {
                 if stripped_once {
                     return Err(StepError::Failed(
@@ -597,9 +696,164 @@ pub async fn stream_model_step(
                 messages = crate::agent::history::strip_thinking_blocks(&messages);
             }
             Err(AttemptError::Final(error)) => return Err(error),
-            Ok(step) => return Ok(step),
+            Err(AttemptError::Retryable(failure)) => {
+                if cancelled.load(Ordering::Relaxed) {
+                    return Err(StepError::Failed("已中断".to_string()));
+                }
+                if retry_number >= policy.max_retries {
+                    return Err(StepError::Failed(format!(
+                        "{}（已自动重试 {} 次仍失败）",
+                        failure.message, retry_number
+                    )));
+                }
+                retry_number += 1;
+                let delay = retry::retry_delay(
+                    policy,
+                    retry_number,
+                    failure.retry_after,
+                    retry::jitter_sample(),
+                );
+                on_event(StepStreamEvent::Retry {
+                    attempt: retry_number,
+                    max_attempts: policy.max_retries,
+                    delay_ms: delay.as_millis() as u64,
+                    reason: failure.kind.label(),
+                    detail: failure.message,
+                    status: failure.status,
+                    discarded_chars: emitted_chars.load(Ordering::Relaxed),
+                });
+                if !sleep_cancellable(delay, cancelled, notify).await {
+                    return Err(StepError::Failed("已中断".to_string()));
+                }
+            }
         }
     }
+}
+
+/// 可取消的重试退避：Notify 唤醒（用户中断）立即返回 false。
+async fn sleep_cancellable(
+    delay: Duration,
+    cancelled: &Arc<AtomicBool>,
+    notify: Option<&Arc<Notify>>,
+) -> bool {
+    if delay.is_zero() {
+        return !cancelled.load(Ordering::Relaxed);
+    }
+    let sleep = tokio::time::sleep(delay);
+    match notify {
+        Some(notify) => tokio::select! {
+            _ = sleep => !cancelled.load(Ordering::Relaxed),
+            _ = notify.notified() => false,
+        },
+        // 辅助请求等无 Notify 的通道：保持原语义（等待结束 / 下一次 chunk 检查取消）
+        None => {
+            sleep.await;
+            !cancelled.load(Ordering::Relaxed)
+        }
+    }
+}
+
+/* ============ 辅助模型请求（A-04/B-03：摘要等非主任务请求） ============ */
+
+/// 辅助请求整体超时：摘要输入可能很大，但不应比一轮生成更难等
+pub const AUX_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// 辅助请求用量（与主任务区分来源记账：压缩请求单独计入用量）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuxUsage {
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    /// 端点未回传 usage（估算口径）
+    pub approx: bool,
+    pub latency_ms: i64,
+}
+
+/// 辅助请求结果
+#[derive(Debug, Clone, Serialize)]
+pub struct AuxModelOutput {
+    pub text: String,
+    pub usage: AuxUsage,
+}
+
+/// 发起一次辅助模型请求：复用主循环的流式通道（双协议 / SSE 聚合 / 签名重试），
+/// 但独立于轮次循环——不带工具面、不进 agent 注册表，usage 单独返回供来源记账。
+/// 请求整体限时 [`AUX_REQUEST_TIMEOUT`]（防止摘要等辅助用途久挂）。
+pub async fn aux_model_request(
+    client: &reqwest::Client,
+    provider: &Value,
+    model: &Value,
+    system: &str,
+    text: &str,
+    max_output: Option<i64>,
+    cancelled: &Arc<AtomicBool>,
+    notify: Option<&Arc<Notify>>,
+) -> Result<AuxModelOutput, StepError> {
+    // 输出上限经模型配置的 maxOutput 生效（stream_attempt 统一读取该字段）：
+    // 调用方显式传入时覆盖（如压缩摘要限 8192），未传则沿用模型自身配置
+    let mut model_value = model.clone();
+    if let Some(max_output) = max_output {
+        model_value["maxOutput"] = json!(max_output);
+    }
+    let request = ModelStepRequest {
+        provider: provider.clone(),
+        model: model_value,
+        system: String::new(),
+        messages: vec![
+            ModelMessage::System { content: system.to_string() },
+            ModelMessage::User { content: text.to_string() },
+        ],
+        tools: Vec::new(),
+        thinking: String::new(),
+        reasoning_mapping: String::new(),
+        reasoning_level_mappings: Value::Null,
+    };
+    let on_event = |_event: StepStreamEvent| {};
+    let step = tokio::time::timeout(
+        AUX_REQUEST_TIMEOUT,
+        stream_model_step(client, &request, &on_event, cancelled, notify),
+    )
+    .await
+    .map_err(|_| StepError::Failed("辅助请求超时（120s）".to_string()))??;
+    if step.text.trim().is_empty() {
+        return Err(StepError::Failed("辅助请求返回空文本".to_string()));
+    }
+    let (input_tokens, output_tokens) = step.usage.unwrap_or((0, 0));
+    Ok(AuxModelOutput {
+        text: step.text,
+        usage: AuxUsage {
+            input_tokens,
+            output_tokens,
+            approx: step.usage.is_none(),
+            latency_ms: step.latency_ms as i64,
+        },
+    })
+}
+
+/// 超窗错误识别（对标 ZCode MODEL_CONTEXT_EXCEEDED_MARKERS）：供应商对「prompt 超出
+/// 模型上下文窗口」的报错形态各异（Anthropic「prompt is too long」、OpenAI
+/// 「context_length_exceeded / maximum context length」、部分端点返回中文），统一为
+/// 大小写不敏感的子串匹配；只收录明确指向上下文长度的形态（裸「too large」等宽泛
+/// 词不收录，避免把图片过大之类的错误误判成超窗）。
+pub fn is_context_exceeded(message: &str) -> bool {
+    const MARKERS: [&str; 14] = [
+        "context_length_exceeded",
+        "context_window_exceeded",
+        "context_exceeded",
+        "model_context_window_exceeded",
+        "prompt_too_long",
+        "prompt is too long",
+        "prompt too long",
+        "maximum context length",
+        "context length exceeded",
+        "exceeds the context length",
+        "exceeds context length",
+        "input length exceeds",
+        "上下文长度超过",
+        "超出上下文",
+    ];
+    let lowered = message.to_lowercase();
+    MARKERS.iter().any(|marker| lowered.contains(marker))
 }
 
 async fn stream_attempt(
@@ -608,6 +862,8 @@ async fn stream_attempt(
     messages: &[ModelMessage],
     on_event: &impl Fn(StepStreamEvent),
     cancelled: &Arc<AtomicBool>,
+    notify: Option<&Arc<Notify>>,
+    idle_timeout: Duration,
 ) -> Result<ModelStep, AttemptError> {
     let provider = &request.provider;
     let model = &request.model;
@@ -691,23 +947,37 @@ async fn stream_attempt(
         body.insert(key, value);
     }
 
-    let response = client
+    let request_builder = client
         .post(&url)
         .headers(headers_map(&auth_headers(provider, &format)))
-        .json(&Value::Object(body))
-        .send()
-        .await
-        .map_err(|error| {
-            if cancelled.load(Ordering::Relaxed) {
-                AttemptError::Final(StepError::Failed("已中断".to_string()))
-            } else {
-                AttemptError::Final(StepError::Failed(format!(
-                    "无法连接到 {base_url} —— 网络不可达，或服务不允许直连（{error}）"
-                )))
+        .json(&Value::Object(body));
+    // 等响应头期间也响应中断（否则 Stop 要等上游返回后才能生效）
+    let send = request_builder.send();
+    let response = match notify {
+        Some(notify) => tokio::select! {
+            response = send => response,
+            _ = notify.notified() => {
+                return Err(AttemptError::Final(StepError::Failed("已中断".to_string())));
             }
-        })?;
+        },
+        None => send.await,
+    }
+    .map_err(|error| {
+        if cancelled.load(Ordering::Relaxed) {
+            AttemptError::Final(StepError::Failed("已中断".to_string()))
+        } else {
+            let mut failure = retry::classify_transport_error(&error);
+            failure.message = format!(
+                "无法连接到 {base_url} —— 网络不可达，或服务不允许直连（{error}）"
+            );
+            retryable_or_final(failure)
+        }
+    })?;
 
     let status = response.status();
+    // Retry-After 必须在消费 body 前读取（B-01）：429/5xx 与流内 error 共用
+    let retry_after =
+        retry::parse_retry_after(response.headers(), std::time::SystemTime::now());
     if !status.is_success() {
         let code = status.as_u16();
         let detail = error_detail(response).await;
@@ -732,26 +1002,60 @@ async fn stream_attempt(
         } else {
             format!("：{}", detail.chars().take(200).collect::<String>())
         };
-        return Err(AttemptError::Final(StepError::Failed(format!(
-            "请求失败（HTTP {code}）{suffix}{auth_hint}"
-        ))));
+        let mut failure = retry::classify_http_failure(code, &detail, retry_after);
+        failure.message = format!("请求失败（HTTP {code}）{suffix}{auth_hint}");
+        return Err(retryable_or_final(failure));
     }
 
-    parse_sse_stream(response, &format, on_event, cancelled).await
+    parse_sse_stream(
+        response,
+        &format,
+        on_event,
+        cancelled,
+        notify,
+        idle_timeout,
+        retry_after,
+    )
+    .await
 }
 
-/// SSE 逐行解析（双协议），聚合为一次模型步结果
+/// 可重试 → Retryable（由上层循环退避后重放）；不可重试 → 原错误上抛
+fn retryable_or_final(failure: retry::Failure) -> AttemptError {
+    if failure.retryable() {
+        AttemptError::Retryable(failure)
+    } else {
+        AttemptError::Final(StepError::Failed(failure.message))
+    }
+}
+
+/// 流内 error 的 code / type 可能是字符串或数字，统一为字符串交给分类器
+fn value_to_string(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number.to_string(),
+        _ => value.to_string(),
+    }
+}
+
+/// SSE 逐行解析（双协议），聚合为一次模型步结果。
+/// `idle_timeout` 为两次数据之间的空闲上限（B-01：默认 600s，重试递增）；
+/// `notify` 用于用户中断即时打断读取；`retry_after` 供流内 error 事件的分类使用。
 async fn parse_sse_stream(
     response: reqwest::Response,
     format: &str,
     on_event: &impl Fn(StepStreamEvent),
     cancelled: &Arc<AtomicBool>,
+    notify: Option<&Arc<Notify>>,
+    idle_timeout: Duration,
+    retry_after: Option<Duration>,
 ) -> Result<ModelStep, AttemptError> {
     let stream_started_at = Instant::now();
     let mut stream = response.bytes_stream();
     let mut buffer = String::new();
     let mut step = ModelStep::default();
     let mut first_token_at: Option<u128> = None;
+    // OpenAI 兼容的结束标记（[DONE]）；Anthropic 用 message_stop
+    let mut saw_done = false;
 
     // OpenAI 兼容：tool_calls 按 index 聚合（首增量带 id/name，后续追加 arguments）
     struct OpenToolAcc {
@@ -780,12 +1084,52 @@ async fn parse_sse_stream(
         }
     };
 
-    loop {
+    'stream: loop {
         if cancelled.load(Ordering::Relaxed) {
             step.interrupted = true;
             break;
         }
-        let Some(chunk) = stream.next().await else { break };
+        // 等待下一块数据：用户中断（Notify）/ 空闲超时 / 正常数据三路
+        let mut aborted = false;
+        let chunk = {
+            let next = stream.next();
+            tokio::pin!(next);
+            match notify {
+                Some(notify) => tokio::select! {
+                    chunk = &mut next => chunk,
+                    _ = tokio::time::sleep(idle_timeout) => {
+                        return Err(retryable_or_final(retry::Failure::new(
+                            retry::FailureKind::StreamIdleTimeout,
+                            format!(
+                                "模型流空闲超时（{} 秒未收到任何数据）",
+                                idle_timeout.as_secs()
+                            ),
+                        )));
+                    }
+                    _ = notify.notified() => {
+                        aborted = true;
+                        None
+                    }
+                },
+                None => match tokio::time::timeout(idle_timeout, &mut next).await {
+                    Ok(chunk) => chunk,
+                    Err(_) => {
+                        return Err(retryable_or_final(retry::Failure::new(
+                            retry::FailureKind::StreamIdleTimeout,
+                            format!(
+                                "模型流空闲超时（{} 秒未收到任何数据）",
+                                idle_timeout.as_secs()
+                            ),
+                        )));
+                    }
+                },
+            }
+        };
+        if aborted {
+            step.interrupted = true;
+            break;
+        }
+        let Some(chunk) = chunk else { break };
         let bytes = match chunk {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -793,9 +1137,9 @@ async fn parse_sse_stream(
                     step.interrupted = true;
                     break;
                 }
-                return Err(AttemptError::Final(StepError::Failed(format!(
-                    "流式读取中断：{error}"
-                ))));
+                let mut failure = retry::classify_transport_error(&error);
+                failure.message = format!("流式读取中断：{error}");
+                return Err(retryable_or_final(failure));
             }
         };
         buffer.push_str(&String::from_utf8_lossy(&bytes));
@@ -804,35 +1148,58 @@ async fn parse_sse_stream(
             buffer = buffer[newline + 1..].to_string();
             let Some(payload) = line.strip_prefix("data:") else { continue };
             let payload = payload.trim();
-            if payload.is_empty() || payload == "[DONE]" {
+            if payload.is_empty() {
                 continue;
+            }
+            if payload == "[DONE]" {
+                saw_done = true;
+                break 'stream;
             }
             let Ok(value) = serde_json::from_str::<Value>(payload) else { continue };
 
             // 上游可能以 HTTP 200 + 流内 error 事件拒绝请求
             if let Some(error) = value.get("error") {
-                let message = match error {
-                    Value::String(message) => message.clone(),
-                    Value::Object(map) => map
-                        .get("message")
-                        .and_then(|v| v.as_str())
-                        .map(String::from)
-                        .unwrap_or_else(|| error.to_string()),
-                    _ => error.to_string(),
+                let (message, code) = match error {
+                    Value::String(message) => (message.clone(), None),
+                    Value::Object(map) => {
+                        let message = map
+                            .get("message")
+                            .and_then(|v| v.as_str())
+                            .map(String::from)
+                            .unwrap_or_else(|| error.to_string());
+                        let code = map
+                            .get("code")
+                            .or_else(|| map.get("type"))
+                            .map(value_to_string);
+                        (message, code)
+                    }
+                    _ => (error.to_string(), None),
                 };
-                return Err(AttemptError::Final(StepError::Failed(format!(
+                let mut failure = retry::classify_stream_failure(&message, code.as_deref());
+                failure.retry_after = retry_after;
+                failure.message = format!(
                     "上游在流式返回中报错：{}",
                     message.chars().take(200).collect::<String>()
-                ))));
+                );
+                return Err(retryable_or_final(failure));
             }
 
             if format == "anthropic-messages" {
                 let event_type = value.get("type").and_then(|v| v.as_str()).unwrap_or("");
                 match event_type {
                     "error" => {
-                        return Err(AttemptError::Final(StepError::Failed(
-                            "上游在流式返回中报错（Anthropic error 事件）".to_string(),
-                        )));
+                        let message = value
+                            .pointer("/error/message")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("上游在流式返回中报错（Anthropic error 事件）");
+                        let code = value.pointer("/error/type").and_then(|v| v.as_str());
+                        let mut failure = retry::classify_stream_failure(message, code);
+                        failure.retry_after = retry_after;
+                        failure.message = format!(
+                            "上游在流式返回中报错：{}",
+                            message.chars().take(200).collect::<String>()
+                        );
+                        return Err(retryable_or_final(failure));
                     }
                     "message_start" => {
                         anthropic_input_tokens = value
@@ -909,7 +1276,7 @@ async fn parse_sse_stream(
                     _ => {}
                 }
                 if anthropic_ended {
-                    break;
+                    break 'stream;
                 }
                 continue;
             }
@@ -966,6 +1333,22 @@ async fn parse_sse_stream(
                 }
             }
         }
+    }
+
+    // 流在完成标记之前结束（提前 EOF / 连接被半关）：整步重放由上层退避处理。
+    // 用户中断走 interrupted 分支，不视为失败。
+    if !step.interrupted
+        && retry::stream_end_is_premature(
+            format,
+            saw_done,
+            step.finish_reason.as_deref().filter(|reason| !reason.is_empty()),
+            anthropic_ended,
+        )
+    {
+        return Err(retryable_or_final(retry::Failure::new(
+            retry::FailureKind::StreamInterrupted,
+            "上游流在完成标记之前结束（连接提前关闭）",
+        )));
     }
 
     step.latency_ms = first_token_at.unwrap_or_else(|| stream_started_at.elapsed().as_millis());
@@ -1452,5 +1835,346 @@ mod tests {
         assert_eq!(anthropic, "页面文字");
         // 无文本字段 → 明确错误
         assert!(extract_vision_text("chat-completions", &json!({ "error": 1 })).is_err());
+    }
+
+    #[test]
+    fn context_exceeded_markers_match_provider_shapes() {
+        // Anthropic：prompt is too long: 250000 tokens > 200000 maximum
+        assert!(is_context_exceeded(
+            "请求失败（HTTP 400）：prompt is too long: 250000 tokens > 200000 maximum"
+        ));
+        // OpenAI：错误 type context_length_exceeded / maximum context length
+        assert!(is_context_exceeded(
+            r#"上游在流式返回中报错：{"type":"invalid_request_error","code":"context_length_exceeded"}"#
+        ));
+        assert!(is_context_exceeded(
+            "This model's maximum context length is 128000 tokens"
+        ));
+        // 中文形态（部分国产端点）
+        assert!(is_context_exceeded("输入内容超出上下文长度限制"));
+        // 宽泛错误不误判（裸 too large / 网络抖动 / 鉴权）
+        assert!(!is_context_exceeded("image too large: 9MB"));
+        assert!(!is_context_exceeded("请求失败（HTTP 401）：请检查 API Key"));
+        assert!(!is_context_exceeded("流式读取中断：connection reset"));
+    }
+
+    #[test]
+    fn aux_output_usage_marks_approx_when_usage_missing() {
+        // 端点未回传 usage → approx = true 且计数为 0（前端记账标记口径）
+        let missing = AuxUsage {
+            input_tokens: 0,
+            output_tokens: 0,
+            approx: true,
+            latency_ms: 12,
+        };
+        assert!(missing.approx);
+        let real = AuxUsage {
+            input_tokens: 1_200,
+            output_tokens: 480,
+            approx: false,
+            latency_ms: 900,
+        };
+        assert!(!real.approx);
+        assert_eq!(real.input_tokens, 1_200);
+    }
+
+    /* ============ B-01：本地假端点验证重试循环 ============ */
+
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::sync::Mutex;
+    use std::thread;
+
+    /// 最小 HTTP 假端点：按脚本顺序回复每个连接，写完即关闭（无 dev-dependency）
+    struct MockServer {
+        base_url: String,
+        requests: Arc<AtomicUsize>,
+        handle: Option<thread::JoinHandle<()>>,
+    }
+
+    impl MockServer {
+        fn new(responses: Vec<String>) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+            let address = listener.local_addr().expect("mock server address");
+            listener
+                .set_nonblocking(true)
+                .expect("mock server nonblocking");
+            let requests = Arc::new(AtomicUsize::new(0));
+            let counter = requests.clone();
+            let handle = thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut index = 0;
+                while index < responses.len() && Instant::now() < deadline {
+                    match listener.accept() {
+                        Ok((mut socket, _)) => {
+                            // Windows 上 accept 出来的 socket 会继承 listener 的非阻塞模式
+                            let _ = socket.set_nonblocking(false);
+                            read_http_request(&mut socket);
+                            counter.fetch_add(1, Ordering::SeqCst);
+                            let _ = socket.write_all(responses[index].as_bytes());
+                            let _ = socket.flush();
+                            // 半关写端：客户端读到干净 EOF（用于验证提前结束判据）
+                            let _ = socket.shutdown(Shutdown::Write);
+                            index += 1;
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                base_url: format!("http://{address}"),
+                requests,
+                handle: Some(handle),
+            }
+        }
+    }
+
+    impl Drop for MockServer {
+        fn drop(&mut self) {
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn read_http_request(socket: &mut TcpStream) {
+        let _ = socket.set_read_timeout(Some(Duration::from_secs(2)));
+        let mut buffer = Vec::new();
+        let mut temp = [0u8; 2048];
+        loop {
+            match socket.read(&mut temp) {
+                Ok(0) => return,
+                Ok(read) => {
+                    buffer.extend_from_slice(&temp[..read]);
+                    if let Some(position) = buffer
+                        .windows(4)
+                        .position(|window| window == b"\r\n\r\n")
+                    {
+                        let head = String::from_utf8_lossy(&buffer[..position]).to_ascii_lowercase();
+                        let length = head
+                            .lines()
+                            .find_map(|line| {
+                                line.strip_prefix("content-length:")
+                                    .and_then(|value| value.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        let received = buffer.len().saturating_sub(position + 4);
+                        let mut remaining = length.saturating_sub(received);
+                        while remaining > 0 {
+                            match socket.read(&mut temp) {
+                                Ok(0) => return,
+                                Ok(read) => remaining = remaining.saturating_sub(read),
+                                Err(_) => return,
+                            }
+                        }
+                        return;
+                    }
+                }
+                Err(_) => return,
+            }
+        }
+    }
+
+    fn sse_response(events: &[&str]) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{}",
+            events.join("")
+        )
+    }
+
+    fn mock_provider(server: &MockServer) -> Value {
+        json!({
+            "id": "mock",
+            "baseUrl": server.base_url,
+            "apiFormat": "chat-completions",
+        })
+    }
+
+    fn mock_request(provider: &Value) -> ModelStepRequest {
+        ModelStepRequest {
+            provider: provider.clone(),
+            model: json!({ "modelId": "mock-model" }),
+            system: String::new(),
+            messages: vec![ModelMessage::User {
+                content: "hi".to_string(),
+            }],
+            tools: Vec::new(),
+            thinking: String::new(),
+            reasoning_mapping: String::new(),
+            reasoning_level_mappings: Value::Null,
+        }
+    }
+
+    fn zero_delay_policy() -> retry::RetryPolicy {
+        retry::RetryPolicy {
+            max_retries: 10,
+            base_delay_ms: 0,
+            backoff_factor: 2.0,
+            max_delay_ms: 0,
+            jitter: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn retries_rate_limited_request_using_retry_after() {
+        let server = MockServer::new(vec![
+            "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 0\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"rate limit\",\"code\":\"rate_limit_exceeded\"}}".to_string(),
+            sse_response(&[
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n",
+            ]),
+        ]);
+        let provider = mock_provider(&server);
+        let request = mock_request(&provider);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let events = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = events.clone();
+        let on_event = move |event: StepStreamEvent| {
+            if let StepStreamEvent::Retry {
+                attempt,
+                delay_ms,
+                reason,
+                status,
+                ..
+            } = event
+            {
+                sink.lock()
+                    .unwrap()
+                    .push(format!("{attempt}:{delay_ms}:{reason}:{status:?}"));
+            }
+        };
+        let step = stream_model_step_with_policy(
+            &reqwest::Client::new(),
+            &request,
+            &on_event,
+            &cancelled,
+            None,
+            &zero_delay_policy(),
+        )
+        .await
+        .expect("429 后应重试成功");
+        assert_eq!(step.text, "ok");
+        assert_eq!(step.finish_reason.as_deref(), Some("stop"));
+        assert_eq!(server.requests.load(Ordering::SeqCst), 2);
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0], "1:0:被限流:Some(429)");
+    }
+
+    #[tokio::test]
+    async fn premature_stream_end_discards_partial_output_and_retries() {
+        let server = MockServer::new(vec![
+            // 第一次：已输出正文但无 finish_reason / [DONE] 即断开
+            sse_response(&["data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n"]),
+            sse_response(&[
+                "data: {\"choices\":[{\"delta\":{\"content\":\"final\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n",
+            ]),
+        ]);
+        let provider = mock_provider(&server);
+        let request = mock_request(&provider);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let events = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = events.clone();
+        let on_event = move |event: StepStreamEvent| match event {
+            StepStreamEvent::Delta { text } => sink
+                .lock()
+                .unwrap()
+                .push(format!("delta:{text}")),
+            StepStreamEvent::Retry {
+                attempt,
+                discarded_chars,
+                reason,
+                ..
+            } => sink
+                .lock()
+                .unwrap()
+                .push(format!("retry:{attempt}:{discarded_chars}:{reason}")),
+            StepStreamEvent::Reasoning { .. } => {}
+        };
+        let step = stream_model_step_with_policy(
+            &reqwest::Client::new(),
+            &request,
+            &on_event,
+            &cancelled,
+            None,
+            &zero_delay_policy(),
+        )
+        .await
+        .expect("流中断后应重试成功");
+        // 失败尝试的部分输出不进入最终结果
+        assert_eq!(step.text, "final");
+        assert_eq!(server.requests.load(Ordering::SeqCst), 2);
+        let events = events.lock().unwrap();
+        assert!(events.contains(&"delta:partial".to_string()), "{events:?}");
+        assert!(
+            events.contains(&"retry:1:7:流意外中断".to_string()),
+            "部分输出 7 字应被标记丢弃：{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn auth_error_is_not_retried() {
+        let server = MockServer::new(vec![
+            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"invalid api key\"}}".to_string(),
+        ]);
+        let provider = mock_provider(&server);
+        let request = mock_request(&provider);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let events = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = events.clone();
+        let on_event = move |event: StepStreamEvent| {
+            if matches!(event, StepStreamEvent::Retry { .. }) {
+                sink.lock().unwrap().push("retry".to_string());
+            }
+        };
+        let error = stream_model_step_with_policy(
+            &reqwest::Client::new(),
+            &request,
+            &on_event,
+            &cancelled,
+            None,
+            &zero_delay_policy(),
+        )
+        .await
+        .expect_err("401 不应重试");
+        match error {
+            StepError::Failed(message) => {
+                assert!(message.contains("HTTP 401"), "{message}");
+                assert!(message.contains("API Key"), "{message}");
+            }
+            StepError::ToolsUnsupported => panic!("401 不应被当成工具不支持"),
+        }
+        assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+        assert!(events.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn retry_backoff_is_interrupted_by_cancel_notify() {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let notify = Arc::new(Notify::new());
+        let flag = cancelled.clone();
+        let signal = notify.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            flag.store(true, Ordering::Relaxed);
+            signal.notify_waiters();
+        });
+        let started = Instant::now();
+        let completed = sleep_cancellable(
+            Duration::from_secs(30),
+            &cancelled,
+            Some(&notify),
+        )
+        .await;
+        assert!(!completed, "取消后应放弃重试");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "退避应被 Notify 立即打断，实际 {:?}",
+            started.elapsed()
+        );
     }
 }

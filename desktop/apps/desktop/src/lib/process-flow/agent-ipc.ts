@@ -77,6 +77,11 @@ export async function runAgentFlow(input: AgentFlowInput): Promise<TurnResult> {
         input.onRetract()
         return
       }
+      if (envelope.type === "answer.reset") {
+        // B-01：模型步自动重试——丢弃上一次尝试已流出的部分正文 / 思考
+        input.onReset()
+        return
+      }
       input.emit(envelope.type, envelope.data)
     }
 

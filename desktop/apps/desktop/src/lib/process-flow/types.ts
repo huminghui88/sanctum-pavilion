@@ -19,7 +19,8 @@ import type {
   RetrievalRecord,
 } from "../types"
 
-/** 九类步骤；summary 不进过程流，收起后单独渲染为总结卡片 */
+/** 九类步骤 + compact（A-04：轮内上下压缩步骤，瞬时即收口）+ retry（B-01：请求失败自动重试）
+ *  ；summary 不进过程流，收起后单独渲染为总结卡片 */
 export type StepKind =
   | "thinking"
   | "plan"
@@ -30,6 +31,8 @@ export type StepKind =
   | "file_write"
   | "verify"
   | "summary"
+  | "compact"
+  | "retry"
 
 export type StepStatus = "created" | "streaming" | "done" | "failed"
 
@@ -63,6 +66,8 @@ export type ProcessEventType =
   | "answer.delta"
   /** 本步正文折回过程块：消息正文清空重新累积 */
   | "answer.retract"
+  /** 模型步自动重试（B-01）：上一次尝试失败，已流出的正文 / 思考整段丢弃 */
+  | "answer.reset"
   /** 后端循环挂起等待人工审批（HITL）：data 为 ConfirmRequest，由桥接层消费并回包 */
   | "confirm.request"
   | "error"
@@ -124,6 +129,12 @@ export type StepPayload = {
   simulated?: boolean
   /** 工具调用的入参摘要 */
   args?: string
+  /** 同批并行执行标记（B-02：只读工具组内并发；批内步骤共享 batchId） */
+  parallel?: boolean
+  /** 并行批次 id（同一次组内并发的步骤相同；随消息持久化） */
+  batchId?: string
+  /** 并行批次的步骤数（组内并发规模） */
+  batchSize?: number
   /** 检查类步骤的结果摘要 */
   result?: string
   /** 失败步骤的错误摘要 */
@@ -138,6 +149,24 @@ export type StepPayload = {
   confirm?: ConfirmState
   /** 操作风险分级（HITL 决策依据；随步骤创建 / 审批状态更新推送） */
   risk?: RiskLevel
+  /** 压缩触发方式（compact 步骤）：microcompact 清旧工具结果 / reactive 超窗恢复 */
+  trigger?: string
+  /** 压缩前后的上下文 tokens 估算（compact 步骤） */
+  tokensBefore?: number
+  tokensAfter?: number
+  /** 清理的工具结果条数（compact 步骤；摘要恢复为 0） */
+  cleared?: number
+  /** 自动重试：第几次重试 / 总重试预算（retry 步骤，B-01） */
+  attempt?: number
+  maxAttempts?: number
+  /** 自动重试：本次退避等待毫秒数 */
+  delayMs?: number
+  /** 自动重试：已丢弃的本轮部分输出字符数（>0 时正文/思考已重置） */
+  discardedChars?: number
+  /** 自动重试：失败原因短标签（网络中断 / 被限流 …） */
+  reason?: string
+  /** 自动重试：HTTP 状态码（供应商返回时） */
+  status?: number
 }
 
 export type SessionStartData = { sessionId: string; seqBase: number }
@@ -219,6 +248,8 @@ export const STEP_KIND_LABEL: Record<StepKind, string> = {
   file_write: "写入文件",
   verify: "检查",
   summary: "总结",
+  compact: "上下文压缩",
+  retry: "自动重试",
 }
 
 /** 新建一段空的过程流状态 */
@@ -388,6 +419,8 @@ export type AgentFlowInput = {
   onDelta: (chunk: string) => void
   /** 本步正文折回过程块（该步还有工具调用）：消息正文清空重新累积 */
   onRetract: () => void
+  /** 模型步自动重试（B-01）：丢弃已流出的部分正文 / 思考，从头重放本步 */
+  onReset: () => void
 }
 
 /** 一轮智能体对话的执行结果（agent_run 的返回值） */

@@ -42,6 +42,8 @@ futures-util = "0.3"
 thiserror = "2"
 parking_lot = "0.12"
 regex = "1"
+# Retry-After 的 HTTP-date 形态解析（B-01；无传递依赖）
+httpdate = "1"
 quick-xml = "0.41.0"
 calamine = { version = "0.40", features = ["dates"] }
 base64 = "0.23.1"

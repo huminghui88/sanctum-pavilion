@@ -12,6 +12,8 @@ import {
   FilePlus2,
   ListTodo,
   Loader2,
+  RotateCw,
+  Scissors,
   Search,
   SearchCheck,
   Terminal,
@@ -27,7 +29,7 @@ import {
   type ProcessStep,
   type StepKind,
 } from "@/lib/process-flow/types"
-import { formatDuration } from "@/lib/format"
+import { formatDuration, formatTokensCompact } from "@/lib/format"
 
 const KIND_ICON: Record<StepKind, LucideIcon> = {
   thinking: Brain,
@@ -39,6 +41,8 @@ const KIND_ICON: Record<StepKind, LucideIcon> = {
   file_write: FilePlus2,
   verify: SearchCheck,
   summary: Check,
+  compact: Scissors,
+  retry: RotateCw,
 }
 
 /** 每秒刷新一次，用于运行中步骤 / 工作块的实时耗时 */
@@ -431,7 +435,7 @@ function SpinHalo() {
 }
 
 /** 行式步骤种类：统一「默认收起一行、展开限高内滚」的折叠交互，其余仍为卡片 */
-const INLINE_KINDS: readonly StepKind[] = ["thinking", "skill", "tool_call"]
+const INLINE_KINDS: readonly StepKind[] = ["thinking", "skill", "tool_call", "retry"]
 
 /** 单个步骤卡：思考 / 技能调用 / 工具调用走行式折叠（对标 ZCode 轻量条目），其余为卡片 */
 const StepCard = React.memo(function StepCard({
@@ -531,6 +535,14 @@ function inlineLabel(step: ProcessStep, running: boolean): string {
   if (step.status === "failed") {
     return step.kind === "skill" ? "技能装载失败" : `${step.title}失败`
   }
+  if (step.kind === "compact" && step.payload.tokensBefore !== undefined && step.payload.tokensAfter !== undefined) {
+    // 压缩步骤：标题 + 前后 tokens（清理条数来自 payload.cleared，正文展开可见）
+    return `${step.title} ${formatTokensCompact(step.payload.tokensBefore)}→${formatTokensCompact(step.payload.tokensAfter)} tok`
+  }
+  if (step.kind === "retry" && step.payload.reason) {
+    // 自动重试：标题含第 N/M 次，行内再附失败原因（等待 / HTTP 状态展开可见）
+    return `${step.title} · ${step.payload.reason}`
+  }
   return step.title
 }
 
@@ -548,6 +560,30 @@ function InlineStepBody({
         {step.text || (streaming ? "思考中…" : "")}
         {streaming ? <StreamCursor /> : null}
       </ScrollFollowBox>
+    )
+  }
+  if (step.kind === "retry") {
+    // B-01：自动重试条目——原因 / 退避等待 / 已丢弃的部分输出 / 上游错误摘要
+    const delay =
+      step.payload.delayMs === undefined
+        ? null
+        : formatRetryDelay(step.payload.delayMs)
+    return (
+      <div className="mt-1 flex flex-col gap-1 text-caption text-text-2">
+        <span className="break-all">
+          {step.payload.reason ?? "请求失败"}
+          {delay ? ` · 等待 ${delay}` : ""}
+          {step.payload.status ? ` · HTTP ${step.payload.status}` : ""}
+          {step.payload.discardedChars
+            ? ` · 已丢弃 ${step.payload.discardedChars} 字部分输出`
+            : ""}
+        </span>
+        {step.payload.error ? (
+          <span className="line-clamp-3 break-all text-text-3">
+            {step.payload.error}
+          </span>
+        ) : null}
+      </div>
     )
   }
   // 技能：正文前挂 skillId chip；工具调用：结果前挂参数 chip
@@ -622,7 +658,7 @@ function InlineStepCard({ step, last }: { step: ProcessStep; last: boolean }) {
           >
             {inlineLabel(step, running)}
           </span>
-          {!running ? (
+          {!running && step.kind !== "retry" ? (
             <span className="shrink-0 text-caption text-text-3 tabular-nums">
               {formatDuration(step.durationMs)}
             </span>
@@ -642,21 +678,27 @@ function InlineStepCard({ step, last }: { step: ProcessStep; last: boolean }) {
 
 /* ============ 工具分组行（对标 ZCode 的「已查阅 N 项 / 已执行 N 命令 / 已修改 N 个文件」） ============ */
 
-/** 时间线条目：单步骤，或连续同类工具步骤聚合的分组 */
+/** 时间线条目：单步骤，或连续同类工具 / 自动重试步骤聚合的分组 */
 type TimelineEntry =
   | { type: "step"; step: ProcessStep }
-  | { type: "group"; kind: "read" | "command" | "write"; steps: ProcessStep[] }
+  | {
+      type: "group"
+      kind: "read" | "command" | "write" | "retry"
+      steps: ProcessStep[]
+    }
 
 const GROUP_META: Record<
-  "read" | "command" | "write",
+  "read" | "command" | "write" | "retry",
   { icon: LucideIcon; label: (count: number) => string }
 > = {
   read: { icon: Search, label: (count) => `已查阅 ${count} 项` },
   command: { icon: Terminal, label: (count) => `已执行 ${count} 命令` },
   write: { icon: FilePlus2, label: (count) => `已修改 ${count} 个文件` },
+  // B-01：连续自动重试收敛为一行，展开看每次的「第 N/M 次重试」明细
+  retry: { icon: RotateCw, label: (count) => `已自动重试 ${count} 次` },
 }
 
-/** 连续的同类步骤聚合：tool_call/file_read → 查阅组；command → 命令组；file_write → 写入组 */
+/** 连续同类步骤聚合：tool_call/file_read → 查阅组；command → 命令组；file_write → 写入组；retry → 重试组 */
 function buildEntries(steps: ProcessStep[]): TimelineEntry[] {
   const entries: TimelineEntry[] = []
   for (const step of steps) {
@@ -678,6 +720,12 @@ function buildEntries(steps: ProcessStep[]): TimelineEntry[] {
         last.steps.push(step)
       } else {
         entries.push({ type: "group", kind: "write", steps: [step] })
+      }
+    } else if (step.kind === "retry") {
+      if (last && last.type === "group" && last.kind === "retry") {
+        last.steps.push(step)
+      } else {
+        entries.push({ type: "group", kind: "retry", steps: [step] })
       }
     } else {
       entries.push({ type: "step", step })
@@ -722,6 +770,11 @@ function writeGroupStats(
   return seen ? { added, removed } : null
 }
 
+/** 重试等待毫秒 → 行内短文案（1 秒以下显示 ms） */
+function formatRetryDelay(ms: number): string {
+  return ms >= 1000 ? `${Math.round(ms / 1000)}s` : `${ms}ms`
+}
+
 /** 分组行：默认收起为一行；有步骤在运行时强制展开 */
 function GroupRow({
   entry,
@@ -739,9 +792,33 @@ function GroupRow({
   const open = running || (userOpen ?? false)
   const meta = GROUP_META[entry.kind]
   const Icon = meta.icon
-  const duration = entry.steps.reduce((sum, step) => sum + step.durationMs, 0)
+  // B-02：组内含并行步骤时按墙钟区间计耗时（最大结束 - 最小开始）。
+  // 并行步骤的 durationMs 互不重叠，求和会虚高；分波执行（>10 项）也能正确累加
+  const parallel = entry.steps.some((step) => step.payload.parallel)
+  const duration = parallel
+    ? Math.max(
+        0,
+        Math.max(...entry.steps.map((step) => step.startedAt + step.durationMs)) -
+          Math.min(...entry.steps.map((step) => step.startedAt))
+      )
+    : entry.steps.reduce((sum, step) => sum + step.durationMs, 0)
   const failed = entry.steps.some((step) => step.status === "failed")
   const stats = entry.kind === "write" ? writeGroupStats(entry.steps) : null
+  // B-01：重试组行内汇总原因与总等待；逐次明细收进展开区
+  const retryReasons =
+    entry.kind === "retry"
+      ? Array.from(
+          new Set(
+            entry.steps
+              .map((step) => step.payload.reason)
+              .filter((reason): reason is string => Boolean(reason))
+          )
+        )
+      : []
+  const retryWaitMs =
+    entry.kind === "retry"
+      ? entry.steps.reduce((sum, step) => sum + (step.payload.delayMs ?? 0), 0)
+      : 0
 
   return (
     <div className="flex flex-col gap-2">
@@ -771,6 +848,24 @@ function GroupRow({
           <span className="text-body-sm font-medium text-text-2">
             {meta.label(entry.steps.length)}
           </span>
+          {/* B-02：同批只读工具组内并发——组头标记，展开可见各步骤同时运行 */}
+          {parallel ? (
+            <span
+              className="shrink-0 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 text-caption font-medium text-text-3"
+              title="同批工具并发执行：组内步骤同时运行，耗时按墙钟区间计"
+            >
+              并行
+            </span>
+          ) : null}
+          {/* 重试组：失败原因（去重）随行展示，逐次明细展开可见 */}
+          {retryReasons.length > 0 ? (
+            <span
+              className="min-w-0 truncate text-caption text-text-3"
+              title={retryReasons.join(" / ")}
+            >
+              {retryReasons.join(" / ")}
+            </span>
+          ) : null}
           {/* 写入组：聚合增删行数随行展示（+绿 / -红） */}
           {stats ? (
             <span className="shrink-0 text-caption font-medium tabular-nums">
@@ -787,6 +882,12 @@ function GroupRow({
               <Loader2 className="size-3 animate-spin" />
               运行中
             </span>
+          ) : entry.kind === "retry" ? (
+            retryWaitMs > 0 ? (
+              <span className="shrink-0 text-caption text-text-3 tabular-nums">
+                共等待 {formatRetryDelay(retryWaitMs)}
+              </span>
+            ) : null
           ) : (
             <span className="shrink-0 text-caption text-text-3 tabular-nums">
               {formatDuration(duration)}

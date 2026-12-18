@@ -219,6 +219,25 @@ export function providerTestConnection(
   return invoke("provider_test_connection", { provider, model })
 }
 
+/* ============ 辅助模型请求（A-04：压缩摘要等非主任务请求） ============ */
+
+export type AuxRequestResult = {
+  text: string
+  usage: { inputTokens: number; outputTokens: number; approx: boolean; latencyMs: number }
+}
+
+/** 辅助模型请求：独立轻量通道（不走轮次循环、不带工具面）；system 提示词由后端按
+ * operation 提供（单一事实源），usage 随结果返回供「压缩请求单独计入用量」 */
+export function agentAuxRequest(input: {
+  provider: unknown
+  model: unknown
+  operation: "compact"
+  text: string
+  maxOutputTokens?: number
+}): Promise<AuxRequestResult> {
+  return invoke<AuxRequestResult>("agent_aux_request", input)
+}
+
 /* ============ 项目工作区（真实文件清单 / 内容预览） ============ */
 
 export type FsEntry = { path: string; kind: "file" | "folder" }

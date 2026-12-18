@@ -42,7 +42,7 @@ import {
   useProjectFiles,
   type ComposerTrigger,
 } from "@/lib/composer-context"
-import { COMPACT_THRESHOLD } from "@/lib/context-usage"
+import { DEFAULT_COMPACT_THRESHOLD } from "@/lib/context-usage"
 import { formatTokensCompact } from "@/lib/format"
 import { readStored } from "@/lib/local-store"
 import { useWorkbench } from "@/lib/store"
@@ -63,12 +63,12 @@ import { ModelPicker } from "./model-picker"
 /** 输入区最大高度（px，约 7 行），超出后内部滚动 */
 const MAX_EDITOR_HEIGHT = 168
 
-/** 上下文环形进度（真实数据）：ratio 决定弧长与颜色（>70% 赭黄、>85% 胭脂，与自动压缩阈值对齐） */
-function ContextRing({ ratio }: { ratio: number }) {
+/** 上下文环形进度（真实数据）：ratio 决定弧长与颜色（>70% 赭黄、超过自动压缩阈值胭脂） */
+function ContextRing({ ratio, threshold }: { ratio: number; threshold: number }) {
   const clamped = Math.max(0, Math.min(1, ratio))
   const circumference = 2 * Math.PI * 6
   const color =
-    clamped > COMPACT_THRESHOLD
+    clamped > threshold
       ? "var(--status-danger)"
       : clamped > 0.7
         ? "var(--status-warning)"
@@ -104,11 +104,14 @@ function ContextRing({ ratio }: { ratio: number }) {
  */
 function ContextUsageChip({
   contextInfo,
+  thresholdRatio = DEFAULT_COMPACT_THRESHOLD,
   onCompact,
   autoCompact = true,
   onAutoCompactChange,
 }: {
   contextInfo: ContextUsageInfo
+  /** 自动压缩阈值（扣减式窗口比例，会话页按模型窗口与输出预留算出） */
+  thresholdRatio?: number
   onCompact?: () => void
   autoCompact?: boolean
   onAutoCompactChange?: (next: boolean) => void
@@ -116,7 +119,7 @@ function ContextUsageChip({
   const ratio = Math.min(1, Math.max(0, contextInfo.used / contextInfo.total))
   const percent = Math.round(ratio * 100)
   const approxMark = contextInfo.approx ? "~" : ""
-  const thresholdPercent = Math.round(COMPACT_THRESHOLD * 100)
+  const thresholdPercent = Math.round(thresholdRatio * 100)
   const remaining = Math.max(0, contextInfo.total - contextInfo.used)
   return (
     <Popover>
@@ -126,7 +129,7 @@ function ContextUsageChip({
           aria-label={`上下文已用 ${percent}%，查看明细`}
           className="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-label font-medium text-text-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 aria-expanded:bg-surface-hover"
         >
-          <ContextRing ratio={ratio} />
+          <ContextRing ratio={ratio} threshold={thresholdRatio} />
           {approxMark}
           {percent}%
         </button>
@@ -147,7 +150,7 @@ function ContextUsageChip({
           <div
             className={cn(
               "h-full rounded-full transition-[width] duration-500",
-              ratio > COMPACT_THRESHOLD
+              ratio > thresholdRatio
                 ? "bg-status-danger"
                 : ratio > 0.7
                   ? "bg-status-warning"
@@ -204,7 +207,7 @@ function ContextUsageChip({
             <Scissors className="size-4 text-text-2" />
             压缩上下文
             <span className="ml-auto text-label font-normal text-text-3">
-              保留最近 2 轮
+              按预算保留最近轮次
             </span>
           </PopoverItem>
         ) : null}
@@ -593,6 +596,8 @@ export const Composer = React.forwardRef<ComposerHandle, {
   onStop?: () => void
   /** 上下文用量（会话页传入，渲染真实数据的环形进度） */
   contextInfo?: ContextUsageInfo | null
+  /** 自动压缩阈值（扣减式窗口比例；会话页按模型窗口与输出预留算出） */
+  thresholdRatio?: number
   /** 手动压缩上下文（会话页传入；无压缩空间时由调用方提示） */
   onCompactContext?: () => void
   /** 达到阈值自动压缩开关（会话页传入） */
@@ -606,6 +611,7 @@ export const Composer = React.forwardRef<ComposerHandle, {
     busy = false,
     onStop,
     contextInfo = null,
+    thresholdRatio = DEFAULT_COMPACT_THRESHOLD,
     onCompactContext,
     autoCompact = true,
     onAutoCompactChange,
@@ -1166,6 +1172,7 @@ export const Composer = React.forwardRef<ComposerHandle, {
           {contextInfo ? (
             <ContextUsageChip
               contextInfo={contextInfo}
+              thresholdRatio={thresholdRatio}
               onCompact={onCompactContext}
               autoCompact={autoCompact}
               onAutoCompactChange={onAutoCompactChange}

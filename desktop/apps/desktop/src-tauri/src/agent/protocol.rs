@@ -40,6 +40,9 @@ pub mod event {
     /// 模型本步既有正文又有工具调用：已流出的正文折进过程块「说明」条目，
     /// 消息正文清空重新累积（对标 ZCode：中间步文本不丢弃，但不是最终回答）
     pub const ANSWER_RETRACT: &str = "answer.retract";
+    /// 模型步自动重试（B-01）：上一次尝试失败，已流出的部分正文 / 思考须丢弃，
+    /// 前端清空本轮累积后重放（data: { discardedChars }）
+    pub const ANSWER_RESET: &str = "answer.reset";
 }
 
 /* ============ 步骤与载荷 ============ */
@@ -53,6 +56,10 @@ pub mod step_kind {
     pub const COMMAND: &str = "command";
     pub const FILE_READ: &str = "file_read";
     pub const FILE_WRITE: &str = "file_write";
+    /// 上下文压缩（A-04/B-03：轮内 microcompact / reactive 超窗恢复）
+    pub const COMPACT: &str = "compact";
+    /// 自动重试（B-01：请求失败，第 N 次重试）
+    pub const RETRY: &str = "retry";
 }
 
 /// 审批结论（与 store.tsx ConfirmVerdict 对齐）

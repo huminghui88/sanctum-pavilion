@@ -15,7 +15,7 @@
 //! - 安全阀以提醒为主：连续相同调用注入提醒；硬上限仅在失控时收口。
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -23,6 +23,7 @@ use serde_json::{json, Value};
 use tauri::ipc::Channel;
 use tokio::sync::{mpsc, Notify};
 
+use super::compact;
 use super::protocol::{
     event, step_kind, AgentRunInput, ConfirmRequest, ConfirmResponse, ConfirmVerdict, Envelope,
     PlanTodo, RetrievalHit, RetrievalRecord, TurnResult, TurnUsage, WrittenFile,
@@ -102,6 +103,8 @@ struct TurnCtx<'a> {
     cancel: Arc<AtomicBool>,
     notify: Arc<Notify>,
     step_seed: i64,
+    /// 并行批次 id 种子（B-02：组内并发步骤共享 batchId，前端据此呈现）
+    parallel_seed: u32,
     /// 未闭合步骤 → 开始时刻（中断时按序收敛）
     open: Vec<(String, i64)>,
     /// 轮内对话历史（provider 无关；投影在请求时进行）
@@ -192,10 +195,37 @@ impl TurnCtx<'_> {
             Some(index) => self.open.remove(index).1,
             None => now_ms(),
         };
+        self.emit_step_status(step_id, failed, exit_code, error, (now_ms() - started).max(1));
+    }
+
+    /// 收口步骤并写入实测耗时（B-02 并行组：duration 只计执行时间，不掺
+    /// 创建到落账之间的调度 / 呈现时间，组内耗时才有可比性）
+    fn finish_step_with_duration(
+        &mut self,
+        step_id: &str,
+        failed: bool,
+        duration_ms: i64,
+        exit_code: Option<i64>,
+        error: Option<&str>,
+    ) {
+        if let Some(index) = self.open.iter().position(|(id, _)| id == step_id) {
+            self.open.remove(index);
+        }
+        self.emit_step_status(step_id, failed, exit_code, error, duration_ms.max(1));
+    }
+
+    fn emit_step_status(
+        &self,
+        step_id: &str,
+        failed: bool,
+        exit_code: Option<i64>,
+        error: Option<&str>,
+        duration_ms: i64,
+    ) {
         let mut data = json!({
             "stepId": step_id,
             "status": if failed { "failed" } else { "done" },
-            "durationMs": (now_ms() - started).max(1),
+            "durationMs": duration_ms,
         });
         if let Some(code) = exit_code {
             data["exitCode"] = json!(code);
@@ -239,7 +269,19 @@ enum GuardOutcome {
     Aborted,
 }
 
-/// HITL 决策矩阵：full 全放行；auto 仅高风险询问；confirm 逐次询问
+/// HITL 决策矩阵（纯判定，供单测锚定）：低风险（读取 / 列目录 / 检索）
+/// 一律放行；中风险仅 confirm 档询问；高风险 confirm / auto 都询问；
+/// full 全放行。对标 ZCode 工具元数据 `needsApproval`：只读工具不询问。
+fn approval_required(mode: &str, risk: tools::Risk) -> bool {
+    match mode {
+        "full" => false,
+        "auto" => risk == tools::Risk::High,
+        // confirm 与未知模式：低风险放行，其余逐次询问
+        _ => risk != tools::Risk::Low,
+    }
+}
+
+/// HITL 决策矩阵：full 全放行；auto 仅高风险询问；confirm 中 / 高风险询问
 /// （低风险直接放行）。询问前先把步骤置 pending。
 async fn guard_confirm(
     ctx: &mut TurnCtx<'_>,
@@ -249,8 +291,7 @@ async fn guard_confirm(
     risk: tools::Risk,
 ) -> GuardOutcome {
     let risk_str = risk.as_str();
-    let mode = ctx.input.mode.as_str();
-    if mode == "full" || (mode == "auto" && risk != tools::Risk::High) {
+    if !approval_required(ctx.input.mode.as_str(), risk) {
         return GuardOutcome::Allowed;
     }
     ctx.update_step(step_id, json!({ "confirm": "pending", "risk": risk_str }));
@@ -291,6 +332,10 @@ const INTERRUPTED_TOOL_TEXT: &str =
 
 /* ============ 工具批次执行 ============ */
 
+/// 并行批次内并发上限（对齐 ZCode `DEFAULT_MAX_CONCURRENCY = 10`）：同批连续
+/// 只读调用超过该数量时按波次推进，避免瞬时打满文件 / 网络资源。
+const MAX_PARALLEL_TOOLS: usize = 10;
+
 struct BatchOutcome {
     aborted: bool,
     plan_rejected: bool,
@@ -299,8 +344,67 @@ struct BatchOutcome {
     plan_entered: bool,
 }
 
-/// 执行一次模型步返回的全部工具调用（顺序执行；每个调用必有结果）。
-/// 计划模式闸门 + 权限矩阵在此层判定。
+/// 调度分组：连续只读调用组成一个「组内并发」批次；写文件 / 命令 / 控制类
+/// 工具单独成组并作为屏障（组间串行）。与 ZCode `scheduler.ts::groupByParallel`
+/// 同构——当前工具调用没有依赖边（ZCode 的 `dependsOn` 也恒为空），故无需拓扑排序。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ToolGroup {
+    Serial(usize),
+    Parallel(Vec<usize>),
+}
+
+/// 纯分组函数（模型顺序不变）：连续 `Concurrency::Parallel` 累积，满
+/// `MAX_PARALLEL_TOOLS` 先冲刷；长度 1 的候选降级为串行（保留现有逐字流式
+/// 呈现）；未知工具 / 串行工具是屏障。
+fn plan_tool_groups(descriptors: &[Option<tools::Descriptor>]) -> Vec<ToolGroup> {
+    fn flush(run: &mut Vec<usize>, groups: &mut Vec<ToolGroup>) {
+        match run.len() {
+            0 => {}
+            1 => {
+                groups.push(ToolGroup::Serial(run[0]));
+                run.clear();
+            }
+            _ => groups.push(ToolGroup::Parallel(std::mem::take(run))),
+        }
+    }
+
+    let mut groups = Vec::new();
+    let mut run: Vec<usize> = Vec::new();
+    for (index, descriptor) in descriptors.iter().enumerate() {
+        let parallel = descriptor
+            .as_ref()
+            .map(|descriptor| descriptor.concurrency == tools::Concurrency::Parallel)
+            .unwrap_or(false);
+        if parallel {
+            run.push(index);
+            if run.len() >= MAX_PARALLEL_TOOLS {
+                flush(&mut run, &mut groups);
+            }
+        } else {
+            flush(&mut run, &mut groups);
+            groups.push(ToolGroup::Serial(index));
+        }
+    }
+    flush(&mut run, &mut groups);
+    groups
+}
+
+/// 一个串行调用 / 并行组落定后的走向
+enum CallFlow {
+    Next,
+    Abort,
+    PlanRejected,
+}
+
+/// 工具结果正文的呈现方式：串行工具沿用逐字流式；并行组一次送达
+/// （否则 N 份长结果会重新排队，抵消并发收益）
+enum BodyMode {
+    Stream,
+    Instant,
+}
+
+/// 执行一次模型步返回的全部工具调用（组间串行、组内并发；每个调用必有结果）。
+/// 计划模式闸门 + 权限矩阵 + 审批前置在此层判定。
 async fn execute_batch(
     ctx: &mut TurnCtx<'_>,
     calls: &[ToolCall],
@@ -308,149 +412,323 @@ async fn execute_batch(
 ) -> BatchOutcome {
     let mut outcome =
         BatchOutcome { aborted: false, plan_rejected: false, plan_approved: false, plan_entered: false };
-    for (index, call) in calls.iter().enumerate() {
+    let descriptors: Vec<Option<tools::Descriptor>> = calls
+        .iter()
+        .map(|call| {
+            tools::describe(
+                &call.name,
+                &call.arguments,
+                &ctx.input.workspace_roots,
+                &ctx.mcp_index,
+            )
+        })
+        .collect();
+    // 分组只看并发声明（与参数无关）；执行时重算 describe——write_file 的
+    // 「新建 / 重写」按文件当前是否存在判定，同批前序写入可能改变它
+    let mcp_index = ctx.mcp_index.clone();
+    let mut completed = vec![false; calls.len()];
+
+    for group in plan_tool_groups(&descriptors) {
         if ctx.cancelled() {
-            fill_remaining(ctx, calls, index);
+            fill_uncompleted(ctx, calls, &completed);
             outcome.aborted = true;
             return outcome;
         }
-        // 控制类工具
-        let descriptor = tools::describe(
-            &call.name,
-            &call.arguments,
-            &ctx.input.workspace_roots,
-            &ctx.mcp_index,
+        let flow = match group {
+            ToolGroup::Serial(index) => {
+                execute_serial_call(
+                    ctx,
+                    calls,
+                    index,
+                    plan_mode,
+                    &mcp_index,
+                    &mut completed,
+                    &mut outcome,
+                )
+                .await
+            }
+            ToolGroup::Parallel(indices) => {
+                execute_parallel_group(
+                    ctx,
+                    calls,
+                    &indices,
+                    plan_mode,
+                    &mcp_index,
+                    &mut completed,
+                )
+                .await
+            }
+        };
+        match flow {
+            CallFlow::Next => {}
+            CallFlow::Abort => {
+                fill_uncompleted(ctx, calls, &completed);
+                outcome.aborted = true;
+                break;
+            }
+            CallFlow::PlanRejected => {
+                outcome.plan_rejected = true;
+                break;
+            }
+        }
+    }
+    outcome
+}
+
+/// 串行调用（含未知工具 / 控制类工具 / 审批 / 真实执行）
+async fn execute_serial_call(
+    ctx: &mut TurnCtx<'_>,
+    calls: &[ToolCall],
+    index: usize,
+    plan_mode: bool,
+    mcp_index: &HashMap<String, McpToolRef>,
+    completed: &mut [bool],
+    outcome: &mut BatchOutcome,
+) -> CallFlow {
+    let call = &calls[index];
+    let descriptor = tools::describe(
+        &call.name,
+        &call.arguments,
+        &ctx.input.workspace_roots,
+        mcp_index,
+    );
+    let Some(descriptor) = descriptor else {
+        // 未知工具：错误结果 + 失败卡片（保持 call/result 配对）
+        let step_id = ctx.create_step(
+            step_kind::TOOL_CALL,
+            "未知工具",
+            Some(json!({ "args": call.name, "risk": "low" })),
         );
-        let Some(descriptor) = descriptor else {
-            // 未知工具：错误结果 + 失败卡片（保持 call/result 配对）
-            let step_id = ctx.create_step(
-                step_kind::TOOL_CALL,
-                "未知工具",
-                Some(json!({ "args": call.name, "risk": "low" })),
-            );
-            ctx.gap(60).await.unwrap_or_else(|_| {});
-            let text = format!("未知工具：{}。可用工具见系统提示。", call.name);
-            ctx.stream_into(&step_id, &text, FAST_TICK_MS).await.unwrap_or_else(|_| {});
-            ctx.finish_step(&step_id, true, None, Some(&text));
+        ctx.gap(60).await.unwrap_or_else(|_| {});
+        let text = format!("未知工具：{}。可用工具见系统提示。", call.name);
+        ctx.stream_into(&step_id, &text, FAST_TICK_MS).await.unwrap_or_else(|_| {});
+        ctx.finish_step(&step_id, true, None, Some(&text));
+        ctx.history.push(ModelMessage::Tool {
+            tool_call_id: call.id.clone(),
+            content: format!("<tool_use_error>Error: 未知工具：{}</tool_use_error>", call.name),
+            is_error: true,
+        });
+        completed[index] = true;
+        return CallFlow::Next;
+    };
+
+    match descriptor.control {
+        tools::Control::TodoWrite => {
+            if let Some(text) = handle_todo_write(ctx, &call.arguments).await {
+                ctx.history.push(ModelMessage::Tool {
+                    tool_call_id: call.id.clone(),
+                    content: text,
+                    is_error: false,
+                });
+            } else {
+                ctx.history.push(ModelMessage::Tool {
+                    tool_call_id: call.id.clone(),
+                    content: "<tool_use_error>todos 不能为空（至少一条 content/status）</tool_use_error>".to_string(),
+                    is_error: true,
+                });
+            }
+            completed[index] = true;
+            return CallFlow::Next;
+        }
+        tools::Control::TodoRead => {
             ctx.history.push(ModelMessage::Tool {
                 tool_call_id: call.id.clone(),
-                content: format!("<tool_use_error>Error: 未知工具：{}</tool_use_error>", call.name),
-                is_error: true,
+                content: handle_todo_read(ctx),
+                is_error: false,
             });
-            continue;
-        };
-
-        match descriptor.control {
-            tools::Control::TodoWrite => {
-                if let Some(text) = handle_todo_write(ctx, &call.arguments).await {
+            completed[index] = true;
+            return CallFlow::Next;
+        }
+        tools::Control::EnterPlan => {
+            if plan_mode {
+                ctx.history.push(ModelMessage::Tool {
+                    tool_call_id: call.id.clone(),
+                    content: "<tool_use_error>当前已在计划模式，无需重复进入。继续只读探索，就绪后用 exit_plan_mode 提交计划。</tool_use_error>".to_string(),
+                    is_error: true,
+                });
+            } else {
+                outcome.plan_entered = true;
+                ctx.history.push(ModelMessage::Tool {
+                    tool_call_id: call.id.clone(),
+                    content: ENTER_PLAN_TEXT.to_string(),
+                    is_error: false,
+                });
+            }
+            completed[index] = true;
+            return CallFlow::Next;
+        }
+        tools::Control::AskUser => {
+            match handle_ask_user(ctx, &call.arguments).await {
+                AskOutcome::Answered(text) => {
                     ctx.history.push(ModelMessage::Tool {
                         tool_call_id: call.id.clone(),
                         content: text,
                         is_error: false,
                     });
-                } else {
+                }
+                AskOutcome::Invalid(text) => {
                     ctx.history.push(ModelMessage::Tool {
                         tool_call_id: call.id.clone(),
-                        content: "<tool_use_error>todos 不能为空（至少一条 content/status）</tool_use_error>".to_string(),
+                        content: format!("<tool_use_error>{text}</tool_use_error>"),
                         is_error: true,
                     });
                 }
-                continue;
+                AskOutcome::Aborted => {
+                    // 与既有语义一致：当前提问不补结果，直接收口本轮
+                    completed[index] = true;
+                    return CallFlow::Abort;
+                }
             }
-            tools::Control::TodoRead => {
-                ctx.history.push(ModelMessage::Tool {
-                    tool_call_id: call.id.clone(),
-                    content: handle_todo_read(ctx),
-                    is_error: false,
-                });
-                continue;
-            }
-            tools::Control::EnterPlan => {
-                if plan_mode {
+            completed[index] = true;
+            return CallFlow::Next;
+        }
+        tools::Control::ExitPlan => {
+            match handle_exit_plan(ctx, &call.arguments, plan_mode).await {
+                ExitPlanOutcome::Approved(text) => {
+                    outcome.plan_approved = true;
                     ctx.history.push(ModelMessage::Tool {
                         tool_call_id: call.id.clone(),
-                        content: "<tool_use_error>当前已在计划模式，无需重复进入。继续只读探索，就绪后用 exit_plan_mode 提交计划。</tool_use_error>".to_string(),
-                        is_error: true,
-                    });
-                } else {
-                    outcome.plan_entered = true;
-                    ctx.history.push(ModelMessage::Tool {
-                        tool_call_id: call.id.clone(),
-                        content: ENTER_PLAN_TEXT.to_string(),
+                        content: text,
                         is_error: false,
                     });
                 }
-                continue;
-            }
-            tools::Control::AskUser => {
-                match handle_ask_user(ctx, &call.arguments).await {
-                    AskOutcome::Answered(text) => {
-                        ctx.history.push(ModelMessage::Tool {
-                            tool_call_id: call.id.clone(),
-                            content: text,
-                            is_error: false,
-                        });
-                    }
-                    AskOutcome::Invalid(text) => {
-                        ctx.history.push(ModelMessage::Tool {
-                            tool_call_id: call.id.clone(),
-                            content: format!("<tool_use_error>{text}</tool_use_error>"),
-                            is_error: true,
-                        });
-                    }
-                    AskOutcome::Aborted => {
-                        fill_remaining(ctx, calls, index + 1);
-                        outcome.aborted = true;
-                        return outcome;
-                    }
+                ExitPlanOutcome::Rejected(text) => {
+                    ctx.history.push(ModelMessage::Tool {
+                        tool_call_id: call.id.clone(),
+                        content: text,
+                        is_error: false,
+                    });
+                    completed[index] = true;
+                    return CallFlow::PlanRejected;
                 }
-                continue;
-            }
-            tools::Control::ExitPlan => {
-                match handle_exit_plan(ctx, &call.arguments, plan_mode).await {
-                    ExitPlanOutcome::Approved(text) => {
-                        outcome.plan_approved = true;
-                        ctx.history.push(ModelMessage::Tool {
-                            tool_call_id: call.id.clone(),
-                            content: text,
-                            is_error: false,
-                        });
-                    }
-                    ExitPlanOutcome::Rejected(text) => {
-                        outcome.plan_rejected = true;
-                        ctx.history.push(ModelMessage::Tool {
-                            tool_call_id: call.id.clone(),
-                            content: text,
-                            is_error: false,
-                        });
-                        return outcome;
-                    }
-                    ExitPlanOutcome::Aborted => {
-                        fill_remaining(ctx, calls, index + 1);
-                        outcome.aborted = true;
-                        return outcome;
-                    }
-                    ExitPlanOutcome::Invalid(text) => {
-                        ctx.history.push(ModelMessage::Tool {
-                            tool_call_id: call.id.clone(),
-                            content: format!("<tool_use_error>{text}</tool_use_error>"),
-                            is_error: true,
-                        });
-                    }
+                ExitPlanOutcome::Aborted => {
+                    completed[index] = true;
+                    return CallFlow::Abort;
                 }
-                continue;
+                ExitPlanOutcome::Invalid(text) => {
+                    ctx.history.push(ModelMessage::Tool {
+                        tool_call_id: call.id.clone(),
+                        content: format!("<tool_use_error>{text}</tool_use_error>"),
+                        is_error: true,
+                    });
+                }
             }
-            tools::Control::None => {}
+            completed[index] = true;
+            return CallFlow::Next;
         }
+        tools::Control::None => {}
+    }
 
-        // 计划模式闸门：只读放行，其余拒绝（工具定义照常暴露，对标 ZCode）
+    // 计划模式闸门：只读放行，其余拒绝（工具定义照常暴露，对标 ZCode）
+    if plan_mode && !plan_mode_allowed(&call.name, descriptor.risk) {
+        let step_id = ctx.create_step(
+            descriptor.kind,
+            &descriptor.title,
+            Some(merge_risk(&descriptor.payload, descriptor.risk)),
+        );
+        ctx.gap(60).await.unwrap_or_else(|_| {});
+        ctx.update_step(&step_id, json!({ "confirm": "skipped", "risk": descriptor.risk.as_str() }));
+        ctx.finish_step(&step_id, false, None, None);
+        ctx.history.push(ModelMessage::Tool {
+            tool_call_id: call.id.clone(),
+            content: format!("<tool_use_error>{PLAN_MODE_DENY_TEXT}</tool_use_error>"),
+            is_error: true,
+        });
+        completed[index] = true;
+        return CallFlow::Next;
+    }
+
+    // 步骤卡 + 审批
+    let step_id = ctx.create_step(
+        descriptor.kind,
+        &descriptor.title,
+        Some(merge_risk(&descriptor.payload, descriptor.risk)),
+    );
+    let detail = approval_detail(&call.name, &call.arguments, &descriptor.title);
+    match guard_confirm(ctx, &step_id, &descriptor.title, &detail, descriptor.risk).await {
+        GuardOutcome::Aborted => {
+            ctx.finish_step(&step_id, false, None, None);
+            ctx.history.push(ModelMessage::Tool {
+                tool_call_id: call.id.clone(),
+                content: INTERRUPTED_TOOL_TEXT.to_string(),
+                is_error: true,
+            });
+            completed[index] = true;
+            return CallFlow::Abort;
+        }
+        GuardOutcome::Denied => {
+            ctx.update_step(&step_id, json!({ "confirm": "skipped", "risk": descriptor.risk.as_str() }));
+            ctx.finish_step(&step_id, false, None, None);
+            ctx.history.push(ModelMessage::Tool {
+                tool_call_id: call.id.clone(),
+                content: DENIED_TEXT.to_string(),
+                is_error: true,
+            });
+            completed[index] = true;
+            return CallFlow::Next;
+        }
+        GuardOutcome::Allowed => {}
+    }
+    ctx.update_step(&step_id, json!({ "confirm": "approved", "risk": descriptor.risk.as_str() }));
+
+    // 真实执行（串行）
+    let execution = tools::execute(ctx.state, ctx.input, call, mcp_index).await;
+    if settle_tool_execution(ctx, call, &step_id, execution, BodyMode::Stream, None).await {
+        ctx.history.push(ModelMessage::Tool {
+            tool_call_id: call.id.clone(),
+            content: INTERRUPTED_TOOL_TEXT.to_string(),
+            is_error: true,
+        });
+        completed[index] = true;
+        return CallFlow::Abort;
+    }
+    completed[index] = true;
+    let _ = ctx.gap(STEP_GAP_MS).await;
+    CallFlow::Next
+}
+
+/// 并行组：先在**任何执行之前**完成逐项建卡 / 计划闸门 / 审批（统一闸门），
+/// 再组内并发执行；结果按模型调用顺序落步骤卡与历史（与完成顺序无关）。
+async fn execute_parallel_group(
+    ctx: &mut TurnCtx<'_>,
+    calls: &[ToolCall],
+    indices: &[usize],
+    plan_mode: bool,
+    mcp_index: &HashMap<String, McpToolRef>,
+    completed: &mut [bool],
+) -> CallFlow {
+    // future 只借用这些与 ctx 无关的引用（state / input 是轮级共享引用）
+    let state = ctx.state;
+    let input = ctx.input;
+    ctx.parallel_seed += 1;
+    let batch_id = format!("parallel-{}", ctx.parallel_seed);
+    let batch_size = indices.len();
+    let mut run: Vec<(usize, String)> = Vec::new();
+
+    // 1) 统一闸门：建卡 → 计划模式 → 审批，全部落定后才开始执行
+    for &index in indices {
+        if ctx.cancelled() {
+            // 已建卡的成员按中断收口；结果的兜底补齐统一由 execute_batch 做
+            for (_, step_id) in &run {
+                ctx.finish_step(step_id, true, None, Some("已中断"));
+            }
+            return CallFlow::Abort;
+        }
+        let call = &calls[index];
+        let descriptor = tools::describe(
+            &call.name,
+            &call.arguments,
+            &ctx.input.workspace_roots,
+            mcp_index,
+        )
+        .expect("parallel group must carry a descriptor");
+        let mut payload = merge_risk(&descriptor.payload, descriptor.risk);
+        payload["parallel"] = json!(true);
+        payload["batchId"] = json!(batch_id);
+        payload["batchSize"] = json!(batch_size);
+        let step_id = ctx.create_step(descriptor.kind, &descriptor.title, Some(payload));
+
         if plan_mode && !plan_mode_allowed(&call.name, descriptor.risk) {
-            let step_id = ctx.create_step(
-                descriptor.kind,
-                &descriptor.title,
-                Some(merge_risk(&descriptor.payload, descriptor.risk)),
-            );
-            ctx.gap(60).await.unwrap_or_else(|_| {});
             ctx.update_step(&step_id, json!({ "confirm": "skipped", "risk": descriptor.risk.as_str() }));
             ctx.finish_step(&step_id, false, None, None);
             ctx.history.push(ModelMessage::Tool {
@@ -458,27 +736,15 @@ async fn execute_batch(
                 content: format!("<tool_use_error>{PLAN_MODE_DENY_TEXT}</tool_use_error>"),
                 is_error: true,
             });
+            completed[index] = true;
             continue;
         }
 
-        // 步骤卡 + 审批
-        let step_id = ctx.create_step(
-            descriptor.kind,
-            &descriptor.title,
-            Some(merge_risk(&descriptor.payload, descriptor.risk)),
-        );
         let detail = approval_detail(&call.name, &call.arguments, &descriptor.title);
         match guard_confirm(ctx, &step_id, &descriptor.title, &detail, descriptor.risk).await {
-            GuardOutcome::Aborted => {
-                ctx.finish_step(&step_id, false, None, None);
-                ctx.history.push(ModelMessage::Tool {
-                    tool_call_id: call.id.clone(),
-                    content: INTERRUPTED_TOOL_TEXT.to_string(),
-                    is_error: true,
-                });
-                fill_remaining(ctx, calls, index + 1);
-                outcome.aborted = true;
-                return outcome;
+            GuardOutcome::Allowed => {
+                ctx.update_step(&step_id, json!({ "confirm": "approved", "risk": descriptor.risk.as_str() }));
+                run.push((index, step_id));
             }
             GuardOutcome::Denied => {
                 ctx.update_step(&step_id, json!({ "confirm": "skipped", "risk": descriptor.risk.as_str() }));
@@ -488,79 +754,202 @@ async fn execute_batch(
                     content: DENIED_TEXT.to_string(),
                     is_error: true,
                 });
-                continue;
+                completed[index] = true;
             }
-            GuardOutcome::Allowed => {}
+            GuardOutcome::Aborted => {
+                ctx.finish_step(&step_id, false, None, None);
+                ctx.history.push(ModelMessage::Tool {
+                    tool_call_id: call.id.clone(),
+                    content: INTERRUPTED_TOOL_TEXT.to_string(),
+                    is_error: true,
+                });
+                completed[index] = true;
+                // 已通过前置、尚未执行的成员：卡片收口为中断（结果由 execute_batch 统一补）
+                for (_, run_step) in &run {
+                    ctx.finish_step(run_step, true, None, Some("已中断"));
+                }
+                return CallFlow::Abort;
+            }
         }
-        ctx.update_step(&step_id, json!({ "confirm": "approved", "risk": descriptor.risk.as_str() }));
+    }
+    if run.is_empty() {
+        return CallFlow::Next;
+    }
 
-        // 真实执行
-        let execution = tools::execute(ctx.state, ctx.input, call, &ctx.mcp_index).await;
-        if !execution.payload_extra.is_null() {
-            ctx.update_step(&step_id, execution.payload_extra.clone());
-        }
-        // 真实写入追踪（产出页签 / 跨轮操作摘要的数据源）
-        if matches!(call.name.as_str(), "write_file" | "edit_file") {
-            if let Some(path) = execution.payload_extra.get("path").and_then(Value::as_str) {
-                let created = execution
-                    .payload_extra
-                    .get("created")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let line_delta = execution
-                    .payload_extra
-                    .get("lineDelta")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let temporary = execution
-                    .payload_extra
-                    .get("temporary")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                record_written(&mut ctx.written, WrittenFile { path: path.to_string(), created, line_delta, temporary });
-            }
-        }
-        if let Some(record) = execution.retrieval {
-            ctx.retrieval_records.push(record);
-        }
-        if ctx.stream_into(&step_id, &execution.body, FAST_TICK_MS).await.is_err() {
-            ctx.finish_step(&step_id, true, None, Some("已中断"));
+    // 2) 执行前取消：组内成员全部按中断收口（不执行）；结果兜底由 execute_batch 补
+    if ctx.cancelled() {
+        for (index, step_id) in &run {
+            ctx.finish_step(step_id, true, None, Some("已中断"));
             ctx.history.push(ModelMessage::Tool {
-                tool_call_id: call.id.clone(),
+                tool_call_id: calls[*index].id.clone(),
                 content: INTERRUPTED_TOOL_TEXT.to_string(),
                 is_error: true,
             });
-            fill_remaining(ctx, calls, index + 1);
-            outcome.aborted = true;
-            return outcome;
+            completed[*index] = true;
         }
-        let error_text = if execution.failed { Some(execution.body.as_str()) } else { None };
-        ctx.finish_step(&step_id, execution.failed, None, error_text);
+        return CallFlow::Abort;
+    }
 
-        // 连续相同调用提醒（安全阀：提醒而非硬停，对标 ZCode anomaly 提醒）
-        let mut result_text = execution.model_text;
-        let signature = format!("{}:{}", call.name, canonical_args(&call.arguments));
-        if ctx.last_call.as_deref() == Some(signature.as_str()) {
-            ctx.same_call_count += 1;
-        } else {
-            ctx.last_call = Some(signature);
-            ctx.same_call_count = 1;
+    // 3) 组内并发：join_all 按输入顺序返回结果；每项单独实测耗时
+    let results = futures_util::future::join_all(run.iter().map(|(index, _)| {
+        let call = &calls[*index];
+        async move {
+            let started = std::time::Instant::now();
+            let execution = tools::execute(state, input, call, mcp_index).await;
+            (execution, started.elapsed().as_millis() as i64)
         }
-        if ctx.same_call_count >= SAME_CALL_REMIND_AT {
-            result_text.push_str(&format!(
-                "\n\n[提醒：你已经连续 {} 次以完全相同的入参调用 {}。不要原样重复；换一种做法，或基于已有结果继续推进。]",
-                ctx.same_call_count, call.name
-            ));
+    }))
+    .await;
+
+    // 4) 执行期间被取消：丢弃结果，按中断收口（与串行「执行后检查」同口径）
+    if ctx.cancelled() {
+        for (index, step_id) in &run {
+            ctx.finish_step(step_id, true, None, Some("已中断"));
+            ctx.history.push(ModelMessage::Tool {
+                tool_call_id: calls[*index].id.clone(),
+                content: INTERRUPTED_TOOL_TEXT.to_string(),
+                is_error: true,
+            });
+            completed[*index] = true;
+        }
+        return CallFlow::Abort;
+    }
+
+    // 5) 按模型调用顺序落账：历史 / 协议配对顺序与完成顺序无关
+    for ((index, step_id), (execution, elapsed)) in run.into_iter().zip(results) {
+        if settle_tool_execution(
+            ctx,
+            &calls[index],
+            &step_id,
+            execution,
+            BodyMode::Instant,
+            Some(elapsed),
+        )
+        .await
+        {
+            // Instant 模式无 await 点，理论上不会中断；兜底保持配对
+            ctx.history.push(ModelMessage::Tool {
+                tool_call_id: calls[index].id.clone(),
+                content: INTERRUPTED_TOOL_TEXT.to_string(),
+                is_error: true,
+            });
+            completed[index] = true;
+            return CallFlow::Abort;
+        }
+        completed[index] = true;
+    }
+    let _ = ctx.gap(STEP_GAP_MS).await;
+    CallFlow::Next
+}
+
+/// 工具结果落步骤卡与历史（串 / 并行共用）：payload 合并、写入 / 检索登记、
+/// 正文呈现、步骤收口、重复调用提醒、tool result 入史。
+/// 返回 true 表示流式呈现被中断（调用方补中断结果并收口本轮）。
+async fn settle_tool_execution(
+    ctx: &mut TurnCtx<'_>,
+    call: &ToolCall,
+    step_id: &str,
+    execution: tools::ToolOutcome,
+    mode: BodyMode,
+    measured_ms: Option<i64>,
+) -> bool {
+    if !execution.payload_extra.is_null() {
+        ctx.update_step(step_id, execution.payload_extra.clone());
+    }
+    // 真实写入追踪（产出页签 / 跨轮操作摘要的数据源）
+    if matches!(call.name.as_str(), "write_file" | "edit_file") {
+        if let Some(path) = execution.payload_extra.get("path").and_then(Value::as_str) {
+            let created = execution
+                .payload_extra
+                .get("created")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let line_delta = execution
+                .payload_extra
+                .get("lineDelta")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let temporary = execution
+                .payload_extra
+                .get("temporary")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            record_written(
+                &mut ctx.written,
+                WrittenFile { path: path.to_string(), created, line_delta, temporary },
+            );
+        }
+    }
+    if let Some(record) = execution.retrieval {
+        ctx.retrieval_records.push(record);
+    }
+
+    let error_text = if execution.failed { Some(execution.body.clone()) } else { None };
+    match mode {
+        BodyMode::Stream => {
+            if ctx.stream_into(step_id, &execution.body, FAST_TICK_MS).await.is_err() {
+                ctx.finish_step(step_id, true, None, Some("已中断"));
+                return true;
+            }
+        }
+        BodyMode::Instant => {
+            // 并行组：正文一次送达；耗时只计真实执行，不掺呈现时间
+            if !execution.body.is_empty() {
+                ctx.emit(
+                    event::STEP_DELTA,
+                    json!({ "stepId": step_id, "text": execution.body }),
+                );
+            }
+        }
+    }
+    match measured_ms {
+        Some(duration) => ctx.finish_step_with_duration(
+            step_id,
+            execution.failed,
+            duration,
+            None,
+            error_text.as_deref(),
+        ),
+        None => ctx.finish_step(step_id, execution.failed, None, error_text.as_deref()),
+    }
+
+    // 连续相同调用提醒（安全阀：提醒而非硬停，对标 ZCode anomaly 提醒）
+    let mut result_text = execution.model_text;
+    let signature = format!("{}:{}", call.name, canonical_args(&call.arguments));
+    if ctx.last_call.as_deref() == Some(signature.as_str()) {
+        ctx.same_call_count += 1;
+    } else {
+        ctx.last_call = Some(signature);
+        ctx.same_call_count = 1;
+    }
+    if ctx.same_call_count >= SAME_CALL_REMIND_AT {
+        result_text.push_str(&format!(
+            "\n\n[提醒：你已经连续 {} 次以完全相同的入参调用 {}。不要原样重复；换一种做法，或基于已有结果继续推进。]",
+            ctx.same_call_count, call.name
+        ));
+    }
+    ctx.history.push(ModelMessage::Tool {
+        tool_call_id: call.id.clone(),
+        content: result_text,
+        is_error: execution.is_error,
+    });
+    false
+}
+
+/// 中断 / 异常收尾：给所有尚未落结果的调用补合成结果（严格配对，永无 dangling）。
+/// 与旧的 `fill_remaining` 区分：分组执行后调用可能乱序完成，按索引位图判定。
+fn fill_uncompleted(ctx: &mut TurnCtx<'_>, calls: &[ToolCall], completed: &[bool]) {
+    for (index, call) in calls.iter().enumerate() {
+        if completed.get(index).copied().unwrap_or(true) {
+            continue;
         }
         ctx.history.push(ModelMessage::Tool {
             tool_call_id: call.id.clone(),
-            content: result_text,
-            is_error: execution.is_error,
+            content: INTERRUPTED_TOOL_TEXT.to_string(),
+            is_error: true,
         });
-        let _ = ctx.gap(STEP_GAP_MS).await;
     }
-    outcome
 }
 
 fn merge_risk(payload: &Value, risk: tools::Risk) -> Value {
@@ -620,17 +1009,6 @@ fn record_written(written: &mut Vec<WrittenFile>, file: WrittenFile) {
         return;
     }
     written.push(file);
-}
-
-/// 中断 / 异常收尾：剩余未执行的调用补合成结果（call/result 严格配对，永无 dangling）
-fn fill_remaining(ctx: &mut TurnCtx<'_>, calls: &[ToolCall], from: usize) {
-    for call in &calls[from.min(calls.len())..] {
-        ctx.history.push(ModelMessage::Tool {
-            tool_call_id: call.id.clone(),
-            content: INTERRUPTED_TOOL_TEXT.to_string(),
-            is_error: true,
-        });
-    }
 }
 
 /* ============ 控制类工具 ============ */
@@ -895,6 +1273,138 @@ fn load_kb_names(state: &AppState) -> Vec<String> {
     }
 }
 
+/* ============ 轮内上下文压缩（A-04/B-03） ============ */
+
+/// reactive 超窗恢复状态：每模型步限一次恢复（对标 ZCode
+/// reactiveCompactAttemptedInCurrentModelStep），早前历史摘要每轮限次
+struct ReactiveState {
+    attempted_current_step: bool,
+    summaries_used: usize,
+}
+
+/// 发「上下文压缩」步骤卡（过程流可见）：瞬时操作，创建即收口。
+/// payload 带触发方式与前后 tokens（cleared = 清理的工具结果条数，摘要恢复为 0）。
+fn emit_compact_step(
+    ctx: &mut TurnCtx<'_>,
+    trigger: &str,
+    tokens_before: i64,
+    tokens_after: i64,
+    cleared: usize,
+) {
+    let title = if trigger == "microcompact" {
+        "上下文压缩（清理旧工具结果）"
+    } else {
+        "上下文压缩（超窗恢复）"
+    };
+    let step_id = ctx.create_step(
+        step_kind::COMPACT,
+        title,
+        Some(json!({
+            "trigger": trigger,
+            "tokensBefore": tokens_before,
+            "tokensAfter": tokens_after,
+            "cleared": cleared,
+        })),
+    );
+    ctx.finish_step(&step_id, false, None, None);
+}
+
+/// 轮内 token 压力：真实 usage 优先，历史全量估算兜底，取较大者（宁可多压不欠压——
+/// 真实值不含最新工具结果，估算值口径粗糙，两者取 max 保守覆盖）
+fn pressure_tokens(history: &[ModelMessage], last_prompt_tokens: i64) -> i64 {
+    estimate_history_tokens(history).max(last_prompt_tokens)
+}
+
+/// reactive 超窗恢复：返回 true 表示已压缩历史、应重试本步。
+/// 顺序（对标 ZCode recoverModelStepAfterContextExceeded）：先 microcompact
+/// （清旧工具结果全文，不占摘要次数）；不够再做一次辅助请求摘要早前历史；
+/// 摘要也失败（或已限次）则放弃恢复，由调用方向上抛原超窗错误。
+async fn recover_context_exceeded(ctx: &mut TurnCtx<'_>, reactive: &mut ReactiveState) -> bool {
+    if reactive.attempted_current_step {
+        return false;
+    }
+    reactive.attempted_current_step = true;
+    let Some(window) = ctx.input.context_window.filter(|window| *window > 0) else {
+        // 无窗口信息无法判定阈值（与前端 auto compact 同口径），只能直接失败
+        return false;
+    };
+    let pressure = pressure_tokens(&ctx.history, ctx.last_prompt_tokens);
+
+    if let Some((before, after, cleared)) =
+        compact::microcompact_history(&mut ctx.history, pressure, window, ctx.input.max_output)
+    {
+        emit_compact_step(ctx, "reactive", before, after, cleared);
+        return true;
+    }
+
+    if reactive.summaries_used >= compact::MAX_REACTIVE_SUMMARIES {
+        return false;
+    }
+    reactive.summaries_used += 1;
+    match reactive_summarize_history(ctx, window).await {
+        Ok((before, after)) => {
+            emit_compact_step(ctx, "reactive", before, after, 0);
+            true
+        }
+        // 摘要失败：放弃恢复，原超窗错误继续向上传播
+        Err(_) => false,
+    }
+}
+
+/// 对早前历史做一次辅助请求摘要并替换 history（保留开头连续 System 前缀 +
+/// 最近组工具往返；对标 ZCode 保留尾轮原文）。返回 (tokensBefore, tokensAfter)。
+async fn reactive_summarize_history(
+    ctx: &mut TurnCtx<'_>,
+    context_window: usize,
+) -> Result<(i64, i64), String> {
+    let keep_start =
+        compact::reactive_keep_start(&ctx.history).ok_or_else(|| "无可压缩的早前历史".to_string())?;
+    let rendered = compact::render_history_for_summary(&ctx.history[1..keep_start]);
+    if rendered.trim().is_empty() {
+        return Err("早前历史为空".to_string());
+    }
+
+    let provider = ctx.input.provider.clone().unwrap_or_else(|| json!({}));
+    let model = ctx.input.model.clone().unwrap_or_else(|| json!({}));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let output = crate::net::aux_model_request(
+        &ctx.state.client,
+        &provider,
+        &model,
+        compact::COMPACT_SUMMARY_SYSTEM_PROMPT,
+        &rendered,
+        Some(compact::summary_max_output_tokens(context_window)),
+        &cancelled,
+        None,
+    )
+    .await
+    .map_err(|error| match error {
+        StepError::ToolsUnsupported => "端点不支持本次请求".to_string(),
+        StepError::Failed(message) => message,
+    })?;
+
+    let before: i64 = ctx.history.iter().map(compact::history_message_tokens).sum();
+    // 开头连续 System 前缀原位保留（投影时合并进 system 字段）；上限钳到 keep_start
+    // 防「System 前缀长于保留区间」时 drain 重复带回
+    let system_prefix = ctx
+        .history
+        .iter()
+        .take_while(|message| matches!(message, ModelMessage::System { .. }))
+        .count()
+        .min(keep_start);
+    let mut new_history: Vec<ModelMessage> = ctx.history[..system_prefix].to_vec();
+    new_history.push(ModelMessage::User {
+        content: format!(
+            "【会话历史摘要】对话已因超出模型上下文窗口被压缩，以下摘要概括此前对话的关键信息；如需细节请让用户重新提供。\n\n{}",
+            output.text.trim()
+        ),
+    });
+    new_history.extend(ctx.history.drain(keep_start..));
+    let after: i64 = new_history.iter().map(compact::history_message_tokens).sum();
+    ctx.history = new_history;
+    Ok((before, after))
+}
+
 /* ============ 主入口 ============ */
 
 /// 运行一轮智能体对话（工具调用循环）：
@@ -968,6 +1478,7 @@ pub async fn run_agent_turn(
         cancel,
         notify,
         step_seed: 0,
+        parallel_seed: 0,
         open: Vec::new(),
         history: Vec::new(),
         // 跨轮延续：前端回填上一轮清单快照（todo_read 首步即可读到）
@@ -1049,6 +1560,13 @@ pub async fn run_agent_turn(
     let mut cap_reminder_sent = false;
     let mut plan_mode_current = input.plan_mode;
     let mut plan_entered = false;
+    let mut reactive = ReactiveState {
+        attempted_current_step: false,
+        summaries_used: 0,
+    };
+    // 自动重试步骤 id 的轮级单调计数（B-01）：模型步序号会因 ToolsUnsupported
+    // 回退，不能作为唯一依据；此计数保证每张重试卡 stepId 唯一
+    let retry_step_seed = Arc::new(AtomicU32::new(0));
 
     loop {
         if ctx.cancelled() {
@@ -1064,6 +1582,17 @@ pub async fn run_agent_turn(
             ctx.history.push(ModelMessage::User {
                 content: "[已达单轮工具步数上限。请基于已有信息直接给出最终回答，不要再尝试调用工具。]".to_string(),
             });
+        }
+        // 轮内 token 压力检查（A-04/B-03 microcompact）：接近阈值（扣减输出预留，
+        // 与前端 compactThresholdRatio 同公式）时先清旧工具结果全文（保留最近几组），
+        // 见效则免整轮压缩
+        if let Some(window) = input.context_window.filter(|window| *window > 0) {
+            let pressure = pressure_tokens(&ctx.history, ctx.last_prompt_tokens);
+            if let Some((before, after, cleared)) =
+                compact::microcompact_history(&mut ctx.history, pressure, window, input.max_output)
+            {
+                emit_compact_step(&mut ctx, "microcompact", before, after, cleared);
+            }
         }
         let specs = if tools_enabled && model_steps < SOFT_STEP_CAP {
             tools::registry(
@@ -1093,6 +1622,7 @@ pub async fn run_agent_turn(
         model_steps += 1;
         let first_step = model_steps == 1;
         let sink_for_stream = ctx.sink.clone();
+        let retry_seed_for_stream = retry_step_seed.clone();
         let on_event = move |event: StepStreamEvent| {
             match event {
                 StepStreamEvent::Reasoning { text } => {
@@ -1101,9 +1631,58 @@ pub async fn run_agent_turn(
                 StepStreamEvent::Delta { text } => {
                     sink_for_stream.send(event::ANSWER_DELTA, json!({ "text": text }));
                 }
+                StepStreamEvent::Retry {
+                    attempt,
+                    max_attempts,
+                    delay_ms,
+                    reason,
+                    detail,
+                    status,
+                    discarded_chars,
+                } => {
+                    // 已流出的部分正文 / 思考先丢弃，再展示重试条目（顺序经同一 Channel 保序）
+                    if discarded_chars > 0 {
+                        sink_for_stream.send(
+                            event::ANSWER_RESET,
+                            json!({ "discardedChars": discarded_chars }),
+                        );
+                    }
+                    let seed = retry_seed_for_stream.fetch_add(1, Ordering::Relaxed) + 1;
+                    let step_id = format!("retry-{seed}");
+                    sink_for_stream.send(
+                        event::STEP_CREATED,
+                        json!({
+                            "stepId": step_id.clone(),
+                            "kind": step_kind::RETRY,
+                            "title": format!("请求失败，第 {attempt}/{max_attempts} 次重试"),
+                            "payload": {
+                                "attempt": attempt,
+                                "maxAttempts": max_attempts,
+                                "delayMs": delay_ms,
+                                "discardedChars": discarded_chars,
+                                "reason": reason,
+                                "status": status,
+                                "error": detail,
+                            },
+                        }),
+                    );
+                    // 创建即收口：重试步骤是审计轨迹，不参与 converge_open
+                    sink_for_stream.send(
+                        event::STEP_STATUS,
+                        json!({ "stepId": step_id, "status": "done", "durationMs": 1 }),
+                    );
+                }
             }
         };
-        let step = match crate::net::stream_model_step(&state.client, &request, &on_event, &ctx.cancel).await {
+        let step = match crate::net::stream_model_step(
+            &state.client,
+            &request,
+            &on_event,
+            &ctx.cancel,
+            Some(&ctx.notify),
+        )
+        .await
+        {
             Ok(step) => step,
             Err(StepError::ToolsUnsupported) => {
                 // 端点不支持工具调用：去掉 tools 降级为纯对话（结果带标记供前端提示）
@@ -1113,10 +1692,19 @@ pub async fn run_agent_turn(
                 continue;
             }
             Err(StepError::Failed(message)) => {
+                // reactive 超窗恢复（A-04/B-03）：超窗错误先压缩历史再重试本步
+                // （每模型步限一次；恢复失败则原错误继续向上传播）
+                if crate::net::is_context_exceeded(&message)
+                    && recover_context_exceeded(&mut ctx, &mut reactive).await
+                {
+                    continue;
+                }
                 ctx.converge_open();
                 return Err(crate::error::AppError::msg(message));
             }
         };
+        // 本步请求成功：reactive 恢复可用性重置（下一模型步仍可兜底一次）
+        reactive.attempted_current_step = false;
         if first_step {
             ctx.latency_ms = step.latency_ms as i64;
         }
@@ -1282,6 +1870,122 @@ fn merge_retrieval(records: &[RetrievalRecord]) -> Option<RetrievalRecord> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_descriptor(concurrency: tools::Concurrency) -> Option<tools::Descriptor> {
+        Some(tools::Descriptor {
+            kind: step_kind::TOOL_CALL,
+            title: String::new(),
+            payload: Value::Null,
+            risk: tools::Risk::Low,
+            control: tools::Control::None,
+            concurrency,
+        })
+    }
+
+    #[test]
+    fn plan_groups_parallel_reads_and_serial_barriers() {
+        use tools::Concurrency::{Parallel, Serial};
+        let groups = plan_tool_groups(&[
+            test_descriptor(Parallel),
+            test_descriptor(Parallel),
+            test_descriptor(Serial),
+            test_descriptor(Parallel),
+            test_descriptor(Parallel),
+            test_descriptor(Parallel),
+        ]);
+        assert_eq!(
+            groups,
+            vec![
+                ToolGroup::Parallel(vec![0, 1]),
+                ToolGroup::Serial(2),
+                ToolGroup::Parallel(vec![3, 4, 5]),
+            ],
+            "连续只读并行、写 / 命令屏障、结果顺序不变"
+        );
+    }
+
+    #[test]
+    fn plan_groups_single_read_degrades_to_serial() {
+        use tools::Concurrency::Parallel;
+        assert_eq!(
+            plan_tool_groups(&[test_descriptor(Parallel)]),
+            vec![ToolGroup::Serial(0)],
+            "单项只读不值得并行：保留逐字流式呈现"
+        );
+    }
+
+    #[test]
+    fn plan_groups_caps_parallel_wave() {
+        use tools::Concurrency::Parallel;
+        let descriptors: Vec<_> =
+            (0..MAX_PARALLEL_TOOLS + 1).map(|_| test_descriptor(Parallel)).collect();
+        let groups = plan_tool_groups(&descriptors);
+        assert_eq!(groups.len(), 2, "超过上限按波次推进");
+        assert_eq!(groups[0], ToolGroup::Parallel((0..MAX_PARALLEL_TOOLS).collect()));
+        assert_eq!(groups[1], ToolGroup::Serial(MAX_PARALLEL_TOOLS));
+    }
+
+    #[test]
+    fn plan_groups_unknown_tool_is_barrier() {
+        use tools::Concurrency::Parallel;
+        let groups = plan_tool_groups(&[
+            test_descriptor(Parallel),
+            test_descriptor(Parallel),
+            None,
+            test_descriptor(Parallel),
+            test_descriptor(Parallel),
+        ]);
+        assert_eq!(
+            groups,
+            vec![
+                ToolGroup::Parallel(vec![0, 1]),
+                ToolGroup::Serial(2),
+                ToolGroup::Parallel(vec![3, 4]),
+            ],
+            "未知工具必须单独串行，前后并行段不得跨过它合并"
+        );
+    }
+
+    #[test]
+    fn plan_groups_single_run_does_not_leak_across_barrier() {
+        use tools::Concurrency::{Parallel, Serial};
+        // 回归：长度为 1 的并行游程冲刷后必须清空缓冲，否则后续并行项会把
+        // 旧索引带进新组（[P, S, P, P] 曾产生 Parallel([0,2,3]) 的错误分组）
+        let groups = plan_tool_groups(&[
+            test_descriptor(Parallel),
+            test_descriptor(Serial),
+            test_descriptor(Parallel),
+            test_descriptor(Parallel),
+        ]);
+        assert_eq!(
+            groups,
+            vec![
+                ToolGroup::Serial(0),
+                ToolGroup::Serial(1),
+                ToolGroup::Parallel(vec![2, 3]),
+            ]
+        );
+    }
+
+    #[test]
+    fn approval_matrix_matches_documented_policy() {
+        use tools::Risk::{High, Low, Medium};
+        // confirm：低风险一律放行（读取 / 检索），中高风险逐次询问
+        assert!(!approval_required("confirm", Low));
+        assert!(approval_required("confirm", Medium));
+        assert!(approval_required("confirm", High));
+        // auto：仅高风险询问
+        assert!(!approval_required("auto", Low));
+        assert!(!approval_required("auto", Medium));
+        assert!(approval_required("auto", High));
+        // full：全放行
+        assert!(!approval_required("full", Low));
+        assert!(!approval_required("full", Medium));
+        assert!(!approval_required("full", High));
+        // 未知模式按 confirm 口径
+        assert!(!approval_required("weird", Low));
+        assert!(approval_required("weird", Medium));
+    }
 
     #[test]
     fn plan_mode_gate_covers_read_only_tools() {

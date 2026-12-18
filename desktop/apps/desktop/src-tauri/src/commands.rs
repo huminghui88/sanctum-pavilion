@@ -12,6 +12,30 @@ use crate::{agent, db, kb, net, AppState};
 
 /* ============ 启动装载与元数据镜像 ============ */
 
+/// 数据守护：全量镜像把「有」覆盖成「空」前强制留档（`VACUUM INTO` 一致性快照）。
+/// 留档失败则拒绝本次清空——宁可不保存，也不能让灾难性写入落库。
+/// 背景：前端在空状态下镜像保存时，`DELETE FROM projects` 后无可插入，整表会被清空；
+/// 此后任何清空都会留下 `data/backups/` 快照。
+fn guard_empty_overwrite(
+    conn: &rusqlite::Connection,
+    count_sql: &str,
+    prefix: &str,
+    incoming_len: usize,
+) -> AppResult<()> {
+    if incoming_len > 0 {
+        return Ok(());
+    }
+    let existing: i64 = conn.query_row(count_sql, [], |row| row.get(0))?;
+    if existing == 0 {
+        return Ok(());
+    }
+    let dir = crate::paths::backups_dir()
+        .map_err(|error| AppError::msg(format!("无法创建备份目录：{error}")))?;
+    db::backup_snapshot(conn, &dir, prefix, 12)
+        .ok_or_else(|| AppError::msg("清空前的自动备份失败，已阻止本次写入（避免数据丢失）"))?;
+    Ok(())
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BootPayload {
@@ -69,6 +93,12 @@ pub fn db_load_all(state: State<'_, AppState>) -> AppResult<BootPayload> {
 #[tauri::command]
 pub fn db_save_projects(state: State<'_, AppState>, projects: Vec<Value>) -> AppResult<()> {
     let mut conn = state.db.lock();
+    guard_empty_overwrite(
+        &conn,
+        "SELECT COUNT(*) FROM projects",
+        "projects-empty",
+        projects.len(),
+    )?;
     let tx = conn.transaction()?;
     tx.execute("DELETE FROM projects", [])?;
     for (position, project) in projects.iter().enumerate() {
@@ -186,6 +216,12 @@ pub fn db_delete_session(state: State<'_, AppState>, id: String) -> AppResult<()
 #[tauri::command]
 pub fn db_save_providers(state: State<'_, AppState>, providers: Vec<Value>) -> AppResult<()> {
     let mut conn = state.db.lock();
+    guard_empty_overwrite(
+        &conn,
+        "SELECT COUNT(*) FROM providers",
+        "providers-empty",
+        providers.len(),
+    )?;
     let tx = conn.transaction()?;
     tx.execute("DELETE FROM providers", [])?;
     for (position, provider) in providers.iter().enumerate() {
@@ -1537,6 +1573,46 @@ pub fn agent_abort(state: State<'_, AppState>, session_id: String) -> AppResult<
         entry.notify.notify_waiters();
     }
     Ok(())
+}
+
+/// 辅助模型请求（A-04/B-03）：摘要等非主任务请求的独立轻量通道——不走轮次循环、
+/// 不带工具面、不入 agent 注册表；usage 随结果返回，前端按来源（压缩）单独记账，
+/// 不与主任务消息的 stats 混同。system 提示词由后端按 operation 提供（单一事实源，
+/// reactive 恢复直接引用同一常量）；后续辅助用途如 B-12 会话标题在此续编。
+#[tauri::command]
+pub async fn agent_aux_request(
+    state: State<'_, AppState>,
+    provider: Value,
+    model: Value,
+    operation: String,
+    text: String,
+    max_output_tokens: Option<i64>,
+) -> AppResult<Value> {
+    let system = match operation.as_str() {
+        "compact" => agent::compact::COMPACT_SUMMARY_SYSTEM_PROMPT,
+        other => return Err(AppError::msg(format!("不支持的辅助请求类型：{other}"))),
+    };
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let output = net::aux_model_request(
+        &state.client,
+        &provider,
+        &model,
+        system,
+        &text,
+        max_output_tokens,
+        &cancelled,
+        None,
+    )
+    .await
+    .map_err(|error| match error {
+        net::StepError::ToolsUnsupported => AppError::msg("该端点不支持本次请求"),
+        net::StepError::Failed(message) => AppError::msg(message),
+    })?;
+    Ok(json!({
+        "text": output.text,
+        "usage": serde_json::to_value(output.usage)
+            .map_err(|e| AppError::msg(format!("辅助请求结果序列化失败：{e}")))?,
+    }))
 }
 
 /* ============ MCP（A-01：真实握手） ============ */

@@ -34,8 +34,38 @@ function summarizeOps(process?: MessageProcess): string[] | undefined {
  * - 摘要消息（压缩产物）以 system 轮参与请求，也计入上下文。
  */
 
-/** 自动压缩阈值：已用 tokens 达到模型上下文窗口的 85% 即触发压缩 */
-export const COMPACT_THRESHOLD = 0.85
+/** 无窗口信息时的缺省阈值（与历史行为一致） */
+export const DEFAULT_COMPACT_THRESHOLD = 0.85
+
+/**
+ * 自动压缩阈值（对标 ZCode `compact/policy.ts` 扣减式，按小窗口缩放）：
+ * - 窗口是输入 + 输出共享的：阈值必须扣掉模型输出预留（maxOutput，缺省 32K；
+ *   预留最多占窗口 25%——16K 这类小窗口不会被 21K 最小预留吃光）；
+ * - buffer（缺省窗口 6.5%，钳制 1K~13K）覆盖系统提示 / 工具面 / 估算误差；
+ * - 下限钳到 50%（极小窗口防阈值塌到 0 后每次请求前都压缩）。
+ * 返回值即「已用 tokens / 窗口」的触发比例（UI 阈值刻度与所有判定共用）。
+ */
+export function compactThresholdRatio(
+  contextWindow?: number | null,
+  maxOutput?: number | null
+): number {
+  if (!contextWindow || contextWindow <= 0) {
+    return DEFAULT_COMPACT_THRESHOLD
+  }
+  const window = contextWindow
+  const windowReserve = Math.max(
+    Math.min(Math.floor(window * 0.25), 21_000),
+    Math.floor(window * 0.08)
+  )
+  const reserve = Math.min(
+    maxOutput && maxOutput > 0 ? maxOutput : 32_000,
+    windowReserve,
+    window
+  )
+  const buffer = Math.min(13_000, Math.max(1_024, Math.floor(window * 0.065)))
+  const threshold = Math.max(0, window - reserve - buffer)
+  return Math.max(0.5, Math.min(1, threshold / window))
+}
 
 /** 消息按轮分组：user 开启新一轮，后续 assistant 归属该轮（开头孤立 assistant 自成一轮） */
 export type MessageRound = {
@@ -57,7 +87,7 @@ function stripRoundTokens(text: string): string {
 export function groupRounds(messages: ChatMessage[]): MessageRound[] {
   const rounds: MessageRound[] = []
   for (const message of messages) {
-    // 压缩摘要不是一轮对话，单独在消息流顶部渲染
+    // 压缩摘要不是一轮对话，按压缩时刻在轮次序列中定位渲染（不参与导航/删除）
     if (message.compaction) {
       continue
     }
@@ -199,6 +229,11 @@ export function computeContextUsage(
   let anchorIndex = -1
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
+    // 压缩摘要消息也带 stats（A-04：压缩请求单独计入用量），但那是辅助请求的
+    // 用量、不代表主任务上下文——必须排除，否则会被误当锚点导致用量爆表
+    if (message.compaction) {
+      continue
+    }
     if (
       message.role === "assistant" &&
       message.status === "done" &&

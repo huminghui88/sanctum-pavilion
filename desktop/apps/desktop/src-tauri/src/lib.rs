@@ -53,6 +53,12 @@ fn bootstrap_state() -> (AppState, std::path::PathBuf) {
 
     let conn =
         db::open(&paths::db_path().expect("无法定位数据库目录")).expect("数据库初始化失败");
+    // 数据守护：每次启动先留一份启动前快照（保留最近 12 份）。
+    // 全量镜像保存在空状态下会清空项目 / 删改会话——启动快照让任何误清都能
+    // 回溯到丢失前的完整库（data/backups/startup-*.db），不可移除。
+    if let Ok(backup_dir) = paths::backups_dir() {
+        db::backup_snapshot(&conn, &backup_dir, "startup", 12);
+    }
     // 启动收口：上个进程遗留的 running 处理运行记录都是退出 / 崩溃断尾（A-19）
     kb::sweep_stale_runs(&conn).expect("处理运行记录收口失败");
     // 附件库清扫（A-05）：无消息引用的附件目录（删轮遗留 / 崩溃断尾）启动时回收
@@ -129,6 +135,7 @@ pub fn run() {
             commands::agent_run,
             commands::agent_confirm,
             commands::agent_abort,
+            commands::agent_aux_request,
             commands::app_cache_dir,
             commands::storage_info,
             commands::storage_migrate,

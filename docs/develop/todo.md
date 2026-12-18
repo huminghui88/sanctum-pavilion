@@ -9,8 +9,8 @@
 | 阶段 | 主题 | 任务 | 说明 |
 | --- | --- | --- | --- |
 | 0 | 止血 | A-09 → A-13 → A-10 → A-16 → A-17 | ✅ 2026-12-17 全部完成（CI 首跑两 job 全绿）；先消除真实缺陷与工程空白 |
-| 1 | 补齐已承诺能力 | A-01 → A-02 → A-03 → A-05 → A-04+B-03 | ✅ A-01 / A-02 / A-03（均 2026-12-17）；路线图承诺过 / UI 已就绪只差接线 |
-| 2 | 智能体循环强化 | B-01 → B-02 → B-04 | 对标收益最大的三件 |
+| 1 | 补齐已承诺能力 | A-01 → A-02 → A-03 → A-05 → A-04+B-03 | ✅ 全部完成（A-01/02/03 2026-12-17；A-05、A-04+B-03 2026-12-18，含 GUI 验收与数据守护 A-25） |
+| 2 | 智能体循环强化 | B-01 → B-02 → B-04 | 对标收益最大的三件；B-01 ✅ 2026-12-18（含 GUI 验收）；B-02 ✅ 2026-12-18（含 GUI 验收）；下一步 B-04 运行中追加输入（未开始） |
 | 3 | 体验扩展 | B-10 → B-11 → B-05 → B-12/B-13 → A-06~A-08、A-11、A-12、A-18 → B-16/B-18 | ✅ A-19（2026-12-17，处理步骤持久化 + 进度弹窗）、A-20（2026-12-17，预览原文/解析双视图）、A-21（2026-12-17，Office 版式原文）、A-22（2026-12-17，表格切片红线修复）、A-23（2026-12-17，全格式表格语义保护）、A-24（2026-12-17，索引冻结：锁重入死锁修复）、A-18（2026-12-17，多会话并行）；其余按需穿插 |
 | 4 | 平台化（按需） | B-21/B-22 → B-24 → 其余 P3 | 有真实个人需求再做 |
 
@@ -133,18 +133,19 @@
 - [x] 拖入一个 ts 文件提问「这个文件有什么问题」，回答引用真实内容；超大文件自动降级路径引用；刷新后会话内附件可再预览（2026-12-18 用户实测通过）
 - [x] 第二十五轮场景：小文档附件发送即出现思考/读取步骤；74 KB HTML 首帧明显加快且过程流出现 read_file 步骤；docx/pdf 可读；图片按需转写（未配 VLM 给明确提示）；重试步骤从 0 开始（2026-12-18 用户实测通过）
 
-### A-04 + B-03 上下文压缩体系（模型摘要 + 三层防线）`P1`·阶段 1
+### A-04 + B-03 上下文压缩体系（模型摘要 + 三层防线）`P1`·阶段 1 ✅ 2026-12-18（GUI 验收通过）
 
 **现状**：已有手动 /compact + 85% 阈值自动触发，但摘要为**确定性抽取式拼接**（`context-compact.ts` 自述「原型阶段不额外调用模型」）；无 microcompact、无超窗补偿、无熔断。
 
 **动作**：
-- [ ] 摘要改模型生成：复用现有流式通道发起辅助请求（与主任务区分来源），专用摘要提示词
-- [ ] microcompact：压缩前先清理 N 轮前的工具结果 / 中间步骤全文（保留摘要行），见效则免整轮压缩（对标 ZCode microcompact）
-- [ ] reactive：模型超窗错误 → 自动触发一次压缩后重试
-- [ ] 熔断：压缩后 <N 轮再次接近阈值 → 停止自动压缩并提示用户（对标 rapid-refill breaker）
+- [x] 摘要改模型生成：后端新 IPC `agent_aux_request`（复用 `stream_model_step` 流式通道：双协议 / SSE 聚合 / 签名重试；独立轻量通道不进 agent 注册表，120s 超时），提示词由后端按 operation 单一事实源提供（`agent/compact.rs` 中文 5 节结构，对标 ZCode prompt.ts 精简版，用户指令逐字保留）；前端 `planCompaction` 拆「范围选择（纯同步）+ 异步模型摘要」，失败 / 输出无效自动回退确定性抽取（`compaction.source` 标注 model / fallback，压缩永不失败阻断），输入超窗 60% 从最早轮丢弃重试 ≤2 次；压缩请求用量记入摘要消息 `compaction.usage` 单独记账
+- [x] microcompact：后端 `agent/compact.rs` + `loop.rs` 轮内实现——每模型步请求前检查 token 压力（真实 usage 与历史估算取大者 ≥ 窗口 85%，与前端 COMPACT_THRESHOLD 同口径），按「assistant(tool_calls)+其全部 tool result」分组保留最近 3 组，更早组 Tool 消息整体替换占位行 `[旧工具结果已清理] 工具名(入参摘要)·原结果约 N tokens`（tool_call_id 保留，协议配对不破坏）；节省 <256 tokens 整体放弃；ctx.history 轮末即丢弃故直接替换无需投影层（方寸阁跨轮历史本就不含工具全文，主战场即轮内）；过程流新增 `compact` 步骤 kind 实时可见
+- [x] reactive：`loop.rs` 超窗错误拦截（`net::is_context_exceeded` 对标 ZCode MODEL_CONTEXT_EXCEEDED_MARKERS 双语 markers）→ 先 microcompact 再辅助请求摘要早前历史（保留 System 前缀 + 最近 2 组，摘要以 user 消息回填）→ 重试本步；每模型步限 1 次 + 每轮摘要限 2 次，恢复失败原错误照常上抛
+- [x] 熔断：前端 rapid-refill breaker——auto 压缩触发时距上次压缩不足 2 轮再触阈值 = 快速回填，连续 3 次 → 停止自动压缩 + toast 提示（手动 /compact 或新会话）；手动压缩成功即重置计数（对标「手动不经过 breaker」）；计数按会话隔离（A-18 并行），CompactionCard 展示来源与压缩请求用量
 
 **验收**：
-- [ ] 长会话自动压缩后模型仍记得早期关键结论；上下文环显示下降；压缩请求单独计入用量；连续塞满场景触发熔断提示而非死循环
+- [x] `cargo test --lib` 178 项全绿（新增 11 项：microcompact 分组 / 占位 / 门槛 / 压力判定 ×4、reactive 保留起点 / 渲染截断 ×4、超窗 markers 分类、aux usage 口径）；`cargo check` 0 警告；前端 eslint 0/0 + typecheck + build ✅
+- [x] 长会话自动压缩后模型仍记得早期关键结论；上下文环显示下降；压缩请求单独计入用量；连续塞满场景触发熔断提示而非死循环（2026-12-18 用户实测通过）
 
 ### A-06 执行指令语义化 `P2`·阶段 3
 
@@ -295,6 +296,17 @@
 - [x] `cargo test --lib` 146 项全绿（新增 2 项）；`cargo check` 0 警告；前端与 IPC 零改动
 - [x] GUI 人工确认（2026-12-17 用户实测）：对之前冻结的文档重新处理——即使索引再遇文件占用，重试自愈或明确报错，应用始终可交互；重启后历史可见失败轮次收口
 
+### A-25 数据守护：启动快照 + 空覆盖留档 + 前端 boot 守卫 `P1`·阶段 1 ✅ 2026-12-18
+
+**红线（后续开发改动持久化链路时必须保留）**：projects / providers 的保存是「`DELETE` 全表 + 按前端内存重插」的全量镜像，任何空状态落库都会清空整表；`db_save_sessions` 会按 payload 差异删除消息。因此镜像链路必须同时具备：启动快照、空覆盖留档、boot 完成前不写。
+
+**动作**：
+- [x] `db::backup_snapshot`（`VACUUM INTO` 一致性快照）；`bootstrap_state` 每次启动留档 `data/backups/startup-<ts>.db`（保留 12 份）
+- [x] `commands::guard_empty_overwrite`：projects / providers 从「有」覆盖成「空」前强制留档，留档失败拒绝写入
+- [x] 前端四个持久化 effect（sessions / projects / providers / composer）增加 `bootData` 判空守卫；BootGate 既有（启动失败不挂载 Provider）
+- [ ] 设置 → 常规「数据备份」入口：列出 `data/backups/` 快照 + 一键导出 / 恢复
+- [ ] 供应商 / 模型配置变更写审计留痕（定位「配置被重置」类问题）
+
 ### A-14 Tauri CSP 收口 `P2`·阶段 4（发布前必做）
 
 **现状**：`tauri.conf.json` `"csp": null`（开发方便），发布前应收口。
@@ -321,32 +333,33 @@
 
 ### B1 智能体循环强化（对标 `apps/zcode-cli/packages/core`）
 
-#### B-01 模型请求错误重试 + 退避 `P1`·阶段 2
+#### B-01 模型请求错误重试 + 退避 `P1`·阶段 2 ✅ 2026-12-18
 
 **现状**：仅 Anthropic 思考签名被拒重试一次（`net.rs`）；网络抖动 / 限流 / 5xx 直接把错误抛给用户——长任务中途一次抖动即报废。
 **ZCode 依据**：`retry-policy.ts`（默认 10 次、2s 基础 ×2 退避、60s 上限、jitter、Retry-After 优先）+ `failure-classifier.ts`（可重试：超时/限流/5xx/网络 vs 不可重试：鉴权/内容策略）。
 
 **动作**：
-- [ ] `net.rs` 错误分类：可重试 / 不可重试
-- [ ] 重试策略：默认 5~10 次、2s ×2 退避、60s 上限、jitter；Retry-After 优先
-- [ ] 流中断恢复：从最近已提交工具结果锚点重开流（限重试次数，耗尽给明确错误）
-- [ ] 过程流呈现「请求失败，第 N 次重试」；耗尽后错误卡片带手动重试
+- [x] `net.rs` 错误分类：可重试 / 不可重试（新模块 `net/retry.rs`：HTTP 408/429/529/5xx、传输层 timeout/connect/body、流内 error 事件；401/403、400/422、超窗、TLS、内容策略、未知不重试；`error_detail` 补读 code/type 供超窗判定）
+- [x] 重试策略：默认 10 次、2s ×2 退避、60s 上限、equal jitter（50%~100%）；Retry-After 优先（`retry-after-ms` > 秒 / HTTP-date，≤5min，正向抖动 ≤20% 且 ≤5s；`x-should-retry: false/0` 只抑制等待）；签名修复不占预算
+- [x] 流中断恢复：整步重放同一份 `request.messages`（`ctx.history` 只在成功步 / 工具结果后追加，锚点即最近已提交工具结果）；提前 EOF（无 `[DONE]`/`finish_reason`、Anthropic 无 `message_stop`）与 SSE 空闲超时（600s + 30s/次）均按可重试处理；耗尽返回「已自动重试 N 次仍失败」；中断经 `Notify` 立即打断退避/等待
+- [x] 过程流呈现「请求失败，第 N 次重试」：新步骤 kind `retry`（原因 / 等待 / HTTP 状态 / 已丢弃部分输出字符数，连续重试在时间线聚合为「已自动重试 N 次」组、展开看逐次明细）+ `answer.reset` 丢弃已流出的部分正文/思考；耗尽后沿用既有错误卡片与手动「重试」按钮
 
 **验收**：
-- [ ] 断网 5s 内恢复，进行中轮次自动续跑；429 按 Retry-After 等待；鉴权错误不重试直接报错
+- [x] 断网 5s 内恢复，进行中轮次自动续跑；429 按 Retry-After 等待；鉴权错误不重试直接报错（2026-12-18 用户实测通过）
+- [x] 协议级自动化验收：`net/retry.rs` 纯函数 7 项（分类 / 退避 / Retry-After / 空闲超时 / 提前结束）+ `net.rs` 本地假端点 4 项（429+Retry-After 重试成功、部分输出丢弃后重试成功、401 不重试、中断打断退避）；`cargo test --lib` 192 项全绿
 
-#### B-02 工具并行执行调度 `P1`·阶段 2
+#### B-02 工具并行执行调度 `P1`·阶段 2 ✅ 2026-12-18
 
 **现状**：循环内逐个**串行**执行 tool call；模型一次发多个独立 read_file/grep 时延迟线性叠加。
 **ZCode 依据**：`tool/scheduler.ts`——按工具元数据（readOnly / concurrentSafe / destructive）拓扑分组，组内并发，内置只读白名单；`batch-runner.ts` 按组串行、组内并发。
 
 **动作**：
-- [ ] 工具注册表补充并发性声明（只读 / 并发安全 / 有副作用）
-- [ ] 同批 tool call 按声明分组：只读组并行执行，副作用组保持串行
-- [ ] 审批闸门在并行组执行前统一询问；步骤卡支持并行呈现
+- [x] 工具注册表补充并发性声明（只读 / 并发安全 / 有副作用）——`Descriptor.concurrency`：`list_files / glob / grep / read_file / kb_list / kb_search` 与 MCP `readOnlyHint` 工具为 `Parallel`；`write_file / edit_file / run_command`（即使命令判定只读，对齐 ZCode Bash `concurrentSafe:false`）、控制类工具、`load_skill` 为 `Serial`
+- [x] 同批 tool call 按声明分组：只读组并行执行，副作用组保持串行——`plan_tool_groups` 线性分组（连续只读成组、单只读降级串行、满 10 项分波、未知工具屏障），组间串行、组内 `join_all` 并发，结果按模型调用顺序回填（与完成顺序无关）；并行步骤实测执行耗时显式收口
+- [x] 审批闸门在并行组执行前统一询问；步骤卡支持并行呈现——并行组先逐项建卡 / 计划闸门 / 审批（全部落定后才执行）；步骤 payload 携带 `parallel / batchId / batchSize`，时间线组头显示「并行」徽标并按墙钟区间计耗时；另修复 `guard_confirm` 与文档矩阵不一致（confirm 档低风险工具也弹审批 → 恢复「低风险一律放行」）
 
 **验收**：
-- [ ] 3 个 read_file + 1 个 grep 同批总耗时 ≈ 最慢一个；含 write_file 的批次仍串行且审批顺序正确
+- [x] 3 个 read_file + 1 个 grep 同批总耗时 ≈ 最慢一个；含 write_file 的批次仍串行且审批顺序正确（2026-12-18 用户实测通过）
 
 #### B-04 运行中追加输入（steering / 排队）`P1`·阶段 2
 

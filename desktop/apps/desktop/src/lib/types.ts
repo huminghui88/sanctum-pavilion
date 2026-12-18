@@ -85,6 +85,10 @@ export type ContextCompaction = {
   at: number
   /** 触发方式：手动 / 达到阈值自动 */
   trigger: "manual" | "auto"
+  /** 摘要来源：模型生成（A-04）→ 失败回退为确定性抽取（压缩永不失败阻断） */
+  source?: "model" | "fallback"
+  /** 摘要请求本身的用量（压缩请求单独计入用量，与主任务消息的 stats 区分） */
+  usage?: { inputTokens: number; outputTokens: number; approx: boolean }
 }
 
 /** 一次知识库检索的记录：注入了哪些切片，以及受上下文余量限制的情况 */

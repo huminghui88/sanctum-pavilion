@@ -1,6 +1,7 @@
 import * as React from "react"
 import {
   AlertTriangle,
+  Archive,
   ArrowDown,
   BookMarked,
   Brain,
@@ -23,7 +24,6 @@ import {
   PanelRightClose,
   Presentation,
   RotateCw,
-  Scissors,
   ShieldAlert,
   Trash2,
   X,
@@ -80,7 +80,7 @@ import { planCompaction } from "@/lib/context-compact"
 import {
   attachmentTokens,
   buildTurns,
-  COMPACT_THRESHOLD,
+  compactThresholdRatio,
   computeContextUsage,
   groupRounds,
   type MessageRound,
@@ -100,6 +100,7 @@ import type {
   MessageProcess,
   ProcessEnvelope,
   ProcessState,
+  ProcessStep,
   SkillRef,
   TurnResult,
 } from "@/lib/process-flow/types"
@@ -558,6 +559,14 @@ function MessageRow({
         ) : null}
       </div>
 
+      {/* 轮内上下文压缩（A-04）：microcompact / reactive 压缩步骤提到消息块级常显——
+          过程块默认收起时也可见；持久化（process.steps）与活工作流同一取数口径 */}
+      {(message.process?.steps ?? liveProcess?.state.steps ?? [])
+        .filter((step) => step.kind === "compact")
+        .map((step) => (
+          <InlineCompactionDivider key={step.stepId} step={step} />
+        ))}
+
       {/* 工作过程内联在本轮消息中（持久化优先，其次活工作流；旧消息回退思考折叠块） */}
       {message.process ? (
         <ProcessBlock process={message.process} onOpenFile={onOpenFile} />
@@ -626,41 +635,133 @@ function MessageRow({
   )
 }
 
-/** 上下文压缩摘要卡片：默认收起，可展开查看摘要正文（摘要以 system 轮参与后续请求） */
+/** 熔断（rapid-refill）参数：对标 ZCode（压缩后 <3 工具轮又满 ×3 次 → 停自动压缩），
+ * 方寸阁按对话轮计——压缩后不足 2 轮再次触达阈值算快速回填 */
+const RAPID_REFILL_ROUND_THRESHOLD = 2
+/** 连续快速回填达到该次数即熔断，停止自动压缩（手动 /compact 仍可用且会重置计数） */
+const MAX_RAPID_REFILLS = 3
+
+/** 距最近一次压缩新增的对话轮数（未压缩过返回 null） */
+function roundsSinceLastCompaction(messages: ChatMessage[]): number | null {
+  let lastAt = 0
+  for (const message of messages) {
+    if (message.compaction && message.compaction.at > lastAt) {
+      lastAt = message.compaction.at
+    }
+  }
+  if (!lastAt) {
+    return null
+  }
+  // >= 判定：发送预检压缩与紧随其后的 user 消息可能同毫秒创建（该轮仍算压缩后新增）
+  return groupRounds(
+    messages.filter((message) => !message.compaction && message.createdAt >= lastAt)
+  ).length
+}
+
+/**
+ * 上下文压缩分隔线（对标 ZCode timeline 的 `---- 上下文已压缩 ----`）：
+ * 两侧横线 + 居中图标与文本；可点击展开详情（前端摘要展开正文，轮内压缩展开说明）。
+ * 常显于消息流，压缩发生时用户一眼可见。
+ */
+function CompactionDivider({
+  title,
+  detail,
+  open = false,
+  onToggle,
+  children,
+}: {
+  title: string
+  detail?: string
+  open?: boolean
+  onToggle?: () => void
+  children?: React.ReactNode
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center gap-2.5 py-1 text-label text-text-3">
+        <span className="h-px flex-1 bg-border" aria-hidden="true" />
+        <Archive className="size-3.5 shrink-0 text-text-3" aria-hidden="true" />
+        {onToggle ? (
+          <button
+            type="button"
+            onClick={onToggle}
+            aria-expanded={open}
+            className="flex cursor-pointer items-center gap-1 rounded-md px-1 py-0.5 font-medium outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-2 focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <span>{title}</span>
+            {detail ? <span className="font-normal opacity-80">· {detail}</span> : null}
+            <ChevronDown
+              className={cn(
+                "size-3 transition-transform duration-(--duration-shift) ease-spring",
+                open && "rotate-180"
+              )}
+            />
+          </button>
+        ) : (
+          <span className="flex items-center gap-1">
+            <span>{title}</span>
+            {detail ? <span className="opacity-80">· {detail}</span> : null}
+          </span>
+        )}
+        <span className="h-px flex-1 bg-border" aria-hidden="true" />
+      </div>
+      {open ? children : null}
+    </div>
+  )
+}
+
+/** 上下文压缩摘要分隔线：点击展开摘要正文（摘要以 system 轮参与后续请求） */
 function CompactionCard({ message }: { message: ChatMessage }) {
   const info = message.compaction
   const [open, setOpen] = React.useState(false)
   if (!info) {
     return null
   }
+  // A-04：摘要来源与压缩请求用量（辅助请求单独记账，与主任务消息 stats 区分）
+  const sourceLabel = info.source === "model" ? "模型摘要" : info.source === "fallback" ? "回退摘要" : "摘要"
+  const usage = info.usage
+  const detail = [
+    info.trigger === "auto" ? "自动" : "手动",
+    sourceLabel,
+    `${info.rounds} 轮`,
+    `${formatTokensCompact(info.tokensBefore)} → ${formatTokensCompact(info.tokensAfter)} tok`,
+    ...(usage
+      ? [`摘要请求 ↑${formatTokensCompact(usage.inputTokens)} ↓${formatTokensCompact(usage.outputTokens)}`]
+      : []),
+  ].join(" · ")
   return (
-    <div className="rounded-lg border border-dashed border-border-strong bg-surface-tint px-3 py-2">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-label">
-        <Scissors className="size-3.5 shrink-0 text-text-2" />
-        <span className="font-semibold text-[var(--text-2)]">上下文已压缩</span>
-        <span className="text-[var(--text-3)]">
-          {info.trigger === "auto" ? "达到阈值自动触发" : "手动触发"} · 压缩 {info.rounds} 轮 ·{" "}
-          {formatTokensCompact(info.tokensBefore)} → {formatTokensCompact(info.tokensAfter)} tok
-        </span>
-        <button
-          type="button"
-          onClick={() => setOpen((current) => !current)}
-          aria-expanded={open}
-          className="ml-auto flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          {open ? "收起摘要" : "查看摘要"}
-          <ChevronDown
-            className={cn("size-3 transition-transform duration-(--duration-shift) ease-spring", open && "rotate-180")}
-          />
-        </button>
+    <CompactionDivider
+      title={info.trigger === "auto" ? "上下文已自动压缩" : "上下文已压缩"}
+      detail={detail}
+      open={open}
+      onToggle={() => setOpen((current) => !current)}
+    >
+      <div className="max-h-56 overflow-y-auto rounded-md border border-border bg-surface-sunken px-2.5 py-2 text-body-sm leading-relaxed whitespace-pre-wrap text-text-3">
+        {message.content}
       </div>
-      {open ? (
-        <div className="mt-1.5 max-h-56 overflow-y-auto rounded-md border border-border bg-surface-sunken px-2.5 py-2 text-body-sm leading-relaxed whitespace-pre-wrap text-text-3">
-          {message.content}
-        </div>
-      ) : null}
-    </div>
+    </CompactionDivider>
   )
+}
+
+/** 轮内压缩分隔线（A-04：microcompact / reactive 压缩步骤 → 消息块级常显，过程块收起也可见） */
+function InlineCompactionDivider({ step }: { step: ProcessStep }) {
+  const payload = step.payload
+  const title =
+    payload.trigger === "microcompact"
+      ? "上下文已自动压缩（清理旧工具结果）"
+      : payload.trigger === "reactive"
+        ? "上下文已自动压缩（超窗恢复）"
+        : "上下文已自动压缩"
+  const parts: string[] = []
+  if (payload.tokensBefore !== undefined && payload.tokensAfter !== undefined) {
+    parts.push(
+      `${formatTokensCompact(payload.tokensBefore)} → ${formatTokensCompact(payload.tokensAfter)} tok`
+    )
+  }
+  if (payload.cleared) {
+    parts.push(`清理 ${payload.cleared} 条工具结果`)
+  }
+  return <CompactionDivider title={title} detail={parts.join(" · ") || undefined} />
 }
 
 /** 审批通道中的一条待确认请求（resolve 动作由 ChatView 注入） */
@@ -1318,7 +1419,7 @@ export function ChatView({
     appendMessage,
     updateMessage,
     deleteMessages,
-    replaceMessages,
+    applyCompaction,
     setSessionModel,
     setSessionComposer,
     clearAutoStart,
@@ -1583,18 +1684,42 @@ export function ChatView({
   // 消息长度 / 流式内容 / 活工作流步骤变化时自动吸底（用户上滚则暂停跟随）
   const messages = React.useMemo(() => session?.messages ?? [], [session])
   const tailContent = messages[messages.length - 1]?.content ?? ""
-  /** 活工作流的「活动签名」：步骤数 + 最新步骤的文本长度（过程块内联在消息中，随工作增长） */
+  /**
+   * 活工作流的「活动签名」：步骤数 + 全部步骤文本长度之和 + 运行中步骤数。
+   * 并行批次（B-02）里增长的可能是非末尾步骤，只看最后一步会漏吸底；
+   * 运行中步骤数变化则覆盖「瞬时完成、无 delta」的状态跃迁。
+   */
   const liveActivity = processState
     ? processState.steps.length > 0
-      ? `${processState.steps.length}:${processState.steps[processState.steps.length - 1]?.text.length ?? 0}`
+      ? `${processState.steps.length}:${processState.steps.reduce(
+          (sum, step) => sum + step.text.length,
+          0
+        )}:${processState.steps.filter(
+          (step) => step.status === "created" || step.status === "streaming"
+        ).length}`
       : "0"
     : ""
-  /** 压缩摘要（消息流顶部单独渲染，不参与轮次分组） */
+  /** 压缩摘要（不参与轮次分组；按压缩发生的时间点在轮次序列中定位渲染） */
   const summaryMessage = React.useMemo(
     () => messages.find((message) => message.compaction) ?? null,
     [messages]
   )
   const rounds = React.useMemo(() => groupRounds(messages), [messages])
+  /**
+   * 压缩卡片在轮次序列中的插入位置：压缩时刻之后新增的轮次之前（= 保留轮次之后）。
+   * 压缩发生在轮末，compaction.at 晚于全部保留轮的 createdAt——按轮首消息时间比较，
+   * 找到第一个晚于压缩时刻的轮次即为分界（旧数据同样正确：旧摘要 at 早于其后的轮次）。
+   */
+  const summarySplitIndex = React.useMemo(() => {
+    if (!summaryMessage) {
+      return rounds.length
+    }
+    const at = summaryMessage.compaction?.at ?? 0
+    // >= 判定：发送预检压缩与紧随其后的 user 消息可能在同毫秒创建——
+    // 此时卡片应插在本轮消息之前，而不是漏到消息流末尾
+    const index = rounds.findIndex((round) => (round.messages[0]?.createdAt ?? 0) >= at)
+    return index === -1 ? rounds.length : index
+  }, [rounds, summaryMessage])
   /** 轮次导航悬浮文案：该轮首条用户消息摘要（去上下文 token、压换行、截 60 字） */
   const roundLabels = React.useMemo(
     () =>
@@ -1849,7 +1974,32 @@ export function ChatView({
       // 工具步骤创建即收口当前思考条目（模型步结束、进入工具执行）；
       // 后续 reasoning 再由 ensureAnswerStep 开新条目
       if (type === "step.created") {
-        const kind = (data as { kind?: string }).kind
+        const created = data as {
+          kind?: string
+          payload?: {
+            trigger?: string
+            tokensBefore?: number
+            tokensAfter?: number
+            cleared?: number
+          }
+        }
+        const kind = created.kind
+        if (kind === "compact") {
+          // 轮内压缩（A-04 microcompact / reactive）：用户无预期，即时 toast 提示
+          // （消息块级分隔线由 InlineCompactionDivider 常显；此处只做即时反馈）
+          const payload = created.payload ?? {}
+          const title =
+            payload.trigger === "reactive" ? "上下文已自动压缩（超窗恢复）" : "上下文已自动压缩"
+          const detail = [
+            ...(payload.tokensBefore !== undefined && payload.tokensAfter !== undefined
+              ? [
+                  `${formatTokensCompact(payload.tokensBefore)} → ${formatTokensCompact(payload.tokensAfter)} tok`,
+                ]
+              : []),
+            ...(payload.cleared ? [`清理 ${payload.cleared} 条工具结果`] : []),
+          ].join(" · ")
+          toast("info", title, detail || undefined)
+        }
         if (kind && kind !== "thinking") {
           toolsRan = true
           closeAnswerStep("done")
@@ -2040,6 +2190,18 @@ export function ChatView({
           updateMessage(sessionId, assistantId, { content: "" })
           liveEvent("session.resume", {})
         },
+        onReset: () => {
+          // B-01：模型步自动重试——后端已判定本次尝试失败，丢弃已流出的部分输出。
+          // 消息正文与整轮 reasoning 清空（思考展示由过程步骤承载，重试步骤会同步出现）；
+          // 当前思考条目以 done 收口，后续 reasoning 经递增序号开新条目。
+          acc = ""
+          reasoningAcc = ""
+          closeAnswerStep("done")
+          answerStepSeq += 1
+          answerStepCreated = false
+          answerStepClosed = false
+          updateMessage(sessionId, assistantId, { content: "", reasoning: "" })
+        },
       })
       if (controller.signal.aborted) {
         throw new DOMException("Aborted", "AbortError")
@@ -2163,42 +2325,91 @@ export function ChatView({
     }
   }
 
+  /** 压缩进行中的会话（同会话互斥：effect 与发送预检可能在 busy=false 窗口同时发起，
+   * 两个摘要请求各自基于旧快照生成计划，落地时互相覆盖——后到者胜会抹掉对方的消息） */
+  const compactingSessionsRef = React.useRef(new Set<string>())
+
   /**
-   * 压缩上下文：把较早的轮次替换为一条摘要消息（摘要以 system 轮参与请求）。
-   * 返回压缩后的消息列表（供调用方基于新列表继续本轮发送），无可压缩内容时返回 null。
+   * 压缩上下文（A-04：摘要改模型生成）：把较早的轮次替换为一条摘要消息（摘要以
+   * system 轮参与请求）。摘要经辅助通道由模型生成，失败回退确定性抽取——压缩永不
+   * 失败阻断。异步；返回压缩后的消息列表（供调用方基于新列表继续本轮发送），
+   * 无可压缩内容 / 同会话已有压缩在途时返回 null。
    */
   const compactContext = React.useCallback(
-    (trigger: "manual" | "auto", source?: ChatMessage[]) => {
+    async (trigger: "manual" | "auto", source?: ChatMessage[]) => {
       const contextWindow = model?.contextWindow
-      if (!contextWindow || contextWindow <= 0) {
+      if (!contextWindow || contextWindow <= 0 || !provider || !model) {
         return null
       }
-      const plan = planCompaction(source ?? messages, { contextWindow, trigger })
-      if (!plan) {
+      if (compactingSessionsRef.current.has(sessionId)) {
         return null
       }
-      replaceMessages(sessionId, plan.messages)
-      const detail = `压缩 ${plan.rounds} 轮 · ${formatTokensCompact(plan.tokensBefore)} → ${formatTokensCompact(plan.tokensAfter)} tokens`
-      if (trigger === "manual") {
-        toast("success", "上下文已压缩", detail)
-      } else {
-        toast("info", "已自动压缩上下文", `${detail}（阈值 ${Math.round(COMPACT_THRESHOLD * 100)}%）`)
+      compactingSessionsRef.current.add(sessionId)
+      try {
+        const plan = await planCompaction(source ?? messages, {
+          contextWindow,
+          trigger,
+          provider,
+          model,
+        })
+        if (!plan) {
+          return null
+        }
+        // 增量应用（而非全量替换发起时的快照）：摘要请求最长 120s，期间用户可能
+        // 发送新轮 / 切走再回来——只移除被压缩轮次 + 插入摘要，新消息原样保留
+        applyCompaction(sessionId, { summary: plan.summary, removedIds: plan.removedIds })
+        // toast 带会话标题：压缩可能在用户切走后迟到完成（全局 toast 需要归属）
+        const owner = session?.title ? `「${session.title}」· ` : ""
+        const detail = `${owner}压缩 ${plan.rounds} 轮 · ${formatTokensCompact(plan.tokensBefore)} → ${formatTokensCompact(plan.tokensAfter)} tokens`
+        if (trigger === "manual") {
+          toast("success", "上下文已压缩", detail)
+          // 手动压缩 = 用户接管：重置该会话的快速回填熔断（对标 ZCode 手动不经过 breaker）
+          rapidRefillsRef.current.delete(sessionId)
+          refillToastShownRef.current.delete(sessionId)
+        } else {
+          const thresholdPercent = Math.round(
+            compactThresholdRatio(contextWindow, model.maxOutput) * 100
+          )
+          toast(
+            "info",
+            plan.summary.compaction?.source === "model" ? "已自动压缩上下文" : "已自动压缩上下文（模型摘要不可用，已用回退摘要）",
+            `${detail}（阈值 ${thresholdPercent}%）`
+          )
+        }
+        // 压缩后仍逼近窗口：保留内容以大附件 / 长回复为主，已无法再压——明确告知用户
+        // （否则「压缩了为什么还是 100%」无从解释；阈值口径与触发判定同源）
+        const threshold = compactThresholdRatio(contextWindow, model.maxOutput)
+        if (plan.tokensAfter > 0 && plan.tokensAfter / contextWindow >= threshold) {
+          toast(
+            "warning",
+            "压缩已到极限",
+            `保留的最近内容仍占约 ${Math.round((plan.tokensAfter / contextWindow) * 100)}% 窗口（大附件或长回复占主要部分）。可减小附件内容，或更换上下文窗口更大的模型。`
+          )
+        }
+        return plan
+      } finally {
+        compactingSessionsRef.current.delete(sessionId)
       }
-      return plan
     },
-    [messages, model?.contextWindow, replaceMessages, sessionId, toast]
+    [applyCompaction, messages, model, provider, session?.title, sessionId, toast]
   )
 
   /**
    * 自动压缩：会话打开（历史已超阈值）与每轮生成结束后各检查一次。
    * 守卫键 = 会话 + 消息条数：同一批消息只尝试一次，压缩后用量下降即自然停止。
+   * 熔断（对标 ZCode rapid-refill breaker）：压缩后不足 N 轮又触达阈值 = 快速回填，
+   * 连续 MAX 次则停止自动压缩并提示（手动 /compact 仍可用且会重置计数）。
    */
   const autoCompactGuardRef = React.useRef("")
+  const rapidRefillsRef = React.useRef(new Map<string, number>())
+  const refillToastShownRef = React.useRef(new Set<string>())
   React.useEffect(() => {
     if (!autoCompact || busy || !contextInfo || contextInfo.total <= 0) {
       return
     }
-    if (contextInfo.used / contextInfo.total < COMPACT_THRESHOLD) {
+    // 阈值扣减式（对标 ZCode）：窗口需给模型输出预留，小窗口按比例缩放
+    const thresholdRatio = compactThresholdRatio(contextInfo.total, model?.maxOutput)
+    if (contextInfo.used / contextInfo.total < thresholdRatio) {
       return
     }
     const guardKey = `${sessionId}:${messages.length}`
@@ -2206,9 +2417,30 @@ export function ChatView({
       return
     }
     autoCompactGuardRef.current = guardKey
+
+    // 熔断判定：距上次压缩不足 N 轮再次触达阈值 → streak+1；干了不少活才又满 → 归 0
+    const sinceRounds = roundsSinceLastCompaction(messages)
+    const streak =
+      sinceRounds !== null && sinceRounds < RAPID_REFILL_ROUND_THRESHOLD
+        ? (rapidRefillsRef.current.get(sessionId) ?? 0) + 1
+        : 0
+    rapidRefillsRef.current.set(sessionId, streak)
+    if (streak >= MAX_RAPID_REFILLS) {
+      if (!refillToastShownRef.current.has(sessionId)) {
+        refillToastShownRef.current.add(sessionId)
+        toast(
+          "warning",
+          "已暂停自动压缩",
+          `上下文在压缩后 ${RAPID_REFILL_ROUND_THRESHOLD} 轮内连续 ${MAX_RAPID_REFILLS} 次快速回填，可能是单个回复或附件过大。可手动 /compact，或开启新会话。`
+        )
+      }
+      return
+    }
     // 微任务里执行，避免 effect 内同步 setState（react-hooks/set-state-in-effect）
-    queueMicrotask(() => compactContext("auto"))
-  }, [autoCompact, busy, contextInfo, messages.length, sessionId, compactContext])
+    queueMicrotask(() => {
+      void compactContext("auto")
+    })
+  }, [autoCompact, busy, contextInfo, model?.maxOutput, messages, sessionId, compactContext, toast])
 
   /** autoStart 消费守卫：同一会话只自动起轮一次（clearAutoStart 落盘前的重渲染中 autoStart 仍为 true） */
   const autoStartConsumedRef = React.useRef<string | null>(null)
@@ -2524,7 +2756,7 @@ export function ChatView({
     )
   }
 
-  const handleSend = (text: string, options: ComposerSendOptions) => {
+  const handleSend = async (text: string, options: ComposerSendOptions) => {
     if (busy) {
       // 本会话生成中：等待完成或先停止（A-18：其它会话的生成不阻塞本会话）
       toast("info", "当前会话正在生成", "等待完成或点击停止后再发送新消息")
@@ -2574,7 +2806,8 @@ export function ChatView({
       (ref) => ref.kind === "command" && ref.id === "cmd-compact"
     )
     if (compactRequested) {
-      const plan = compactContext("manual")
+      // 模型摘要经辅助通道生成（可能等待数秒）；失败自动回退确定性摘要
+      const plan = await compactContext("manual")
       if (plan) {
         baseMessages = plan.messages
         usedTokens = computeContextUsage(baseMessages, model.contextWindow)?.used ?? 0
@@ -2582,7 +2815,7 @@ export function ChatView({
         toast(
           "info",
           "暂无可压缩的上下文",
-          "至少需要 3 轮对话，才会把较早的轮次压缩为摘要"
+          "至少需要 2 轮对话，才会把较早的轮次压缩为摘要"
         )
       }
       // 去掉指令 token 后若没有其他内容，则只执行压缩
@@ -2607,11 +2840,12 @@ export function ChatView({
       }
     }
 
-    // 发送前预检：本轮输入会让上下文越过阈值时，先自动压缩再发送
+    // 发送前预检：本轮输入会让上下文越过阈值时，先自动压缩再发送（阈值扣减式，
+    // 窗口需给模型输出预留——与轮末 autoCompact effect 同一判定口径）
     if (autoCompact && model.contextWindow) {
       const projected = usedTokens + estimateTokens(outgoingText)
-      if (projected / model.contextWindow >= COMPACT_THRESHOLD) {
-        const plan = compactContext("auto", baseMessages)
+      if (projected / model.contextWindow >= compactThresholdRatio(model.contextWindow, model.maxOutput)) {
+        const plan = await compactContext("auto", baseMessages)
         if (plan) {
           baseMessages = plan.messages
         }
@@ -2990,6 +3224,71 @@ export function ChatView({
     exitManage()
   }
 
+  /** 渲染一个对话轮次（批量管理模式带勾选框）：压缩卡片按时间位置拆前后两段共用 */
+  const renderRound = (round: MessageRound) => {
+    const selected = selectedRounds.has(round.key)
+    const block = (
+      <div className="flex min-w-0 flex-1 flex-col gap-3">
+        {round.messages.map((message) => (
+          <MessageRow
+            key={message.id}
+            message={message}
+            busy={busy}
+            roundSize={round.messages.length}
+            onRetry={handleRetry}
+            onDeleteRound={() => deleteRound(round)}
+            onPreviewHtml={(html) => openHtmlPreview(message.id, html)}
+            onPreviewMermaid={(mermaid) => openMermaidPreview(message.id, mermaid)}
+            liveProcess={
+              message.id === liveAssistantId ? liveProcessBundle : undefined
+            }
+            confirmReq={message.id === liveAssistantId ? activeConfirm : null}
+            onOpenFile={openWorkspaceFile}
+            onOpenChunkSource={openChunkSource}
+            onAttachClick={openAttachmentPreview}
+          />
+        ))}
+      </div>
+    )
+    if (!manageMode) {
+      return (
+        <div
+          key={round.key}
+          ref={(node) => {
+            if (node) roundRefs.current.set(round.key, node)
+            else roundRefs.current.delete(round.key)
+          }}
+        >
+          {block}
+        </div>
+      )
+    }
+    return (
+      <div
+        key={round.key}
+        ref={(node) => {
+          if (node) roundRefs.current.set(round.key, node)
+          else roundRefs.current.delete(round.key)
+        }}
+        className="flex items-start gap-2.5"
+      >
+        <button
+          type="button"
+          aria-label={`选择轮次 ${round.key}`}
+          aria-pressed={selected}
+          onClick={() => toggleRound(round.key)}
+          className={cn(
+            "mt-1 grid size-4 shrink-0 place-items-center rounded-sm border transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            selected ? "border-transparent bg-text-1 text-background" : "border-border-strong"
+          )}
+        >
+          {selected ? <Check className="size-3" /> : null}
+        </button>
+        {block}
+      </div>
+    )
+  }
+
   return (
     <div className="flex min-w-0 flex-1">
       {/* 抽屉全屏时占掉会话页（display:none 保留消息流 DOM，退出时恢复滚动位置） */}
@@ -3094,7 +3393,6 @@ export function ChatView({
                 className="h-full overflow-y-auto px-6 pt-6 pb-2"
               >
               <div className="mx-auto flex w-full max-w-[46rem] flex-col gap-6" ref={contentRef}>
-                {summaryMessage ? <CompactionCard message={summaryMessage} /> : null}
                 {messages.length === 0 ? (
                   <div className="flex flex-col items-center gap-2 py-20 text-center">
                     <span className="grid size-10 place-items-center rounded-xl border border-border bg-surface-2 text-text-3">
@@ -3108,73 +3406,11 @@ export function ChatView({
                     </p>
                   </div>
                 ) : (
-                  rounds.map((round) => {
-                    const selected = selectedRounds.has(round.key)
-                    const block = (
-                      <div className="flex min-w-0 flex-1 flex-col gap-3">
-                        {round.messages.map((message) => (
-                          <MessageRow
-                            key={message.id}
-                            message={message}
-                            busy={busy}
-                            roundSize={round.messages.length}
-                            onRetry={handleRetry}
-                            onDeleteRound={() => deleteRound(round)}
-                            onPreviewHtml={(html) => openHtmlPreview(message.id, html)}
-                            onPreviewMermaid={(mermaid) =>
-                              openMermaidPreview(message.id, mermaid)
-                            }
-                            liveProcess={
-                              message.id === liveAssistantId ? liveProcessBundle : undefined
-                            }
-                            confirmReq={message.id === liveAssistantId ? activeConfirm : null}
-                            onOpenFile={openWorkspaceFile}
-                            onOpenChunkSource={openChunkSource}
-                            onAttachClick={openAttachmentPreview}
-                          />
-                        ))}
-                      </div>
-                    )
-                    if (!manageMode) {
-                      return (
-                        <div
-                          key={round.key}
-                          ref={(node) => {
-                            if (node) roundRefs.current.set(round.key, node)
-                            else roundRefs.current.delete(round.key)
-                          }}
-                        >
-                          {block}
-                        </div>
-                      )
-                    }
-                    return (
-                      <div
-                        key={round.key}
-                        ref={(node) => {
-                          if (node) roundRefs.current.set(round.key, node)
-                          else roundRefs.current.delete(round.key)
-                        }}
-                        className="flex items-start gap-2.5"
-                      >
-                        <button
-                          type="button"
-                          aria-label={`选择轮次 ${round.key}`}
-                          aria-pressed={selected}
-                          onClick={() => toggleRound(round.key)}
-                          className={cn(
-                            "mt-1 grid size-4 shrink-0 place-items-center rounded-sm border transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                            selected
-                              ? "border-transparent bg-text-1 text-background"
-                              : "border-border-strong"
-                          )}
-                        >
-                          {selected ? <Check className="size-3" /> : null}
-                        </button>
-                        {block}
-                      </div>
-                    )
-                  })
+                  <>
+                    {rounds.slice(0, summarySplitIndex).map(renderRound)}
+                    {summaryMessage ? <CompactionCard message={summaryMessage} /> : null}
+                    {rounds.slice(summarySplitIndex).map(renderRound)}
+                  </>
                 )}
               </div>
               </div>
@@ -3263,8 +3499,9 @@ export function ChatView({
                     busy={busy}
                     onStop={stop}
                     contextInfo={contextInfo}
+                    thresholdRatio={compactThresholdRatio(model?.contextWindow, model?.maxOutput)}
                     onCompactContext={() => {
-                      compactContext("manual")
+                      void compactContext("manual")
                     }}
                     autoCompact={autoCompact}
                     onAutoCompactChange={setAutoCompact}

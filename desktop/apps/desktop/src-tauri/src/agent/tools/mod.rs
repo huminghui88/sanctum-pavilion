@@ -48,13 +48,23 @@ pub enum Control {
     ExitPlan,
 }
 
-/// 一次工具调用的步骤描述（建卡与审批判定用）
+/// 工具并发性声明（B-02，对标 ZCode `scheduler.ts::canRunInParallel`）：
+/// `Parallel` 只给无副作用、可安全并发的只读工具；写文件 / 命令 / 控制类工具
+/// 一律 `Serial`。调度器据此把同批调用切成「组内并发、组间串行」的批次。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Concurrency {
+    Parallel,
+    Serial,
+}
+
+/// 一次工具调用的步骤描述（建卡 / 审批判定 / 并发调度用）
 pub struct Descriptor {
     pub kind: &'static str,
     pub title: String,
     pub payload: Value,
     pub risk: Risk,
     pub control: Control,
+    pub concurrency: Concurrency,
 }
 
 /// 一次工具执行的结果
@@ -412,6 +422,7 @@ pub fn describe(
             payload: json!({ "args": summarize_args(args) }),
             risk: Risk::Low,
             control: Control::None,
+            concurrency: Concurrency::Parallel,
         },
         "glob" => {
             let pattern = args.get("pattern").and_then(Value::as_str).unwrap_or("");
@@ -421,6 +432,7 @@ pub fn describe(
                 payload: json!({ "args": format!("glob {pattern}") }),
                 risk: Risk::Low,
                 control: Control::None,
+                concurrency: Concurrency::Parallel,
             }
         }
         "grep" => {
@@ -432,6 +444,7 @@ pub fn describe(
                 payload: json!({ "args": format!("grep {pattern}（{mode}）") }),
                 risk: Risk::Low,
                 control: Control::None,
+                concurrency: Concurrency::Parallel,
             }
         }
         "read_file" => {
@@ -442,6 +455,7 @@ pub fn describe(
                 payload: json!({ "path": path }),
                 risk: Risk::Low,
                 control: Control::None,
+                concurrency: Concurrency::Parallel,
             }
         }
         "write_file" => {
@@ -453,6 +467,7 @@ pub fn describe(
                 payload: json!({ "path": path, "action": if created { "create" } else { "overwrite" } }),
                 risk: Risk::Medium,
                 control: Control::None,
+                concurrency: Concurrency::Serial,
             }
         }
         "edit_file" => {
@@ -463,6 +478,7 @@ pub fn describe(
                 payload: json!({ "path": path, "action": "edit" }),
                 risk: Risk::Medium,
                 control: Control::None,
+                concurrency: Concurrency::Serial,
             }
         }
         "run_command" => {
@@ -474,6 +490,9 @@ pub fn describe(
                 payload: json!({ "command": command_line, "risk": verdict.risk_str() }),
                 risk: verdict.risk(),
                 control: Control::None,
+                // 对齐 ZCode Bash `concurrentSafe: false`：即使本次命令被分类器
+                // 判为只读也串行执行（进程资源 / 交互语义不因静态只读而安全）
+                concurrency: Concurrency::Serial,
             }
         }
         "kb_list" => Descriptor {
@@ -482,6 +501,7 @@ pub fn describe(
             payload: json!({ "args": "kb_list" }),
             risk: Risk::Low,
             control: Control::None,
+            concurrency: Concurrency::Parallel,
         },
         "kb_search" => Descriptor {
             kind: crate::agent::protocol::step_kind::TOOL_CALL,
@@ -489,6 +509,7 @@ pub fn describe(
             payload: json!({ "args": "kb_search" }),
             risk: Risk::Low,
             control: Control::None,
+            concurrency: Concurrency::Parallel,
         },
         "todo_write" => Descriptor {
             kind: crate::agent::protocol::step_kind::PLAN,
@@ -496,6 +517,7 @@ pub fn describe(
             payload: Value::Null,
             risk: Risk::Low,
             control: Control::TodoWrite,
+            concurrency: Concurrency::Serial,
         },
         "todo_read" => Descriptor {
             kind: crate::agent::protocol::step_kind::TOOL_CALL,
@@ -503,6 +525,7 @@ pub fn describe(
             payload: Value::Null,
             risk: Risk::Low,
             control: Control::TodoRead,
+            concurrency: Concurrency::Serial,
         },
         "enter_plan_mode" => Descriptor {
             kind: crate::agent::protocol::step_kind::TOOL_CALL,
@@ -510,6 +533,7 @@ pub fn describe(
             payload: Value::Null,
             risk: Risk::Low,
             control: Control::EnterPlan,
+            concurrency: Concurrency::Serial,
         },
         "ask_user_question" => Descriptor {
             kind: crate::agent::protocol::step_kind::TOOL_CALL,
@@ -517,6 +541,7 @@ pub fn describe(
             payload: Value::Null,
             risk: Risk::Low,
             control: Control::AskUser,
+            concurrency: Concurrency::Serial,
         },
         "load_skill" => {
             let name = args.get("name").and_then(Value::as_str).unwrap_or("");
@@ -526,6 +551,8 @@ pub fn describe(
                 payload: json!({ "skillId": name }),
                 risk: Risk::Low,
                 control: Control::None,
+                // 纯内存装载，并发无收益；保持时间线按「查阅组」连续聚合
+                concurrency: Concurrency::Serial,
             }
         }
         "exit_plan_mode" => Descriptor {
@@ -534,6 +561,7 @@ pub fn describe(
             payload: Value::Null,
             risk: Risk::Low,
             control: Control::ExitPlan,
+            concurrency: Concurrency::Serial,
         },
         _ => {
             // 外部 MCP 工具（A-01）：readOnlyHint 降为低风险（计划模式可用），
@@ -548,6 +576,13 @@ pub fn describe(
                 }),
                 risk: if reference.read_only { Risk::Low } else { Risk::Medium },
                 control: Control::None,
+                // 对齐 ZCode MCP：readOnlyHint（或 idempotentHint）的工具并发安全；
+                // 本项目索引只保留 readOnlyHint，未声明只读的按串行处理
+                concurrency: if reference.read_only {
+                    Concurrency::Parallel
+                } else {
+                    Concurrency::Serial
+                },
             }
         }
     };
@@ -953,20 +988,29 @@ mod tests {
         assert_eq!(desc.kind, "file_read");
         assert_eq!(desc.title, "读取 a.md");
         assert_eq!(desc.risk, Risk::Low);
+        assert_eq!(desc.concurrency, Concurrency::Parallel, "只读读取可并发");
 
         let desc = describe("write_file", &json!({ "path": "new.md", "content": "x" }), &roots, &empty_index).unwrap();
         // 标题按文件存在性区分（roots 不在磁盘上 → 一律视为新建；重写标题依赖真实文件系统，不在此断言）
         assert_eq!(desc.title, "新建 new.md");
         assert_eq!(desc.risk, Risk::Medium);
+        assert_eq!(desc.concurrency, Concurrency::Serial, "写文件必须串行");
 
         let desc = describe("run_command", &json!({ "command": "rm -rf /" }), &roots, &empty_index).unwrap();
         assert_eq!(desc.risk, Risk::High);
+        assert_eq!(desc.concurrency, Concurrency::Serial);
 
         let desc = describe("run_command", &json!({ "command": "git status" }), &roots, &empty_index).unwrap();
         assert_eq!(desc.risk, Risk::Low);
+        assert_eq!(
+            desc.concurrency,
+            Concurrency::Serial,
+            "命令即使判定只读也串行（对齐 ZCode Bash concurrentSafe:false）"
+        );
 
         let desc = describe("todo_write", &json!({ "todos": [] }), &roots, &empty_index).unwrap();
         assert_eq!(desc.control, Control::TodoWrite);
+        assert_eq!(desc.concurrency, Concurrency::Serial);
 
         let desc = describe("todo_read", &json!({}), &roots, &empty_index).unwrap();
         assert_eq!(desc.control, Control::TodoRead);
@@ -976,6 +1020,9 @@ mod tests {
 
         let desc = describe("ask_user_question", &json!({ "questions": [] }), &roots, &empty_index).unwrap();
         assert_eq!(desc.control, Control::AskUser);
+
+        let desc = describe("load_skill", &json!({ "name": "x" }), &roots, &empty_index).unwrap();
+        assert_eq!(desc.concurrency, Concurrency::Serial, "纯内存装载不参与并行批次");
 
         let desc = describe("exit_plan_mode", &json!({ "plan": "x" }), &roots, &empty_index).unwrap();
         assert_eq!(desc.control, Control::ExitPlan);
@@ -1007,8 +1054,10 @@ mod tests {
         let desc = describe("mcp__mcp-1__read", &json!({ "p": 1 }), &roots, &index).unwrap();
         assert_eq!(desc.risk, Risk::Low);
         assert_eq!(desc.title, "MCP · 文件 · read");
+        assert_eq!(desc.concurrency, Concurrency::Parallel, "只读 MCP 工具可并发");
         let desc = describe("mcp__mcp-1__write", &json!({}), &roots, &index).unwrap();
         assert_eq!(desc.risk, Risk::Medium);
+        assert_eq!(desc.concurrency, Concurrency::Serial);
     }
 
     #[test]

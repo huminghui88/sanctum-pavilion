@@ -116,6 +116,14 @@ pub fn attachments_dir() -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// 数据守护备份目录：启动快照与「清空型保存」前的自动留档。
+/// 与 docs / attachments 同属稳定数据（迁移时随 data 复制走）。
+pub fn backups_dir() -> std::io::Result<PathBuf> {
+    let dir = data_root().join("backups");
+    ensure_dir(&dir)?;
+    Ok(dir)
+}
+
 /// WebView2 用户数据目录（经 builder.data_directory 注入，见 lib.rs::run）
 pub fn webview_dir() -> std::io::Result<PathBuf> {
     let dir = cache_root().join("webview");

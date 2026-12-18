@@ -2,6 +2,123 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。设计决策见 docs/design/。
 
+## 2026-12-18 · 第二十八轮：B-02 工具并行执行调度（2026-12-18 验收通过）
+
+**目标**：todo B-02（阶段 2 第二项）。现状 `execute_batch` 逐个串行执行 tool call，模型同批发多个独立 read_file / grep 时延迟线性叠加。对标 ZCode `tool/scheduler.ts` / `tool/executor/batch-runner.ts` / `runtime/methods/tools.ts`，在方寸阁落地「组间串行、组内并发、结果保序」。
+
+### ZCode 依据与架构裁剪
+
+- 分组：ZCode 按元数据 `destructive → concurrentSafe → readOnly → sideEffectScope:"none"` 判定 `canRunInParallel`；连续可并行项凑组，串行项单独成组，`maxConcurrency` 默认 10，组间串行、组内 `Promise.allSettled`，结果按输入顺序返回。当前工具调用无依赖边（ZCode `scheduleTools` 也恒传 `dependsOn: []`），故本项目不做拓扑排序，线性扫描即可。
+- 工具声明：Read/Glob/Grep 并发安全；Bash/Edit/Write 串行（Bash 即使命令静态只读也不改变调度）；MCP `concurrentSafe = readOnlyHint || idempotentHint`。
+- 裁剪：① 不新增 `batch_start/batch_complete` 事件——步骤 payload 携带 `parallel / batchId / batchSize`，前端按步聚合，避免 reducer 协议扩张；② ZCode 每调用独立审批（broker 按 toolCallId 路由），本项目是单会话单审批通道，故并行组改为「执行前统一闸门」（逐项建卡 + 计划闸门 + 审批，全部落定后才开始执行）；③ 并行组正文一次送达，不做逐字假流式（否则 N 份长结果重新排队，抵消并发收益）；④ `load_skill` 纯内存装载无收益且会打散时间线「查阅组」，定为串行。
+
+### 变更清单
+
+1. **工具注册表**（`agent/tools/mod.rs`）：新增 `Concurrency { Parallel, Serial }` 与 `Descriptor.concurrency`；逐工具声明（list_files / glob / grep / read_file / kb_list / kb_search / MCP readOnlyHint → Parallel；write_file / edit_file / run_command / 控制类 / load_skill → Serial）。
+2. **批次调度**（`agent/loop.rs`）：`plan_tool_groups` 纯函数（连续只读成组、长度 1 降级串行、满 `MAX_PARALLEL_TOOLS = 10` 分波、未知工具屏障）；`execute_batch` 改为按组推进并维护 `completed` 位图，Abort 时统一 `fill_uncompleted` 补齐（严格配对）。新增 `execute_serial_call`（原逐调用逻辑）与 `execute_parallel_group`（统一闸门 → `futures_util::future::join_all` 组内并发 → 按模型顺序落 payload / 写入登记 / 正文 / 历史）；并行项用 `Instant` 单独计时，`finish_step_with_duration` 显式写实测耗时（不掺调度 / 呈现时间）。
+3. **审批矩阵修复**：抽出 `approval_required(mode, risk)`——低风险一律放行（此前 confirm 档连 read_file 都弹审批，与 architecture §6.5 及 ZCode `needsApproval:false` 不一致）；中风险仅 confirm 询问，高风险 confirm/auto 询问，full 全放行。
+4. **前端并行呈现**：`StepPayload` 增 `parallel / batchId / batchSize`（随消息持久化）；时间线组头显示「并行」徽标，含并行步骤的组按墙钟区间（最大结束 − 最小开始）计时而非求和；`liveActivity` 改为全部步骤文本长度之和 + 运行中步骤数，修复并行批次非末尾步骤增长时自动吸底不触发。
+5. **自查修复**：分组 `flush` 长度 1 分支未清空游程（`[P,S,P,P]` 会生成 `Parallel([0,2,3])`）→ 补回归测试；并行组内部与 `execute_batch` 双重补结果 → 收敛为单一出口；分组预计算 describe 仅用于并发声明，执行时重算，避免同批前序写入影响 write_file 的「新建 / 重写」判定。
+
+### 验证
+
+- `cargo check --lib` 0 警告；`cargo test --lib` **198 项全绿**（新增 6 项：连续只读并行 / 单项降级 / 10 项分波 / 未知工具屏障 / 单项游程不泄漏 / 审批九宫格；`describe` 断言补充并发声明）。
+- 前端 `npm run typecheck`、`npm run lint`（0/0）、`npm run build` ✅。
+
+### 待办
+
+- [x] GUI 人工验收：① 同批 3 个 read_file + 1 个 grep——组头出现「并行」，步骤同时运行，耗时 ≈ 最慢一项；刷新后徽标仍在；② 含 write_file 的批次只读部分并行、写入仍串行且审批顺序与模型调用顺序一致；③ confirm 档读取类工具不再逐次弹审批，写文件仍询问（2026-12-18 用户实测通过）。
+- 下一项：阶段 2 第三项 B-04 运行中追加输入（本次未开始）。
+
+## 2026-12-18 · 第二十七轮：B-01 模型请求错误重试 + 退避 + 流中断恢复（2026-12-18 验收通过）
+
+**目标**：todo B-01（阶段 2 第一项）。现状除 Anthropic 思考签名的一次性特殊重试外没有任何重试：网络抖动 / 限流 / 5xx 直接把错误抛给用户；流被提前关闭（无 `[DONE]` / `message_stop`）甚至被当成正常结束；没有 `Retry-After` 处理。对标 ZCode `adapters/src/model/retry-policy.ts`、`runner-retry.ts`、`failure-classifier.ts`、`failure-inspection.ts`、`stream-idle-timeout.ts` 与 `core/runtime/methods/streaming-recovery.ts`，按方寸阁架构裁剪。
+
+### 架构裁剪依据
+
+- 方寸阁没有流式工具执行：工具只在模型步**成功结束**后执行，失败步从未写入 `ctx.history`——部分 tool_call 不会落盘。因此 ZCode 的「adapter 输出前重试」与「core 输出后丢弃 tail 重开」可合并为一层：任何失败都整步重放同一份 `request.messages`，锚点即历史末尾（最近已提交工具结果），无需额外快照。
+- 已流出的部分正文 / 思考由后端计数，经 `answer.reset` 事件让前端整段丢弃后重放（对标 ZCode `stream_recovery_tail_discarded`）。
+- 不引入 ZCode 的厂商业务码映射表（1302 / 1261 等）、鉴权刷新、off-peak 排队、empty-completion 重试、Selection fallback：超出个人本地工作台 B-01 范围。
+
+### 变更清单
+
+1. **后端 `net/retry.rs`（新模块）**：`RetryPolicy`（默认 10 次重试 / 2s 基础 ×2 / 60s 封顶 / equal jitter 50%~100%）；`FailureKind` + `classify_http_failure`（顺序对齐 ZCode：408→429→529→401/403→400/422（先查超窗）→通用超窗→≥500→其余不可重试）、`classify_transport_error`（timeout / TLS / connect-body-decode / request）、`classify_stream_failure`（超窗 / 限流 / 过载 / 鉴权 / 内容策略 / 服务端 / 超时 / 网络）；`parse_retry_after`（`retry-after-ms` 优先、秒与 HTTP-date、`x-should-retry: false|0` 只抑制等待）；`retry_delay`（Retry-After ≤5min 或小于未封顶退避时优先，正向抖动 ≤20% 且 ≤5s；本地退避抖动 50%~100%）；`resolve_stream_idle_timeout`（600s + 30s/次）；`stream_end_is_premature`（OpenAI 无 `[DONE]` 且无 `finish_reason`；Anthropic 无 `message_stop`）
+2. **后端 `net.rs`**：`stream_model_step` 扩为真正重试循环（签名修复不占预算；每次 attempt 统计已流出字符；可取消退避；耗尽返回「已自动重试 N 次仍失败」）；`stream_attempt` 先读 headers 再消费 body 取 `Retry-After`，非 2xx / send 失败 / 流读取失败 / 流内 error 事件统一分类；`parse_sse_stream` 新增流空闲超时（`Notify` 即时打断读取）、`[DONE]` / `message_stop` 提前收口、提前 EOF 判定，Anthropic error 事件补提取 message/type；`error_detail` 补读 `code` / `type`（超窗只给 code 的供应商也能进 reactive 恢复）；新增 `notify` 参数（主循环传 ctx.notify，辅助请求为 None）
+3. **后端 `loop.rs` + `protocol.rs`**：`StepStreamEvent::Retry` → `answer.reset`（丢弃部分输出）+ 新步骤 kind `retry`（`请求失败，第 N/M 次重试`，payload 含 attempt / delay / reason / status / discardedChars / error）；stepId 用轮级 `AtomicU32` 保证唯一（ToolsUnsupported 会回退模型步序号）
+4. **前端**：`StepKind` 增 `retry`（标签「自动重试」/ 图标 RotateCw / 行式条目，展开显示原因、等待、HTTP 状态与已丢弃字数）；**连续重试在 `buildEntries` 聚合为「已自动重试 N 次」组**（行内汇总去重原因 + 总等待，展开逐条看「第 N/M 次重试」，避免同类行刷屏）；`ProcessEventType` 增 `answer.reset`，桥接层调 `onReset`；`runStream` 的 `onReset` 清空正文与 reasoning、收口当前思考条目并递增序号（后续 reasoning 另开条目）
+5. **依赖**：新增 `httpdate = "1"`（Retry-After 的 HTTP-date 形态，无传递依赖），`Cargo.lock` 同步
+
+### 验证
+
+- `cargo test --lib` 192 项全绿（新增 11 项）：`net/retry.rs` 7 项纯函数（HTTP/流内分类、退避序列与封顶、Retry-After 优先级与正向抖动、秒/毫秒/HTTP-date/`x-should-retry` 解析、空闲超时递增、提前结束判据）；`net.rs` 4 项本地假端点（标准库 `TcpListener`，零新 dev-dependency）——429 + `Retry-After: 0` 后重试成功、部分输出 7 字丢弃后重试成功、401 只请求一次且无重试事件、退避被取消 Notify 立即打断
+- `cargo check` 0 warning；前端 `npm run typecheck` / `npm run lint`（0/0）/ `npm run build` ✅
+
+### 待办
+
+- [x] GUI 人工验收：错误 API Key 直接错误卡（无 retry 步骤）；429 / 限流按 Retry-After 等待后继续；生成中断网约 5s 恢复且部分输出被清空后重放、无重复片段；自动重试耗尽后错误卡含「已自动重试 N 次仍失败」，既有「重试」按钮可用（2026-12-18 用户实测通过；连续重试已按「已自动重试 N 次」组收敛）
+- [ ] B-01 收口后继续阶段 2：B-02 工具并行调度、B-04 运行中追加输入
+
+---
+
+## 2026-12-18 · 第二十六轮：A-04 + B-03 上下文压缩体系（模型摘要 + microcompact + 超窗重试 + 熔断）
+
+**目标**：todo A-04+B-03（阶段 1 收尾）。现状摘要为确定性抽取式拼接、无轮内压力管理（超窗直接抛错）、无熔断。对标 ZCode（`packages/core/src/compact/*`、`runtime/methods/compact*`、`microcompact.ts`、`turn-loop.ts`、`model-errors.ts`）四机制复刻，按方寸阁架构裁剪。
+
+### 架构裁剪依据
+
+- 方寸阁跨轮历史不含工具往返全文（每轮 `agent_run` 由前端传 turns，轮内 `ctx.history` 轮末丢弃）→ ZCode 式「跨轮投影 microcompact」无对象，**主战场是轮内 Tool 消息**（对应 ZCode MidTurn phase）；直接替换内存历史，无需投影层
+- 前端已无独立流式通道（streamChat 早已并入 agent 循环）→ 摘要辅助请求在后端发起，复用 `stream_model_step`（对标 `compact-summary-model-request.ts` + A-02 `vision_transcribe` 先例）
+- 用户已确认：模型摘要失败（重试 1 次）回退确定性摘要，压缩永不失败阻断
+
+### 变更清单
+
+1. **后端 `net.rs`**：`aux_model_request`（System+User 两消息、无工具面、整体 120s 超时，`maxOutput` 经模型配置覆盖生效）；`AuxUsage`（camelCase serde）；`is_context_exceeded`（14 个双语 markers，只收录明确指向上下文长度的形态——裸「too large」等宽泛词不收录防误判）
+2. **后端 `commands.rs` + `lib.rs`**：新 IPC `agent_aux_request`——operation 白名单（当前仅 `compact`），system 提示词由后端按 operation 提供（单一事实源，与 reactive 恢复共用 `agent/compact.rs` 常量）；usage 随结果返回供来源记账；后续 B-12 会话标题在此续编
+3. **后端 `agent/compact.rs`（新模块）**：`COMPACT_SUMMARY_SYSTEM_PROMPT`（中文 5 节结构：任务与意图（用户指令逐字保留）/ 关键结论与决定 / 涉及文件与产物 / 错误与修复 / 未完成事项与下一步；对标 ZCode prompt.ts 9 节精简）；`microcompact_history`（压力 ≥ 窗口 85% 触发，assistant(tool_calls)+其全部 tool result 分组、保留最近 3 组、Tool 整体替换占位行 `[旧工具结果已清理] 工具名(入参摘要)·原结果约 N tokens`、tool_call_id 保留、节省 <256 tokens 放弃）；`reactive_keep_start`（保留最近 2 组工具往返，组不足退最后一条 User）；`render_history_for_summary`（全消息形状渲染、单条 2000 字符截断）
+4. **后端 `loop.rs`**：每模型步请求前 microcompact 压力检查（真实 `last_prompt_tokens` 与历史估算取大者，宁多压不欠压）；`StepError::Failed` 且超窗时 reactive 恢复——先 microcompact（不占摘要次数）→ 辅助请求摘要早前历史（保留 System 前缀 + 摘要以 user 消息回填）→ 重试本步；每模型步限 1 次（对标 reactiveCompactAttemptedInCurrentModelStep，请求成功即重置）+ 每轮摘要限 2 次，恢复失败原错误照常上抛；压缩动作发 `compact` 步骤卡（kind=compact，payload 带触发方式 / 前后 tokens / 清理条数，即开即收）
+5. **前端 `context-compact.ts`**：`planCompaction` 异步化——拆 `selectCompactionScope`（纯同步范围选择）+ `generateSummaryText`（`agentAuxRequest` 模型摘要；输入单条 2000 字符截断、整体超窗 60% 从最早轮丢弃重试 ≤2 次、输出 <60 字符视为无效）；失败回退 `buildSummaryText` 确定性摘要；`compaction.source`（model / fallback）+ `compaction.usage` 记账
+6. **前端 `context-usage.ts`**：锚点查找排除 compaction 消息——摘要消息带 stats（压缩请求用量）后不排除会被误当上下文锚点导致用量爆表（关键坑点）
+7. **前端 `chat-view.tsx`**：`compactContext` 异步化（手动 /compact 路径 await 模型摘要数秒；auto 路径 fire-and-forget）；熔断 rapid-refill breaker——触发时距上次压缩 <2 轮再触阈值 streak+1（否则归 0），连续 3 次 → 停 auto + warning toast（仅提示一次），手动压缩成功重置计数；计数 / 提示标记按会话隔离（A-18 并行）；CompactionCard 展示「模型摘要 / 回退摘要」+ 压缩请求用量（↑↓ 分列）
+8. **前端 `process-flow/types.ts` + `process-timeline.tsx` + `tauri.ts`**：StepKind 增 `compact`（图标 Scissors，标签「上下文压缩」，行标签附 tokens 前后变化，独立条目不进读/写/命令组）；`agentAuxRequest` IPC 桥
+
+### 修订（2026-12-18 用户实测反馈）
+
+用户实测两问题：① 压缩卡片固定渲染在消息流顶部，应显示在压缩发生的真实位置；② 16K 窗口 + 8K 输出预留下压缩后仍残留 17.4K > 16K（压缩前 27K），上下文环 ~100% / 剩余 0。根因与修复：
+
+1. **卡片位置**：`summaryMessage` 被单独取出固定渲染在内容列首位（L3166）。改为按 `compaction.at` 与轮首消息 `createdAt` 派生分界索引（压缩时刻之后新增的轮次之前 = 保留轮次之后），`rounds.map` 拆前后两段、中间插卡片（提取 `renderRound` 共用）；数据层不动（摘要消息仍在数组首位，`split_system` 投影合并全部 System 轮，请求不受影响），旧数据天然正确
+2. **阈值扣减式**（对标 ZCode `compact/policy.ts`，按小窗口缩放）：固定 85% 未考虑「窗口 = 输入 + 输出共享」——16K 窗口 + 8K 输出预留时 85%（13.6K）发送即超窗。`COMPACT_THRESHOLD` 改为 `compactThresholdRatio(window, maxOutput)`：`threshold = 窗口 − min(maxOutput ?? 32K, max(min(25%窗口, 21K), 8%窗口)) − buffer(6.5%窗口，钳制 1K~13K)`，下限钳 50%。16K+8K → 68.5%（10.96K）、200K+32K → 83%、1M+32K → 95.5%（后两者与 ZCode 完全一致；ZCode 公式对 <84K 窗口会退化为 threshold=0，故按 25% 缩放）。Composer 阈值刻度 / 文案 / 环形颜色随会话模型动态（`thresholdRatio` prop）
+3. **保留轮预算收敛**（对标 ZCode compact-selection：保留轮须能装进剩余预算）：固定「保留最近 2 轮」改为从最新轮往回按窗口 50% 预算累加（至少 1 轮 = 当前任务永不丢弃、最多 3 轮）；可压缩轮次下限从 3 轮降为 2 轮。16K 窗口压缩目标 ≈ 8K（阈值 10.96K 以下），压缩后不再残留大半上下文
+4. **压缩到极限提示**：压缩后 `tokensAfter` 仍 ≥ 阈值（保留轮本身含大附件 / 长回复，无法再压）→ warning toast「压缩已到极限：保留内容仍占约 N% 窗口，可减小附件或更换更大窗口模型」——直接解释「压缩了为什么还是满」
+5. **摘要输出上限按窗口**：`min(8192, max(1024, 窗口 10%))`（16K → 1.6K，防小窗口摘要本身占满窗口）
+6. **后端同步**：`agent/compact.rs` 新增 `compact_threshold_tokens(window, max_output)`（与前端同公式，microcompact / reactive 判定共用）与 `summary_max_output_tokens(window)`；`microcompact_history` 增加 `max_output` 参数
+
+**修订验证**：`cargo test --lib` 180 项全绿（新增 2 项：阈值扣减多窗口用例 16K+8K/16K/200K+32K/1M+32K/极小窗口下限、摘要上限窗口缩放）；`cargo check` 0 警告；前端 eslint 0/0 + typecheck + build ✅
+
+### 展示强化（2026-12-18 用户实测反馈）
+
+用户反馈：发送前上下文已超阈值、发起后自动压缩发生了，但会话消息流里没有明确显示；要求对标 ZCode 的居中分隔线（截图 `---- 上下文已自动压缩 ----`），且**工作过程中（轮内）达到阈值的自动压缩也要展示**。根因：① 前端摘要用虚线小卡片而非 ZCode 式分隔线；② **轮内压缩（microcompact / reactive）只有过程流步骤，而过程块默认收起**——工作过程的压缩完全不可见（本次场景很可能就是轮内 reactive：前端估算未达阈值、真实请求超窗后后端自动压缩）；③ 轮内压缩无 toast。
+
+1. **`CompactionDivider` 组件**（chat-view.tsx，对标 ZCode 桌面 UI `ConversationShareReadonlyTimeline.tsx` 的 timeline 分隔线）：两侧 1px 横线 + 居中 Archive 图标（⧉，截图文案同源）+ 文本，muted 色；可点击展开详情。前端摘要消息重构为该样式——auto「上下文已自动压缩」（ZCode `completedAuto` 文案）/ manual「上下文已压缩」，展开看摘要正文 + tokens 变化 + 摘要来源 + 摘要请求用量（沿用按 `compaction.at` 分界的真实位置）
+2. **轮内压缩消息块级常显**：`MessageRow` 从 `message.process.steps` / 活工作流 steps 提取 `kind === "compact"` 步骤，在过程块**上方**渲染分隔线（「上下文已自动压缩（清理旧工具结果 / 超窗恢复）」+ tokens 前后 + 清理条数）——过程块收起也可见、轮内发生瞬间即出现；`toMessageProcess` 本就保留全部 steps，刷新后分隔线重现（零数据模型改动）
+3. **轮内压缩实时 toast**：`runStream` 的 `liveEvent` 拦截 `step.created` 且 `kind === "compact"` → toast 提示（用户无预期）；microcompact 有节省门槛、频率可控
+4. **同毫秒边界**：`summarySplitIndex` 轮次判定 `>` 改 `>=`——发送预检压缩与紧随的 user 消息同毫秒创建时，卡片插在本轮消息之前而非漏到流末尾；熔断计数 `roundsSinceLastCompaction` 同步改用 `>=`（预检压缩的同毫秒新轮正确计入「压缩后新增轮数」）
+5. **异步压缩的竞态与归属修复**（展示链审查发现，与用户「发起新对话后压缩了但会话没显示」场景吻合）：
+   - **增量应用替代全量替换**：新增 store action `applyCompaction`——只移除被压缩轮次 + 摘要置首，**期间新增的消息原样保留**。原 `replaceMessages(plan.messages)` 用发起时快照全量覆盖，摘要请求最长 120s，等待期间用户发送的新一轮问答会被整个抹掉
+   - **同会话压缩锁**（`compactingSessionsRef`）：effect 与发送预检可能在 busy=false 窗口同时发起两个摘要请求，各自基于旧快照生成计划、落地互相覆盖；锁保证同一会话同时只有一个压缩在途
+   - **toast 归属**：压缩可能在用户切走/新建任务后迟到完成（全局 toast），文案带会话标题（「会话名」· 压缩 N 轮 …），用户能对上号；压缩写入的仍是发起时的会话，回到该会话可见分隔线
+**验证**：前端 eslint 0/0 + typecheck + build ✅（后端零改动）；待 GUI：发送前超阈值 → 发送后消息流出现居中分隔线；轮内超窗恢复 → 过程块上方分隔线 + toast 且刷新后仍在；手动 /compact → 「上下文已压缩」分隔线；压缩等待期间切走再回来，分隔线仍在且期间新消息未被吞
+
+### 验证
+
+- 后端 `cargo test --lib` 178 项全绿（新增 11 项：microcompact 压力不触发 / 清理最旧组保留最近 3 组且 tool_call_id 保留 / 节省门槛放弃 / 组数不足放弃、reactive 保留起点优先组 / 回退 last user / 渲染全覆盖 / 超长截断、超窗 markers 命中与不误判、aux usage 口径）；`cargo check` 0 警告
+- 前端 `npx eslint .` 0/0、`npm run typecheck`、`npm run build` ✅
+
+### 待办
+
+- [x] GUI 人工验收：长会话自动压缩后早期关键结论仍记得；压缩后上下文环下降；CompactionCard 显示摘要来源与压缩请求用量；连续塞满场景触发熔断提示而非死循环；轮内读大文件过程流出现「上下文压缩」步骤（不再超窗报错）；**压缩卡片出现在保留轮次之后（真实位置）**；**16K 窗口压缩后上下文环明显低于阈值、剩余余量 > 0**（2026-12-18 用户实测通过）
+
+---
+
 ## 2026-12-17 · 第二十五轮：附件文档按需读取（ZCode 对齐）+ 过程流 TDZ 修复（2026-12-18 验收通过）
 
 **目标**：用户实测：① 任意文档附件（即使小文档）发送后过程块只有「工作中」，直到整轮结束才消失，无任何步骤；无附件时正常。② 74 KB HTML 首帧 5~6 分钟，像会话卡死。要求参考 ZCode 源码优化文档读取。

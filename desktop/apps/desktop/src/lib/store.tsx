@@ -229,6 +229,14 @@ type WorkbenchActions = {
   deleteMessages: (sessionId: string, messageIds: string[]) => void
   /** 整体替换会话消息（上下文压缩：摘要置顶 + 保留最近轮次） */
   replaceMessages: (sessionId: string, messages: ChatMessage[]) => void
+  /**
+   * 应用一次压缩计划（A-04）：移除被压缩消息 + 摘要置首，期间新增的消息保留
+   * （摘要请求异步数秒~百秒，全量替换发起时的快照会抹掉用户在等待期间的新轮次）
+   */
+  applyCompaction: (
+    sessionId: string,
+    plan: { summary: ChatMessage; removedIds: string[] }
+  ) => void
   /** 记录会话发起对话时使用的模型配置与推理强度（首次生成时写入，供切换 / 刷新后恢复） */
   setSessionModel: (sessionId: string, modelId: string, thinking: string) => void
   /** 写入会话级 Composer 偏好（权限模式 / 计划模式）：模式与模型选择按会话隔离，互不影响 */
@@ -529,6 +537,36 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     []
   )
 
+  /**
+   * 应用一次压缩计划（A-04）：只移除被压缩的消息、把摘要插到数组首位，
+   * **期间新增的消息原样保留**——压缩请求是异步的（模型摘要最长 120s），
+   * 用户可能在等待期间发送新一轮或切走再回来，用发起时的快照全量替换
+   * 会抹掉这些新消息。渲染位置由 compaction.at 分界决定（数据层摘要
+   * 置首的顺序不影响请求投影——split_system 会合并全部 System 轮）。
+   */
+  const applyCompaction = React.useCallback(
+    (sessionId: string, plan: { summary: ChatMessage; removedIds: string[] }) => {
+      markSessionDirty(sessionId)
+      const removed = new Set(plan.removedIds)
+      setSessions((current) =>
+        current.map((session) => {
+          if (session.id !== sessionId) {
+            return session
+          }
+          const kept = session.messages.filter((message) => !removed.has(message.id))
+          const messages = [plan.summary, ...kept]
+          return {
+            ...session,
+            updatedAt: Date.now(),
+            messages,
+            status: deriveSessionStatus(messages),
+          }
+        })
+      )
+    },
+    []
+  )
+
   /** 记录会话最近一次生成使用的模型与推理强度（切换 / 刷新后据此恢复） */
   const setSessionModel = React.useCallback(
     (sessionId: string, modelId: string, thinking: string) => {
@@ -740,6 +778,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       updateMessage,
       deleteMessages,
       replaceMessages,
+      applyCompaction,
       setSessionModel,
       setSessionComposer,
       addProvider,
@@ -778,6 +817,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       updateMessage,
       deleteMessages,
       replaceMessages,
+      applyCompaction,
       setSessionModel,
       setSessionComposer,
       addProvider,
@@ -797,9 +837,11 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   )
 
   // 持久化（SQLite 镜像，debounce 合并）：流式生成时消息逐 token 更新，
-  // 仅落「脏」会话；写盘失败只记录日志，不影响内存状态
+  // 仅落「脏」会话；写盘失败只记录日志，不影响内存状态。
+  // 数据守护：`bootData === null`（启动装载未完成 / 模块被 HMR 重置）时禁止一切
+  // 镜像写入——空兜底状态一旦落库会清空项目、覆盖供应商。
   React.useEffect(() => {
-    if (dirtySessionIds.size === 0) {
+    if (!bootData || dirtySessionIds.size === 0) {
       return
     }
     const timer = setTimeout(() => {
@@ -815,8 +857,11 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     return () => clearTimeout(timer)
   }, [sessions])
 
-  // 项目 / 供应商为低频小数据：整体镜像
+  // 项目 / 供应商为低频小数据：整体镜像（boot 完成前禁止写入，见上方数据守护说明）
   React.useEffect(() => {
+    if (!bootData) {
+      return
+    }
     const timer = setTimeout(() => {
       void dbSaveProjects(projects).catch((error) => {
         console.error("[sanctum] 项目落库失败", error)
@@ -826,6 +871,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   }, [projects])
 
   React.useEffect(() => {
+    if (!bootData) {
+      return
+    }
     const timer = setTimeout(() => {
       void dbSaveProviders(providers).catch((error) => {
         console.error("[sanctum] 供应商落库失败", error)
@@ -838,7 +886,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   // 仅主页 / 草稿态更新：会话页内切换属于该会话自己的记录（会话级隔离），
   // 不回写全局默认，避免「一个会话里改了模式 → 其它会话 / 新会话跟着变」
   React.useEffect(() => {
-    if (selectedSessionId !== null) {
+    if (!bootData || selectedSessionId !== null) {
       return
     }
     // 同步快照：供 loadComposerPrefs 的同步读取（返回主页草稿 / 新会话默认）
