@@ -2,6 +2,100 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。设计决策见 docs/design/。
 
+## 2026-12-18 · 第三十一轮：过程时间线空白 + 交付文件契约/引用预览
+
+**目标**：修复 A-26 GUI 验收发现的两个问题：① 工作过程时间线的思考 / 说明 / 工具 / 技能 / 命令正文被空白撑开；② 无项目会话模型声称生成 `今日大事件速览_2026-12-18.md`，实际只写了 temp 脚本，文件不可预览、产出为空。
+
+### 根因
+
+1. **过程空白**：`process-timeline.tsx` 的 `ScrollFollowBox`（`max-h-[220px]`）+ `NarrationText` / 思考 / 技能 / 工具 / command 输出直接渲染 `step.text`，`whitespace-pre-wrap` 保留空串 / 纯空白 / 首尾空行；流式贴底把前导空行顶到视口上方，形成大段空白。布局本身没有 `justify-between` / `flex-1` / `min-h` 拉伸（已逐行核实）。
+2. **缺失文件**：运行库（`target/debug/data/sanctum.db` + WAL）显示该轮 scratch 只有 `temp/probe.py`、`temp/fetch_news.py`、`temp/verify.py`、`temp/verify2.py`、`temp/news_out.txt`、`temp/news_raw.json`；5 个 `file_write` 步骤全部 `temporary=true`，**没有任何 `.md` 的 `write_file` 入参**，命令步骤也没有 shell 重定向。最终回答里的「完整带链接版：`今日大事件速览_2026-12-18.md`」是反引号行内代码，不是链接；`MdLite` 行内代码无点击语义，本地 Markdown 链接也只 `target="_blank"`。`extractArtifactRounds` 因 `written.length > 0` 直接跳过回答兜底，产出页为空。**该文件客观上不存在，模型是虚假声明。**
+
+### 变更
+
+1. **过程正文清洗**：新增 `cleanStepText`（去首尾空行，流式中只去前导；保留内部空行 / 首行缩进），应用到 `NarrationText`、思考、技能/工具、command 输出与 `SteerNote`；空正文不渲染详情盒；`ScrollFollowBox` 仅在内容溢出且 `stickRef` 贴底时跟随，effect 依赖 `[children, streaming]`。
+2. **交付文件契约（`agent/prompt.rs`）**：新增 `# 交付文件契约`——交付文件必须用 `write_file` 写入工作区（相对路径，`temporary` 不设）；不要用 `run_command` 的 shell 重定向 / `Set-Content` / `Out-File` 生成交付文件；只有写入成功才能声称「已生成 / 已写入」；未实际写入时明确说「尚未生成文件」，不给出文件名或可点击引用。
+3. **文件引用可点击**：新增 `desktop/apps/desktop/src/lib/file-ref.ts`（`fileRefPath` / `extractFileRefs` / `hasFileClaim` / `normalizeFileRef`）；`MdLite` 新增可选 `onOpenFile`，用 `FileRefContext` 把行内代码中的文件引用与本地 Markdown 链接路由到 `openWorkspaceFile`（有项目 → `fs_preview_file`，无项目 → `scratch_preview_file`）；无 `onOpenFile` 的知识库文档预览完全不变，外部链接仍新窗口打开。
+4. **虚假声明提示**：`MessageRow` 对 completed assistant 消息解析回答中的文件引用，与 `process.steps` 的 `file_write` 路径比对；命中「已生成 / 已写入 / 已保存…」声明词且有缺失时，在回答下方显示事实警告「本轮回答提到的文件没有实际写入记录」，点击文件名会得到「文件不存在」。
+5. **产出兜底**：`extractArtifactRounds` 在「全部写入被判为 process」时，只有存在非 `temporary` 真实文件才保持「不回退围栏」；纯临时脚本轮次落回回答代码围栏解析，避免整轮产出被吞掉。
+
+### 验证
+
+- `cargo test --lib` **205 项全绿**（新增交付文件契约单测）；`cargo check` 0 警告。
+- 前端 `npm run typecheck`、`npm run lint`（0 errors / 0 warnings）、`npm run build` ✅。
+
+### 待办
+
+- [x] GUI 验收（2026-12-18 用户实测通过）：① 复现截图场景，思考 / 说明 / 工具 / 技能 / 命令含前导或尾部空行时不再出现上下大段空白；长输出仍限高内滚，流式贴底且用户上滚不被拽回。② 无项目会话要求生成 `README.md` → 模型走 `write_file`，产出页出现，最终回答的文件引用可点击并经 scratch 预览。③ 打开本次旧消息：点击缺失的 `.md` → 抽屉显示「文件不存在」，回答下方出现「没有实际写入记录」警告。④ 只有临时写入 + 回答含代码围栏的轮次，产出页能回退展示围栏；有真实非临时文件时仍只展示真实文件。⑤ 外部链接 / 知识库文档预览不受影响。
+- 缺失的 `今日大事件速览_2026-12-18.md` **无法从旧会话恢复**（DB/WAL 证明从未写入）；可让模型基于仍保留在 scratch 的 `temp/news_out.txt` / `temp/news_raw.json`，用 `write_file` 重新生成。
+- `run_command` 用 shell 写文件仍不会自动进入 `written`；本轮通过提示词禁止用 shell 写交付文件，工作区新增文件自动扫描留作后续增强。
+
+## 2026-12-18 · 第三十轮：无项目会话临时工作区（SKILL / 命令工具去项目门控）
+
+**目标**：修复无项目会话装载 `multi-search-engine` 等技能后，模型回答「本会话环境未关联项目工作区，文件与命令工具不可用」的问题。SKILL 装载本身从未受项目限制（`load_skill` 只看 `has_skills`，`tools/mod.rs:354-366、904-940`），被门控的是技能需要的文件 / 命令能力：无项目 → `workspaceRoots=[]` → `has_workspace=false`（`loop.rs:1465`）→ 文件 / 命令工具不注册（`tools/mod.rs:186-242、316-330`），`run_command_tool` 还有第二道空工作区守卫（`tools/mod.rs:850`），系统提示词直接写「不可用」（`prompt.rs:37-55`）。
+
+### ZCode 依据（本轮核实）
+
+- `core/src/tool/handlers/index.ts:243-360` `registerBuiltInTools` **无条件注册** Bash/Read/Write/Edit/Glob/Grep；全仓无 `hasWorkspace` / `toolAvailability` / `projectRequired` 门控（Skill 仅受 `includeSkill` 控制）。
+- `core/src/runtime/agent-runtime.ts:381,400`：`workingDirectory = config.workingDirectory ?? "."`，`workspaceRoot = workingDirectory`；桌面端无项目时使用固定 conversation backing workspace `<dataBaseDir>/.zcode/workspace/default`（`packages/services/src/paths.ts:94-97`），启动注释明确「UI 可以没有项目，但 Agent 必须始终有真实 cwd」（`packages/desktop/src/main/startupWorkspace.ts:136-144`）。
+- `core/src/tool/handlers/bash.ts:549-552`：Bash 默认 cwd = 会话 workingDirectory。
+- `core/src/tool/handlers/skill.ts:144-150,218-221`：技能返回 base directory，脚本由模型用 Bash 执行。
+
+### 设计与变更
+
+1. **会话临时工作区（`paths.rs`）**：`agent_scratch_dir` 生成 `<R>/cache/agent-scratch/<sanitized>`（只保留 ASCII 字母数字 / `-` / `_`，上限 80，空 id 回落 `session`，防路径穿越）；`remove_agent_scratch` 在会话删除时清理，`db_delete_session` 的 DB 操作结束后调用（失败不阻塞删除）。
+2. **轮首注入（`agent/loop.rs`，A-26 核心）**：`run_agent_turn` 改为按值接收 `AgentRunInput`（唯一调用方 `commands::agent_run` 传所有权）；`workspace_roots` 为空（含空白根）时创建会话临时工作区并 push 为完整工作区根，记 `scratch_workspace` 传给提示词。`has_workspace` 随之为 true，文件 / 命令工具按既有注册表自然恢复；注册条件仍是「存在可用工作区根」，scratch 创建失败时降级为仅附件只读，而不是暴露一个必然报错的命令工具。
+3. **命令默认 cwd（`tools/mod.rs` + `loop.rs`）**：新增 `resolve_command_cwd`——显式 `cwd` 复用 `normalize_rel` + 「首个包含该子目录的根」+ `canonicalize` 包含校验；未传 `cwd` 时使用第一个有效工作区根，修复此前继承应用进程 cwd、与工具描述不符的既有缺陷。`run_command_tool` 删除重复校验；审批卡新增「工作目录」行（无项目会话即会话临时工作区）。
+4. **系统提示词（`prompt.rs`）**：无项目会话改为「未关联项目工作区；已自动启用会话临时工作区：`<path>`（文件与命令工具均可用，路径用相对临时工作区的相对路径；临时产物仅在本会话有效…）」；终端行按 scratch / 项目 / 无目录三种情况分口径；技能段补充「脚本先用 `write_file` 在工作区落盘再 `run_command` 执行（curl / Invoke-WebRequest / python / node）；技能包附属文件不会自动落盘；不要因缺少专用网页工具而拒绝执行技能流程」。
+5. **预览与会话清理（`commands.rs` / `lib.rs`）**：抽出 `preview_file_in`（`normalize_rel` + `resolve_workspace_file` + `build_preview`）；新增 IPC `scratch_preview_file(sessionId, relPath)`，只暴露该会话自己的 scratch。前端 `tauri.ts` 增 `scratchPreviewFile`；`openWorkspaceFile` 在项目 roots 为空时改走 scratch 预览（不再弹「未关联项目工作区」），有项目时行为不变；抽屉文件页签空态与 `/run` 指令文案同步补充「会话临时工作区」。
+6. **裁剪说明**：ZCode 使用全局共享 conversation workspace；方寸阁按用户决策改为**每会话隔离**的 `cache/agent-scratch/<session>`，便于并行会话与删除清理。核心不变量与 ZCode 一致：**Agent 永远有真实 cwd，工具不按项目门控**。
+
+### 验证
+
+- `cargo test --lib` **204 项全绿**（新增 5 项：scratch 目录名清洗 / 注入三态 / 命令默认 cwd / scratch 提示词）；`cargo check` 0 警告。
+- 前端 `npm run typecheck`、`npm run lint`（0 errors / 0 warnings）、`npm run build` ✅。
+
+### 待办
+
+- [x] GUI 验收（2026-12-18 用户实测通过）：① 无项目会话装载技能后 `load_skill` 成功、`run_command` 落在 `cache/agent-scratch/<sid>`、写脚本 / 执行 / 产出预览正常；② 删除会话后 scratch 目录消失；③ 有项目会话 `run_command` 不传 cwd 在项目根执行、审批卡显示工作目录；④ 计划模式（只读命令放行 / 写操作拒绝）与带附件会话回归；⑤ 队列 / steer 不受影响。
+- 已知边界：不新增 WebFetch/WebSearch（B-10）；技能包 zip 仍只保留 SKILL.md，依赖包内脚本的技能需模型按正文用 `write_file` 重建；完整技能包材料化（ZCode 式技能目录 + baseDirectory）留作后续。
+
+## 2026-12-18 · 第二十九轮：B-04 运行中追加输入（steering / 排队）
+
+**目标**：todo B-04（阶段 2 第三项）。现状 busy 时发送被直接丢弃（`composer.tsx` 的 `send()` 开头 `if (busy) return`），想补充约束只能中断重来。对标 ZCode `core/runtime/methods/steering.ts`（`steerTurn` / `drainPendingInput` / `fallbackPendingGuidesToQueue`）、`prompt-admission.ts`（busy 路由）、`turn-tools.ts:352` / `turn-stop.ts:207`（guide 两个注入边界）、`bootstrap/src/zcode-protocol-v4/queue-auto-drain.ts`（队列自动提升闸门）与 TUI `app-submit.ts` / `app-queued-inputs.tsx`（排队输入不进 transcript、输入框上方队列条），落地「排队 + 追加强调」双通道。
+
+### ZCode 依据与架构裁剪
+
+- **双通道语义**：排队（queue）是「下一轮独立执行」，guide 是「注入当前轮下一个模型步」。ZCode 两者共用一个 `pendingInputs` 数组、`delivery` 是唯一车道判据；busy 时普通 Enter 缺省为 queue，显式 `queueDelivery:"guide"`（Desktop 由 Ctrl/Cmd+Enter 切换 followupMode）才走 guide。
+- **guide 注入边界只有两处**：完整 tool batch 之后、text-only 收尾之前（有 guide 则不结束本轮，assistant 已送达、guide 以 user 轮续跑）。流重试 / 输出续写 / 上下文超限恢复不经过这两个点，结构性保证「重试不出队」。
+- **guide 降级**：轮末仍未注入（已停止 / 无边界）时原地改投 queue，不丢输入（ZCode `guide.noToolBoundary` / `guide.turnInterrupted`）。
+- **队列自动提升**：ZCode 唯一闸门 `autoDrain && queued && !busy`；`TurnComplete(cancelled)` / `TurnError` 都会把队列置为暂停（保留全部项）。本项据此定「仅正常完成自动出队；中断 / 出错 / 计划被拒 / 刷新不自动」。
+- **裁剪 ①（有意增强）**：ZCode 队列本体不落库（进程死亡即丢，靠 session_input 账本对账）；方寸阁 todo 明确要求「队列随会话落库、刷新不丢」→ 队列存 `Session.queue`，随 `db_save_sessions` 的 session.data 镜像持久化，零 schema 迁移、随会话删除级联。
+- **裁剪 ②**：不做 ZCode `sendQueuedNow` 的抢占（stop + 等 idle + 重发同一输入）——生成中点「立即发送」改为「立即追加」（guide，无内容损失）；空闲时「立即发送」才开新轮。
+- **裁剪 ③**：带附件 / 引用的输入不走 guide（对齐 ZCode `canSteer` 要求 `attachments === undefined`），自动降级排队并提示。
+
+### 变更清单
+
+1. **后端 guide 通道**：`AgentEntry` 增 `steer_tx`（与 confirm 通道同构，轮末随注册表回收）；新 IPC `agent_steer(sessionId, id, text) -> bool`（无进行中轮次 / 已取消 / 空内容 / 超 200K 字节返回 false，调用方保留为排队）；`protocol.rs` 增 `steer.drained` 事件与 `MAX_STEER_INPUT_BYTES`。
+2. **循环注入（`agent/loop.rs`）**：`TurnCtx` 增 `steer_rx` + `inject_steer_inputs()`（按到达顺序写入 `ModelMessage::User`，`steer_prompt` 中文镜像 ZCode `user_steer` 前缀/后缀，然后发 `steer.drained`）；两个边界——完整工具批次后、text-only 收尾前（后者先 `answer.retract` 折起已流式正文、assistant 入史、`continue` 续跑本轮）。
+3. **投影**：Anthropic 投影把 tool result 之后**连续多条** user 文本全部折叠进同一 user 消息（原实现只折叠一条；同批次多条 guide 需要）；新增投影单测 `guide_after_tool_batch_projection`（Anthropic 两消息 / OpenAI 四条）。
+4. **前端数据层**：`QueuedInput {id,text,refs,createdAt,mode}`、`Session.queue`、`ChatMessage.steer`；`normalizeSession` 归一排队项（刷新后 guide 等待态按 queue 处理、上限 20 条）；store 新增 `getSession`（最新快照）/ `enqueueInput` / `removeQueuedInput` / `setQueuedInputMode` / `insertMessageBefore`，全部走 sessions 脏标记镜像落库。
+5. **前端 IPC / 事件**：`tauri.ts` 新增 `agentSteer`；`ProcessEventType` 增 `steer.drained`，桥接层分流给 `onSteerDrained`；`ProcessFlowProvider` 增 `generatingRef` / `getGeneratingSessionIds()`（队列泵读最新并发数，不依赖渲染闭包）。
+6. **发送链路（`composer.tsx` + `chat-view.tsx`）**：去掉 busy 丢弃——Enter 排队、Ctrl/Cmd+Enter 追加强调；生成中有草稿时同时出现「排队发送」与停止钮；`ComposerHandle.setDraft` 供队列项编辑回填。`runStream` 重构为 `runTurn(target, ...)`：目标会话 / 供应商模型 / 模式 / 计划 / 思考 / 工作区全部显式化，后台会话也能发起轮次；上下文用量与 `lastTodos` 按目标会话现读。发送 / autoStart / 重试 / 队列出队四个入口统一走 `runTurn`。
+7. **队列泵与轮末收口**：正常完成 → `queueMicrotask` 出队首（先等消息状态提交，避免用未落定的历史构建下一轮；并行上限按最新生成数判断；发送前做与手动发送同口径的压缩预检）；中断 / 出错 / 空回复 / 计划被拒 → 队列保留不自动。未注入的 guide 在轮末原地降级 queue（用本轮 drained id 集合兜底 store 提交时序）。
+8. **guide 呈现（按验收反馈修订）**：`steer.drained` → 出队 + 在**工作过程时间线**里按注入时刻创建一个 `steer` 步骤（`用户追加要求`：品牌色虚线块直接展示原文，前后步骤顺序即真实发生顺序），不再另起「原提问下方」的用户气泡；原文同时记到消息 `steers`，`buildTurns` 在下一轮回放时按真实时序补一条 user 轮，`messageTokens` 计入上下文估算。新增 `StepKind = "steer"`（标签 / 图标 / 专用渲染）。
+9. **队列条 UI**：新增 `components/chat/queue-bar.tsx`，位于 composer 上方（同 46rem 宽度、最多 3 条可见 + 计数、内部滚动）；行操作 = 编辑（回填输入框）/ 立即发送（生成中为「立即追加」）/ 删除；头部按状态提示「本轮结束后自动发送」或「队列已暂停」。
+
+### 验证
+
+- `cargo test --lib` **199 项全绿**（新增 `guide_after_tool_batch_projection`）；`cargo check` 0 警告。
+- 前端 `npm run typecheck`、`npm run lint`（0 errors / 0 warnings）、`npm run build` ✅。
+
+### 待办
+
+- [x] GUI 人工验收（2026-12-18 用户实测通过）：① 生成中 Enter 发「改用中文注释」→ 队列条出现，本轮正常结束后自动开新轮并执行；② 生成中 Ctrl+Enter → 队列条「追加」→ 下一个工具步位置出现「用户追加要求」时间线条目（不出现新的用户气泡），回答纳入要求；③ 停止 / 出错后队列保留且不自动，刷新后队列条仍在、点「立即发送」可执行；④ 队列项可编辑回填 / 删除；⑤ 带附件 token 的输入在 busy 时 Ctrl+Enter 自动降级排队并提示；⑥ 两会话并行时后台会话正常完成后自动执行其队首。
+- 下一项：阶段 3 的 B-05 检查点 / 回溯 / 会话 fork（或按需先做 B-10 / B-11）。
+
 ## 2026-12-18 · 第二十八轮：B-02 工具并行执行调度（2026-12-18 验收通过）
 
 **目标**：todo B-02（阶段 2 第二项）。现状 `execute_batch` 逐个串行执行 tool call，模型同批发多个独立 read_file / grep 时延迟线性叠加。对标 ZCode `tool/scheduler.ts` / `tool/executor/batch-runner.ts` / `runtime/methods/tools.ts`，在方寸阁落地「组间串行、组内并发、结果保序」。

@@ -8,6 +8,7 @@ import {
   CircleAlert,
   Clock,
   Command,
+  CornerDownRight,
   FileCode2,
   FilePlus2,
   ListTodo,
@@ -43,6 +44,7 @@ const KIND_ICON: Record<StepKind, LucideIcon> = {
   summary: Check,
   compact: Scissors,
   retry: RotateCw,
+  steer: CornerDownRight,
 }
 
 /** 每秒刷新一次，用于运行中步骤 / 工作块的实时耗时 */
@@ -250,7 +252,8 @@ function StepBody({
       )
     }
 
-    case "command":
+    case "command": {
+      const output = cleanStepText(step.text, streaming)
       return (
         <div className="mt-2 overflow-hidden rounded-md border border-border bg-surface-sunken">
           {step.payload.command ? (
@@ -259,9 +262,9 @@ function StepBody({
               <span className="truncate">{step.payload.command}</span>
             </div>
           ) : null}
-          {step.text ? (
+          {output ? (
             <pre className="max-h-[180px] overflow-auto p-2.5 font-mono text-caption leading-relaxed whitespace-pre-wrap text-text-1">
-              {step.text}
+              {output}
             </pre>
           ) : null}
           {step.payload.exitCode !== undefined ? (
@@ -278,6 +281,7 @@ function StepBody({
           ) : null}
         </div>
       )
+    }
 
     case "file_read":
     case "file_write":
@@ -369,9 +373,22 @@ function StreamCursor({ size = "h-3.5" }: { size?: string }) {
 }
 
 /**
+ * 步骤正文清洗（A-27）：去掉首尾的纯空白行，保留正文内部空行与首行缩进
+ * （命令输出 / 代码缩进不能被粗暴 trim 破坏）。流式中只去前导空行，
+ * 尾部留给光标与后续增量，避免思考 / 说明正文把时间线撑出大段空白。
+ */
+function cleanStepText(text: string, streaming: boolean): string {
+  if (!text.trim()) return ""
+  const withoutLeading = text.replace(/^(?:[ \t]*\r?\n)+/, "")
+  return streaming
+    ? withoutLeading
+    : withoutLeading.replace(/(?:\r?\n[ \t]*)+$/, "")
+}
+
+/**
  * 限高内滚 + 流式自动跟随的正文容器（思考 / 技能 / 工具调用共用）：
  * 长内容不再撑爆时间线；运行中默认贴底跟随，用户手动上滚后暂停，
- * 滚回接近底部时恢复。
+ * 滚回接近底部时恢复。内容不足一屏时不强制滚动。
  */
 function ScrollFollowBox({
   streaming,
@@ -386,10 +403,15 @@ function ScrollFollowBox({
   const stickRef = React.useRef(true)
   React.useEffect(() => {
     const el = boxRef.current
-    if (el && streaming && stickRef.current) {
+    if (
+      el &&
+      streaming &&
+      stickRef.current &&
+      el.scrollHeight > el.clientHeight + 4
+    ) {
       el.scrollTop = el.scrollHeight
     }
-  })
+  }, [children, streaming])
   return (
     <div
       ref={boxRef}
@@ -451,6 +473,10 @@ const StepCard = React.memo(function StepCard({
   if (step.kind === "thinking" && step.title === "说明") {
     return <NarrationText step={step} />
   }
+  // 运行中追加（B-04 guide）：按注入时刻嵌在工作过程里，直接展示原文
+  if (step.kind === "steer") {
+    return <SteerNote step={step} last={last} />
+  }
   if (INLINE_KINDS.includes(step.kind)) {
     return <InlineStepCard step={step} last={last} />
   }
@@ -510,7 +536,8 @@ function StepCardInner({
  */
 function NarrationText({ step }: { step: ProcessStep }) {
   const running = step.status === "streaming" || step.status === "created"
-  if (!step.text) {
+  const text = cleanStepText(step.text, running)
+  if (!text) {
     return running ? (
       <span className="px-1 text-caption text-text-3">说明撰写中…</span>
     ) : null
@@ -518,9 +545,41 @@ function NarrationText({ step }: { step: ProcessStep }) {
   return (
     <div className="flex animate-in min-w-0 flex-col px-1 text-body-sm leading-relaxed whitespace-pre-wrap text-text-1 duration-(--duration-fast) ease-glass fade-in slide-in-from-bottom-1">
       <span>
-        {step.text}
+        {text}
         {running ? <StreamCursor /> : null}
       </span>
+    </div>
+  )
+}
+
+/**
+ * 用户追加条目（B-04 guide）：用户在工作过程中途补充的要求，按注入时刻
+ * 出现在时间线对应位置；语气上区别于模型叙述，用品牌色 + 虚线块直接展示原文。
+ */
+function SteerNote({ step, last }: { step: ProcessStep; last: boolean }) {
+  const text = step.text.trim()
+  if (!text) {
+    return null
+  }
+  return (
+    <div className="flex animate-in gap-2.5 duration-(--duration-fast) ease-glass fade-in slide-in-from-bottom-1">
+      <div className="flex w-4 shrink-0 flex-col items-center pt-1">
+        <span className="grid size-4 shrink-0 place-items-center rounded-full border border-[color-mix(in_srgb,var(--accent)_45%,transparent)] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] text-[var(--accent)]">
+          <CornerDownRight className="size-2.5" />
+        </span>
+        {!last ? (
+          <span className="mt-1 w-px flex-1 bg-border" aria-hidden="true" />
+        ) : null}
+      </div>
+      <div className="min-w-0 flex-1 rounded-lg border border-dashed border-[color-mix(in_srgb,var(--accent)_38%,transparent)] bg-surface-tint px-3 py-2">
+        <div className="flex items-center gap-1.5 text-caption font-medium text-[var(--accent)]">
+          <CornerDownRight className="size-3" />
+          用户追加要求
+        </div>
+        <div className="mt-1 text-body-sm leading-relaxed whitespace-pre-wrap break-words text-text-1">
+          {text}
+        </div>
+      </div>
     </div>
   )
 }
@@ -555,9 +614,15 @@ function InlineStepBody({
   streaming: boolean
 }) {
   if (step.kind === "thinking") {
+    const text = cleanStepText(step.text, streaming)
+    if (!text) {
+      return streaming ? (
+        <span className="mt-1 text-caption text-text-3">思考中…</span>
+      ) : null
+    }
     return (
       <ScrollFollowBox streaming={streaming} className="text-body-sm">
-        {step.text || (streaming ? "思考中…" : "")}
+        {text}
         {streaming ? <StreamCursor /> : null}
       </ScrollFollowBox>
     )
@@ -588,6 +653,7 @@ function InlineStepBody({
   }
   // 技能：正文前挂 skillId chip；工具调用：结果前挂参数 chip
   const chip = step.kind === "skill" ? step.payload.skillId : step.payload.args
+  const text = cleanStepText(step.text, streaming)
   return (
     <div className="mt-1 flex flex-col gap-1.5">
       {chip ? (
@@ -598,9 +664,9 @@ function InlineStepBody({
           {chip}
         </span>
       ) : null}
-      {step.text ? (
+      {text ? (
         <ScrollFollowBox streaming={streaming} className="text-caption">
-          {step.text}
+          {text}
           {streaming ? <StreamCursor size="h-3" /> : null}
         </ScrollFollowBox>
       ) : streaming ? (

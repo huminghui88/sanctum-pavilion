@@ -123,7 +123,7 @@ export const EXEC_COMMANDS: ExecCommand[] = [
   { id: "cmd-summary", token: "summary", name: "总结要点", desc: "提炼长文核心结论与待办", icon: Lightbulb },
   { id: "cmd-polish", token: "polish", name: "润色文案", desc: "改写草稿，优化语气与表达", icon: Pencil },
   { id: "cmd-commit", token: "commit", name: "生成提交", desc: "归纳改动并撰写提交信息", icon: CheckCircle },
-  { id: "cmd-run", token: "run", name: "运行命令", desc: "在工作区执行终端命令", icon: Terminal },
+  { id: "cmd-run", token: "run", name: "运行命令", desc: "在工作区或会话临时工作区执行终端命令", icon: Terminal },
   { id: "cmd-compact", token: "compact", name: "压缩上下文", desc: "摘要压缩会话历史，释放上下文余量", icon: Scissors },
   { id: "cmd-goal", token: "goal", name: "设定目标", desc: "明确本轮任务目标并跟踪达成", icon: Target },
   { id: "cmd-workflow", token: "workflow", name: "工作流", desc: "按预设流程分步执行任务", icon: Workflow },

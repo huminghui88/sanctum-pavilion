@@ -100,6 +100,8 @@ struct TurnCtx<'a> {
     input: &'a AgentRunInput,
     sink: EventSink,
     confirm_rx: mpsc::UnboundedReceiver<ConfirmResponse>,
+    /// 运行中追加输入（B-04 guide）：只在模型步边界消费
+    steer_rx: mpsc::UnboundedReceiver<crate::agent::SteerInput>,
     cancel: Arc<AtomicBool>,
     notify: Arc<Notify>,
     step_seed: i64,
@@ -136,6 +138,39 @@ impl TurnCtx<'_> {
 
     fn emit(&self, ev_type: &'static str, data: Value) {
         self.sink.send(ev_type, data);
+    }
+
+    /// 运行中追加输入（B-04 guide）：取出本轮已等待的全部追加项，按到达顺序写入历史，
+    /// 并回发 `steer.drained`（前端据此出队 + 插入「本轮追加」用户消息）。
+    ///
+    /// 只能在模型步的合法边界调用（对标 ZCode `turn-tools.ts:352` 完整工具批次之后、
+    /// `turn-stop.ts:207` text-only 收尾之前）：注入的 user 消息紧随 tool result，
+    /// 双协议投影均合法（Anthropic 会把它并入同一条 user 消息的 text 块）。
+    /// 流重试 / 输出续写 / 上下文超限恢复都不经过这里，结构性保证「重试不出队」。
+    fn inject_steer_inputs(&mut self) -> usize {
+        let mut items: Vec<crate::agent::SteerInput> = Vec::new();
+        while let Ok(item) = self.steer_rx.try_recv() {
+            items.push(item);
+        }
+        if items.is_empty() {
+            return 0;
+        }
+        // 先入历史再发事件：事件到达前端时模型下一次请求已能看到这条输入
+        for item in &items {
+            self.history.push(ModelMessage::User {
+                content: steer_prompt(&item.text),
+            });
+        }
+        self.emit(
+            event::STEER_DRAINED,
+            json!({
+                "items": items
+                    .iter()
+                    .map(|item| json!({ "id": item.id, "text": item.text }))
+                    .collect::<Vec<_>>(),
+            }),
+        );
+        items.len()
     }
 
     /// 步骤间留白 / 流式节奏；取消经 Notify 即时唤醒
@@ -644,7 +679,12 @@ async fn execute_serial_call(
         &descriptor.title,
         Some(merge_risk(&descriptor.payload, descriptor.risk)),
     );
-    let detail = approval_detail(&call.name, &call.arguments, &descriptor.title);
+    let detail = approval_detail(
+        &call.name,
+        &call.arguments,
+        &descriptor.title,
+        &ctx.input.workspace_roots,
+    );
     match guard_confirm(ctx, &step_id, &descriptor.title, &detail, descriptor.risk).await {
         GuardOutcome::Aborted => {
             ctx.finish_step(&step_id, false, None, None);
@@ -740,7 +780,12 @@ async fn execute_parallel_group(
             continue;
         }
 
-        let detail = approval_detail(&call.name, &call.arguments, &descriptor.title);
+        let detail = approval_detail(
+            &call.name,
+            &call.arguments,
+            &descriptor.title,
+            &ctx.input.workspace_roots,
+        );
         match guard_confirm(ctx, &step_id, &descriptor.title, &detail, descriptor.risk).await {
             GuardOutcome::Allowed => {
                 ctx.update_step(&step_id, json!({ "confirm": "approved", "risk": descriptor.risk.as_str() }));
@@ -964,7 +1009,7 @@ fn merge_risk(payload: &Value, risk: tools::Risk) -> Value {
 }
 
 /// 审批详情文案（卡片正文）
-fn approval_detail(name: &str, args: &Value, title: &str) -> String {
+fn approval_detail(name: &str, args: &Value, title: &str, roots: &[String]) -> String {
     match name {
         "write_file" | "edit_file" => {
             let path = args.get("path").and_then(Value::as_str).unwrap_or("");
@@ -985,10 +1030,32 @@ fn approval_detail(name: &str, args: &Value, title: &str) -> String {
         "run_command" => {
             let command_line = args.get("command").and_then(Value::as_str).unwrap_or("");
             let verdict = tools::command::classify(command_line);
-            format!(
-                "{command_line}\n风险：{}（命令的影响范围不限于工作区）",
+            // 展示真实工作目录：默认 cwd 已改为第一个有效工作区根，卡片必须让用户
+            // 知道命令落在哪里（无项目会话即会话临时工作区）
+            let cwd_note = match tools::resolve_command_cwd(roots, args) {
+                Ok(dir) => format!("工作目录：{}", dir.display()),
+                Err(_) => args
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|rel| format!("工作目录：{rel}"))
+                    .or_else(|| {
+                        roots
+                            .first()
+                            .map(|root| format!("工作目录：{root}（默认）"))
+                    })
+                    .unwrap_or_default(),
+            };
+            let mut lines = vec![command_line.to_string()];
+            if !cwd_note.is_empty() {
+                lines.push(cwd_note);
+            }
+            lines.push(format!(
+                "风险：{}（命令的影响范围不限于工作区）",
                 verdict.reason
-            )
+            ));
+            lines.join("\n")
         }
         _ => title.to_string(),
     }
@@ -1407,17 +1474,35 @@ async fn reactive_summarize_history(
 
 /* ============ 主入口 ============ */
 
+/// 无项目会话的临时工作区注入（A-26）：workspace_roots 为空（或只有空白）时，
+/// 按会话 id 创建 `cache/agent-scratch/<session>` 并作为完整工作区根。项目会话
+/// 原样保留 roots，返回 None。创建失败时保持空 roots（工具面降级，由提示词
+/// 明确告知），不影响本轮对话。
+fn inject_scratch_workspace(input: &mut AgentRunInput) -> Option<String> {
+    input.workspace_roots.retain(|root| !root.trim().is_empty());
+    if !input.workspace_roots.is_empty() {
+        return None;
+    }
+    let path = crate::paths::agent_scratch_dir(&input.session_id)
+        .ok()?
+        .to_string_lossy()
+        .into_owned();
+    input.workspace_roots.push(path.clone());
+    Some(path)
+}
+
 /// 运行一轮智能体对话（工具调用循环）：
 /// 流式调模型 → 无 tool call 即最终回答；有 tool call 则 assistant 入史 →
 /// 执行工具（步骤卡 + HITL 审批）→ tool result 入史 → 下一圈。
 /// 取消经 cancel/notify，随时收敛；非取消的底层失败向上传播。
 pub async fn run_agent_turn(
     state: &AppState,
-    input: &AgentRunInput,
+    mut input: AgentRunInput,
     channel: &Channel<Envelope>,
     cancel: Arc<AtomicBool>,
     notify: Arc<Notify>,
     confirm_rx: mpsc::UnboundedReceiver<ConfirmResponse>,
+    steer_rx: mpsc::UnboundedReceiver<crate::agent::SteerInput>,
 ) -> Result<TurnResult, crate::error::AppError> {
     let started_at = now_ms();
     let sink = EventSink {
@@ -1426,6 +1511,8 @@ pub async fn run_agent_turn(
         seq: Arc::new(AtomicI64::new(0)),
     };
 
+    // 无项目会话：注入会话临时工作区，文件 / 命令工具不再依赖项目关联（A-26）
+    let scratch_workspace = inject_scratch_workspace(&mut input);
     let has_workspace = !input.workspace_roots.is_empty();
     // 附件库是只读附加根：无工作区的会话也应暴露 read_file / grep（A-05）
     let has_attachments = input.turns.iter().any(|turn| {
@@ -1461,6 +1548,7 @@ pub async fn run_agent_turn(
     let system = prompt::build_system_prompt(&prompt::PromptContext {
         plan_mode: input.plan_mode,
         workspace_roots: &input.workspace_roots,
+        scratch_workspace: scratch_workspace.as_deref(),
         has_attachments,
         kb_names: &kb_names,
         kb_unavailable,
@@ -1472,9 +1560,10 @@ pub async fn run_agent_turn(
 
     let mut ctx = TurnCtx {
         state,
-        input,
+        input: &input,
         sink,
         confirm_rx,
+        steer_rx,
         cancel,
         notify,
         step_seed: 0,
@@ -1734,6 +1823,27 @@ pub async fn run_agent_turn(
                 });
                 continue;
             }
+            // 运行中追加（B-04 guide）：text-only 是合法的续跑边界（对标 ZCode
+            // `turn-stop.ts:207`）——有等待中的追加输入时不结束本轮：本步正文已流式
+            // 送达，先折进过程块「说明」，把 assistant 文本入史，再注入 guide 继续请求。
+            // 注意顺序：输出续写（length）分支在上，续写重发同一份输入、不消费队列。
+            if !ctx.steer_rx.is_empty() {
+                if !step.text.trim().is_empty() {
+                    ctx.sink.send(event::ANSWER_RETRACT, json!({}));
+                }
+                ctx.history.push(ModelMessage::Assistant {
+                    text: if step.text.trim().is_empty() {
+                        None
+                    } else {
+                        Some(step.text.clone())
+                    },
+                    thinking: None,
+                    tool_calls: Vec::new(),
+                });
+                if ctx.inject_steer_inputs() > 0 {
+                    continue;
+                }
+            }
             content = step.text;
             break;
         }
@@ -1773,6 +1883,9 @@ pub async fn run_agent_turn(
             interrupted = true;
             break;
         }
+        // 运行中追加（B-04 guide）：完整工具批次之后是另一个合法注入边界
+        // （对标 ZCode `turn-tools.ts:352`）——tool result 已全部入史，guide 紧随其后。
+        ctx.inject_steer_inputs();
     }
 
     ctx.converge_open();
@@ -1799,6 +1912,17 @@ pub async fn run_agent_turn(
         tools_unsupported,
         plan_entered: plan_entered.then_some(true),
     })
+}
+
+/* ============ 运行中追加输入（B-04 guide） ============ */
+
+/// 追加输入的请求文案：中文镜像 ZCode `system-reminder/incoming-message.ts` 的
+/// `user_steer` 前缀与后缀——明确告诉模型这是「工作期间收到的用户新消息」，
+/// 在同一轮内处理，而不是独立的新轮次。
+fn steer_prompt(text: &str) -> String {
+    format!(
+        "用户在你工作期间发来一条新消息：\n{text}\n\n这是方寸阁对用户中途追加输入的呈现方式——在同一轮内送达（通常紧随下一次工具结果），而不是独立的新轮次。请在继续完成当前任务的同时处理这条消息。"
+    )
 }
 
 /* ============ 用量估算与检索合并 ============ */
@@ -1880,6 +2004,48 @@ mod tests {
             control: tools::Control::None,
             concurrency,
         })
+    }
+
+    fn scratch_input(session_id: &str, roots: Vec<&str>) -> AgentRunInput {
+        serde_json::from_value(json!({
+            "sessionId": session_id,
+            "mode": "confirm",
+            "planMode": false,
+            "retrievalPlan": { "mode": "none" },
+            "workspaceRoots": roots,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn injects_scratch_workspace_without_project() {
+        let session_id = format!(
+            "test-scratch-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let mut input = scratch_input(&session_id, Vec::new());
+        let scratch = inject_scratch_workspace(&mut input).expect("应注入临时工作区");
+        assert_eq!(input.workspace_roots, vec![scratch.clone()]);
+        assert!(std::path::Path::new(&scratch).is_dir(), "{scratch}");
+        assert!(scratch.contains("agent-scratch"), "{scratch}");
+        let _ = crate::paths::remove_agent_scratch(&session_id);
+    }
+
+    #[test]
+    fn keeps_project_workspace_and_ignores_blank_roots() {
+        let mut project = scratch_input("s-project", vec!["D:/proj"]);
+        assert!(inject_scratch_workspace(&mut project).is_none());
+        assert_eq!(project.workspace_roots, vec!["D:/proj"]);
+
+        let session_id = format!("test-blank-{}", std::process::id());
+        let mut blank = scratch_input(&session_id, vec!["  ", ""]);
+        let scratch = inject_scratch_workspace(&mut blank).expect("空白根应视为无项目");
+        assert_eq!(blank.workspace_roots, vec![scratch]);
+        let _ = crate::paths::remove_agent_scratch(&session_id);
     }
 
     #[test]

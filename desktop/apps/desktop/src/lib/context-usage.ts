@@ -137,7 +137,12 @@ export function messageTokens(message: ChatMessage): number {
       ) + attachmentTokens(message.contextRefs)
     )
   }
-  return estimateTokens(message.content)
+  // 追加要求随下一轮回放为 user 轮，计入上下文估算
+  const steers = (message.steers ?? []).reduce(
+    (sum, text) => sum + estimateTokens(text),
+    0
+  )
+  return estimateTokens(message.content) + steers
 }
 
 /**
@@ -168,6 +173,13 @@ export function buildTurns(
       continue
     }
     if (message.status === "done" && message.content) {
+      // 运行中追加（B-04 guide）：注入发生在最终回答之前，下一轮回放时
+      // 先补 user 轮再给 assistant，保持真实时序
+      for (const steerText of message.steers ?? []) {
+        if (steerText.trim()) {
+          turns.push({ role: "user", content: steerText })
+        }
+      }
       // 跨轮操作记忆（轻量版 ZCode 工具条目回放）：该轮智能体真实写入的
       // 文件 / 执行的命令以摘要行随 assistant 轮进入上下文，模型据此知道
       // 此前产出了什么，不会重复生成

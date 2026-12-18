@@ -26,8 +26,18 @@ use tokio::sync::{mpsc, Notify};
 
 use protocol::ConfirmResponse;
 
+/// 运行中追加的一条输入（B-04 guide，对标 ZCode `TurnSteerInput`）。
+/// 队列本身由前端随会话持有；这里只承载「已请求注入当前轮」的待消费项，
+/// 循环在模型步边界取走并写入历史。
+#[derive(Debug, Clone)]
+pub struct SteerInput {
+    pub id: String,
+    pub text: String,
+}
+
 /// 进行中的一轮智能体工作流（session_id → 控制通道）。
-/// 与 AppState.streams（对话流）分开：agent 循环还需要「审批应答」与「唤醒中断」两条通道。
+/// 与 AppState.streams（对话流）分开：agent 循环还需要「审批应答」「唤醒中断」
+/// 与「运行中追加输入」三条通道。
 #[derive(Clone)]
 pub struct AgentEntry {
     pub cancel: Arc<AtomicBool>,
@@ -35,14 +45,20 @@ pub struct AgentEntry {
     pub notify: Arc<Notify>,
     /// 前端 agent_confirm 的落定回包（question 类请求附带答案）
     pub confirm_tx: mpsc::UnboundedSender<ConfirmResponse>,
+    /// 运行中追加输入（agent_steer）：循环在模型步边界消费
+    pub steer_tx: mpsc::UnboundedSender<SteerInput>,
 }
 
 impl AgentEntry {
-    pub fn new(confirm_tx: mpsc::UnboundedSender<ConfirmResponse>) -> Self {
+    pub fn new(
+        confirm_tx: mpsc::UnboundedSender<ConfirmResponse>,
+        steer_tx: mpsc::UnboundedSender<SteerInput>,
+    ) -> Self {
         Self {
             cancel: Arc::new(AtomicBool::new(false)),
             notify: Arc::new(Notify::new()),
             confirm_tx,
+            steer_tx,
         }
     }
 

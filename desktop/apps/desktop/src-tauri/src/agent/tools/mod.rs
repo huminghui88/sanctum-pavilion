@@ -170,8 +170,10 @@ fn grep_spec() -> ToolSpec {
     )
 }
 
-/// 组装本轮可用的工具面。has_workspace 决定文件 / 命令工具；has_attachments
-/// 让无工作区的会话也能用 read_file / grep 读取附件库；kb_enabled 决定知识库
+/// 组装本轮可用的工具面。has_workspace 表示存在可用的工作区根（项目目录，
+/// 或无项目会话由轮首注入的临时工作区 `cache/agent-scratch/<session>`）——
+/// 它不按「是否关联项目」判断，只按「是否有地方读写 / 执行」判断；has_attachments
+/// 让无工作区根的会话也能用 read_file / grep 读取附件库；kb_enabled 决定知识库
 /// 工具；plan_mode 决定是否暴露 exit_plan_mode；has_skills 决定 load_skill；
 /// mcp_specs 为已启用 MCP 服务器的外部工具面（A-01，命名空间 mcp__ 前缀）。
 pub fn registry(
@@ -316,12 +318,12 @@ pub fn registry(
     if has_workspace {
         specs.push(tool(
             "run_command",
-            "在工作区目录执行一条终端命令。命令的影响范围不限于工作区，务必谨慎；只读命令（如 dir / git status）直接执行，有副作用或高风险的命令需要用户批准。文件读写请优先用专用工具。入参：command（必填）、cwd（可选，工作区内相对子目录）、timeout_ms（可选，5s–600s，默认 120s）。",
+            "在工作区根目录执行一条终端命令（无项目会话为会话临时工作区）。命令的影响范围不限于工作区，务必谨慎；只读命令（如 dir / git status）直接执行，有副作用或高风险的命令需要用户批准。文件读写请优先用专用工具。入参：command（必填）、cwd（可选，相对工作区根的子目录，默认第一个有效工作区根）、timeout_ms（可选，5s–600s，默认 120s）。",
             json!({
                 "type": "object",
                 "properties": {
                     "command": { "type": "string", "description": "要执行的命令行" },
-                    "cwd": { "type": "string", "description": "工作目录（工作区内相对路径，默认工作区根）" },
+                    "cwd": { "type": "string", "description": "工作目录（相对工作区根的子目录；缺省为第一个有效工作区根）" },
                     "timeout_ms": { "type": "integer", "description": "超时毫秒数（5s–600s，默认 120s）" }
                 },
                 "required": ["command"]
@@ -845,50 +847,65 @@ async fn read_image_as_text(state: &AppState, path: &Path, file_name: &str) -> T
     }
 }
 
-/// run_command：工作目录校验（限定工作区内）+ 真实执行
-async fn run_command_tool(input: &AgentRunInput, args: &Value) -> ToolOutcome {
-    if input.workspace_roots.is_empty() {
-        return ToolOutcome::error("未关联项目工作区，命令工具不可用");
+/// 解析命令的工作目录：显式 `cwd` 必须是某个工作区根内的相对子目录；未传时
+/// 默认第一个有效工作区根（修复此前继承应用进程 cwd、与工具描述不符的问题）。
+/// 返回的错误文案直接给模型（沿用既有口径）。
+pub(crate) fn resolve_command_cwd(
+    roots: &[String],
+    args: &Value,
+) -> Result<std::path::PathBuf, String> {
+    if roots.is_empty() {
+        return Err("当前会话没有可用的工作区目录，命令工具暂不可用".to_string());
     }
+    // cwd：工作区内相对路径（复用 normalize_rel 防 .. 与绝对路径）
+    if let Some(rel) = args
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let cleaned = crate::commands::normalize_rel(rel).map_err(|error| error.to_string())?;
+        let root = roots
+            .iter()
+            .map(std::path::PathBuf::from)
+            .find(|root| root.join(&cleaned).is_dir())
+            .ok_or_else(|| format!("cwd 目录不存在：{cleaned}"))?;
+        let dir = root.join(&cleaned);
+        let canonical = dir
+            .canonicalize()
+            .map_err(|error| format!("cwd 解析失败：{error}"))?;
+        let inside = roots.iter().any(|root| {
+            std::path::Path::new(root)
+                .canonicalize()
+                .map(|r| canonical.starts_with(&r))
+                .unwrap_or(false)
+        });
+        if !inside {
+            return Err("cwd 超出工作区范围，已拒绝".to_string());
+        }
+        return Ok(canonical);
+    }
+    // 缺省 cwd：第一个真实存在的工作区根（无项目会话即临时工作区）
+    let root = roots
+        .iter()
+        .map(std::path::PathBuf::from)
+        .find(|root| root.is_dir())
+        .ok_or_else(|| "工作区目录不存在，无法执行命令".to_string())?;
+    root.canonicalize()
+        .map_err(|error| format!("工作区目录解析失败：{error}"))
+}
+
+/// run_command：工作目录解析（限定工作区内，默认第一个有效根）+ 真实执行
+async fn run_command_tool(input: &AgentRunInput, args: &Value) -> ToolOutcome {
     let Some(command_line) = args.get("command").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
         return ToolOutcome::error("缺少必填参数 command");
     };
-    // cwd：工作区内相对路径（复用 normalize_rel 防 .. 与绝对路径）
-    let mut cwd: Option<std::path::PathBuf> = None;
-    if let Some(rel) = args.get("cwd").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-        match crate::commands::normalize_rel(rel) {
-            Ok(cleaned) => {
-                let root = input.workspace_roots
-                    .iter()
-                    .map(|root| std::path::PathBuf::from(root))
-                    .find(|root| root.join(&cleaned).is_dir());
-                match root {
-                    Some(root) => {
-                        let dir = root.join(&cleaned);
-                        match dir.canonicalize() {
-                            Ok(canonical) => {
-                                let inside = input.workspace_roots.iter().any(|root| {
-                                    std::path::Path::new(root)
-                                        .canonicalize()
-                                        .map(|r| canonical.starts_with(&r))
-                                        .unwrap_or(false)
-                                });
-                                if !inside {
-                                    return ToolOutcome::error("cwd 超出工作区范围，已拒绝");
-                                }
-                                cwd = Some(canonical);
-                            }
-                            Err(error) => return ToolOutcome::error(format!("cwd 解析失败：{error}")),
-                        }
-                    }
-                    None => return ToolOutcome::error(format!("cwd 目录不存在：{cleaned}")),
-                }
-            }
-            Err(error) => return ToolOutcome::error(error.to_string()),
-        }
-    }
+    let cwd = match resolve_command_cwd(&input.workspace_roots, args) {
+        Ok(cwd) => cwd,
+        Err(error) => return ToolOutcome::error(error),
+    };
     let timeout = command::clamp_timeout_ms(args);
-    let output = command::run(command_line, cwd.as_deref(), timeout).await;
+    let output = command::run(command_line, Some(&cwd), timeout).await;
     let exit_line = match output.exit_code {
         Some(code) => format!("\n\n[退出码 {code}]"),
         None => "\n\n[进程被终止，无退出码]".to_string(),
@@ -978,6 +995,44 @@ mod tests {
         }];
         let with_mcp = registry(false, false, false, false, false, &external);
         assert!(with_mcp.iter().any(|t| t.name == "mcp__fs__read"));
+    }
+
+    fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "{prefix}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn resolve_command_cwd_defaults_to_first_root() {
+        let dir = unique_temp_dir("sanctum-cmd-cwd");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let roots = vec![dir.to_string_lossy().into_owned()];
+
+        // 未传 cwd → 第一个有效工作区根（此前会继承应用进程 cwd）
+        let default = resolve_command_cwd(&roots, &json!({})).unwrap();
+        assert_eq!(default, dir.canonicalize().unwrap());
+
+        // 显式子目录
+        let sub = resolve_command_cwd(&roots, &json!({ "cwd": "sub" })).unwrap();
+        assert_eq!(sub, dir.join("sub").canonicalize().unwrap());
+
+        // 越界 / 不存在 / 空根
+        let escape = resolve_command_cwd(&roots, &json!({ "cwd": "../outside" })).unwrap_err();
+        assert!(escape.contains("非法路径"), "{escape}");
+        let missing = resolve_command_cwd(&roots, &json!({ "cwd": "nope" })).unwrap_err();
+        assert!(missing.contains("cwd 目录不存在"), "{missing}");
+        let empty = resolve_command_cwd(&[], &json!({})).unwrap_err();
+        assert!(empty.contains("没有可用的工作区目录"), "{empty}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

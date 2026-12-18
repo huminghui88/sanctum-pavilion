@@ -23,6 +23,7 @@ import {
   PopoverTrigger,
 } from "@workspace/ui/components/popover"
 import { useToast } from "@/components/toast"
+import { fileRefPath } from "@/lib/file-ref"
 import { useCopyToClipboard } from "@/lib/use-clipboard"
 
 /**
@@ -63,6 +64,74 @@ const INLINE_PATTERN = new RegExp(
   ].join("|"),
   "g"
 )
+
+/**
+ * 宿主提供的「打开工作区文件」入口（A-27）：会话消息注入后，行内代码 /
+ * 本地 Markdown 链接里的文件引用可点击预览；知识库文档预览等场景不传，
+ * 行为与之前完全一致。
+ */
+const FileRefContext = React.createContext<((path: string) => void) | null>(null)
+
+/** 行内代码：命中文件引用且宿主提供回调时渲染为可点击的文件 chip */
+function InlineCodeToken({ code }: { code: string }) {
+  const onOpenFile = React.useContext(FileRefContext)
+  const path = onOpenFile ? fileRefPath(code) : null
+  if (!onOpenFile || !path) {
+    return (
+      <code className="rounded-sm border border-border bg-surface-tint px-1 py-0.5 font-mono text-[0.875em] text-text-1">
+        {code}
+      </code>
+    )
+  }
+  return (
+    <code
+      role="link"
+      tabIndex={0}
+      title={`点击预览文件：${path}`}
+      onClick={() => onOpenFile(path)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault()
+          onOpenFile(path)
+        }
+      }}
+      className="cursor-pointer rounded-sm border border-border bg-surface-tint px-1 py-0.5 font-mono text-[0.875em] text-text-1 underline decoration-dotted underline-offset-2 transition-colors duration-(--duration-instant) ease-glass hover:border-border-strong hover:text-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+    >
+      {code}
+    </code>
+  )
+}
+
+/** Markdown 链接：本地文件引用走预览，外部链接保持新窗口打开 */
+function InlineLink({ text, url }: { text: string; url: string }) {
+  const onOpenFile = React.useContext(FileRefContext)
+  const path = onOpenFile ? fileRefPath(url) : null
+  if (onOpenFile && path) {
+    return (
+      <a
+        href={url}
+        title={`点击预览文件：${path}`}
+        onClick={(event) => {
+          event.preventDefault()
+          onOpenFile(path)
+        }}
+        className="text-accent underline decoration-accent/45 underline-offset-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:decoration-accent focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {text}
+      </a>
+    )
+  }
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noreferrer"
+      className="text-accent underline decoration-accent/45 underline-offset-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:decoration-accent focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {text}
+    </a>
+  )
+}
 
 /** KaTeX 行内渲染（渲染失败时显示原文，不打断排版） */
 function InlineMath({ tex }: { tex: string }) {
@@ -137,17 +206,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
     } else if (imgUrl !== undefined) {
       nodes.push(<InlineImage key={key} src={imgUrl} alt={imgAlt ?? ""} />)
     } else if (linkUrl !== undefined) {
-      nodes.push(
-        <a
-          key={key}
-          href={linkUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="text-accent underline decoration-accent/45 underline-offset-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:decoration-accent focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          {linkText}
-        </a>
-      )
+      nodes.push(<InlineLink key={key} text={linkText} url={linkUrl} />)
     } else if (del !== undefined) {
       nodes.push(
         <del key={key} className="text-text-3">
@@ -161,14 +220,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
         </strong>
       )
     } else if (code !== undefined) {
-      nodes.push(
-        <code
-          key={key}
-          className="rounded-sm border border-border bg-surface-tint px-1 py-0.5 font-mono text-[0.875em] text-text-1"
-        >
-          {code}
-        </code>
-      )
+      nodes.push(<InlineCodeToken key={key} code={code} />)
     } else {
       nodes.push(raw)
     }
@@ -1785,6 +1837,7 @@ export function MdLite({
   final = false,
   onPreviewHtml,
   onPreviewMermaid,
+  onOpenFile,
 }: {
   text: string
   /** 整条消息已生成结束（中断的未闭合 HTML 围栏也按完成处理） */
@@ -1793,6 +1846,8 @@ export function MdLite({
   onPreviewHtml?: (html: HtmlBlockRef) => void
   /** 宿主提供的「在侧边栏展开 Mermaid」入口；缺省时卡片只保留限高拖拽查看 */
   onPreviewMermaid?: (mermaid: MermaidBlockRef) => void
+  /** 宿主提供的「打开工作区文件」入口（A-27）：行内代码 / 本地链接中的文件引用可点击预览 */
+  onOpenFile?: (path: string) => void
 }) {
   const segments = React.useMemo(() => {
     const parts = text.split("```")
@@ -1859,5 +1914,11 @@ export function MdLite({
     return nodes
   }, [text, final, onPreviewHtml, onPreviewMermaid])
 
-  return <div className="flex flex-col gap-2 text-body leading-relaxed text-text-2">{segments}</div>
+  return (
+    <FileRefContext.Provider value={onOpenFile ?? null}>
+      <div className="flex flex-col gap-2 text-body leading-relaxed text-text-2">
+        {segments}
+      </div>
+    </FileRefContext.Provider>
+  )
 }

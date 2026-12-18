@@ -33,6 +33,8 @@ export type StepKind =
   | "summary"
   | "compact"
   | "retry"
+  /** 运行中追加的用户要求（B-04 guide）：按注入时刻插进工作过程时间线 */
+  | "steer"
 
 export type StepStatus = "created" | "streaming" | "done" | "failed"
 
@@ -68,6 +70,8 @@ export type ProcessEventType =
   | "answer.retract"
   /** 模型步自动重试（B-01）：上一次尝试失败，已流出的正文 / 思考整段丢弃 */
   | "answer.reset"
+  /** 运行中追加输入已注入（B-04 guide）：桥接层消费，出队并在工作过程时间线展示 */
+  | "steer.drained"
   /** 后端循环挂起等待人工审批（HITL）：data 为 ConfirmRequest，由桥接层消费并回包 */
   | "confirm.request"
   | "error"
@@ -250,6 +254,7 @@ export const STEP_KIND_LABEL: Record<StepKind, string> = {
   summary: "总结",
   compact: "上下文压缩",
   retry: "自动重试",
+  steer: "用户追加",
 }
 
 /** 新建一段空的过程流状态 */
@@ -421,6 +426,14 @@ export type AgentFlowInput = {
   onRetract: () => void
   /** 模型步自动重试（B-01）：丢弃已流出的部分正文 / 思考，从头重放本步 */
   onReset: () => void
+  /** 运行中追加输入已注入（B-04 guide）：出队并在工作过程时间线按注入时刻展示 */
+  onSteerDrained: (items: SteerDrainedItem[]) => void
+}
+
+/** 一条已注入当前轮的追加输入（后端 steer.drained 事件载荷） */
+export type SteerDrainedItem = {
+  id: string
+  text: string
 }
 
 /** 一轮智能体对话的执行结果（agent_run 的返回值） */

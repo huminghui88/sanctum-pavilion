@@ -383,7 +383,7 @@ function FilesPanel({
               <FolderOpen className="size-6" aria-hidden="true" />
               <span className="text-body-sm">未关联项目工作区</span>
               <span className="text-label">
-                在项目中绑定源文件夹后可浏览文件
+                智能体仍可使用会话临时工作区；绑定项目文件夹后可浏览项目文件
               </span>
             </div>
           )

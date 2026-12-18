@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | 0 | 止血 | A-09 → A-13 → A-10 → A-16 → A-17 | ✅ 2026-12-17 全部完成（CI 首跑两 job 全绿）；先消除真实缺陷与工程空白 |
 | 1 | 补齐已承诺能力 | A-01 → A-02 → A-03 → A-05 → A-04+B-03 | ✅ 全部完成（A-01/02/03 2026-12-17；A-05、A-04+B-03 2026-12-18，含 GUI 验收与数据守护 A-25） |
-| 2 | 智能体循环强化 | B-01 → B-02 → B-04 | 对标收益最大的三件；B-01 ✅ 2026-12-18（含 GUI 验收）；B-02 ✅ 2026-12-18（含 GUI 验收）；下一步 B-04 运行中追加输入（未开始） |
+| 2 | 智能体循环强化 | B-01 → B-02 → B-04 → A-26 → A-27 | 对标收益最大的三件；B-01 ✅ 2026-12-18（含 GUI 验收）；B-02 ✅ 2026-12-18（含 GUI 验收）；B-04 ✅ 2026-12-18（含 GUI 验收）；A-26 无项目会话临时工作区 ✅ 2026-12-18（含 GUI 验收）；A-27 过程时间线空白 + 交付文件契约/引用预览 ✅ 2026-12-18（含 GUI 验收）；下一项进入阶段 3（B-05 / B-10 / B-11 按需） |
 | 3 | 体验扩展 | B-10 → B-11 → B-05 → B-12/B-13 → A-06~A-08、A-11、A-12、A-18 → B-16/B-18 | ✅ A-19（2026-12-17，处理步骤持久化 + 进度弹窗）、A-20（2026-12-17，预览原文/解析双视图）、A-21（2026-12-17，Office 版式原文）、A-22（2026-12-17，表格切片红线修复）、A-23（2026-12-17，全格式表格语义保护）、A-24（2026-12-17，索引冻结：锁重入死锁修复）、A-18（2026-12-17，多会话并行）；其余按需穿插 |
 | 4 | 平台化（按需） | B-21/B-22 → B-24 → 其余 P3 | 有真实个人需求再做 |
 
@@ -163,7 +163,7 @@
 **现状**：`session-drawer.tsx` TerminalPanel 为「原型演示终端」（仅 ls / clear / help），Ctrl+\` 快捷键未绑定；真实命令执行能力后端已有（run_command）。
 
 **动作**（两档，先轻后重）：
-- [ ] 轻量：面板复用 `run_command`（每次命令一个进程，保留历史输出流；工作区为 cwd）
+- [ ] 轻量：面板复用 `run_command`（每次命令一个进程，保留历史输出流；工作区根 / 会话临时工作区为 cwd）
 - [ ] 完整：PTY 常驻会话（如 portable-pty），支持 Ctrl+C 与交互式程序；绑定 Ctrl+\`
 
 **验收**：
@@ -307,6 +307,39 @@
 - [ ] 设置 → 常规「数据备份」入口：列出 `data/backups/` 快照 + 一键导出 / 恢复
 - [ ] 供应商 / 模型配置变更写审计留痕（定位「配置被重置」类问题）
 
+### A-26 无项目会话临时工作区（SKILL / 命令工具去项目门控）`P1`·阶段 2 ✅ 2026-12-18（含 GUI 验收）
+
+**现状**：无项目会话 `workspaceRoots=[]` → `has_workspace=false` → 文件 / 命令工具不注册（`tools/mod.rs:186-242、316-330`），`run_command_tool` 还有第二道空工作区守卫，系统提示词直接写「不可用」；用户装载 `multi-search-engine` 技能时模型据此拒绝执行。`load_skill` 本身不受工作区限制，受限制的是技能需要的文件 / 命令能力。ZCode 核实：内置工具无条件注册（`core/src/tool/handlers/index.ts:243-360`），无项目时仍提供真实 conversation workspace 作为 cwd（`packages/services/src/paths.ts:94-97`、`packages/desktop/src/main/startupWorkspace.ts:136-144`），Bash 默认 cwd = 会话 workingDirectory（`core/src/tool/handlers/bash.ts:549-552`）。
+
+**动作**：
+- [x] `paths.rs`：`cache/agent-scratch/<sanitized session>` helper（清洗 / 创建 / 删除）+ 单测
+- [x] `loop.rs`：无项目（含空白根）轮首注入 scratch 为完整工作区根；`PromptContext.scratch_workspace`；按值接收 `AgentRunInput` + 注入三态单测
+- [x] `tools/mod.rs`：`resolve_command_cwd`——未传 cwd 默认第一个有效根，显式 cwd 仍走 `normalize_rel` + canonicalize 包含校验；审批卡显示工作目录；工具描述 / `command.rs` 注释同步
+- [x] `prompt.rs`：临时工作区文案 + 终端行分口径 + 技能脚本 / 联网执行说明；scratch 与降级文案测试
+- [x] `commands.rs` / `lib.rs`：`scratch_preview_file`（复用 `preview_file_in`）+ `db_delete_session` 清理 scratch + IPC 注册
+- [x] 前端：`scratchPreviewFile`、`openWorkspaceFile` 无 roots 时走 scratch 预览、抽屉空态与 `/run` 文案
+- [x] 文档：changelog 第三十轮 / architecture §6.2 / 工具面 / IPC / todo
+
+**验收**：
+- [x] `cargo test --lib` 204 项全绿；`cargo check` 0 警告；前端 typecheck / lint / build 通过
+- [x] GUI 人工确认（2026-12-18 用户实测）：无项目会话技能 `load_skill` → `run_command` 在 scratch 执行、写脚本 / 产出预览正常；删除会话清理 scratch；有项目会话默认 cwd / 审批卡回归；计划模式与附件会话回归
+
+### A-27 过程时间线正文空白 + 交付文件契约/引用预览 `P1`·阶段 2 ✅ 2026-12-18（含 GUI 验收）
+
+**现状**（A-26 GUI 验收反馈）：① 工作过程时间线的思考 / 说明 / 工具 / 技能 / 命令正文被大段空白撑开；根因是 `ScrollFollowBox` 限高盒 + 正文直接渲染 `step.text`，空串 / 纯空白 / 首尾空行仍占详情区，流式贴底把前导空行顶到视口上方。② 无项目会话模型声称生成 `今日大事件速览_2026-12-18.md`，运行库证明只写了 `temp/*.py` 等 `temporary=true` 文件；回答里的文件名是行内代码（非链接），`MdLite` 无文件打开入口，`extractArtifactRounds` 又因 `written.length > 0` 跳过回答兜底，导致不可预览、产出为空。**该文件客观上不存在，不能从旧会话恢复。**
+
+**动作**：
+- [x] `process-timeline.tsx`：`cleanStepText`（去首尾空行，流式只去前导）+ `NarrationText` / 思考 / 技能工具 / command 输出 / `SteerNote` 空正文守卫；`ScrollFollowBox` 仅内容溢出且贴底时跟随
+- [x] `agent/prompt.rs`：新增 `# 交付文件契约`（交付文件必须 `write_file`；禁止 shell 重定向；只有写入成功才能声称已生成；未写入明确说「尚未生成文件」）+ 单测
+- [x] 新增 `lib/file-ref.ts`（`fileRefPath` / `extractFileRefs` / `hasFileClaim` / `normalizeFileRef`）
+- [x] `md-lite.tsx`：`FileRefContext` + 行内代码 / 本地 Markdown 链接的 `onOpenFile`（有项目走 `fs_preview_file`，无项目走 `scratch_preview_file`；外部链接不变）
+- [x] `chat-view.tsx`：`MessageRow` 的「声称已生成但未写入」警告 + `extractArtifactRounds` 纯临时写入轮次的围栏兜底
+- [x] 文档：changelog 第三十一轮 / architecture / todo
+
+**验收**：
+- [x] `cargo test --lib` 205 项全绿；`cargo check` 0 警告；前端 typecheck / lint / build 通过
+- [x] GUI 人工确认（2026-12-18 用户实测）：过程正文无大段空白；文件引用可点击预览（缺失时明确「文件不存在」）；回答声明与 `written` 不一致时出现警告；只有临时写入 + 回答含围栏的轮次产出可回退展示；外部链接 / 知识库预览不受影响
+
 ### A-14 Tauri CSP 收口 `P2`·阶段 4（发布前必做）
 
 **现状**：`tauri.conf.json` `"csp": null`（开发方便），发布前应收口。
@@ -361,18 +394,18 @@
 **验收**：
 - [x] 3 个 read_file + 1 个 grep 同批总耗时 ≈ 最慢一个；含 write_file 的批次仍串行且审批顺序正确（2026-12-18 用户实测通过）
 
-#### B-04 运行中追加输入（steering / 排队）`P1`·阶段 2
+#### B-04 运行中追加输入（steering / 排队）`P1`·阶段 2 ✅ 2026-12-18（含 GUI 验收）
 
-**现状**：busy 时输入框只有停止钮（`composer.tsx:911`），想补充约束只能中断重来。
-**ZCode 依据**：`steering.ts`——guide（回合内插入当前请求）与 queue（排队独立新轮）双通道；队列可编辑 / 重排 / 提升；消费时机有严格纪律（流重试不出队）。
+**现状**：busy 时输入框只有停止钮，想补充约束只能中断重来。
+**ZCode 依据**：`core/runtime/methods/steering.ts`——guide（回合内插入当前请求）与 queue（排队独立新轮）双通道，`delivery` 是唯一车道判据；guide 只在「完整 tool batch 之后 / text-only 收尾之前」两个边界消费（流重试 / 输出续写 / 超窗恢复结构性不出队）；轮末未消费的 guide 原地降级 queue；queue 自动提升唯一闸门为 `autoDrain && queued && !busy`，stop / error 均暂停并保留队列。TUI `app-submit.ts` / `app-queued-inputs.tsx`：排队输入不进 transcript，先放输入框上方队列条。
 
 **动作**：
-- [ ] busy 时发送 = 「排队」：队列随会话落库，轮次结束自动出队开新轮
-- [ ] 可选「追加强调」：本轮下一步前插入（guide 语义）
-- [ ] 队列 UI：composer 上方排队条（可删除 / 立即发送）；中断保留队列、刷新不丢
+- [x] busy 时发送 = 「排队」：队列存 `Session.queue` 随会话镜像落库（刷新不丢、随会话删除级联），本轮**正常完成**后自动出队开新轮；中断 / 出错 / 计划被拒 / 刷新不自动（对齐 ZCode stop/error 暂停语义）
+- [x] 「追加强调」（guide）：busy 时 Ctrl/Cmd+Enter 或队列条「立即追加」→ 后端 `agent_steer` 投递，循环在 tool batch 后 / text-only 收尾前注入；注入时刻在工作过程时间线生成 `steer` 步骤（「用户追加要求」，前后步骤顺序即真实发生顺序），原文随消息 `steers` 供下一轮回放；无法内联（带引用 / 轮次收尾 / 已取消）原地降级排队
+- [x] 队列 UI：composer 上方排队条（最多 3 条 + 计数、内部滚动），可编辑回填 / 立即发送（生成中为立即追加）/ 删除；`runTurn` 参数化使后台会话也能自动出队
 
 **验收**：
-- [ ] 生成中追加「改用中文注释」→ 本轮结束后自动执行；中断 / 刷新后队列仍在
+- [x] 生成中追加「改用中文注释」→ 本轮结束后自动执行；中断 / 刷新后队列仍在（2026-12-18 用户实测通过）
 
 #### B-05 检查点 / 回溯 / 会话 fork `P1`·阶段 3
 

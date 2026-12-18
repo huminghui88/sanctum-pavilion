@@ -6,6 +6,7 @@
 //!   │   │                         #   + 切片内容 / 提取文本 / 向量 BLOB（重建需调模型）
 //!   │   └── docs/                 #   导入文档的原件副本（丢失需重新找文件 + 重新导入）
 //!   └── cache/                    # 可重建缓存（迁移时不复制，到新位置自动重建）
+//!       ├── agent-scratch/        #   无项目会话临时工作区（A-26，每会话一子目录）
 //!       ├── tantivy/              #   全文索引（从 data 里的切片内容无模型重建）
 //!       ├── monavec/              #   向量索引（从 data 里的向量 BLOB 无模型重建）
 //!       └── webview/              #   WebView2 用户数据目录（localStorage 等 UI 偏好）
@@ -131,6 +132,48 @@ pub fn webview_dir() -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// 无项目会话的临时工作区根（A-26）：`cache/agent-scratch`。
+/// 每个会话一个子目录，随会话删除清理；属于可重建缓存区。
+pub fn agent_scratch_dir(session_id: &str) -> std::io::Result<PathBuf> {
+    let dir = cache_root()
+        .join("agent-scratch")
+        .join(scratch_dir_name(session_id));
+    ensure_dir(&dir)?;
+    Ok(dir)
+}
+
+/// 删除会话临时工作区（不存在视为成功）。只删会话子目录，不碰 `agent-scratch` 根。
+pub fn remove_agent_scratch(session_id: &str) -> std::io::Result<()> {
+    let dir = cache_root()
+        .join("agent-scratch")
+        .join(scratch_dir_name(session_id));
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// 会话 id → 安全目录名：只保留 ASCII 字母数字 / `-` / `_`，其余替换为 `_`；
+/// 最长 80 字符；空 id 回落 `session`。防路径分隔符与 `..` 逃逸。
+fn scratch_dir_name(session_id: &str) -> String {
+    let mut name: String = session_id
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .take(80)
+        .collect();
+    if name.is_empty() {
+        name.push_str("session");
+    }
+    name
+}
+
 /* ============ 迁移辅助：锚点读写 / 目录工具 ============ */
 
 /// 写入锚点（把「当前存储根」固定下来）
@@ -226,4 +269,26 @@ pub fn cleanup_migrated_root(old_root: &Path) {
         }
     }
     // 老布局折叠遗留的空 cache/sanctum.db 等已被 rename 走；此处无需额外处理
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scratch_dir_name_is_path_safe() {
+        // 常规会话 id 原样保留
+        assert_eq!(scratch_dir_name("sess_abc-123"), "sess_abc-123");
+        // 路径分隔符 / 冒号 / 点全部替换，杜绝目录穿越与盘符语义
+        assert_eq!(scratch_dir_name("../evil"), "___evil");
+        let name = scratch_dir_name("a/b\\c:d");
+        assert!(!name.contains('/'), "{name}");
+        assert!(!name.contains('\\'), "{name}");
+        assert!(!name.contains(':'), "{name}");
+        // 空 id 回落固定名，避免落到 agent-scratch 根本身
+        assert_eq!(scratch_dir_name(""), "session");
+        // 超长 id 截断，防 Windows 路径过长
+        let long = "x".repeat(200);
+        assert_eq!(scratch_dir_name(&long).len(), 80);
+    }
 }

@@ -20,6 +20,7 @@ import {
   type ModelConfig,
   type Project,
   type Provider,
+  type QueuedInput,
   type Session,
   type SessionStatus,
 } from "./types"
@@ -131,6 +132,30 @@ function deriveSessionStatus(messages: ChatMessage[]): SessionStatus {
     : "idle"
 }
 
+/** 排队输入的形状归一（B-04）：丢弃非法项、guide 等待态在刷新后按 queue 处理
+ * （页面刷新时没有可注入的进行中轮次），最多保留 20 条防止异常数据拖慢镜像。 */
+function normalizeQueue(raw: unknown): QueuedInput[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined
+  }
+  const items = raw
+    .filter(
+      (item): item is QueuedInput =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        typeof (item as QueuedInput).id === "string" &&
+        typeof (item as QueuedInput).text === "string"
+    )
+    .slice(0, 20)
+    .map((item) => ({
+      ...item,
+      refs: Array.isArray(item.refs) ? item.refs : [],
+      createdAt: typeof item.createdAt === "number" ? item.createdAt : Date.now(),
+      mode: "queue" as const,
+    }))
+  return items.length > 0 ? items : undefined
+}
+
 /** 兼容旧版本会话数据：补齐 messages 数组、中断的生成态归为错误，并按消息重算运行态。
  * autoStart 强制归为 false：持久化数据里的待自动首轮不跨页面刷新重发。 */
 function normalizeSession(raw: Session): Session {
@@ -144,7 +169,15 @@ function normalizeSession(raw: Session): Session {
       ? { error: "生成被中断（页面刷新）" }
       : {}),
   }))
-  return { ...raw, messages, status: deriveSessionStatus(messages), autoStart: false }
+  const { queue: rawQueue, ...rest } = raw
+  const queue = normalizeQueue(rawQueue)
+  return {
+    ...rest,
+    messages,
+    status: deriveSessionStatus(messages),
+    autoStart: false,
+    ...(queue ? { queue } : {}),
+  }
 }
 
 /** 流式生成期间消息逐 token 更新，全量写盘会造成可感知开销：
@@ -237,6 +270,14 @@ type WorkbenchActions = {
     sessionId: string,
     plan: { summary: ChatMessage; removedIds: string[] }
   ) => void
+  /** 读取最新会话快照（B-04 队列泵 / guide 落点：异步轮次结束时不能用渲染闭包快照） */
+  getSession: (id: string) => Session | null
+  /** 入队一条待执行输入（busy 时的排队发送 / 追加强调） */
+  enqueueInput: (sessionId: string, item: QueuedInput) => void
+  /** 移出队首 / 指定排队项（出队、guide 已注入、删除、编辑回填） */
+  removeQueuedInput: (sessionId: string, id: string) => void
+  /** 修改排队项的投递语义（guide 请求失败 / 轮末未注入时降级为 queue） */
+  setQueuedInputMode: (sessionId: string, id: string, mode: QueuedInput["mode"]) => void
   /** 记录会话发起对话时使用的模型配置与推理强度（首次生成时写入，供切换 / 刷新后恢复） */
   setSessionModel: (sessionId: string, modelId: string, thinking: string) => void
   /** 写入会话级 Composer 偏好（权限模式 / 计划模式）：模式与模型选择按会话隔离，互不影响 */
@@ -451,6 +492,56 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setSessions((current) => [session, ...current])
       setSelectedSessionId(session.id)
       return session
+    },
+    []
+  )
+
+  /** 最新会话快照（异步轮次 / 队列泵不依赖渲染闭包） */
+  const getSession = React.useCallback(
+    (id: string) => sessionsRef.current.find((session) => session.id === id) ?? null,
+    []
+  )
+
+  /** 入队（B-04）：上限 20 条与 normalizeQueue 同口径 */
+  const enqueueInput = React.useCallback((sessionId: string, item: QueuedInput) => {
+    markSessionDirty(sessionId)
+    setSessions((current) =>
+      current.map((session) =>
+        session.id === sessionId
+          ? { ...session, queue: [...(session.queue ?? []), item].slice(0, 20) }
+          : session
+      )
+    )
+  }, [])
+
+  const removeQueuedInput = React.useCallback((sessionId: string, id: string) => {
+    markSessionDirty(sessionId)
+    setSessions((current) =>
+      current.map((session) => {
+        if (session.id !== sessionId || !session.queue) {
+          return session
+        }
+        const queue = session.queue.filter((item) => item.id !== id)
+        return { ...session, ...(queue.length > 0 ? { queue } : { queue: undefined }) }
+      })
+    )
+  }, [])
+
+  const setQueuedInputMode = React.useCallback(
+    (sessionId: string, id: string, mode: QueuedInput["mode"]) => {
+      markSessionDirty(sessionId)
+      setSessions((current) =>
+        current.map((session) =>
+          session.id === sessionId && session.queue
+            ? {
+                ...session,
+                queue: session.queue.map((item) =>
+                  item.id === id ? { ...item, mode } : item
+                ),
+              }
+            : session
+        )
+      )
     },
     []
   )
@@ -782,6 +873,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setSessionModel,
       setSessionComposer,
       addProvider,
+      getSession,
+      enqueueInput,
+      removeQueuedInput,
+      setQueuedInputMode,
       updateProvider,
       removeProvider,
       addModel,
@@ -821,6 +916,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setSessionModel,
       setSessionComposer,
       addProvider,
+      getSession,
+      enqueueInput,
+      removeQueuedInput,
+      setQueuedInputMode,
       updateProvider,
       removeProvider,
       addModel,

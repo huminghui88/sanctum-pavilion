@@ -31,13 +31,19 @@ import {
 import type { LucideIcon } from "lucide-react"
 import { cn } from "cn"
 
-import { Composer, type ComposerSendOptions } from "@/components/workbench/composer"
+import {
+  Composer,
+  type ComposerHandle,
+  type ComposerSendOptions,
+} from "@/components/workbench/composer"
 import { ContextTokensText } from "@/components/workbench/composer-inline"
 import {
+  agentSteer,
   attachmentPreview,
   docPreviewDoc,
   fsListFiles,
   fsPreviewFile,
+  scratchPreviewFile,
 } from "@/lib/tauri"
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -63,6 +69,11 @@ import {
   formatTokensCompact,
   stripContextTokens,
 } from "@/lib/format"
+import {
+  extractFileRefs,
+  hasFileClaim,
+  normalizeFileRef,
+} from "@/lib/file-ref"
 import type { DocContent } from "@/lib/doc-view"
 import {
   createLocalMessage,
@@ -106,16 +117,21 @@ import type {
 } from "@/lib/process-flow/types"
 import { toMessageProcess } from "@/lib/process-flow/types"
 import { ProcessTimeline } from "./process-timeline"
+import { QueueBar } from "./queue-bar"
 import { useSelectedModel, useWorkbench, loadComposerPrefs, NARROW_QUERY } from "@/lib/store"
 import { useCopyToClipboard } from "@/lib/use-clipboard"
 import { useKnowledgeBases } from "@/lib/use-knowledge"
 import type {
   ChatMessage,
   ComposerState,
+  ModelConfig,
+  Provider,
+  QueuedInput,
   RetrievalHit,
   RetrievalPlan,
   RetrievalRecord,
 } from "@/lib/types"
+import { isGenerativeModel } from "@/lib/types"
 
 /** 毫秒 → 秒 / 分秒 展示 */
 function formatDuration(ms: number): string {
@@ -535,6 +551,43 @@ function MessageRow({
   /** 证据来源点击：以 Markdown 渲染该分段原文预览 */
   onOpenChunkSource?: (hit: RetrievalHit) => void
 }) {
+  // A-27：最终回答声称生成了文件、但本轮 write_file 没有对应路径时给出事实提示。
+  // 只对已完成且带过程快照的助手消息生效；纯提及（无「已生成」等声明词）不打扰。
+  const missingFileRefs = React.useMemo(() => {
+    if (
+      message.role !== "assistant" ||
+      message.status !== "done" ||
+      message.compaction ||
+      !message.process
+    ) {
+      return []
+    }
+    const refs = extractFileRefs(message.content)
+    if (refs.length === 0 || !hasFileClaim(message.content)) {
+      return []
+    }
+    const written = new Set(
+      message.process.steps
+        .filter(
+          (step) =>
+            step.kind === "file_write" &&
+            step.status === "done" &&
+            !step.payload.simulated &&
+            step.payload.confirm !== "skipped"
+        )
+        .map((step) => step.payload.path)
+        .filter((path): path is string => Boolean(path))
+        .map(normalizeFileRef)
+    )
+    return refs.filter((ref) => !written.has(normalizeFileRef(ref)))
+  }, [
+    message.compaction,
+    message.content,
+    message.process,
+    message.role,
+    message.status,
+  ])
+
   if (message.role === "user") {
     return (
       <div className="flex flex-col items-end gap-0.5">
@@ -604,8 +657,19 @@ function MessageRow({
           final={message.status === "done"}
           onPreviewHtml={onPreviewHtml}
           onPreviewMermaid={onPreviewMermaid}
+          onOpenFile={onOpenFile}
         />
       )}
+
+      {missingFileRefs.length > 0 ? (
+        <div className="mt-0.5 flex items-start gap-1.5 rounded-md border border-status-warning/30 bg-status-warning/8 px-2.5 py-1.5 text-caption leading-relaxed text-status-warning">
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1 break-words">
+            本轮回答提到的文件没有实际写入记录：
+            {missingFileRefs.join("、")}。点击文件名可确认是否已生成。
+          </span>
+        </div>
+      ) : null}
 
       {message.status === "streaming" ? (
         <span className="mt-0.5 inline-block h-4 w-0.5 animate-pulse rounded-sm bg-text-1" />
@@ -1134,8 +1198,9 @@ function collectWrittenFiles(process?: MessageProcess): CodeArtifact[] {
  * 按对话轮次分组提取产出：优先用本轮真实写入的工作区文件——其中过程文件
  * （辅助脚本、临时数据等，见 @/lib/artifact-classify）不进产出页，轨迹页签
  * 仍完整可查；没有真实写入的轮次回退解析完成回复中的 ``` 围栏（纯字符串
- * 解析，无任何执行语义）。本轮写入全部被判为过程时不回退围栏：有写入动作
- * 说明产出就是这些文件本身，围栏内容不该被当成文件。
+ * 解析，无任何执行语义）。本轮写入全部被判为过程时：若存在非 temporary 的
+ * 真实文件，说明产出就是这些文件本身，不回退围栏；若全是临时脚本，则回退
+ * 解析回答围栏（避免只写 temp/*.py 的轮次把交付内容整轮吞掉）。
  */
 function extractArtifactRounds(messages: ChatMessage[]): ArtifactRound[] {
   const fence = String.fromCharCode(96).repeat(3)
@@ -1175,8 +1240,14 @@ function extractArtifactRounds(messages: ChatMessage[]): ArtifactRound[] {
           createdAt: last.createdAt,
           artifacts,
         })
+        continue
       }
-      continue
+      // 全部写入被判为过程文件：若存在真实（非 temporary）文件，保持「有写入
+      // 就不回退围栏」的旧口径——那些源码 / 数据文件本身就是本轮产出；若全是
+      // 临时脚本（模型常只写 temp/*.py），落回回答围栏，避免整轮产出被吞掉。
+      if (written.some((artifact) => !artifact.temporary)) {
+        continue
+      }
     }
     // 回退：回复正文的代码围栏
     const artifacts: CodeArtifact[] = []
@@ -1426,6 +1497,10 @@ export function ChatView({
     filesRequest,
     sidebarCollapsed,
     setSidebarCollapsed,
+    getSession,
+    enqueueInput,
+    removeQueuedInput,
+    setQueuedInputMode,
   } = useWorkbench()
   const {
     states: processStates,
@@ -1437,6 +1512,7 @@ export function ChatView({
     collapse: collapseProcess,
     snapshot: snapshotProcess,
     generatingSessionIds,
+    getGeneratingSessionIds,
     startGeneratingSession,
     stopGeneratingSession,
     pendingConfirms,
@@ -1454,10 +1530,76 @@ export function ChatView({
    * 生成中的会话仍显示停止按钮；其它会话的生成不影响本会话。
    */
   const busy = generatingSessionIds.includes(sessionId)
+  /** 当前选中会话 id 的同步镜像：异步轮次（含后台会话）里判断是否应回写全局 composer（B-04）。
+   *  用 effect 同步（渲染期写 ref 违反 react-hooks/refs，与 sessionsRef 同一先例）。 */
+  const selectedSessionIdRef = React.useRef(sessionId)
+  React.useEffect(() => {
+    selectedSessionIdRef.current = sessionId
+  }, [sessionId])
   /** 并行生成上限（超出时提示等待，避免同时堆太多轮请求打爆端点） */
   const MAX_PARALLEL_GENERATIONS = 3
   const atParallelLimit =
     !busy && generatingSessionIds.length >= MAX_PARALLEL_GENERATIONS
+
+  /**
+   * 一轮生成的目标配置（B-04）：runTurn 不再依赖「当前选中会话」的渲染闭包，
+   * 队列泵可在任意会话（含后台会话）上发起新一轮。
+   */
+  type TurnTarget = {
+    sessionId: string
+    provider: Provider
+    model: ModelConfig
+    mode: ComposerState["mode"]
+    planMode: boolean
+    thinking: string
+    workspaceRoots: string[]
+  }
+
+  /** 按会话记录解析目标配置：模型按 session.modelId 找供应商（回退首个可用模型），
+   *  模式 / 计划 / 思考强度取会话记录（回退全局偏好），工作区取会话项目 */
+  const resolveTurnTarget = React.useCallback(
+    (targetSessionId: string): TurnTarget | null => {
+      // 优先用渲染态快照：React 子组件 effect 早于父级 store 的 sessionsRef 同步，
+      // 主页新建会话的 autoStart effect 里 getSession 可能还读不到该会话。
+      const targetSession =
+        sessions.find((item) => item.id === targetSessionId) ??
+        getSession(targetSessionId)
+      if (!targetSession) {
+        return null
+      }
+      const prefs = loadComposerPrefs()
+      const wantedModelId = targetSession.modelId ?? prefs.modelId ?? null
+      const candidates = providers.flatMap((item) =>
+        item.models.map((config) => ({ provider: item, model: config }))
+      )
+      const picked =
+        candidates.find(
+          ({ model: config }) =>
+            config.id === wantedModelId && config.enabled && isGenerativeModel(config)
+        ) ??
+        candidates.find(({ model: config }) => config.enabled && isGenerativeModel(config)) ??
+        null
+      if (!picked) {
+        return null
+      }
+      const project = projects.find((item) => item.id === targetSession.projectId) ?? null
+      return {
+        sessionId: targetSessionId,
+        provider: picked.provider,
+        model: picked.model,
+        mode: targetSession.mode ?? prefs.mode,
+        planMode:
+          typeof targetSession.plan === "boolean" ? targetSession.plan : prefs.plan,
+        thinking: targetSession.modelId
+          ? targetSession.thinking ?? ""
+          : prefs.thinking ?? "",
+        workspaceRoots: (project?.folders ?? [])
+          .map((folder) => folder.path)
+          .filter((path) => path.trim().length > 0),
+      }
+    },
+    [getSession, providers, projects, sessions]
+  )
   /** 达到模型上下文 85% 时自动压缩（用户可在上下文面板里关闭） */
   const [autoCompact, setAutoCompact] = useLocalState("fangcun-auto-compact", true)
   /** 批量管理模式：按轮勾选删除 */
@@ -1542,6 +1684,8 @@ export function ChatView({
   /** 「本轮不再询问」记忆（按会话索引：A-18 并行时一个会话的放行授权绝不外溢到
    *  另一会话的审批；每轮生成开始时重置本会话） */
   const allowAllRef = React.useRef<Record<string, boolean>>({})
+  /** 输入框句柄（B-04：队列项「编辑」回填文本） */
+  const composerRef = React.useRef<ComposerHandle>(null)
   const scrollRef = React.useRef<HTMLDivElement>(null)
   /** 消息流内容列（ResizeObserver 观察其高度：异步块渲染完成后保持吸底） */
   const contentRef = React.useRef<HTMLDivElement>(null)
@@ -1837,7 +1981,10 @@ export function ChatView({
   /** 工作区真实文件清单：后端扫描项目关联根目录（未关联 / 扫描失败为空数组，
    *  智能体工作流据此如实播报「工作区为空」，不再 mock 取材） */
   const workspaceRoots = React.useMemo(
-    () => (project?.folders ?? []).map((folder) => folder.path),
+    () =>
+      (project?.folders ?? [])
+        .map((folder) => folder.path)
+        .filter((path) => path.trim().length > 0),
     [project]
   )
   const rootsKey = workspaceRoots.join("\n")
@@ -1873,15 +2020,6 @@ export function ChatView({
     [messages, model?.contextWindow]
   )
 
-  /** 会话可检索的知识库：项目关联的知识库**隐式自动使用**（不经输入框列出；发起对话后项目不再变更） */
-  const projectKnowledge = React.useMemo(
-    () =>
-      knowledgeBases
-        .filter((base) => (project?.knowledgeBaseIds ?? []).includes(base.id))
-        .map((base) => ({ id: base.id, name: base.name })),
-    [knowledgeBases, project?.knowledgeBaseIds]
-  )
-
   /**
    * 推导本轮知识库检索计划（检索本身由工作流内的内置工具执行）：
    * 显式指定（kb token / 「+」菜单）> 项目绑定 > 系统内全部知识库兜底 > 不检索。
@@ -1890,14 +2028,28 @@ export function ChatView({
    * 上下文里看不到知识库存在而编造来源。
    * 无任何知识库且用户要求检索时标记 requestedButUnavailable，模型会提示需要指定或绑定。
    */
-  const buildRetrievalPlan = (text: string, explicitIds: string[]): RetrievalPlan => {
+  const buildRetrievalPlan = (
+    text: string,
+    explicitIds: string[],
+    targetSessionId: string = sessionId
+  ): RetrievalPlan => {
     const explicit = explicitIds.filter((id) =>
       knowledgeBases.some((base) => base.id === id)
     )
     if (explicit.length > 0) {
       return { mode: "explicit", baseIds: explicit, requestedButUnavailable: false }
     }
-    const bound = projectKnowledge.map((base) => base.id)
+    // 项目绑定按目标会话解析（B-04 队列泵可能在后台会话上开新轮）；
+    // 渲染态快照优先（新建会话的 autoStart effect 里 getSession 可能尚未同步）
+    const targetSession =
+      sessions.find((item) => item.id === targetSessionId) ??
+      getSession(targetSessionId)
+    const targetProject = projects.find(
+      (item) => item.id === (targetSession?.projectId ?? null)
+    )
+    const bound = (targetProject?.knowledgeBaseIds ?? []).filter((id) =>
+      knowledgeBases.some((base) => base.id === id)
+    )
     const scope = bound.length > 0 ? bound : knowledgeBases.map((base) => base.id)
     if (scope.length > 0) {
       return { mode: "auto", baseIds: scope, requestedButUnavailable: false }
@@ -1915,30 +2067,45 @@ export function ChatView({
    * 并把结果回填进同一份对话历史 → 模型下一步天然知道自己刚写了什么。
    * 思考与正文增量经 answer.* 事件回流；落库 / 总结由 finally 收口。
    */
-  const runStream = async (
+  const runTurn = async (
+    target: TurnTarget,
     assistantId: string,
     turns: ChatTurn[],
-    plan: RetrievalPlan
+    plan: RetrievalPlan,
+    /** 队列提升时提前创建的控制器（压缩预检期间用户即可停止） */
+    presetController?: AbortController
   ) => {
+    // 目标会话与运行配置显式化（B-04）：runTurn 不再读「当前选中会话」的渲染闭包，
+    // 队列泵可在后台会话上发起新一轮。下方沿用既有变量名，避免大面积改写。
+    const sessionId = target.sessionId
+    const provider = target.provider
+    const model = target.model
+    /** 目标会话当前消息快照（任务清单跨轮回填 / 上下文用量按目标会话计）。
+     *  sessionsRef 可能晚于首轮 autoStart effect，回退渲染态快照 */
+    const targetMessages =
+      getSession(sessionId)?.messages ??
+      sessions.find((item) => item.id === sessionId)?.messages ??
+      []
+    const targetContextInfo = computeContextUsage(
+      targetMessages,
+      model.contextWindow
+    )
     /** 最近一条用户消息文本（自动思考强度解析用） */
     const lastUserTurnTextOf = (items: ChatTurn[]): string =>
       [...items].reverse().find((turn) => turn.role === "user")?.content ?? ""
-    if (!provider || !model) {
-      return
-    }
     // 「自动」思考强度：发送前按任务特征解析为实际档位；会话记录实际档位
     // （恢复时显示上次真实使用值；全局草稿默认保持 auto，下一轮重新评估）
     const resolvedThinking =
-      composer.thinking === THINKING_AUTO
+      target.thinking === THINKING_AUTO
         ? resolveAutoThinking(model.reasoningLevels, {
             message: lastUserTurnTextOf(turns),
-            planMode: composer.plan,
+            planMode: target.planMode,
             hasContextRefs: turns.some((turn) => (turn.refs?.length ?? 0) > 0),
           })
-        : composer.thinking
+        : target.thinking
     // 记录本轮生成使用的模型与推理强度（首次发送时落库；切换会话 / 刷新后据此恢复）
     setSessionModel(sessionId, model.id, resolvedThinking)
-    const controller = new AbortController()
+    const controller = presetController ?? new AbortController()
     // 中断控制器按会话索引：切走再切回仍可停止（生成状态在全局派生）
     abortControllers.set(sessionId, controller)
     startGeneratingSession(sessionId)
@@ -1952,11 +2119,20 @@ export function ChatView({
       error: undefined,
       stats: undefined,
       process: undefined,
-      // 重试 / 重新生成：清掉上一轮的检索记录，证据来源只反映本轮实际检索
+      // 重试 / 重新生成：清掉上一轮的检索记录与追加要求，只反映本轮实际发生
       retrieval: undefined,
+      steers: undefined,
     })
     let acc = ""
     let reasoningAcc = ""
+    /** 本轮是否异常结束（出错 / 空回复 / 计划被拒）：决定轮末是否自动出队（B-04） */
+    let failed = false
+    /** 本轮已注入的 guide id（轮末降级判定用：store 提交可能晚于 finally） */
+    const drainedGuideIds = new Set<string>()
+    /** 本轮已注入的追加要求原文（随消息持久化，供下一轮历史回放） */
+    const steers: string[] = []
+    /** 追加步骤 id 种子（每轮独立，与模型步序号分开） */
+    let steerStepSeq = 0
     // 本轮是否已有工具/技能类步骤（思考条目标题用；不能读 await 返回的 turn，
     // 流式回调期间 turn 仍处于 TDZ）
     let toolsRan = false
@@ -2039,7 +2215,11 @@ export function ChatView({
           // 计划批准后进入执行、拒绝后本轮终止 —— 两种落定都自动关闭计划模式，
           // 下一轮默认回到常规流程（经会话回写同步持久化，需计划时再显式开启）
           if (req.kind === "plan" && (resolution.verdict === "approved" || resolution.verdict === "rejected")) {
-            setComposer({ plan: false })
+            // 计划开关是会话级记录：后台会话也写自己的记录；仅当前选中会话同步 composer
+            setSessionComposer(sessionId, { plan: false })
+            if (sessionId === selectedSessionIdRef.current) {
+              setComposer({ plan: false })
+            }
             if (resolution.verdict === "approved") {
               planApprovedThisRun = true
             }
@@ -2111,8 +2291,8 @@ export function ChatView({
       // 任务清单跨轮延续：取最近一条带过程流消息的最后一个 plan 步骤
       //（后端 todo_read 的跨轮数据源；无过程流或无清单时为 undefined）
       const lastTodos = (() => {
-        for (let index = messages.length - 1; index >= 0; index -= 1) {
-          const steps = messages[index].process?.steps
+        for (let index = targetMessages.length - 1; index >= 0; index -= 1) {
+          const steps = targetMessages[index].process?.steps
           if (!steps) {
             continue
           }
@@ -2128,13 +2308,13 @@ export function ChatView({
 
       const turn: TurnResult = await runAgentFlow({
         sessionId,
-        mode: composer.mode,
-        planMode: composer.plan,
+        mode: target.mode,
+        planMode: target.planMode,
         retrievalPlan: plan,
-        workspaceRoots,
-        contextWindow: model?.contextWindow,
-        maxOutput: model?.maxOutput,
-        usedTokens: contextInfo?.used ?? 0,
+        workspaceRoots: target.workspaceRoots,
+        contextWindow: model.contextWindow,
+        maxOutput: model.maxOutput,
+        usedTokens: targetContextInfo?.used ?? 0,
         provider,
         model,
         thinking: resolvedThinking,
@@ -2202,6 +2382,26 @@ export function ChatView({
           answerStepClosed = false
           updateMessage(sessionId, assistantId, { content: "", reasoning: "" })
         },
+        onSteerDrained: (items) => {
+          // B-04：追加输入已注入当前轮——按注入时刻写进工作过程时间线（不另起
+          // 用户气泡：它属于本轮工作过程的一个事件，而不是新的一轮提问）。
+          // 原文同时记到消息 `steers`，下一轮回放时按真实时序补 user 轮。
+          for (const item of items) {
+            drainedGuideIds.add(item.id)
+            removeQueuedInput(sessionId, item.id)
+            steerStepSeq += 1
+            const stepId = `steer-${steerStepSeq}`
+            liveEvent("step.created", {
+              stepId,
+              kind: "steer",
+              title: "用户追加要求",
+            })
+            liveEvent("step.delta", { stepId, text: item.text })
+            liveEvent("step.status", { stepId, status: "done", durationMs: 1 })
+            steers.push(item.text)
+          }
+          updateMessage(sessionId, assistantId, { steers: [...steers] })
+        },
       })
       if (controller.signal.aborted) {
         throw new DOMException("Aborted", "AbortError")
@@ -2226,12 +2426,17 @@ export function ChatView({
       // 模型自主进入计划模式（enter_plan_mode）：同步会话 composer 的计划开关
       //（会话回写 effect 随之持久化）；同轮内计划已获批则不回填（以最终态为准）
       if (turn.planEntered && !planApprovedThisRun) {
-        setComposer({ plan: true })
+        setSessionComposer(sessionId, { plan: true })
+        if (sessionId === selectedSessionIdRef.current) {
+          setComposer({ plan: true })
+        }
         toast("info", "已进入计划模式", "本轮转为只读探索，模型将提交实施计划征求批准")
       }
 
       // —— 计划模式：计划被用户拒绝，本轮结束 ——
       if (turn.planRejected) {
+        // 计划被拒属于用户主动终止：队列保留，不自动续跑（B-04）
+        failed = true
         const content =
           "已按你的要求停止：计划未获批准，未执行任何改动。可调整指令后重新发送。"
         updateMessage(sessionId, assistantId, {
@@ -2256,6 +2461,9 @@ export function ChatView({
       const finalContent = turn.content || acc
       // 空回复视为失败：正文与思考均为空说明上游拒绝了请求或未生成
       const emptyReply = !finalContent && !reasoningAcc
+      if (emptyReply) {
+        failed = true
+      }
       closeAnswerStep(emptyReply ? "failed" : "done", emptyReply ? "模型未返回内容" : undefined)
       updateMessage(sessionId, assistantId, {
         status: emptyReply ? "error" : "done",
@@ -2301,6 +2509,7 @@ export function ChatView({
           },
         })
       } else {
+        failed = true
         const message =
           error instanceof Error ? error.message : "请求失败，请稍后重试"
         closeAnswerStep("failed", message.slice(0, 120))
@@ -2322,7 +2531,161 @@ export function ChatView({
       abortControllers.delete(sessionId)
       clearSessionConfirm(sessionId)
       stopGeneratingSession(sessionId)
+      // B-04：轮末队列收口（未注入的 guide 降级排队；仅正常完成自动出队）
+      settleQueueAfterTurn(sessionId, interrupted || failed, drainedGuideIds)
     }
+  }
+
+  /**
+   * 轮末队列收口（B-04，对标 ZCode `queue-auto-drain.ts` 与
+   * `fallbackPendingGuidesToQueue`）：
+   * - 仍未注入的 guide 原地降级为 queue（本轮已无可用模型步边界）；
+   * - 仅正常完成自动出队；中断 / 出错 / 计划被拒保留队列，等待手动发送。
+   */
+  const settleQueueAfterTurn = (
+    targetSessionId: string,
+    paused: boolean,
+    drainedIds: ReadonlySet<string>
+  ) => {
+    const current = getSession(targetSessionId)
+    if (!current?.queue?.length) {
+      return
+    }
+    for (const item of current.queue) {
+      // 已注入的 guide 由 steer.drained 事件出队（store 提交可能晚于本函数，
+      // 用本轮局部集合兜底，避免把刚注入的项又降级成排队）
+      if (item.mode === "guide" && !drainedIds.has(item.id)) {
+        setQueuedInputMode(targetSessionId, item.id, "queue")
+      }
+    }
+    if (paused) {
+      return
+    }
+    queueMicrotask(() => {
+      void pumpQueue(targetSessionId)
+    })
+  }
+
+  /** 等到本会话没有 pending / streaming 的 assistant（轮末 store 提交完成）。
+   *  队列泵在 finally 里触发，此刻最后一次 updateMessage 可能尚未渲染提交，
+   *  直接读 sessionsRef 会拿到缺少最终回答的历史。 */
+  const waitForSessionSettled = async (targetSessionId: string) => {
+    for (let attempt = 0; attempt < 25; attempt += 1) {
+      const current = getSession(targetSessionId)
+      if (!current) {
+        return null
+      }
+      const active = current.messages.some(
+        (message) =>
+          message.role === "assistant" &&
+          (message.status === "pending" || message.status === "streaming")
+      )
+      if (!active) {
+        return current
+      }
+      await new Promise((resolve) => setTimeout(resolve, 16))
+    }
+    return getSession(targetSessionId)
+  }
+
+  /**
+   * 把一条排队项提升为新的一轮（队列泵 / 队列条「立即发送」共用）：
+   * 发送前做与手动发送同口径的上下文预检；压缩失败不阻断出队。
+   */
+  const promoteQueueItem = async (targetSessionId: string, item: QueuedInput) => {
+    const target = resolveTurnTarget(targetSessionId)
+    if (!target) {
+      toast(
+        "warning",
+        "排队消息暂未执行",
+        "尚未选择可用模型，请在输入框下方选择模型后重试"
+      )
+      return false
+    }
+    // 先占生成槽并登记控制器：压缩预检可能等待数秒，期间同会话手动发送不能并发
+    // 开轮，用户点停止也能立即取消本次提升（runTurn 复用同一个 controller）
+    startGeneratingSession(targetSessionId)
+    const controller = new AbortController()
+    abortControllers.set(targetSessionId, controller)
+    // 历史以当前已提交快照为准；压缩成功则用返回的计划消息（与手动发送同口径）
+    let baseMessages = getSession(targetSessionId)?.messages ?? []
+    try {
+      if (autoCompact && target.model.contextWindow) {
+        const used =
+          computeContextUsage(baseMessages, target.model.contextWindow)?.used ?? 0
+        const projected = used + estimateTokens(item.text)
+        const ratio = compactThresholdRatio(
+          target.model.contextWindow,
+          target.model.maxOutput
+        )
+        if (projected / target.model.contextWindow >= ratio) {
+          const compacted = await compactContext("auto", baseMessages, target)
+          if (compacted) {
+            baseMessages = compacted.messages
+          }
+        }
+      }
+    } catch (error) {
+      abortControllers.delete(targetSessionId)
+      stopGeneratingSession(targetSessionId)
+      throw error
+    }
+    // 压缩等待期间用户点了停止：放弃本次提升，排队项保留
+    if (controller.signal.aborted) {
+      abortControllers.delete(targetSessionId)
+      stopGeneratingSession(targetSessionId)
+      return false
+    }
+    const latest = getSession(targetSessionId)
+    if (!latest || !latest.queue?.some((entry) => entry.id === item.id)) {
+      abortControllers.delete(targetSessionId)
+      stopGeneratingSession(targetSessionId)
+      return false
+    }
+    removeQueuedInput(targetSessionId, item.id)
+    const userMsg = createLocalMessage("user", item.text, {
+      ...(item.refs.length > 0 ? { contextRefs: item.refs } : {}),
+    })
+    const assistantMsg = createLocalMessage("assistant", "", {
+      status: "pending",
+      modelLabel: target.model.modelId,
+      modelProvider: target.provider.name,
+    })
+    const explicitKbIds = item.refs
+      .filter((ref) => ref.kind === "kb")
+      .map((ref) => ref.id)
+      .filter((id): id is string => Boolean(id))
+    const plan = buildRetrievalPlan(item.text, explicitKbIds, targetSessionId)
+    const turns = buildTurns(baseMessages, item.text, item.refs)
+    if (targetSessionId === selectedSessionIdRef.current) {
+      forceStickToBottom()
+    }
+    appendMessage(targetSessionId, userMsg)
+    appendMessage(targetSessionId, assistantMsg)
+    void runTurn(target, assistantMsg.id, turns, plan, controller)
+    return true
+  }
+
+  /**
+   * 队列泵（B-04）：正常结束后自动把队首提升为新的一轮（ZCode queue auto-drain 语义）。
+   * 队首严格 FIFO；并行上限按全局最新生成数判断；模型不可用 / 达到上限时保留队列，
+   * 由队列条的「立即发送」兜底。
+   */
+  const pumpQueue = async (targetSessionId: string) => {
+    // 等最后一次消息状态提交，队列读取与历史构建必须基于最终快照
+    const session = await waitForSessionSettled(targetSessionId)
+    const head = session?.queue?.[0]
+    if (!session || !head) {
+      return
+    }
+    const generating = getGeneratingSessionIds()
+    if (
+      generating.includes(targetSessionId) ||
+      generating.length >= MAX_PARALLEL_GENERATIONS
+    ) {
+      return
+    }
+    await promoteQueueItem(targetSessionId, head)
   }
 
   /** 压缩进行中的会话（同会话互斥：effect 与发送预检可能在 busy=false 窗口同时发起，
@@ -2336,39 +2699,58 @@ export function ChatView({
    * 无可压缩内容 / 同会话已有压缩在途时返回 null。
    */
   const compactContext = React.useCallback(
-    async (trigger: "manual" | "auto", source?: ChatMessage[]) => {
-      const contextWindow = model?.contextWindow
-      if (!contextWindow || contextWindow <= 0 || !provider || !model) {
+    async (
+      trigger: "manual" | "auto",
+      source?: ChatMessage[],
+      target?: TurnTarget
+    ) => {
+      // 目标会话（B-04：队列泵的压缩预检按目标会话 / 模型计算，不读当前选中会话）
+      const targetSessionId = target?.sessionId ?? sessionId
+      const targetProvider = target?.provider ?? provider
+      const targetModel = target?.model ?? model
+      const contextWindow = targetModel?.contextWindow
+      if (!contextWindow || contextWindow <= 0 || !targetProvider || !targetModel) {
         return null
       }
-      if (compactingSessionsRef.current.has(sessionId)) {
+      if (compactingSessionsRef.current.has(targetSessionId)) {
         return null
       }
-      compactingSessionsRef.current.add(sessionId)
+      compactingSessionsRef.current.add(targetSessionId)
       try {
-        const plan = await planCompaction(source ?? messages, {
+        const targetMessages =
+          source ??
+          (target
+            ? getSession(targetSessionId)?.messages ?? []
+            : messages)
+        const plan = await planCompaction(targetMessages, {
           contextWindow,
           trigger,
-          provider,
-          model,
+          provider: targetProvider,
+          model: targetModel,
         })
         if (!plan) {
           return null
         }
         // 增量应用（而非全量替换发起时的快照）：摘要请求最长 120s，期间用户可能
         // 发送新轮 / 切走再回来——只移除被压缩轮次 + 插入摘要，新消息原样保留
-        applyCompaction(sessionId, { summary: plan.summary, removedIds: plan.removedIds })
+        applyCompaction(targetSessionId, {
+          summary: plan.summary,
+          removedIds: plan.removedIds,
+        })
         // toast 带会话标题：压缩可能在用户切走后迟到完成（全局 toast 需要归属）
-        const owner = session?.title ? `「${session.title}」· ` : ""
+        const ownerTitle = target
+          ? getSession(targetSessionId)?.title
+          : session?.title
+        const owner = ownerTitle ? `「${ownerTitle}」· ` : ""
         const detail = `${owner}压缩 ${plan.rounds} 轮 · ${formatTokensCompact(plan.tokensBefore)} → ${formatTokensCompact(plan.tokensAfter)} tokens`
         if (trigger === "manual") {
           toast("success", "上下文已压缩", detail)
           // 手动压缩 = 用户接管：重置该会话的快速回填熔断（对标 ZCode 手动不经过 breaker）
-          rapidRefillsRef.current.delete(sessionId)
-          refillToastShownRef.current.delete(sessionId)
+          rapidRefillsRef.current.delete(targetSessionId)
+          refillToastShownRef.current.delete(targetSessionId)
         } else {
           const thresholdPercent = Math.round(
-            compactThresholdRatio(contextWindow, model.maxOutput) * 100
+            compactThresholdRatio(contextWindow, targetModel.maxOutput) * 100
           )
           toast(
             "info",
@@ -2378,7 +2760,7 @@ export function ChatView({
         }
         // 压缩后仍逼近窗口：保留内容以大附件 / 长回复为主，已无法再压——明确告知用户
         // （否则「压缩了为什么还是 100%」无从解释；阈值口径与触发判定同源）
-        const threshold = compactThresholdRatio(contextWindow, model.maxOutput)
+        const threshold = compactThresholdRatio(contextWindow, targetModel.maxOutput)
         if (plan.tokensAfter > 0 && plan.tokensAfter / contextWindow >= threshold) {
           toast(
             "warning",
@@ -2388,10 +2770,19 @@ export function ChatView({
         }
         return plan
       } finally {
-        compactingSessionsRef.current.delete(sessionId)
+        compactingSessionsRef.current.delete(targetSessionId)
       }
     },
-    [applyCompaction, messages, model, provider, session?.title, sessionId, toast]
+    [
+      applyCompaction,
+      getSession,
+      messages,
+      model,
+      provider,
+      session?.title,
+      sessionId,
+      toast,
+    ]
   )
 
   /**
@@ -2451,7 +2842,11 @@ export function ChatView({
   // 达到上限时保持 autoStart 等待（上限释放后 effect 重跑自动开跑），并提示一次。
   const autoStartQueuedRef = React.useRef<string | null>(null)
   React.useEffect(() => {
-    if (!session?.autoStart || busy) {
+    if (
+      !session?.autoStart ||
+      busy ||
+      getGeneratingSessionIds().includes(session.id)
+    ) {
       return
     }
     if (atParallelLimit) {
@@ -2475,7 +2870,8 @@ export function ChatView({
     if (!lastUser) {
       return
     }
-    if (!provider || !model) {
+    const target = resolveTurnTarget(session.id)
+    if (!target) {
       toast(
         "warning",
         "尚未选择可用模型",
@@ -2489,23 +2885,23 @@ export function ChatView({
       .filter((ref) => ref.kind === "kb")
       .map((ref) => ref.id)
       .filter((id): id is string => Boolean(id))
-    const plan = buildRetrievalPlan(lastUser.content, explicitKbIds)
+    const plan = buildRetrievalPlan(lastUser.content, explicitKbIds, session.id)
     const assistantMsg = createLocalMessage("assistant", "", {
       status: "pending",
-      modelLabel: model.modelId,
-      modelProvider: provider.name,
+      modelLabel: target.model.modelId,
+      modelProvider: target.provider.name,
     })
     const turns = buildTurns(history)
     // 首轮自动开跑前复位吸底（跨会话复用时 refs 可能残留上一会话的上滚态）。
     // 微任务里执行：forceStickToBottom 内含 setShowScrollToBottom，effect 体内同步
-    // 调用即「effect 内同步 setState」；排在下方 runStream 之前入队，起流前贴底就绪
+    // 调用即「effect 内同步 setState」；排在下方 runTurn 之前入队，起流前贴底就绪
     queueMicrotask(forceStickToBottom)
     appendMessage(session.id, assistantMsg)
-    // 启动延后一个微任务：runStream 会同步置 busy / 改写消息状态，在 effect 体内
+    // 启动延后一个微任务：runTurn 会同步置 busy / 改写消息状态，在 effect 体内
     // 直接调用即为「effect 内同步 setState」（react-hooks/set-state-in-effect）。
     // 微任务在本次提交结束后立即执行，不增加可见帧；消息先以 pending 上屏。
     queueMicrotask(() => {
-      void runStream(assistantMsg.id, turns, plan)
+      void runTurn(target, assistantMsg.id, turns, plan)
     })
     // 发送链路的闭包均在本组件体稳定声明（effect 之前），仅响应会话切换与运行态 / 上限变化
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2599,20 +2995,18 @@ export function ChatView({
    */
   const openWorkspaceFile = React.useCallback(
     (relPath: string) => {
-      if (workspaceRoots.length === 0) {
-        toast(
-          "warning",
-          "未关联项目工作区",
-          "在项目中关联文件夹后，即可预览过程涉及的文件"
-        )
-        return
-      }
       const normalized = relPath.replace(/\\/g, "/")
       const id = `fs:${normalized}`
       const name = normalized.split("/").pop() ?? normalized
       const language = name.includes(".") ? name.split(".").pop() ?? "" : ""
       openFilePreview({ id, name, language, code: "", lines: 0, workspacePath: normalized, pending: true })
-      void fsPreviewFile(workspaceRoots, relPath)
+      // 无项目会话的文件落在会话临时工作区（A-26），后端按 sessionId 定位；
+      // 有项目时仍按项目根解析，两者共用同一套相对路径 / 越界校验。
+      const preview =
+        workspaceRoots.length > 0
+          ? fsPreviewFile(workspaceRoots, relPath)
+          : scratchPreviewFile(sessionId, relPath)
+      void preview
         .then((payload) => {
           if (payload.mode === "text") {
             const file = payload.content
@@ -2653,9 +3047,9 @@ export function ChatView({
           })
         })
     },
-    // openFilePreview 是渲染体内函数，依赖取 roots 变化即可
+    // openFilePreview 是渲染体内函数，依赖取 roots / 会话变化即可
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rootsKey, toast]
+    [rootsKey, sessionId]
   )
 
   /**
@@ -2757,9 +3151,44 @@ export function ChatView({
   }
 
   const handleSend = async (text: string, options: ComposerSendOptions) => {
-    if (busy) {
-      // 本会话生成中：等待完成或先停止（A-18：其它会话的生成不阻塞本会话）
-      toast("info", "当前会话正在生成", "等待完成或点击停止后再发送新消息")
+    // 生成态以同步镜像兜底：队列提升先占槽后 UI 可能还没重渲染，同一帧的发送
+    // 也必须走排队，不能并发开第二轮
+    const generatingNow = busy || getGeneratingSessionIds().includes(sessionId)
+    // B-04：生成中发送走队列 / 追加强调通道（不再丢弃输入）；
+    // 没有 delivery 标记（同帧竞态）按默认排队处理
+    if (generatingNow) {
+      const delivery = options.delivery ?? "queue"
+      const item: QueuedInput = {
+        id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        text,
+        refs: options.refs,
+        createdAt: Date.now(),
+        mode: "queue",
+      }
+      if (delivery === "guide") {
+        // 带上下文引用的输入不能内联注入（对齐 ZCode canSteer：attachments === undefined）
+        if (options.refs.length > 0) {
+          enqueueInput(sessionId, item)
+          toast(
+            "info",
+            "已改为排队",
+            "带附件 / 引用的输入不能追加强调，将在本轮结束后作为新一轮发送"
+          )
+          return
+        }
+        enqueueInput(sessionId, { ...item, mode: "guide" })
+        const accepted = await agentSteer({ sessionId, id: item.id, text })
+        if (!accepted) {
+          // 轮次恰好收尾 / 已取消：原地降级为排队（对标 ZCode guide 降级）
+          setQueuedInputMode(sessionId, item.id, "queue")
+          toast("info", "追加强调改为排队", "当前轮次已接近结束，将在本轮结束后作为新一轮发送")
+          return
+        }
+        toast("success", "已追加强调", "内容将在下一个模型步之前插入本轮")
+        return
+      }
+      enqueueInput(sessionId, item)
+      toast("info", "已加入队列", "本轮结束后自动发送")
       return
     }
     if (atParallelLimit) {
@@ -2771,7 +3200,8 @@ export function ChatView({
       )
       return
     }
-    if (!provider || !model) {
+    const target = resolveTurnTarget(sessionId)
+    if (!target) {
       toast(
         "warning",
         "尚未选择可用模型",
@@ -2779,6 +3209,8 @@ export function ChatView({
       )
       return
     }
+    const model = target.model
+    const provider = target.provider
 
     // 附件读取策略提示：≤64 KiB 文本仍内联（首帧可能稍慢）；更大文本 / 文档 /
     // 图片只给附件库路径，由模型用 read_file 按需读取（读取步骤会出现在工作过程）
@@ -2807,7 +3239,7 @@ export function ChatView({
     )
     if (compactRequested) {
       // 模型摘要经辅助通道生成（可能等待数秒）；失败自动回退确定性摘要
-      const plan = await compactContext("manual")
+      const plan = await compactContext("manual", undefined, target)
       if (plan) {
         baseMessages = plan.messages
         usedTokens = computeContextUsage(baseMessages, model.contextWindow)?.used ?? 0
@@ -2845,7 +3277,7 @@ export function ChatView({
     if (autoCompact && model.contextWindow) {
       const projected = usedTokens + estimateTokens(outgoingText)
       if (projected / model.contextWindow >= compactThresholdRatio(model.contextWindow, model.maxOutput)) {
-        const plan = await compactContext("auto", baseMessages)
+        const plan = await compactContext("auto", baseMessages, target)
         if (plan) {
           baseMessages = plan.messages
         }
@@ -2857,7 +3289,7 @@ export function ChatView({
     })
     // 知识库检索计划：显式指定（options.knowledgeBaseIds 来自 kb token）> 项目绑定 > 不检索；
     // 检索本身由工作流内的内置工具（kb_list / kb_docs / kb_search）执行
-    const plan = buildRetrievalPlan(outgoingText, options.knowledgeBaseIds)
+    const plan = buildRetrievalPlan(outgoingText, options.knowledgeBaseIds, sessionId)
     const assistantMsg = createLocalMessage("assistant", "", {
       status: "pending",
       modelLabel: model.modelId,
@@ -2868,12 +3300,22 @@ export function ChatView({
     forceStickToBottom()
     appendMessage(sessionId, userMsg)
     appendMessage(sessionId, assistantMsg)
-    // 过程流在 runStream 内统一重置（send / retry / autoStart 同一入口）
-    void runStream(assistantMsg.id, turns, plan)
+    // 过程流在 runTurn 内统一重置（send / retry / autoStart / 队列出队同一入口）
+    void runTurn(target, assistantMsg.id, turns, plan)
   }
 
   const handleRetry = (assistantMsg: ChatMessage) => {
-    if (busy || atParallelLimit) {
+    // 同步镜像兜底：队列提升先占槽的同帧竞态也不允许并发重试
+    if (busy || atParallelLimit || getGeneratingSessionIds().includes(sessionId)) {
+      return
+    }
+    const target = resolveTurnTarget(sessionId)
+    if (!target) {
+      toast(
+        "warning",
+        "尚未选择可用模型",
+        "请在输入框下方选择模型，或前往 设置 → 模型 配置供应商"
+      )
       return
     }
     const index = messages.findIndex((item) => item.id === assistantMsg.id)
@@ -2891,9 +3333,68 @@ export function ChatView({
       .filter((ref) => ref.kind === "kb")
       .map((ref) => ref.id)
       .filter((id): id is string => Boolean(id))
-    const plan = buildRetrievalPlan(lastUser.content, explicitKbIds)
+    const plan = buildRetrievalPlan(lastUser.content, explicitKbIds, sessionId)
     forceStickToBottom()
-    void runStream(assistantMsg.id, turns, plan)
+    void runTurn(target, assistantMsg.id, turns, plan)
+  }
+
+  /**
+   * 队列项「立即发送」：生成中 = 立即追加（guide，注入本轮下一步）；
+   * 空闲 = 提升为新一轮（中断 / 出错 / 刷新后队列的继续入口）。
+   */
+  const handleQueueSendNow = (id: string) => {
+    const item = getSession(sessionId)?.queue?.find((entry) => entry.id === id)
+    if (!item) {
+      return
+    }
+    if (busy) {
+      if (item.refs.length > 0) {
+        toast(
+          "info",
+          "带引用的输入不能追加",
+          "该项将在本轮结束后作为新一轮发送"
+        )
+        return
+      }
+      if (item.mode === "guide") {
+        return
+      }
+      setQueuedInputMode(sessionId, id, "guide")
+      void agentSteer({ sessionId, id, text: item.text }).then((accepted) => {
+        if (!accepted) {
+          setQueuedInputMode(sessionId, id, "queue")
+          toast(
+            "info",
+            "追加强调改为排队",
+            "当前轮次已接近结束，将在本轮结束后作为新一轮发送"
+          )
+        }
+      })
+      return
+    }
+    if (atParallelLimit) {
+      toast(
+        "info",
+        `并行任务已达上限（${MAX_PARALLEL_GENERATIONS} 个）`,
+        "等待其它会话的生成完成后再发送"
+      )
+      return
+    }
+    void promoteQueueItem(sessionId, item)
+  }
+
+  /** 队列项编辑：移出队列并回填输入框（可在修改后重新发送 / 排队） */
+  const handleQueueEdit = (id: string) => {
+    const item = getSession(sessionId)?.queue?.find((entry) => entry.id === id)
+    if (!item) {
+      return
+    }
+    removeQueuedInput(sessionId, id)
+    composerRef.current?.setDraft(item.text)
+  }
+
+  const handleQueueDelete = (id: string) => {
+    removeQueuedInput(sessionId, id)
   }
 
   /** 用户主动滚动（滚轮上滚 / 触摸 / 滚动条拖动）：离开底部后停止自动跟随 */
@@ -3492,8 +3993,21 @@ export function ChatView({
               </div>
             ) : (
               <footer className="shrink-0 px-6 pt-3 pb-4">
-                <div className="flex justify-center">
+                <div className="flex flex-col items-center gap-2">
+                  {/* B-04：排队条（composer 上方）——队列项可编辑 / 删除 / 立即发送 */}
+                  {session.queue && session.queue.length > 0 ? (
+                    <div className="w-full max-w-[46rem]">
+                      <QueueBar
+                        items={session.queue}
+                        busy={busy}
+                        onDelete={handleQueueDelete}
+                        onEdit={handleQueueEdit}
+                        onSendNow={handleQueueSendNow}
+                      />
+                    </div>
+                  ) : null}
                   <Composer
+                    ref={composerRef}
                     onCreateProject={onCreateProject}
                     onSend={handleSend}
                     busy={busy}

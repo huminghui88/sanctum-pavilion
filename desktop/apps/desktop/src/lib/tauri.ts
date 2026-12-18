@@ -238,6 +238,17 @@ export function agentAuxRequest(input: {
   return invoke<AuxRequestResult>("agent_aux_request", input)
 }
 
+/** 运行中追加输入（B-04 guide）：投递给当前会话正在执行的轮次，循环在下一个
+ * 模型步边界注入并回发 steer.drained。返回 false = 无法内联（已结束 / 已取消 /
+ * 超长），调用方保留为下一轮排队项。 */
+export function agentSteer(input: {
+  sessionId: string
+  id: string
+  text: string
+}): Promise<boolean> {
+  return invoke<boolean>("agent_steer", input)
+}
+
 /* ============ 项目工作区（真实文件清单 / 内容预览） ============ */
 
 export type FsEntry = { path: string; kind: "file" | "folder" }
@@ -317,6 +328,11 @@ export function fsRevealFile(roots: string[], relPath: string): Promise<void> {
 /** 工作区文件预览：文档格式走后端解析核心返回结构化载荷，其余按文本返回 */
 export function fsPreviewFile(roots: string[], relPath: string): Promise<PreviewPayload> {
   return invoke<PreviewPayload>("fs_preview_file", { roots, relPath })
+}
+
+/** 无项目会话临时工作区文件预览（A-26）：后端按会话 id 定位 cache/agent-scratch/<session> */
+export function scratchPreviewFile(sessionId: string, relPath: string): Promise<PreviewPayload> {
+  return invoke<PreviewPayload>("scratch_preview_file", { sessionId, relPath })
 }
 
 /** 知识库文档预览：后端读 cache/docs/<doc_id>/ 原始副本（原件可能已被移动） */

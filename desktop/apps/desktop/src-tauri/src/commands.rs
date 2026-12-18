@@ -206,9 +206,13 @@ pub fn db_save_sessions(state: State<'_, AppState>, sessions: Vec<Value>) -> App
 /// 但删除会话的即时清理在该命令中完成以避免 debounce 延迟期间读到悬挂行）
 #[tauri::command]
 pub fn db_delete_session(state: State<'_, AppState>, id: String) -> AppResult<()> {
-    let conn = state.db.lock();
-    conn.execute("DELETE FROM messages WHERE session_id = ?1", [&id])?;
-    conn.execute("DELETE FROM sessions WHERE id = ?1", [&id])?;
+    {
+        let conn = state.db.lock();
+        conn.execute("DELETE FROM messages WHERE session_id = ?1", [&id])?;
+        conn.execute("DELETE FROM sessions WHERE id = ?1", [&id])?;
+    }
+    // 会话级临时工作区随会话删除清理（A-26）；失败不阻塞会话删除
+    let _ = crate::paths::remove_agent_scratch(&id);
     Ok(())
 }
 
@@ -1359,12 +1363,27 @@ pub(crate) fn build_preview(path: &std::path::Path, rel: &str) -> PreviewPayload
     }
 }
 
+/// 预览解析的共享入口：相对路径归一 + 根内解析 + 文档格式分发
+fn preview_file_in(roots: &[String], rel_path: &str) -> AppResult<PreviewPayload> {
+    let rel = normalize_rel(rel_path)?;
+    let canonical = resolve_workspace_file(roots, &rel)?;
+    Ok(build_preview(&canonical, &rel))
+}
+
 /// 工作区文件预览入口（docx/xlsx/pptx/pdf/图片 → 结构化；其余 → 文本）
 #[tauri::command]
 pub fn fs_preview_file(roots: Vec<String>, rel_path: String) -> AppResult<PreviewPayload> {
-    let rel = normalize_rel(&rel_path)?;
-    let canonical = resolve_workspace_file(&roots, &rel)?;
-    Ok(build_preview(&canonical, &rel))
+    preview_file_in(&roots, &rel_path)
+}
+
+/// 无项目会话临时工作区文件预览（A-26）：按会话 id 定位
+/// `cache/agent-scratch/<session>`，复用同一套路径校验与文档解析核心；
+/// 只暴露该会话自己的 scratch，不接受任意外部根。
+#[tauri::command]
+pub fn scratch_preview_file(session_id: String, rel_path: String) -> AppResult<PreviewPayload> {
+    let dir = crate::paths::agent_scratch_dir(&session_id)?;
+    let roots = vec![dir.to_string_lossy().into_owned()];
+    preview_file_in(&roots, &rel_path)
 }
 
 /* ============ 文件写入 / 编辑 / 删除（智能体真实落盘能力） ============ */
@@ -1528,7 +1547,9 @@ pub async fn agent_run(
     on_event: tauri::ipc::Channel<agent::protocol::Envelope>,
 ) -> AppResult<agent::protocol::TurnResult> {
     let (confirm_tx, confirm_rx) = tokio::sync::mpsc::unbounded_channel();
-    let entry = agent::AgentEntry::new(confirm_tx);
+    // 运行中追加输入（B-04 guide）：通道随轮次建立，轮末随注册表条目一起回收
+    let (steer_tx, steer_rx) = tokio::sync::mpsc::unbounded_channel();
+    let entry = agent::AgentEntry::new(confirm_tx, steer_tx);
     let cancel = entry.cancel.clone();
     let notify = entry.notify.clone();
     state.agents.lock().insert(input.session_id.clone(), entry);
@@ -1545,7 +1566,40 @@ pub async fn agent_run(
     }
     let _guard = RegistryGuard { state: state.inner(), sid: input.session_id.clone() };
 
-    agent::r#loop::run_agent_turn(state.inner(), &input, &on_event, cancel, notify, confirm_rx).await
+    agent::r#loop::run_agent_turn(
+        state.inner(),
+        input,
+        &on_event,
+        cancel,
+        notify,
+        confirm_rx,
+        steer_rx,
+    )
+    .await
+}
+
+/// 运行中追加输入（B-04 guide）：把一条「追加强调」投递给当前会话正在执行的轮次，
+/// 循环在下一个模型步边界（完整工具批次后 / text-only 收尾前）注入历史并回发
+/// `steer.drained`。返回 false 表示无法内联（轮次已结束 / 已取消 / 内容超长），
+/// 调用方应保留为下一轮排队项（对标 ZCode `TurnSteerRejectReason`）。
+#[tauri::command]
+pub fn agent_steer(
+    state: State<'_, AppState>,
+    session_id: String,
+    id: String,
+    text: String,
+) -> AppResult<bool> {
+    if text.trim().is_empty() || text.len() > agent::protocol::MAX_STEER_INPUT_BYTES {
+        return Ok(false);
+    }
+    let entry = state.agents.lock().get(&session_id).cloned();
+    let Some(entry) = entry else {
+        return Ok(false);
+    };
+    if entry.aborted() {
+        return Ok(false);
+    }
+    Ok(entry.steer_tx.send(agent::SteerInput { id, text }).is_ok())
 }
 
 /// 落定一轮工作流挂起的 HITL 审批（允许 / 跳过 / 拒绝）；

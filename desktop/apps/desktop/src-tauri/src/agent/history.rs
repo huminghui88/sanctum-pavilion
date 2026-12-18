@@ -172,8 +172,9 @@ pub fn project_messages_anthropic(messages: &[ModelMessage]) -> Vec<Value> {
                     result_blocks.push(block);
                     index += 1;
                 }
-                // 紧随的 user 文本并入同一消息（提醒折叠语义）
-                if let Some(ModelMessage::User { content }) = messages.get(index) {
+                // 紧随的连续 user 文本全部并入同一消息（提醒折叠语义；
+                // B-04 同一工具批次后可能排队多条 guide，也在这里一次折叠）
+                while let Some(ModelMessage::User { content }) = messages.get(index) {
                     result_blocks.push(json!({ "type": "text", "text": content }));
                     index += 1;
                 }
@@ -340,6 +341,39 @@ mod tests {
         assert_eq!(folded["content"][1]["is_error"], json!(true));
         assert_eq!(folded["content"][2]["type"], "text");
         assert_eq!(folded["content"][2]["text"], "继续");
+    }
+
+    /// B-04：同一工具批次后连续注入的多条 guide（user 消息）在 Anthropic 侧
+    /// 全部折叠进 tool_result 所属的 user 消息；OpenAI 兼容侧保持独立 user 消息。
+    #[test]
+    fn guide_after_tool_batch_projection() {
+        let messages = vec![
+            ModelMessage::Assistant {
+                text: None,
+                thinking: None,
+                tool_calls: vec![call("call-1", "read_file", json!({"path":"a.ts"}))],
+            },
+            ModelMessage::Tool {
+                tool_call_id: "call-1".into(),
+                content: "文件内容".into(),
+                is_error: false,
+            },
+            ModelMessage::User { content: "用户追加一".into() },
+            ModelMessage::User { content: "用户追加二".into() },
+        ];
+        let anthropic = project_messages_anthropic(&messages);
+        assert_eq!(anthropic.len(), 2, "tool 结果 + 全部 guide 合并为一条 user 消息：{anthropic:?}");
+        let folded = &anthropic[1];
+        let blocks = folded["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[0]["type"], "tool_result");
+        assert_eq!(blocks[1], json!({"type":"text","text":"用户追加一"}));
+        assert_eq!(blocks[2], json!({"type":"text","text":"用户追加二"}));
+
+        let openai = project_messages_openai(&messages);
+        assert_eq!(openai.len(), 4);
+        assert_eq!(openai[2], json!({"role":"user","content":"用户追加一"}));
+        assert_eq!(openai[3], json!({"role":"user","content":"用户追加二"}));
     }
 
     #[test]

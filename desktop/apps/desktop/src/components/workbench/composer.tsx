@@ -575,6 +575,8 @@ function TriggerPanel({
 export type ComposerHandle = {
   /** 开启草稿会话：清空输入并聚焦 */
   startDraft: () => void
+  /** 把既有文本填回输入框（B-04：队列项「编辑」回填，替换当前内容并聚焦） */
+  setDraft: (text: string) => void
 }
 
 /** 会话页发送时附带的本轮选项 */
@@ -583,6 +585,11 @@ export type ComposerSendOptions = {
   knowledgeBaseIds: string[]
   /** 本轮附带的上下文引用（附件 / 文件 / 技能 / 指令 / 知识库） */
   refs: MessageContextRef[]
+  /**
+   * 发送通道（B-04）：生成中发送时为 queue（本轮结束后执行）或 guide
+   * （追加强调，注入当前轮下一个模型步）；空闲发送时省略（立即开新轮）
+   */
+  delivery?: "queue" | "guide"
 }
 
 export const Composer = React.forwardRef<ComposerHandle, {
@@ -932,12 +939,25 @@ export const Composer = React.forwardRef<ComposerHandle, {
     requestAnimationFrame(() => editorRef.current?.focus())
   }
 
-  React.useImperativeHandle(ref, () => ({ startDraft }))
-
-  const send = () => {
-    if (busy) {
+  /** 把文本填回输入框（队列项编辑回填）：整段替换并聚焦 */
+  const setDraft = (text: string) => {
+    const editor = editorRef.current
+    if (!editor) {
       return
     }
+    editor.insert(text, { from: 0, to: Number.MAX_SAFE_INTEGER })
+    setTrigger(null)
+    requestAnimationFrame(() => editor.focus())
+  }
+
+  React.useImperativeHandle(ref, () => ({ startDraft, setDraft }))
+
+  /**
+   * 发送（B-04）：生成中不再丢弃输入——
+   * - 普通 Enter：排队（本轮结束后自动执行）；
+   * - Ctrl/Cmd+Enter：追加强调（guide，注入当前轮下一个模型步）。
+   */
+  const send = (delivery?: "queue" | "guide") => {
     const trimmed = value.trim()
     if (!trimmed) {
       return
@@ -952,8 +972,12 @@ export const Composer = React.forwardRef<ComposerHandle, {
       .filter((id): id is string => Boolean(id))
     const knowledgeBaseIds = Array.from(new Set(explicitKbIds))
     if (onSend) {
-      // 会话页模式：由 ChatView 追加消息并流式生成
-      onSend(trimmed, { knowledgeBaseIds, refs: refsOut })
+      // 会话页模式：空闲 = 立即开新轮；生成中 = 排队 / 追加强调（ChatView 落库）
+      onSend(trimmed, {
+        knowledgeBaseIds,
+        refs: refsOut,
+        ...(busy ? { delivery: delivery ?? ("queue" as const) } : {}),
+      })
     } else {
       // 主页模式：首条消息随任务创建入库，进入会话后自动发起首轮生成
       // （原先只把输入当作会话标题，消息本身被吞，会话页一片空白）
@@ -1099,7 +1123,8 @@ export const Composer = React.forwardRef<ComposerHandle, {
             }
             if (event.key === "Enter" && !event.shiftKey && !composing) {
               event.preventDefault()
-              send()
+              // B-04：生成中 Ctrl/Cmd+Enter = 追加强调；其余情况等价普通发送
+              send(event.ctrlKey || event.metaKey ? "guide" : undefined)
             }
           }}
           placeholder="向方寸阁提问，使用 @ 添加上下文，/ 选择命令或能力"
@@ -1182,20 +1207,41 @@ export const Composer = React.forwardRef<ComposerHandle, {
           <ModelPicker />
 
         {busy ? (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="停止生成"
-                onClick={onStop}
-                className="shrink-0 rounded-lg border border-status-danger/45 bg-status-danger/12 text-status-danger hover:bg-status-danger/20 hover:text-status-danger"
-              >
-                <Square className="size-3" fill="currentColor" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>停止生成（Esc）</TooltipContent>
-          </Tooltip>
+          <>
+            {/* B-04：生成中有草稿时提供「排队发送」入口（Enter 排队 / Ctrl+Enter 追加强调），
+                停止钮同时保留，随时可中断 */}
+            {value.trim() ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    size="icon-sm"
+                    aria-label="排队发送"
+                    onClick={() => send()}
+                    className="shrink-0 rounded-lg active:scale-90"
+                  >
+                    <ArrowUp />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  排队发送（Enter）· 本轮结束后执行；Ctrl+Enter 追加强调
+                </TooltipContent>
+              </Tooltip>
+            ) : null}
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="停止生成"
+                  onClick={onStop}
+                  className="shrink-0 rounded-lg border border-status-danger/45 bg-status-danger/12 text-status-danger hover:bg-status-danger/20 hover:text-status-danger"
+                >
+                  <Square className="size-3" fill="currentColor" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>停止生成（Esc）</TooltipContent>
+            </Tooltip>
+          </>
         ) : (
           <Tooltip>
             <TooltipTrigger asChild>
@@ -1203,7 +1249,7 @@ export const Composer = React.forwardRef<ComposerHandle, {
                 size="icon-sm"
                 aria-label="发送"
                 disabled={!value.trim()}
-                onClick={send}
+                onClick={() => send()}
                 // 朱砂实底；空输入时转为中性。按下有「落印」式的下沉回弹
                 className={cn(
                   "shrink-0 rounded-lg active:scale-90",

@@ -16,6 +16,7 @@ import type {
   AgentFlowInput,
   ConfirmRequest,
   ProcessEnvelope,
+  SteerDrainedItem,
   TurnResult,
 } from "./types"
 
@@ -80,6 +81,14 @@ export async function runAgentFlow(input: AgentFlowInput): Promise<TurnResult> {
       if (envelope.type === "answer.reset") {
         // B-01：模型步自动重试——丢弃上一次尝试已流出的部分正文 / 思考
         input.onReset()
+        return
+      }
+      if (envelope.type === "steer.drained") {
+        // B-04：运行中追加已注入当前轮——出队 + 在工作过程时间线按注入时刻展示
+        const data = envelope.data as { items?: SteerDrainedItem[] }
+        if (data.items && data.items.length > 0) {
+          input.onSteerDrained(data.items)
+        }
         return
       }
       input.emit(envelope.type, envelope.data)

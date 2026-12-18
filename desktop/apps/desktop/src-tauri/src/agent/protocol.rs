@@ -43,7 +43,13 @@ pub mod event {
     /// 模型步自动重试（B-01）：上一次尝试失败，已流出的部分正文 / 思考须丢弃，
     /// 前端清空本轮累积后重放（data: { discardedChars }）
     pub const ANSWER_RESET: &str = "answer.reset";
+    /// 运行中追加输入已注入（B-04 guide）：data: { items: [{ id, text }] }。
+    /// 前端据此把排队项移出队列，并在当前轮内插入带「本轮追加」标记的用户消息。
+    pub const STEER_DRAINED: &str = "steer.drained";
 }
+
+/// 单条运行中追加输入的字节上限（对标 ZCode `MAX_TURN_STEER_INPUT_BYTES`）
+pub const MAX_STEER_INPUT_BYTES: usize = 200_000;
 
 /* ============ 步骤与载荷 ============ */
 

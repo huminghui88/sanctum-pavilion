@@ -70,6 +70,27 @@ export type ChatMessage = {
   compaction?: ContextCompaction
   /** 本轮工作过程（对标 ZCode：思考/工具/技能/命令等步骤序列，随消息持久化，内联渲染在回复上方） */
   process?: MessageProcess
+  /**
+   * 本轮工作过程中用户追加的要求（B-04 guide）：按注入时刻记入过程时间线
+   * （`process` 里的 steer 步骤）；这里保留原文供下一轮历史回放使用。
+   */
+  steers?: string[]
+}
+
+/**
+ * 排队等待执行的输入（B-04）：busy 时发送的后续消息先进入队列，不在当前轮
+ * transcript 里出现（对标 ZCode TUI：排队输入先放输入框上方队列区，出队时才成为消息）。
+ * 队列随会话镜像落库（`db_save_sessions` 的 session.data），刷新不丢。
+ */
+export type QueuedInput = {
+  id: string
+  /** 原文（含上下文 token，出队时重新解析为 refs） */
+  text: string
+  /** 发送时解析的上下文引用（附件 / 文件 / 技能 / 专家 / 知识库） */
+  refs: MessageContextRef[]
+  createdAt: number
+  /** queue = 下一轮执行；guide = 已请求注入当前轮，等待模型步边界 */
+  mode: "queue" | "guide"
 }
 
 /** 一次上下文压缩的记录（写入摘要消息，用于消息流展示与追溯） */
@@ -186,6 +207,8 @@ export type Session = {
   plan?: boolean
   /** 首条消息待自动生成：主页发送创建会话时置位，首轮启动后清除（持久化数据读取时归为 false） */
   autoStart?: boolean
+  /** 运行中追加的排队输入（B-04）：随会话镜像落库，刷新 / 切换后仍在 */
+  queue?: QueuedInput[]
 }
 
 /** 权限模式（三档；计划模式独立于权限模式，可与任一档并存） */

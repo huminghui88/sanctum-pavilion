@@ -32,6 +32,8 @@ type ProcessFlowContextValue = {
   /** 正在生成的会话 id（A-18 多会话并行：数组承载，多个会话可同时生成；
    *  切走再切回据此恢复停止按钮状态） */
   generatingSessionIds: string[]
+  /** 同步读取正在生成的会话（B-04 队列泵：异步轮次结束时不能依赖渲染闭包快照） */
+  getGeneratingSessionIds: () => string[]
   /** 标记某会话开始生成（幂等） */
   startGeneratingSession: (sessionId: string) => void
   /** 标记某会话生成结束（只移除该会话，不影响并行中的其它会话） */
@@ -78,6 +80,8 @@ export function ProcessFlowProvider({ children }: { children: React.ReactNode })
   const [expanded, setExpanded] = React.useState<Record<string, boolean>>({})
   /** 正在生成的会话 id 集合（A-18：多会话并行；停止按钮按会话派生） */
   const [generatingSessionIds, setGeneratingSessionIds] = React.useState<string[]>([])
+  /** 同步真值镜像（B-04 队列泵读并发上限；状态更新即写，不依赖下一次渲染） */
+  const generatingRef = React.useRef<string[]>([])
   /** confirm 档的挂起审批（按会话索引：并行时多个会话可各自等待用户答复） */
   const [pendingConfirms, setPendingConfirms] = React.useState<
     Record<string, SessionConfirmRequest>
@@ -92,16 +96,22 @@ export function ProcessFlowProvider({ children }: { children: React.ReactNode })
   const dispatchers = React.useRef<Map<string, ReturnType<typeof createRafDispatcher>>>(new Map())
 
   const startGeneratingSession = React.useCallback((sessionId: string) => {
+    if (!generatingRef.current.includes(sessionId)) {
+      generatingRef.current = [...generatingRef.current, sessionId]
+    }
     setGeneratingSessionIds((current) =>
       current.includes(sessionId) ? current : [...current, sessionId]
     )
   }, [])
 
   const stopGeneratingSession = React.useCallback((sessionId: string) => {
+    generatingRef.current = generatingRef.current.filter((id) => id !== sessionId)
     setGeneratingSessionIds((current) =>
       current.includes(sessionId) ? current.filter((id) => id !== sessionId) : current
     )
   }, [])
+
+  const getGeneratingSessionIds = React.useCallback(() => generatingRef.current, [])
 
   /** 发起审批：同一条 Promise 在 resolveSessionConfirm / clearSessionConfirm 时落定 */
   const requestSessionConfirm = React.useCallback(
@@ -272,6 +282,7 @@ export function ProcessFlowProvider({ children }: { children: React.ReactNode })
     () => ({
       states,
       generatingSessionIds,
+      getGeneratingSessionIds,
       startGeneratingSession,
       stopGeneratingSession,
       pendingConfirms,
@@ -290,6 +301,7 @@ export function ProcessFlowProvider({ children }: { children: React.ReactNode })
     [
       states,
       generatingSessionIds,
+      getGeneratingSessionIds,
       startGeneratingSession,
       stopGeneratingSession,
       pendingConfirms,
