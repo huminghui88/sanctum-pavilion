@@ -9,6 +9,7 @@
 //! 保证单条 IPC 消息体量可控。serde 形状由文件末单测守护（协议.rs 先例）。
 
 pub mod ooxml;
+pub mod pdf;
 pub mod spreadsheet;
 
 use std::path::Path;
@@ -152,24 +153,12 @@ pub fn extract_pdf_text_guarded(path: &Path) -> AppResult<String> {
     }
 }
 
-/// pdf → 段落块流（pdf-extract 无稳定逐页 API，按空行分段；页数从换页符估算）
+/// pdf → 段落块流（A-08：按换页符分页 + lopdf 书签目录；页 / 章节标题进块流，
+/// 与摄入侧 `pdf::compose_markdown` 同结构）
 pub fn parse_pdf(path: &Path) -> AppResult<DocContent> {
-    let text = extract_pdf_text_guarded(path)?;
-    let normalized = text.trim_start_matches('\u{feff}').replace("\r\n", "\n").replace('\r', "\n");
-    let pages = normalized.matches('\u{c}').count() + 1;
-    let mut blocks: Vec<Block> = Vec::new();
-    let mut truncated = false;
-    for paragraph in normalized.split("\n\n") {
-        let trimmed = paragraph.trim_matches('\u{c}').trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if blocks.len() >= MAX_BLOCKS {
-            truncated = true;
-            break;
-        }
-        blocks.push(Block::Paragraph { text: trimmed.to_string() });
-    }
+    let document = pdf::extract_pdf_document_guarded(path)?;
+    let pages = document.pages.len();
+    let (blocks, truncated) = document.to_blocks();
     Ok(DocContent {
         kind: "pdf",
         blocks,
@@ -186,16 +175,54 @@ pub fn text_as_pdf_content(text: &str) -> DocContent {
     let normalized = text.trim_start_matches('\u{feff}').replace("\r\n", "\n").replace('\r', "\n");
     let mut blocks: Vec<Block> = Vec::new();
     let mut truncated = false;
-    for paragraph in normalized.split("\n\n") {
-        let trimmed = paragraph.trim_matches('\u{c}').trim();
+    let mut paragraph: Vec<&str> = Vec::new();
+    let flush = |blocks: &mut Vec<Block>, paragraph: &mut Vec<&str>, truncated: &mut bool| {
+        let body = paragraph.join("\n");
+        paragraph.clear();
+        let trimmed = body.trim();
         if trimmed.is_empty() {
-            continue;
+            return;
         }
         if blocks.len() >= MAX_BLOCKS {
-            truncated = true;
-            break;
+            *truncated = true;
+            return;
         }
         blocks.push(Block::Paragraph { text: trimmed.to_string() });
+    };
+    for line in normalized.lines() {
+        let trimmed = line.trim_end();
+        let heading_level = trimmed.chars().take_while(|ch| *ch == '#').count();
+        if heading_level > 0
+            && heading_level <= 6
+            && trimmed[heading_level..].starts_with(' ')
+        {
+            flush(&mut blocks, &mut paragraph, &mut truncated);
+            if truncated {
+                break;
+            }
+            let title = trimmed[heading_level..].trim();
+            if title.is_empty() {
+                continue;
+            }
+            if blocks.len() >= MAX_BLOCKS {
+                truncated = true;
+                break;
+            }
+            blocks.push(Block::Heading {
+                level: heading_level as u8,
+                text: title.to_string(),
+            });
+        } else if trimmed.trim().is_empty() {
+            flush(&mut blocks, &mut paragraph, &mut truncated);
+            if truncated {
+                break;
+            }
+        } else {
+            paragraph.push(trimmed);
+        }
+    }
+    if !truncated {
+        flush(&mut blocks, &mut paragraph, &mut truncated);
     }
     DocContent {
         kind: "pdf",
@@ -412,6 +439,21 @@ mod tests {
         assert!(value.get("sheets").is_none());
         assert!(value.get("dataUrl").is_none());
         assert!(value["meta"]["pages"].is_null());
+    }
+
+    #[test]
+    fn text_as_pdf_content_keeps_markdown_headings() {
+        let doc = text_as_pdf_content("## 第 1 页\n\n正文一\n\n### 1.1 小节\n\n正文二");
+        assert_eq!(
+            doc.blocks,
+            vec![
+                Block::Heading { level: 2, text: "第 1 页".to_string() },
+                Block::Paragraph { text: "正文一".to_string() },
+                Block::Heading { level: 3, text: "1.1 小节".to_string() },
+                Block::Paragraph { text: "正文二".to_string() },
+            ]
+        );
+        assert_eq!(doc.kind, "pdf");
     }
 
     /// A-23：共享表格投影——标题行拆出、多级表头识别、普通表维持首行表头

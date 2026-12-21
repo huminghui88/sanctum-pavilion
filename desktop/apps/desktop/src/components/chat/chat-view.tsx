@@ -1622,6 +1622,7 @@ export function ChatView({
     filesRequest,
     sidebarCollapsed,
     setSidebarCollapsed,
+    settingsSection,
     getSession,
     enqueueInput,
     removeQueuedInput,
@@ -3335,22 +3336,49 @@ export function ChatView({
   )
 
   /** 打开（或聚焦已打开的）抽屉工具页签；tabPatch 在同批状态更新中改写页签属性（如跨项目 roots） */
-  const openDrawerTool = (tool: DrawerTool, tabPatch?: Partial<DrawerTab>) => {
-    const existing = drawerTabsRef.current.find((tab) => tab.tool === tool)
-    if (existing) {
-      setActiveDrawerTabId(existing.id)
-      if (tabPatch) {
-        setDrawerTabs((current) =>
-          current.map((tab) => (tab.id === existing.id ? { ...tab, ...tabPatch } : tab))
-        )
+  const openDrawerTool = React.useCallback(
+    (tool: DrawerTool, tabPatch?: Partial<DrawerTab>) => {
+      const existing = drawerTabsRef.current.find((tab) => tab.tool === tool)
+      if (existing) {
+        setActiveDrawerTabId(existing.id)
+        if (tabPatch) {
+          setDrawerTabs((current) =>
+            current.map((tab) => (tab.id === existing.id ? { ...tab, ...tabPatch } : tab))
+          )
+        }
+      } else {
+        const tab: DrawerTab = { id: nextDrawerTabId(), tool, ...tabPatch }
+        setDrawerTabs((current) => [...current, tab])
+        setActiveDrawerTabId(tab.id)
       }
-    } else {
-      const tab: DrawerTab = { id: nextDrawerTabId(), tool, ...tabPatch }
-      setDrawerTabs((current) => [...current, tab])
-      setActiveDrawerTabId(tab.id)
+      setDrawerOpen(true)
+    },
+    []
+  )
+
+  // Ctrl+` 打开 / 聚焦终端页签；设置页打开时不抢快捷键。
+  // 用 ref 持有最新 openDrawerTool，避免每次渲染重绑 window 监听。
+  const openDrawerToolRef = React.useRef(openDrawerTool)
+  React.useEffect(() => {
+    openDrawerToolRef.current = openDrawerTool
+  }, [openDrawerTool])
+  React.useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || event.altKey || event.metaKey) {
+        return
+      }
+      if (event.key !== "`" && event.code !== "Backquote") {
+        return
+      }
+      if (settingsSection !== null) {
+        return
+      }
+      event.preventDefault()
+      openDrawerToolRef.current("terminal")
     }
-    setDrawerOpen(true)
-  }
+    window.addEventListener("keydown", handleKeyDown)
+    return () => window.removeEventListener("keydown", handleKeyDown)
+  }, [settingsSection])
 
   // 侧栏「查看源文件夹」请求（会话内）：开 / 聚焦本会话抽屉的文件页签；
   // 请求项目 ≠ 会话项目时把该项目 roots 写入页签（跨项目浏览，预览/reveal 随 tab roots）
@@ -4361,6 +4389,7 @@ export function ChatView({
         drawerFull ? (
           <div className="relative flex min-w-0 flex-1">
             <SessionDrawer
+              sessionId={sessionId}
               project={project}
               tabs={drawerTabs}
               activeTabId={activeDrawerTabId}
@@ -4380,6 +4409,7 @@ export function ChatView({
         ) : (
           <div ref={drawerBoxRef} className="relative max-w-[60vw] flex-none">
             <SessionDrawer
+              sessionId={sessionId}
               project={project}
               tabs={drawerTabs}
               activeTabId={activeDrawerTabId}

@@ -2,6 +2,34 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-21 · 第四十二轮：终端轻量档 + PDF 页码/书签目录（A-07 轻量 / A-08，2026-12-21 含 GUI 验收）
+
+**目标**：把抽屉终端从演示壳换成真实命令执行（一命令一进程 + 流式输出 + 可终止），并让 PDF 正文在切片标题里同时携带章节线索与页码；A-07 完整 PTY 按用户决策留待后续，不改 DB / FTS schema。
+
+### ZCode 依据（本轮核实）
+
+- **终端** `packages/services/src/terminal/terminalService.ts`、`packages/ui/src/terminal/TerminalSession.tsx`：node-pty 常驻会话 + xterm，协议为 `create/write/resize/dispose + onData/onExit`，隐藏面板保活、显式关 tab 才杀进程，Ctrl+C 写 `0x03` 给 PTY。方寸阁是 Tauri 2：裁剪为「一命令一进程 + Channel 流式 + kill 进程树」，不做 PTY / stdin / resize / 颜色模拟。
+- **PDF** `apps/zcode-cli/packages/office-runtime/src/adapters/parse/pdf.ts`：`outline[{at,label,level}] + units + read("## Page N") + search({at,snippet})`，书签经 `getOutline()` 映射页码。方寸阁知识库是 Rust 切片管线：正文用 pdf-extract + 换页符分页，书签用已有 lopdf 读 `/Outlines`，页码 / 章节标题直接进切片标题与正文，不引入 pdf.js / pdfium / mupdf。
+
+### 变更
+
+1. **A-07 后端（`terminal.rs` + `tools/command.rs`）**：新 `terminal_run` / `terminal_kill` IPC；`TerminalRunInput {sessionId, workspaceRoots, command, cwd?, timeoutMs?}`，roots 为空时用 `paths::agent_scratch_dir(session_id)`，否则限定项目根；cwd 复用 `resolve_cwd_in_roots`（从 `resolve_command_cwd` 抽出的 canonicalize 包含校验）。`run_streaming` 逐块推送 stdout/stderr：增量 UTF-8（跨块多字节安全）+ 有状态 ANSI 剥离（CSI / OSC 跨块），单路 2MB 上限；`Arc<AtomicBool> + Notify` 取消，停止 / 超时 `kill_tree` 结束进程树；默认不限时，显式超时钳制 5s–2h。`AppState.terminal_runs`（runId → 取消句柄）Drop 守卫清理；终端为用户主动输入，不走智能体审批。
+2. **A-07 前端**：`lib/tauri.ts` 增 `TerminalEvent`（started/output/exit）、`terminalRun`（Channel）、`terminalKill`；`TerminalPanel` 重写为真实执行——实时输出、stderr 着色、运行中停止按钮 / Ctrl+C、退出码 / 耗时 / 超时 / 已停止 / 输出截断、命令历史上下键、512KB 渲染上限、吸底滚动；删演示 `ls` 分支，保留 `clear` / `help`。终端页签在抽屉内常驻挂载（切页签只隐藏），关闭抽屉 / 切换会话终止运行；`Ctrl + 反引号` 打开 / 聚焦终端（设置页打开时不抢快捷键）；无项目 / 无工作区的项目级文件抽屉给明确提示。
+3. **A-08（新 `doc/pdf.rs`）**：`extract_pdf_document_guarded` 复用 pdf-extract 的 panic 防护，按换页符分页（去尾部空页）；lopdf 手写有界书签遍历（深度 ≤8、≤200 条、环检测），支持直接页引用、`/A /D` 动作、`/Dests` 与 `/Names /Dests` 命名目标，标题 UTF-16BE / PDFDocEncoding 解码；异常 / 加密 PDF 静默空目录。`compose_markdown` 多页每页输出 `## {章节标签} · 第 N 页`（无新书签沿用上一节；标签截 20 字保证页码位于标题尾段不被 `clamp_title_tail` 裁掉），单页不插页号；`to_blocks` 供预览显示同结构页 / 章节标题。`doc::parse_pdf` 与 `ingest::pdf_to_text` 共用该模块；扫描 PDF 仍走 `pages_to_markdown` 的 `## 第 N 页` 视觉转写口径。
+4. **文档**：todo A-07 轻量档 / A-08 全部实现项勾选（A-07 完整 PTY 保留未勾并注明用户决策）；architecture 顶部、§6.3 PDF 管线、§6.5 IPC、新增 §6.9 终端面板与 §8 限制；README 索引无需变更。
+5. **验收反馈修复（7MB PDF 预览卡死）**：知识库详情原先打开 PDF 即并行调用同步 `doc_preview_doc`（Tauri 主线程解析原件），7MB PDF 的 pdf-extract + lopdf 解析把 WebView 冻住约 30s。修复三处：① PDF 已有 `doc_texts` transcript 时 `doc_preview_doc` 直接用 `text_as_pdf_content` 构造解析结果，不再打开原件；② `doc_preview_doc` / `fs_preview_file` / `scratch_preview_file` / `attachment_preview` 改为 async + `spawn_blocking`，预览解析不再占主线程；`doc_preview_raw` 改用 `tokio::fs` 异步读；③ 前端「原文」视图默认不再预取解析结果（PDF / HTML / 文本按需切到「解析结果」才请求；office / 图片仍预取版式 / dataUrl）。`text_as_pdf_content` 同时识别 Markdown 标题，扫描件 / transcript 预览保留页标题结构。
+
+### 验证
+
+- `cargo test --lib` **293 passed / 4 ignored**（新增：流式输出 / 取消 / UTF-8 跨块 / ANSI 跨块 4 项；PDF 分页 / 标签截断 / 嵌套与命名书签 / 预览块 / 切片标题 / 续段页码 9 项；transcript Markdown 标题预览 1 项）；`cargo check` 0 警告。
+- 前端 `npm run typecheck` / `npm run lint`（0/0）/ `npm run build` ✅。
+- GUI 验收（2026-12-21 用户实测通过）：终端 `git status` 真实输出、`npm run dev` 流式 + 停止；带书签多页 PDF 的「章节 · 第 N 页」标题、页码 / 节号检索、预览标题；7MB PDF 打开「原文档」不卡死、切「解析结果」不冻界面；单页与扫描 PDF 回归。
+
+### 待办（下轮）
+
+- A-07 完整 PTY（portable-pty + xterm，交互式程序 / resize / 常驻 shell）独立排期。
+- 后续候选：A-11 前端测试 / A-12 ErrorBoundary / A-18 验收收尾，或 B-16 / B-18。
+
 ## 2026-12-21 · 第四十一轮：执行指令语义化（A-06，2026-12-21 含 GUI 验收）
 
 **目标**：12 条 `/` 指令不再只是把指令名拼进请求文案——保留全部指令，11 条映射为后端工作方式模板并在本轮系统提示词生效，`/compact` 保持前端本地压缩；指令表文档化，确保每条指令都有可观察行为。

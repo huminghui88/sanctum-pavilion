@@ -279,6 +279,54 @@ export function agentSteer(input: {
   return invoke<boolean>("agent_steer", input)
 }
 
+/* ============ 终端面板（A-07：一命令一进程 + 流式输出 + 终止） ============ */
+
+export type TerminalEvent =
+  | { kind: "started"; runId: string; cwd: string }
+  | { kind: "output"; stream: "stdout" | "stderr"; data: string }
+  | {
+      kind: "exit"
+      exitCode: number | null
+      timedOut: boolean
+      cancelled: boolean
+      truncated: boolean
+      elapsedMs: number
+    }
+
+export type TerminalRunInput = {
+  sessionId: string
+  workspaceRoots: string[]
+  command: string
+  cwd?: string
+  /** 缺省 / 0 = 不限时；显式值由后端钳制到 5s–2h */
+  timeoutMs?: number
+}
+
+export type TerminalRunResult = {
+  runId: string
+  cwd: string
+  exitCode: number | null
+  timedOut: boolean
+  cancelled: boolean
+  truncated: boolean
+  elapsedMs: number
+}
+
+/** 运行终端命令：事件经 Channel 实时推送，Promise 在进程结束后返回结果 */
+export function terminalRun(
+  input: TerminalRunInput,
+  onEvent: (event: TerminalEvent) => void
+): Promise<TerminalRunResult> {
+  const channel = new Channel<TerminalEvent>()
+  channel.onmessage = onEvent
+  return invoke<TerminalRunResult>("terminal_run", { input, onEvent: channel })
+}
+
+/** 终止终端命令（结束进程树）；false = 该 run 已结束 / 不存在 */
+export function terminalKill(runId: string): Promise<boolean> {
+  return invoke<boolean>("terminal_kill", { runId })
+}
+
 /* ============ 项目工作区（真实文件清单 / 内容预览） ============ */
 
 export type FsEntry = { path: string; kind: "file" | "folder" }

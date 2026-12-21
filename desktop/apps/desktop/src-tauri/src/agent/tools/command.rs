@@ -10,10 +10,13 @@
 //! - 输出合并采集上限 1MB，给模型与界面保留头 24KB + 尾 6KB 并标注省略量；
 //! - 与 ZCode 一致的取舍：不做 OS 级沙箱，靠审批矩阵 + 只读分类 + 危险命令闸门。
 
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde_json::Value;
+use tokio::sync::{mpsc, Notify};
 
 /// 命令风险分级
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,6 +174,267 @@ pub struct CommandOutput {
     #[allow(dead_code)]
     pub timed_out: bool,
 }
+
+/// 终端流式输出块（已按 UTF-8 解码并剥离 ANSI 转义）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamChunk {
+    Stdout(String),
+    Stderr(String),
+}
+
+/// 流式执行结果（终端不保留全文，只回执行状态）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamOutcome {
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub cancelled: bool,
+    pub truncated: bool,
+    pub elapsed_ms: u64,
+}
+
+/// 流式输出每路上限（超出后继续排空管道，避免子进程阻塞）
+const STREAM_CAP_BYTES: usize = 2 * 1024 * 1024;
+
+/// 流式执行命令：stdout/stderr 逐块送给 `tx`（UTF-8 增量解码 + 去 ANSI）。
+/// 取消经 `cancel + notify` 结束进程树；`timeout=None` 表示不限时。
+pub async fn run_streaming(
+    command: &str,
+    cwd: Option<&std::path::Path>,
+    timeout: Option<Duration>,
+    cancel: Arc<AtomicBool>,
+    notify: Arc<Notify>,
+    tx: mpsc::UnboundedSender<StreamChunk>,
+) -> Result<StreamOutcome, String> {
+    let is_windows = cfg!(windows);
+    let mut cmd = build_shell_command(command, is_windows);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+
+    let mut child = cmd.spawn().map_err(|error| format!("命令启动失败：{error}"))?;
+    let pid = child.id();
+    let started = Instant::now();
+
+    let stdout_task = child.stdout.take().map(|stream| {
+        let tx = tx.clone();
+        tokio::spawn(async move { stream_pipe(stream, false, tx).await })
+    });
+    let stderr_task = child.stderr.take().map(|stream| {
+        let tx = tx.clone();
+        tokio::spawn(async move { stream_pipe(stream, true, tx).await })
+    });
+
+    let mut wait = Box::pin(child.wait());
+    let status: Option<std::process::ExitStatus> = if cancel.load(Ordering::Relaxed) {
+        kill_tree(is_windows, pid).await;
+        let _ = tokio::time::timeout(Duration::from_secs(3), &mut wait).await;
+        None
+    } else {
+        let deadline = async {
+            match timeout {
+                Some(limit) => tokio::time::sleep(limit).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::pin!(deadline);
+        let stop = async { notify.notified().await };
+        tokio::pin!(stop);
+        tokio::select! {
+            res = &mut wait => res.ok(),
+            _ = &mut deadline => {
+                kill_tree(is_windows, pid).await;
+                let _ = tokio::time::timeout(Duration::from_secs(3), &mut wait).await;
+                None
+            }
+            _ = &mut stop => {
+                kill_tree(is_windows, pid).await;
+                let _ = tokio::time::timeout(Duration::from_secs(3), &mut wait).await;
+                None
+            }
+        }
+    };
+    let timed_out = timeout.is_some() && status.is_none() && !cancel.load(Ordering::Relaxed);
+    let cancelled = status.is_none() && cancel.load(Ordering::Relaxed);
+    let exit_code = status.as_ref().and_then(|state| state.code());
+
+    // 读端任务通常随进程退出立即 EOF；极端情况下给 5s 收尾，避免 IPC 悬挂
+    let mut truncated = false;
+    if let Some(task) = stdout_task {
+        if let Ok(Ok(flag)) = tokio::time::timeout(Duration::from_secs(5), task).await {
+            truncated |= flag;
+        }
+    }
+    if let Some(task) = stderr_task {
+        if let Ok(Ok(flag)) = tokio::time::timeout(Duration::from_secs(5), task).await {
+            truncated |= flag;
+        }
+    }
+
+    Ok(StreamOutcome {
+        exit_code,
+        timed_out,
+        cancelled,
+        truncated,
+        elapsed_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+    })
+}
+
+/// 采集一路输出并逐块发送；返回是否因 cap 截断
+async fn stream_pipe(
+    mut stream: impl tokio::io::AsyncRead + Unpin,
+    is_stderr: bool,
+    tx: mpsc::UnboundedSender<StreamChunk>,
+) -> bool {
+    use tokio::io::AsyncReadExt;
+    let mut decoder = StreamDecoder::default();
+    let mut raw = 0usize;
+    let mut truncated = false;
+    let mut buffer = [0u8; 8192];
+    loop {
+        match stream.read(&mut buffer).await {
+            Ok(0) => break,
+            Ok(n) => {
+                if raw >= STREAM_CAP_BYTES {
+                    truncated = true;
+                    continue;
+                }
+                let allowed = (STREAM_CAP_BYTES - raw).min(n);
+                if allowed < n {
+                    truncated = true;
+                }
+                raw += allowed;
+                let text = decoder.push(&buffer[..allowed]);
+                if !text.is_empty() {
+                    send_stream_chunk(&tx, is_stderr, text);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let tail = decoder.finish();
+    if !tail.is_empty() {
+        send_stream_chunk(&tx, is_stderr, tail);
+    }
+    truncated
+}
+
+fn send_stream_chunk(tx: &mpsc::UnboundedSender<StreamChunk>, is_stderr: bool, data: String) {
+    let chunk = if is_stderr {
+        StreamChunk::Stderr(data)
+    } else {
+        StreamChunk::Stdout(data)
+    };
+    let _ = tx.send(chunk);
+}
+
+/// 增量 UTF-8 解码：块尾不完整的多字节字符留到下一块，非法字节 lossy 替换。
+#[derive(Default)]
+struct StreamDecoder {
+    pending: Vec<u8>,
+    ansi: AnsiStripper,
+}
+
+impl StreamDecoder {
+    fn push(&mut self, bytes: &[u8]) -> String {
+        self.pending.extend_from_slice(bytes);
+        let (valid_up_to, invalid) = match std::str::from_utf8(&self.pending) {
+            Ok(_) => (self.pending.len(), false),
+            Err(error) => (error.valid_up_to(), error.error_len().is_some()),
+        };
+        let text = if invalid {
+            let text = String::from_utf8_lossy(&self.pending).to_string();
+            self.pending.clear();
+            text
+        } else {
+            if valid_up_to == 0 {
+                return String::new();
+            }
+            let text = String::from_utf8_lossy(&self.pending[..valid_up_to]).to_string();
+            self.pending.drain(..valid_up_to);
+            text
+        };
+        self.ansi.feed(&text)
+    }
+
+    fn finish(&mut self) -> String {
+        if self.pending.is_empty() {
+            return String::new();
+        }
+        let text = String::from_utf8_lossy(&self.pending).to_string();
+        self.pending.clear();
+        self.ansi.feed(&text)
+    }
+}
+
+/// 有状态 ANSI 转义剥离：CSI / OSC 可跨输出块，块边界不会漏字。
+#[derive(Default)]
+struct AnsiStripper {
+    state: AnsiState,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum AnsiState {
+    #[default]
+    Ground,
+    Escape,
+    Csi,
+    Osc,
+    OscEscape,
+}
+
+impl AnsiStripper {
+    fn feed(&mut self, input: &str) -> String {
+        let mut out = String::with_capacity(input.len());
+        for ch in input.chars() {
+            match self.state {
+                AnsiState::Ground => {
+                    if ch == '\u{1b}' {
+                        self.state = AnsiState::Escape;
+                    } else {
+                        out.push(ch);
+                    }
+                }
+                AnsiState::Escape => {
+                    if ch == '[' {
+                        self.state = AnsiState::Csi;
+                    } else if ch == ']' {
+                        self.state = AnsiState::Osc;
+                    } else if ('\u{20}'..='\u{2f}').contains(&ch) {
+                        // 中间字节，继续等终结符
+                    } else {
+                        self.state = AnsiState::Ground;
+                    }
+                }
+                AnsiState::Csi => {
+                    if ('\u{40}'..='\u{7e}').contains(&ch) {
+                        self.state = AnsiState::Ground;
+                    }
+                }
+                AnsiState::Osc => {
+                    if ch == '\u{7}' {
+                        self.state = AnsiState::Ground;
+                    } else if ch == '\u{1b}' {
+                        self.state = AnsiState::OscEscape;
+                    }
+                }
+                AnsiState::OscEscape => {
+                    if ch == '\\' {
+                        self.state = AnsiState::Ground;
+                    } else if ch != '\u{1b}' {
+                        self.state = AnsiState::Osc;
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// 组装 shell 命令：Windows PowerShell EncodedCommand（UTF-16LE base64，免引号
 
 /// 原始采集上限（超过即丢弃后续读取）
 const RAW_CAP_BYTES: usize = 1024 * 1024;
@@ -452,5 +716,75 @@ mod tests {
     fn clean_output_strips_ansi() {
         let bytes = b"\x1b[31mred\x1b[0m plain \x1b]0;title\x07end";
         assert_eq!(clean_output(bytes), "red plain end");
+    }
+
+    #[test]
+    fn stream_decoder_joins_split_utf8() {
+        let bytes = "方寸阁".as_bytes();
+        let mut decoder = StreamDecoder::default();
+        // 故意在多字节字符中间切开
+        assert_eq!(decoder.push(&bytes[..2]), "");
+        assert_eq!(decoder.push(&bytes[2..5]), "方");
+        assert_eq!(decoder.push(&bytes[5..]), "寸阁");
+        assert_eq!(decoder.finish(), "");
+    }
+
+    #[test]
+    fn ansi_stripper_handles_split_sequences() {
+        let mut stripper = AnsiStripper::default();
+        assert_eq!(stripper.feed("\x1b[3"), "");
+        assert_eq!(stripper.feed("1mred\x1b]0;ti"), "red");
+        assert_eq!(stripper.feed("tle\x07!"), "!");
+    }
+
+    #[tokio::test]
+    async fn run_streaming_emits_output_and_exit_code() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let outcome = run_streaming(
+            "echo sanctum-terminal",
+            None,
+            Some(Duration::from_secs(30)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Notify::new()),
+            tx,
+        )
+        .await
+        .expect("流式执行应成功启动");
+        let mut text = String::new();
+        while let Ok(chunk) = rx.try_recv() {
+            match chunk {
+                StreamChunk::Stdout(data) | StreamChunk::Stderr(data) => text.push_str(&data),
+            }
+        }
+        assert_eq!(outcome.exit_code, Some(0));
+        assert!(!outcome.cancelled && !outcome.timed_out);
+        assert!(text.contains("sanctum-terminal"), "实际输出：{text}");
+    }
+
+    #[tokio::test]
+    async fn run_streaming_cancel_kills_process() {
+        let command = if cfg!(windows) {
+            "Start-Sleep -Seconds 30"
+        } else {
+            "sleep 30"
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let notify = Arc::new(Notify::new());
+        let stopper = {
+            let cancel = cancel.clone();
+            let notify = notify.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                cancel.store(true, Ordering::Relaxed);
+                notify.notify_one();
+            })
+        };
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let outcome = run_streaming(command, None, None, cancel, notify, tx)
+            .await
+            .expect("流式执行应成功启动");
+        stopper.await.ok();
+        assert!(outcome.cancelled, "应标记为已取消：{outcome:?}");
+        assert!(outcome.exit_code.is_none());
     }
 }

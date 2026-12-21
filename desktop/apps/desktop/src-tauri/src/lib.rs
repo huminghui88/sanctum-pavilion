@@ -21,6 +21,7 @@ mod net;
 mod paths;
 mod permissions;
 mod reasoning;
+mod terminal;
 mod vecs;
 
 use std::collections::HashMap;
@@ -39,6 +40,8 @@ pub struct AppState {
     pub client: reqwest::Client,
     /// 进行中的智能体轮次（sessionId → 取消标记 + 审批应答通道）
     pub agents: Mutex<HashMap<String, agent::AgentEntry>>,
+    /// 进行中的终端命令（runId → 取消句柄；A-07）
+    pub terminal_runs: Mutex<HashMap<String, terminal::TerminalHandle>>,
     /// MCP 服务器连接池（serverId → 常驻连接；A-01）
     pub mcp: mcp::McpPool,
 }
@@ -93,6 +96,7 @@ fn bootstrap_state() -> (AppState, std::path::PathBuf) {
         vectors: Mutex::new(vectors),
         client: reqwest::Client::new(),
         agents: Mutex::new(HashMap::new()),
+        terminal_runs: Mutex::new(HashMap::new()),
         mcp: mcp::McpPool::new(),
     };
     (state, webview_dir)
@@ -144,6 +148,8 @@ pub fn run() {
             commands::agent_abort,
             commands::agent_steer,
             commands::agent_aux_request,
+            terminal::terminal_run,
+            terminal::terminal_kill,
             commands::app_cache_dir,
             commands::storage_info,
             commands::storage_migrate,

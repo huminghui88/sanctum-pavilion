@@ -1403,6 +1403,18 @@ function DocDetailDrawer({
         ? "raw"
         : "parsed"
   const setViewMode = (mode: DrawerViewMode) => setViewChoice({ id: file.id, mode })
+  /** 当前原文视图类型（pdf / image / html / text / office / none） */
+  const rawKind = rawPreviewKind(file.name)
+  /**
+   * 是否需要解析结果：PDF / HTML / 纯文本的「原文」只读字节，不解析原件；
+   * office 版式、图片 dataUrl、无原文视图仍需 doc 载荷。PDF 的 7MB 级解析
+   * 不再随抽屉打开自动触发，切到「解析结果」时才按需加载（后端也有 transcript 快路径）。
+   */
+  const parsedPreviewNeeded =
+    viewMode === "parsed" ||
+    rawKind === "office" ||
+    rawKind === "image" ||
+    rawKind === "none"
 
   // 分组派生：真实分段（按 seq）+ 旧数据（segmentId 为空）虚拟组
   const groups = useMemo<SegmentGroup[]>(() => {
@@ -1462,7 +1474,10 @@ function DocDetailDrawer({
     error?: string
   } | null>(null)
   React.useEffect(() => {
-    if (!ready) {
+    if (!ready || !parsedPreviewNeeded) {
+      return
+    }
+    if (previewState?.id === file.id) {
       return
     }
     let cancelled = false
@@ -1500,8 +1515,9 @@ function DocDetailDrawer({
     return () => {
       cancelled = true
     }
-    // file.id 即重开抽屉 / 切换文档的刷新信号
-  }, [file.id, ready])
+    // file.id 即重开抽屉 / 切换文档的刷新信号；解析结果首次命中后由
+    // previewState.id 守卫跳过重复请求（raw → parsed 切换按需补拉一次）
+  }, [file.id, ready, parsedPreviewNeeded, previewState?.id])
   const preview = ready
     ? previewState?.id === file.id
       ? { loading: false, ...previewState }

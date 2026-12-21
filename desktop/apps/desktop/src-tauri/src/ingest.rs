@@ -213,10 +213,11 @@ fn html_table_rows(block: &str) -> Vec<Vec<String>> {
     rows_out
 }
 
-/// pdf → 纯文本。pdf_extract 的 panic 防护收敛在 doc::extract_pdf_text_guarded
-/// （预览通道共用同一防护；Err 由调用方按「无文本层」兜底走视觉转写）。
+/// pdf → Markdown 正文（A-08：换页符分页 + lopdf 书签目录；多页每页带
+/// 「章节标签 · 第 N 页」标题，供 chunk_text 标题栈直接复用）。
+/// 扫描 PDF 的视觉转写仍走 `pages_to_markdown` 的 `## 第 N 页` 口径。
 fn pdf_to_text(path: &Path) -> AppResult<String> {
-    Ok(clean_text(&crate::doc::extract_pdf_text_guarded(path)?))
+    Ok(crate::doc::pdf::extract_pdf_document_guarded(path)?.compose_markdown())
 }
 
 /* ============ 父子切片 ============ */
@@ -865,6 +866,7 @@ pub fn all_pages_failed(pages: &[(usize, Result<String, String>)]) -> Option<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::doc::pdf::{PdfDocument, PdfOutlineEntry, PdfPage};
 
     #[test]
     fn pick_page_image_requires_dct_and_min_side() {
@@ -1275,6 +1277,69 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn pdf_outline(page: usize, title: &str) -> PdfOutlineEntry {
+        PdfOutlineEntry {
+            page,
+            level: 0,
+            title: title.to_string(),
+            path: title.to_string(),
+        }
+    }
+
+    /// A-08：多页 PDF 的章节线索与页码同时进入分段 / 子切片标题。
+    #[test]
+    fn pdf_page_and_chapter_survive_chunking() {
+        let doc = PdfDocument {
+            pages: vec![
+                PdfPage { number: 1, text: "第一章正文。".repeat(40) },
+                PdfPage { number: 2, text: "第一章续页。".repeat(40) },
+                PdfPage { number: 3, text: "第二章正文。".repeat(40) },
+            ],
+            outline: vec![pdf_outline(1, "第一章 概述"), pdf_outline(3, "第二章 方法")],
+        };
+        let segments = chunk_text(&doc.compose_markdown(), 120, 60);
+        let titles: Vec<String> = segments
+            .iter()
+            .flat_map(|segment| {
+                std::iter::once(segment.title.clone())
+                    .chain(segment.children.iter().map(|child| child.title.clone()))
+            })
+            .collect();
+        assert!(
+            titles.iter().any(|title| title.contains("第一章") && title.contains("第 1 页")),
+            "缺少第 1 页章节标题：{titles:?}"
+        );
+        assert!(
+            titles.iter().any(|title| title.contains("第一章") && title.contains("第 2 页")),
+            "页内无新书签应沿用上一节：{titles:?}"
+        );
+        assert!(
+            titles.iter().any(|title| title.contains("第二章") && title.contains("第 3 页")),
+            "缺少第 3 页章节标题：{titles:?}"
+        );
+    }
+
+    /// 长页产生「（续 N）」时页码仍在标题尾段，不被 clamp 裁掉。
+    #[test]
+    fn pdf_page_number_survives_continuation_titles() {
+        let doc = PdfDocument {
+            pages: vec![
+                PdfPage { number: 1, text: "封面。".to_string() },
+                PdfPage { number: 2, text: "长正文。".repeat(300) },
+            ],
+            outline: vec![pdf_outline(1, "第一章 概述")],
+        };
+        let segments = chunk_text(&doc.compose_markdown(), 40, 32);
+        let titles: Vec<String> = segments
+            .iter()
+            .flat_map(|segment| segment.children.iter().map(|child| child.title.clone()))
+            .collect();
+        assert!(
+            titles.iter().any(|title| title.contains("第 2 页") && title.contains("续")),
+            "续段标题应保留页码：{titles:?}"
+        );
     }
 
     #[test]

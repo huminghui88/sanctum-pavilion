@@ -874,10 +874,12 @@ pub fn attach_import(paths: Vec<String>) -> AppResult<crate::attach::AttachmentI
     Ok(crate::attach::import(&paths))
 }
 
-/// 附件预览（附件库内按 id 定位，复用 doc 解析核心）
+/// 附件预览（附件库内按 id 定位，复用 doc 解析核心；解析放 blocking 线程）
 #[tauri::command]
-pub fn attachment_preview(id: String) -> AppResult<PreviewPayload> {
-    crate::attach::preview(&id)
+pub async fn attachment_preview(id: String) -> AppResult<PreviewPayload> {
+    tokio::task::spawn_blocking(move || crate::attach::preview(&id))
+        .await
+        .map_err(|error| AppError::msg(format!("附件预览任务失败：{error}")))?
 }
 
 /// 附件清理（会话 / 轮次删除时调用；仍被消息引用的 id 后端跳过）
@@ -1526,27 +1528,34 @@ pub(crate) fn build_preview(path: &std::path::Path, rel: &str) -> PreviewPayload
     }
 }
 
-/// 预览解析的共享入口：相对路径归一 + 根内解析 + 文档格式分发
-fn preview_file_in(roots: &[String], rel_path: &str) -> AppResult<PreviewPayload> {
-    let rel = normalize_rel(rel_path)?;
-    let canonical = resolve_workspace_file(roots, &rel)?;
-    Ok(build_preview(&canonical, &rel))
+/// 预览解析的共享入口：相对路径归一 + 根内解析 + 文档格式分发。
+/// 解析放到 blocking 线程池——PDF / Office 解析可能是秒级到数十秒级，
+/// 放在同步 command（Tauri 主线程）会冻住整个 WebView。
+async fn preview_file_in(roots: Vec<String>, rel_path: String) -> AppResult<PreviewPayload> {
+    let rel = normalize_rel(&rel_path)?;
+    let canonical = resolve_workspace_file(&roots, &rel)?;
+    Ok(tokio::task::spawn_blocking(move || build_preview(&canonical, &rel))
+        .await
+        .map_err(|error| AppError::msg(format!("预览解析任务失败：{error}")))?)
 }
 
 /// 工作区文件预览入口（docx/xlsx/pptx/pdf/图片 → 结构化；其余 → 文本）
 #[tauri::command]
-pub fn fs_preview_file(roots: Vec<String>, rel_path: String) -> AppResult<PreviewPayload> {
-    preview_file_in(&roots, &rel_path)
+pub async fn fs_preview_file(roots: Vec<String>, rel_path: String) -> AppResult<PreviewPayload> {
+    preview_file_in(roots, rel_path).await
 }
 
 /// 无项目会话临时工作区文件预览（A-26）：按会话 id 定位
 /// `cache/agent-scratch/<session>`，复用同一套路径校验与文档解析核心；
 /// 只暴露该会话自己的 scratch，不接受任意外部根。
 #[tauri::command]
-pub fn scratch_preview_file(session_id: String, rel_path: String) -> AppResult<PreviewPayload> {
+pub async fn scratch_preview_file(
+    session_id: String,
+    rel_path: String,
+) -> AppResult<PreviewPayload> {
     let dir = crate::paths::agent_scratch_dir(&session_id)?;
     let roots = vec![dir.to_string_lossy().into_owned()];
-    preview_file_in(&roots, &rel_path)
+    preview_file_in(roots, rel_path).await
 }
 
 /* ============ 检查点回退 / 会话 fork（B-05） ============ */
@@ -1705,8 +1714,15 @@ fn doc_copy_path(doc_id: &str) -> AppResult<Option<std::path::PathBuf>> {
 
 /// 知识库文档预览：解析结果（DocContent）+ 入库正文（doc_texts transcript）。
 /// 扫描 PDF 等解析失败场景由 transcript 兜底展示转写内容。
+///
+/// 性能：PDF 已有 transcript 时直接用它构造块流，不再打开原件重新解析——
+/// 7MB 级 PDF 的 pdf-extract / lopdf 解析在同步命令里会冻住 WebView 数十秒；
+/// 原件字节预览走 `doc_preview_raw`，与解析结果解耦。
 #[tauri::command]
-pub fn doc_preview_doc(state: State<'_, AppState>, doc_id: String) -> AppResult<PreviewPayload> {
+pub async fn doc_preview_doc(
+    state: State<'_, AppState>,
+    doc_id: String,
+) -> AppResult<PreviewPayload> {
     let (name, transcript) = {
         let conn = state.db.lock();
         let data = db::read_json::<Value>(
@@ -1735,7 +1751,22 @@ pub fn doc_preview_doc(state: State<'_, AppState>, doc_id: String) -> AppResult<
             reason: "原件副本缺失（较早导入的文档未保留副本）".to_string(),
         });
     };
-    match build_preview(&path, &name) {
+    // PDF 的「解析结果」本来就以 doc_texts 为单一事实源（与检索命中同源）；
+    // 只有副本存在但无 transcript 的旧文档才需要回退解析原件。
+    if crate::doc::detect_format(&name) == crate::doc::DocFormat::Pdf {
+        if let Some(text) = transcript.clone() {
+            return Ok(PreviewPayload::Doc {
+                doc: crate::doc::text_as_pdf_content(&text),
+                transcript: Some(text),
+            });
+        }
+    }
+    let parse_path = path.clone();
+    let parse_name = name.clone();
+    let parsed = tokio::task::spawn_blocking(move || build_preview(&parse_path, &parse_name))
+        .await
+        .map_err(|error| AppError::msg(format!("预览解析任务失败：{error}")))?;
+    match parsed {
         PreviewPayload::Doc { doc, .. } => Ok(PreviewPayload::Doc { doc, transcript }),
         PreviewPayload::Unsupported { name, reason } => {
             // 扫描 PDF 预览回退：pdf_extract 解不出纯图扫描件的文本层必然报错，
@@ -1763,7 +1794,8 @@ const RAW_PREVIEW_MAX_BYTES: u64 = 20 * 1024 * 1024;
 pub async fn doc_preview_raw(doc_id: String) -> AppResult<tauri::ipc::Response> {
     let path = doc_copy_path(&doc_id)?
         .ok_or_else(|| AppError::msg("原件副本缺失（较早导入的文档未保留副本）"))?;
-    let meta = std::fs::metadata(&path)?;
+    // 7MB 级原件用 tokio::fs 异步读取，不阻塞 Tauri 主线程 / 运行时 worker
+    let meta = tokio::fs::metadata(&path).await?;
     if meta.len() > RAW_PREVIEW_MAX_BYTES {
         return Err(AppError::msg(format!(
             "原件过大（{} MB），超出内嵌原文预览上限 {} MB，请在文件管理器中打开查看",
@@ -1771,7 +1803,7 @@ pub async fn doc_preview_raw(doc_id: String) -> AppResult<tauri::ipc::Response> 
             RAW_PREVIEW_MAX_BYTES / 1024 / 1024
         )));
     }
-    let bytes = std::fs::read(&path)?;
+    let bytes = tokio::fs::read(&path).await?;
     Ok(tauri::ipc::Response::new(bytes))
 }
 

@@ -1007,16 +1007,20 @@ pub(crate) fn resolve_command_cwd(
     roots: &[String],
     args: &Value,
 ) -> Result<std::path::PathBuf, String> {
+    resolve_cwd_in_roots(roots, args.get("cwd").and_then(Value::as_str))
+}
+
+/// cwd 解析的纯参入口（终端 IPC 与 agent 工具共用）：
+/// 显式 cwd 必须是某个工作区根内的相对子目录；未传时默认第一个有效根。
+pub(crate) fn resolve_cwd_in_roots(
+    roots: &[String],
+    cwd: Option<&str>,
+) -> Result<std::path::PathBuf, String> {
     if roots.is_empty() {
         return Err("当前会话没有可用的工作区目录，命令工具暂不可用".to_string());
     }
     // cwd：工作区内相对路径（复用 normalize_rel 防 .. 与绝对路径）
-    if let Some(rel) = args
-        .get("cwd")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(rel) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
         let cleaned = crate::commands::normalize_rel(rel).map_err(|error| error.to_string())?;
         let root = roots
             .iter()
