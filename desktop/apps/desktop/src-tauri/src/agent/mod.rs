@@ -11,6 +11,7 @@
 //! - `prompt`：会话系统提示词构建；
 //! - `produced`：轮末登记命令 / 脚本生成的交付文件（A-31）；
 //! - `compact`：轮内上下文压缩（microcompact + reactive 摘要；A-04/B-03）；
+//! - `title`：会话标题生成的提示词与输出清洗（B-12）；
 //! - `tools`：工具注册表（schema / 步骤描述 / 风险分类 / 真实执行）；
 //! - `loop`（raw identifier）：轮次循环（模型步 + 工具批次 + 审批闸门 + 中断收敛）。
 
@@ -20,6 +21,7 @@ pub mod produced;
 pub mod prompt;
 pub mod protocol;
 pub mod r#loop;
+pub mod title;
 pub mod tools;
 
 use std::sync::{atomic::AtomicBool, Arc};

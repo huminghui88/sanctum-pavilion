@@ -238,17 +238,21 @@ export function providerTestConnection(
 
 export type AuxRequestResult = {
   text: string
+  /** 仅 session_title：清洗后的标题；null = 模型输出不可解析（调用方保留首条消息标题） */
+  title?: string | null
   usage: { inputTokens: number; outputTokens: number; approx: boolean; latencyMs: number }
 }
 
 /** 辅助模型请求：独立轻量通道（不走轮次循环、不带工具面）；system 提示词由后端按
- * operation 提供（单一事实源），usage 随结果返回供「压缩请求单独计入用量」 */
+ * operation 提供（单一事实源），usage 随结果返回供「压缩请求单独计入用量」。
+ * `timeoutMs` 由调用方指定（标题 60s；摘要缺省 120s）。 */
 export function agentAuxRequest(input: {
   provider: unknown
   model: unknown
-  operation: "compact"
+  operation: "compact" | "session_title"
   text: string
   maxOutputTokens?: number
+  timeoutMs?: number
 }): Promise<AuxRequestResult> {
   return invoke<AuxRequestResult>("agent_aux_request", input)
 }

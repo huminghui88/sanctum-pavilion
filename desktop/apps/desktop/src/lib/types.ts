@@ -189,9 +189,17 @@ export type AttachmentImportResult = {
   errors: { name: string; reason: string }[]
 }
 
+/** 会话标题来源（B-12）：AI 标题只能覆盖首条消息截断标题，不能覆盖用户手动标题。 */
+export type SessionTitleSource = "first_input" | "generated" | "custom"
+
 export type Session = {
   id: string
   title: string
+  /** 标题来源（B-12）：first_input = 首条消息截断（可被模型标题覆盖）；
+   * generated = 辅助模型生成；custom = 用户手动改名 / fork 继承（永不自动覆盖）。 */
+  titleSource?: SessionTitleSource
+  /** 生成标题所依据的首条用户消息 id（迟到结果防覆盖校验） */
+  titleMessageId?: string
   projectId: string | null
   updatedAt: number
   status: SessionStatus

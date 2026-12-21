@@ -978,7 +978,6 @@ mod tests {
         let scratch = temp_dir("scratch");
         let session = "s-scratch";
         let message = "m-scratch";
-        let roots = vec![root_string(&scratch)];
         insert_message(&conn, session, message);
         capture_write(&conn, &scratch, session, message, "a.md", "hello");
         let preview = preview(&conn, session, &[message.to_string()], &[], Some(&scratch)).unwrap();

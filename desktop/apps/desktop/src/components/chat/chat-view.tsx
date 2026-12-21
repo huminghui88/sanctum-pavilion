@@ -23,6 +23,7 @@ import {
   Package,
   PanelRight,
   PanelRightClose,
+  Pencil,
   Presentation,
   RotateCw,
   ShieldAlert,
@@ -39,6 +40,7 @@ import {
   type ComposerSendOptions,
 } from "@/components/workbench/composer"
 import { ContextTokensText } from "@/components/workbench/composer-inline"
+import { SessionRenameDialog } from "@/components/workbench/session-rename-dialog"
 import {
   agentSteer,
   attachDelete,
@@ -92,6 +94,10 @@ import {
 import { parseContextTokens } from "@/lib/composer-context"
 import { classifyWrittenArtifact } from "@/lib/artifact-classify"
 import { planCompaction } from "@/lib/context-compact"
+import {
+  canGenerateSessionTitle,
+  generateSessionTitle,
+} from "@/lib/session-title"
 import {
   attachmentTokens,
   buildTurns,
@@ -1597,6 +1603,7 @@ export function ChatView({
     rewindSession,
     setSessionModel,
     setSessionComposer,
+    applyGeneratedTitle,
     clearAutoStart,
     filesRequest,
     sidebarCollapsed,
@@ -1640,6 +1647,10 @@ export function ChatView({
   React.useEffect(() => {
     selectedSessionIdRef.current = sessionId
   }, [sessionId])
+  /** 自动标题请求按会话去重（首轮重试 / 队列并发时避免重复请求） */
+  const titleRequestsRef = React.useRef(new Set<string>())
+  /** 会话重命名弹窗（B-12：标题来源标记 custom，自动标题不再覆盖） */
+  const [renameOpen, setRenameOpen] = React.useState(false)
   /** 并行生成上限（超出时提示等待，避免同时堆太多轮请求打爆端点） */
   const MAX_PARALLEL_GENERATIONS = 3
   const atParallelLimit =
@@ -2202,6 +2213,56 @@ export function ChatView({
   }
 
   /**
+   * 会话标题生成（B-12，对标 ZCode session-title sidecar）：
+   * - 只在本轮正常完成、且本轮是第一轮（turns 中仅一条 user）时触发；
+   * - 标题来源必须仍是首条消息截断（generated / custom 不再请求）；
+   * - 输入取首条用户消息（剥离上下文 token），少于 10 字符直接保留原题；
+   * - 结果经 store CAS 写回：迟到结果不覆盖手动改名 / 已生成标题 / 回退后的新首条。
+   */
+  const maybeGenerateSessionTitle = async (
+    targetSessionId: string,
+    roundTurns: ChatTurn[],
+    targetProvider: Provider,
+    targetModel: ModelConfig
+  ) => {
+    if (roundTurns.filter((turn) => turn.role === "user").length !== 1) {
+      return
+    }
+    const current =
+      getSession(targetSessionId) ??
+      sessions.find((item) => item.id === targetSessionId) ??
+      null
+    if (!current || (current.titleSource ?? "first_input") !== "first_input") {
+      return
+    }
+    // 首轮判定：会话首条消息必须是用户消息——压缩摘要置顶后不再视为首轮
+    const firstUser = current.messages[0]
+    if (!firstUser || firstUser.role !== "user") {
+      return
+    }
+    const text = stripContextTokens(firstUser.content)
+    if (!canGenerateSessionTitle(text) || titleRequestsRef.current.has(targetSessionId)) {
+      return
+    }
+    titleRequestsRef.current.add(targetSessionId)
+    try {
+      const title = await generateSessionTitle({
+        provider: targetProvider,
+        model: targetModel,
+        text,
+      })
+      if (title) {
+        applyGeneratedTitle(targetSessionId, title, firstUser.id)
+      }
+    } catch (error) {
+      // 失败 / 超时 / 输出无效：保留首条消息截断标题，不打扰用户
+      console.debug("[sanctum] 会话标题生成失败，保留首条消息标题", error)
+    } finally {
+      titleRequestsRef.current.delete(targetSessionId)
+    }
+  }
+
+  /**
    * 执行一轮智能体对话（工具调用循环，对标 ZCode）：
    * Rust 循环流式调模型（带工具面）→ 无 tool call 的那一步即最终回答；
    * 有 tool call 则执行工具（真实读写文件 / 命令 / 知识库检索，走审批矩阵）
@@ -2677,6 +2738,10 @@ export function ChatView({
       stopGeneratingSession(sessionId)
       // B-04：轮末队列收口（未注入的 guide 降级排队；仅正常完成自动出队）
       settleQueueAfterTurn(sessionId, interrupted || failed, drainedGuideIds)
+      // B-12：首轮正常完成后异步生成标题（不阻塞队列出队；失败保留首条消息标题）
+      if (!interrupted && !failed) {
+        void maybeGenerateSessionTitle(sessionId, turns, provider, model)
+      }
     }
   }
 
@@ -4046,9 +4111,23 @@ export function ChatView({
             className="mx-0.5 h-4 w-px shrink-0 bg-border-strong"
             aria-hidden="true"
           />
-          <h2 className="min-w-0 flex-1 truncate font-heading text-body font-semibold text-text-1">
+          <h2
+            className="min-w-0 flex-1 truncate font-heading text-body font-semibold text-text-1"
+            title="双击重命名"
+            onDoubleClick={() => setRenameOpen(true)}
+          >
             {session.title}
           </h2>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label="重命名任务"
+            title="重命名任务"
+            onClick={() => setRenameOpen(true)}
+            className="shrink-0 text-text-3"
+          >
+            <Pencil className="size-3.5" />
+          </Button>
           {project ? (
             <span className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-border bg-surface-tint px-2 py-0.5 text-label font-medium text-text-2">
               <Folder className="size-3 shrink-0" />
@@ -4323,6 +4402,12 @@ export function ChatView({
           onRewound={handleRewound}
         />
       ) : null}
+
+      {/* B-12：重命名任务（手动标题标记 custom，后续自动标题不再覆盖） */}
+      <SessionRenameDialog
+        session={renameOpen ? session ?? null : null}
+        onClose={() => setRenameOpen(false)}
+      />
     </div>
   )
 }

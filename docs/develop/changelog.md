@@ -2,6 +2,49 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-21 · 第三十九轮：会话标题模型生成（B-12，2026-12-21 含 GUI 验收）
+
+**目标**：新会话标题不再固定为首条消息截断 24 字——首轮正常完成后异步请求辅助模型生成 ≤16 字可读标题；失败 / 超时 / 输出无效时保留截断标题；用户手动改名与 fork 标题永不被覆盖。
+
+### ZCode 依据（本轮核实）
+
+- **设计文档** `apps/zcode-cli/docs/design/v2/session-title-generation.md`：root interactive 首轮触发、`titleSource`（default / first_input / generated / custom）CAS、AI 标题只覆盖默认 / 首输入标题、失败不影响主 turn、未配置 `model.lite` 回退 main、默认 60s 超时。
+- **sidecar** `packages/core/src/runtime/methods/title-generation-sidecar.ts`：`SESSION_TITLE_SYSTEM_PROMPT`（禁止回答 / 执行用户指令、保留专有名词、JSON 输出）、输入 1200 字符、输出清洗（`think` 块 → JSON / fenced JSON → 首行兜底 → 去引号 / Markdown / 尾随标点 → 非法内容拒绝）。
+- **触发与写回** `packages/core/src/runtime/methods/session-title.ts`：首轮 + 输入 ≥10 字符才生成；请求前与写回双重 `titleSource` 校验；迟到结果不覆盖 custom / generated；child / fork / workflow 会话不自动改名。
+- **辅助模型选项** `packages/core/src/model/auxiliary-model-options.ts`：标题 sidecar 主动关闭继承自主会话的 thinking / reasoning（Anthropic `thinking.type=disabled`；OpenAI 兼容沿用已有形态 `thinking.type=disabled` / `enable_thinking=false`，仅对明确支持 `none` 的模型写 `reasoningEffort=none`；Kimi / GPT Pro 等只移除继承字段，不伪造 `none`）。
+- **方寸阁裁剪**：无 `model.lite`，使用本轮会话模型；触发点按 todo 放在首轮**正常完成后**；标题上限按 todo 收紧为 16 字。
+
+### 根因（2026-12-21 GUI 验收反馈）
+
+首轮正常完成后标题仍为截断文本。开发库会话 `titleSource=first_input`、`titleMessageId` 为空 → 标题请求未成功写回。按应用同一套参数直连该会话模型（本地 Qwen VLM）复现：
+
+```text
+max_tokens=128 → finish_reason=length, content='', reasoning_tokens=130
+```
+
+该模型默认开启思考，128 tokens 全被 reasoning 吃光，`aux_model_request` 因空正文报错，前端按设计静默保留截断标题。修复前实测：`thinking.type=disabled` 与顶层 `enable_thinking=false` 均不生效（仍 reasoning 292）；`chat_template_kwargs.enable_thinking=false` 生效（reasoning 0、正文 JSON）。
+
+### 变更
+
+1. **提示词与清洗（新 `agent/title.rs`）**：`SESSION_TITLE_SYSTEM_PROMPT`（禁止作答 / 保留文件名与 API / ≤16 字 / 单个 JSON 对象）+ `normalize_title_input`（折叠空白、1200 字符）+ `extract_title`（去 `think` 块、JSON / fenced JSON / 首行兜底、去 Markdown / 引号 / 尾随标点、CJK / 字母数字校验、超 16 字截断补 `…`）；12 项单测（含思考关闭字段推导 / disabled 档复用 / 单档映射包装 / 注入链路）。
+2. **辅助通道与思考关闭（`net.rs` / `commands.rs` / `agent/title.rs`）**：`aux_model_request` 超时改为调用方传入（摘要 120s / 标题 60s），新增 `AuxReasoning` 透传推理注入参数；`agent_aux_request` 的 `session_title` 操作显式关闭思考——优先复用模型「每档独立映射」的 disabled 档，否则按 `reasoningMapping` 形状推导（`chat_template_kwargs` / `enable_thinking` / `thinking`；Qwen 私有部署补 `chat_template_kwargs.enable_thinking=false`；仅 `reasoning_effort` 的模型不伪造 `none`）；输出缺省放宽到 **1024 tokens**，即使关闭字段未被端点识别也覆盖推理 + 正文；返回 `title`（null = 无有效标题）；`compact` 行为不变。
+3. **标题来源与 CAS（`types.ts` / `store.tsx`）**：`Session.titleSource` / `titleMessageId`；`createSession` 标 first_input、`forkSession` 标 custom；`renameSession` 标 custom；`applyGeneratedTitle` 仅在来源仍为 first_input 且首条用户消息 id 未变时写入（回退 / 编辑首条后的迟到结果丢弃）。
+4. **触发与请求（`lib/session-title.ts` / `chat-view.tsx`）**：首轮正常完成（非中断 / 非失败）后异步触发，不阻塞队列出队；输入剥离上下文 token、<10 字符跳过；60s 超时 / 1024 输出 / 按会话去重；失败静默保留首条消息截断标题。
+5. **重命名入口（新 `session-rename-dialog.tsx` + `chat-view.tsx` / `sidebar.tsx`）**：会话页头部铅笔与标题双击、侧栏行尾铅笔与标题双击；输入法 Enter 不提交、空标题禁用保存。
+6. **测试清理**：删除 `checkpoints.rs` 测试中未使用的 `roots` 变量（编译 test 时的 unused 告警）。
+
+### 验证
+
+- `cargo test --lib` **261 passed / 4 ignored**（新增 title 12 项：JSON / fenced / think+引号+标点清洗 / 首行兜底 / 噪声拒绝 / 16 字截断 / 输入归一化 / 提示词契约 / 思考关闭字段推导 / disabled 档复用 / 单档映射包装 / 注入链路）；`cargo check` 0 警告。
+- 前端 `npm run typecheck` / `npm run lint`（0/0）/ `npm run build` ✅。
+- 端点实测（本地 Qwen VLM）：组合关闭字段 + 1024 tokens → `finish=stop`、`reasoning_tokens=0`、正文 `{"title":"国内AI厂商规划"}`。
+- GUI 验收通过（2026-12-21 用户实测）：新会话首轮完成后标题变为模型生成的概括性短语；断网 / 超时保留首条消息截断标题；手动改名后不再被覆盖；fork 标题保持不变。
+
+### 待办
+
+- [x] GUI 人工验收（2026-12-21 用户实测通过）：新会话首轮完成后标题变为概括性短语；断网 / 超时保留首条消息截断标题；手动改名后不再被覆盖；fork 标题保持不变。
+- 下一项：B-13 权限规则持久化。
+
 ## 2026-12-21 · 第三十八轮：阶段 2 收尾（B-11 移除 + README 路线图删除）
 
 **目标**：阶段 2「智能体循环强化」五项（B-01 / B-02 / B-04 / A-26 / A-27）已全部完成并含 GUI 验收，本轮做阶段收尾；同时按用户决策移除 B-11（项目指令文件 / AGENTS.md 等价物）——对个人工作台价值低，直接通过对话补充约定更自然，不再实施。另删除中英文 README 的路线图段：三项均为已完成能力、列表长期未勾选且与 todo 重复，后续任务统一以 todo.md 为准。

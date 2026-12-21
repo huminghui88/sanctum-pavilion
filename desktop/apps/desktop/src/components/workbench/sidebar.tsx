@@ -12,6 +12,7 @@ import {
 } from "lucide-react"
 
 import { BrandIcon } from "@/components/brand"
+import { SessionRenameDialog } from "@/components/workbench/session-rename-dialog"
 import { Button } from "@workspace/ui/components/button"
 import {
   Popover,
@@ -33,11 +34,12 @@ import type { Project, Session } from "@/lib/types"
 /** 任务行文字的左缩进：与项目行的项目名对齐 */
 const TASK_INDENT = "pl-12"
 
-/** 任务行：两个并列控件（选中 + 删除），互不嵌套 */
+/** 任务行：选中 / 双击重命名 + 行尾重命名·删除操作，互不嵌套 */
 function SessionRow({ session }: { session: Session }) {
   const { selectedSessionId, selectSession, deleteSession } = useWorkbench()
   const { toast } = useToast()
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const [renameOpen, setRenameOpen] = useState(false)
   const selected = selectedSessionId === session.id
 
   const remove = () => {
@@ -65,6 +67,8 @@ function SessionRow({ session }: { session: Session }) {
       <button
         type="button"
         onClick={() => selectSession(session.id)}
+        onDoubleClick={() => setRenameOpen(true)}
+        title="双击重命名"
         aria-current={selected ? "true" : undefined}
         className={cn(
           "flex h-full min-w-0 flex-1 cursor-pointer items-center pr-1 text-left outline-none",
@@ -82,12 +86,24 @@ function SessionRow({ session }: { session: Session }) {
           {session.title}
         </span>
       </button>
-      {/* 行尾槽位：宽度由时间文字决定（不占多余空间）；删除按钮绝对定位覆盖其右侧，
-          悬停 / 聚焦时时间淡出、按钮淡入，行宽与标题宽度都不变 */}
-      <div className="group/tail relative flex h-6 shrink-0 items-center">
-        <span className="pr-1.5 text-label text-text-3 transition-opacity duration-(--duration-instant) ease-glass group-hover/row:opacity-0 group-focus-within/row:opacity-0">
+      {/* 行尾槽位：固定两个按钮宽度（时间在下方，悬停淡出）；重命名 / 删除绝对定位覆盖，
+          行宽与标题宽度都不变 */}
+      <div className="group/tail relative flex h-6 w-12 shrink-0 items-center">
+        <span className="ml-auto pr-1.5 text-label text-text-3 transition-opacity duration-(--duration-instant) ease-glass group-hover/row:opacity-0 group-focus-within/row:opacity-0">
           {formatRelativeTime(session.updatedAt)}
         </span>
+        <button
+          type="button"
+          aria-label={`重命名任务 ${session.title}`}
+          title="重命名任务"
+          onClick={() => setRenameOpen(true)}
+          className={cn(
+            "absolute top-1/2 right-6 grid size-6 -translate-y-1/2 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-[opacity,color,background-color] duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1",
+            "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100"
+          )}
+        >
+          <Pencil className="size-3.5" />
+        </button>
         <Popover open={confirmOpen} onOpenChange={setConfirmOpen}>
           <PopoverTrigger asChild>
             <button
@@ -132,6 +148,10 @@ function SessionRow({ session }: { session: Session }) {
           </PopoverContent>
         </Popover>
       </div>
+      <SessionRenameDialog
+        session={renameOpen ? session : null}
+        onClose={() => setRenameOpen(false)}
+      />
     </div>
   )
 }

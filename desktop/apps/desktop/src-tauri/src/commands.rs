@@ -1848,10 +1848,15 @@ pub fn agent_abort(state: State<'_, AppState>, session_id: String) -> AppResult<
     Ok(())
 }
 
-/// 辅助模型请求（A-04/B-03）：摘要等非主任务请求的独立轻量通道——不走轮次循环、
-/// 不带工具面、不入 agent 注册表；usage 随结果返回，前端按来源（压缩）单独记账，
+/// 辅助模型请求（A-04/B-03/B-12）：摘要 / 会话标题等非主任务请求的独立轻量通道——
+/// 不走轮次循环、不带工具面、不入 agent 注册表；usage 随结果返回，前端按来源单独记账，
 /// 不与主任务消息的 stats 混同。system 提示词由后端按 operation 提供（单一事实源，
-/// reactive 恢复直接引用同一常量）；后续辅助用途如 B-12 会话标题在此续编。
+/// reactive 恢复直接引用同一常量）。
+///
+/// `session_title` 操作额外做输入归一化与输出清洗：返回 `title`（可能为 null，
+/// 表示模型输出不可解析 / 为空，调用方保留首条消息截断标题），并把输出上限设为
+/// 1024 tokens、按模型推理配置显式关闭思考（推理模型在 128 tokens 下会把额度
+/// 全用在 reasoning，正文为空）；`timeout_ms` 由调用方指定（标题 60s，摘要默认 120s）。
 #[tauri::command]
 pub async fn agent_aux_request(
     state: State<'_, AppState>,
@@ -1860,11 +1865,44 @@ pub async fn agent_aux_request(
     operation: String,
     text: String,
     max_output_tokens: Option<i64>,
+    timeout_ms: Option<u64>,
 ) -> AppResult<Value> {
-    let system = match operation.as_str() {
-        "compact" => agent::compact::COMPACT_SUMMARY_SYSTEM_PROMPT,
+    let (system, normalize_input, extract_title) = match operation.as_str() {
+        "compact" => (agent::compact::COMPACT_SUMMARY_SYSTEM_PROMPT, false, false),
+        "session_title" => (agent::title::SESSION_TITLE_SYSTEM_PROMPT, true, true),
         other => return Err(AppError::msg(format!("不支持的辅助请求类型：{other}"))),
     };
+    let text = if normalize_input {
+        agent::title::normalize_title_input(&text)
+    } else {
+        text
+    };
+    if text.trim().is_empty() {
+        return Err(AppError::msg("辅助请求输入为空"));
+    }
+    // 标题请求显式关闭思考（对标 ZCode auxiliaryModelOptions）：
+    // 默认思考的模型（如本地 Qwen）在 128 token 预算下会把额度全用在 reasoning，
+    // 正文为空 → 标题永远写不回来（2026-12-21 实测）。输出默认放宽到 1024，
+    // 即使关闭字段未被端点识别，也给推理 + 标题留出足够预算。
+    let (max_output_tokens, reasoning) = if extract_title {
+        let api_format = provider
+            .get("apiFormat")
+            .and_then(Value::as_str)
+            .unwrap_or("chat-completions");
+        let reasoning = agent::title::title_reasoning(&model, api_format)
+            .map(|(thinking, level_mappings)| net::AuxReasoning {
+                thinking,
+                mapping: String::new(),
+                level_mappings,
+            })
+            .unwrap_or_default();
+        (Some(max_output_tokens.unwrap_or(1_024)), reasoning)
+    } else {
+        (max_output_tokens, net::AuxReasoning::default())
+    };
+    let timeout = timeout_ms
+        .map(|ms| std::time::Duration::from_millis(ms.clamp(1_000, 600_000)))
+        .unwrap_or(net::AUX_REQUEST_TIMEOUT);
     let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let output = net::aux_model_request(
         &state.client,
@@ -1873,6 +1911,8 @@ pub async fn agent_aux_request(
         system,
         &text,
         max_output_tokens,
+        timeout,
+        reasoning,
         &cancelled,
         None,
     )
@@ -1881,11 +1921,15 @@ pub async fn agent_aux_request(
         net::StepError::ToolsUnsupported => AppError::msg("该端点不支持本次请求"),
         net::StepError::Failed(message) => AppError::msg(message),
     })?;
-    Ok(json!({
+    let mut payload = json!({
         "text": output.text,
         "usage": serde_json::to_value(output.usage)
             .map_err(|e| AppError::msg(format!("辅助请求结果序列化失败：{e}")))?,
-    }))
+    });
+    if extract_title {
+        payload["title"] = json!(agent::title::extract_title(&output.text));
+    }
+    Ok(payload)
 }
 
 /* ============ MCP（A-01：真实握手） ============ */

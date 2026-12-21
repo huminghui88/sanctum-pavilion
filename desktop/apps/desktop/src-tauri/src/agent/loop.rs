@@ -1451,6 +1451,8 @@ async fn reactive_summarize_history(
         compact::COMPACT_SUMMARY_SYSTEM_PROMPT,
         &rendered,
         Some(compact::summary_max_output_tokens(context_window)),
+        crate::net::AUX_REQUEST_TIMEOUT,
+        crate::net::AuxReasoning::default(),
         &cancelled,
         None,
     )

@@ -776,9 +776,29 @@ pub struct AuxModelOutput {
     pub usage: AuxUsage,
 }
 
+/// 辅助请求的推理注入参数（默认空 = 不注入；标题 sidecar 用于显式关闭思考）。
+/// 走与主循环同一套 `reasoning_injection`，保证双协议 / 每档映射口径一致。
+#[derive(Debug)]
+pub struct AuxReasoning {
+    pub thinking: String,
+    pub mapping: String,
+    pub level_mappings: Value,
+}
+
+impl Default for AuxReasoning {
+    fn default() -> Self {
+        Self {
+            thinking: String::new(),
+            mapping: String::new(),
+            level_mappings: Value::Null,
+        }
+    }
+}
+
 /// 发起一次辅助模型请求：复用主循环的流式通道（双协议 / SSE 聚合 / 签名重试），
 /// 但独立于轮次循环——不带工具面、不进 agent 注册表，usage 单独返回供来源记账。
-/// 请求整体限时 [`AUX_REQUEST_TIMEOUT`]（防止摘要等辅助用途久挂）。
+/// 请求整体限时由调用方指定（摘要默认 [`AUX_REQUEST_TIMEOUT`]；标题生成用更短的
+/// 60s 上限，避免短 sidecar 请求久挂）。
 pub async fn aux_model_request(
     client: &reqwest::Client,
     provider: &Value,
@@ -786,6 +806,8 @@ pub async fn aux_model_request(
     system: &str,
     text: &str,
     max_output: Option<i64>,
+    timeout: Duration,
+    reasoning: AuxReasoning,
     cancelled: &Arc<AtomicBool>,
     notify: Option<&Arc<Notify>>,
 ) -> Result<AuxModelOutput, StepError> {
@@ -804,17 +826,17 @@ pub async fn aux_model_request(
             ModelMessage::User { content: text.to_string() },
         ],
         tools: Vec::new(),
-        thinking: String::new(),
-        reasoning_mapping: String::new(),
-        reasoning_level_mappings: Value::Null,
+        thinking: reasoning.thinking,
+        reasoning_mapping: reasoning.mapping,
+        reasoning_level_mappings: reasoning.level_mappings,
     };
     let on_event = |_event: StepStreamEvent| {};
     let step = tokio::time::timeout(
-        AUX_REQUEST_TIMEOUT,
+        timeout,
         stream_model_step(client, &request, &on_event, cancelled, notify),
     )
     .await
-    .map_err(|_| StepError::Failed("辅助请求超时（120s）".to_string()))??;
+    .map_err(|_| StepError::Failed(format!("辅助请求超时（{}s）", timeout.as_secs().max(1))))??;
     if step.text.trim().is_empty() {
         return Err(StepError::Failed("辅助请求返回空文本".to_string()));
     }

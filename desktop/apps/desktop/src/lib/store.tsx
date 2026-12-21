@@ -186,11 +186,20 @@ function normalizeSession(raw: Session): Session {
       ? { error: "生成被中断（页面刷新）" }
       : {}),
   }))
-  const { queue: rawQueue, ...rest } = raw
+  const { queue: rawQueue, titleSource: rawTitleSource, ...rest } = raw
   const queue = normalizeQueue(rawQueue)
+  // 标题来源（B-12）：旧数据没有该字段 → 视为首条消息截断（可被模型标题覆盖）；
+  // 非法值一并丢弃，避免持久化脏数据让自动标题永久失效。
+  const titleSource =
+    rawTitleSource === "first_input" ||
+    rawTitleSource === "generated" ||
+    rawTitleSource === "custom"
+      ? rawTitleSource
+      : undefined
   return {
     ...rest,
     messages,
+    ...(titleSource ? { titleSource } : {}),
     status: deriveSessionStatus(messages),
     autoStart: false,
     ...(queue ? { queue } : {}),
@@ -314,6 +323,10 @@ type WorkbenchActions = {
     sessionId: string,
     patch: Partial<Pick<ComposerState, "mode" | "plan">>
   ) => void
+  /** 重命名会话（B-12）：手动标题标记 custom，后续自动标题不再覆盖 */
+  renameSession: (sessionId: string, title: string) => void
+  /** 应用模型生成的标题（B-12 CAS）：仅首条消息截断来源且首条用户消息未变时写入 */
+  applyGeneratedTitle: (sessionId: string, title: string, messageId: string) => void
   /** 新增自定义供应商并返回其 id */
   addProvider: () => string
   updateProvider: (id: string, patch: Partial<Omit<Provider, "id">>) => void
@@ -508,6 +521,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       const session: Session = {
         id: nextId("s"),
         title: fullTitle,
+        titleSource: "first_input",
         projectId: input.projectId,
         updatedAt: Date.now(),
         status: deriveSessionStatus(input.firstMessage ? [input.firstMessage] : []),
@@ -553,7 +567,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       }))
       const session: Session = {
         id,
+        // fork 标题是用户可识别的分支标识（末尾递增 (N)），不参与自动标题改写
         title: forkedTitle(input.title),
+        titleSource: "custom",
         projectId: source.projectId,
         updatedAt: Date.now(),
         status: deriveSessionStatus(messages),
@@ -778,6 +794,64 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     []
   )
 
+  /** 重命名会话（B-12）：手动标题标记 custom，后续自动标题永不覆盖 */
+  const renameSession = React.useCallback((sessionId: string, title: string) => {
+    const normalized = title.trim()
+    if (!normalized) {
+      return
+    }
+    markSessionDirty(sessionId)
+    setSessions((current) =>
+      current.map((session) =>
+        session.id === sessionId
+          ? { ...session, title: normalized, titleSource: "custom" }
+          : session
+      )
+    )
+  }, [])
+
+  /**
+   * 应用模型生成的标题（B-12 CAS）：
+   * - 仅 `titleSource` 仍为首条消息截断时写入（generated / custom 一律不覆盖）；
+   * - 首条用户消息必须仍是生成时的同一条（回退 / 编辑首条提问后的迟到结果丢弃）；
+   * - 与当前标题相同则 no-op。
+   */
+  const applyGeneratedTitle = React.useCallback(
+    (sessionId: string, title: string, messageId: string) => {
+      const normalized = title.trim().replace(/\s+/g, " ")
+      if (!normalized) {
+        return
+      }
+      markSessionDirty(sessionId)
+      setSessions((current) =>
+        current.map((session) => {
+          if (session.id !== sessionId) {
+            return session
+          }
+          if ((session.titleSource ?? "first_input") !== "first_input") {
+            return session
+          }
+          const firstUserId = session.messages.find(
+            (message) => message.role === "user"
+          )?.id
+          if (firstUserId !== messageId) {
+            return session
+          }
+          if (session.title === normalized) {
+            return session
+          }
+          return {
+            ...session,
+            title: normalized,
+            titleSource: "generated",
+            titleMessageId: messageId,
+          }
+        })
+      )
+    },
+    []
+  )
+
   const selectSession = React.useCallback((id: string | null) => {
     setSelectedSessionId(id)
   }, [])
@@ -968,6 +1042,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       applyCompaction,
       setSessionModel,
       setSessionComposer,
+      renameSession,
+      applyGeneratedTitle,
       addProvider,
       getSession,
       enqueueInput,
@@ -1013,6 +1089,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       applyCompaction,
       setSessionModel,
       setSessionComposer,
+      renameSession,
+      applyGeneratedTitle,
       addProvider,
       getSession,
       enqueueInput,
