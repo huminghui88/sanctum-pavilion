@@ -26,12 +26,14 @@ import {
   RefreshCw,
   Scissors,
   Settings2,
+  ShieldCheck,
   Trash2,
   X,
   Zap,
 } from "lucide-react"
 
 import { ExpertsPanel } from "@/components/settings/extension/experts-panel"
+import { PermissionsPanel } from "@/components/settings/extension/permissions-panel"
 import { SkillsPanel } from "@/components/settings/extension/skills-panel"
 import { WebPanel } from "@/components/settings/extension/web-panel"
 import { KnowledgeBasesPanel } from "@/components/settings/knowledge/knowledge-bases-panel"
@@ -107,6 +109,7 @@ const SECTIONS: {
       { id: "experts", name: "专家", icon: Bot },
       { id: "skills", name: "技能", icon: Blocks },
       { id: "web", name: "联网", icon: Globe },
+      { id: "permissions", name: "权限", icon: ShieldCheck },
     ],
   },
   {
@@ -225,6 +228,7 @@ export function SettingsPage({
           {active === "experts" ? <ExpertsPanel /> : null}
           {active === "skills" ? <SkillsPanel /> : null}
           {active === "web" ? <WebPanel /> : null}
+          {active === "permissions" ? <PermissionsPanel /> : null}
           {active === "about" ? <AboutPanel /> : null}
         </div>
       </main>

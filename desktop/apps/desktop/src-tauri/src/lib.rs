@@ -19,6 +19,7 @@ mod kb;
 mod mcp;
 mod net;
 mod paths;
+mod permissions;
 mod reasoning;
 mod vecs;
 
@@ -119,6 +120,8 @@ pub fn run() {
             commands::db_mark_bootstrapped,
             commands::kv_get,
             commands::kv_set,
+            commands::permission_rules,
+            commands::permission_rule_delete,
             commands::web_engines,
             commands::kb_state,
             commands::kb_save_config,

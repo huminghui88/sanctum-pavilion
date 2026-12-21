@@ -6,6 +6,7 @@ import type {
   DocFile,
   DocProcessEvent,
   DocProcessRun,
+  PermissionRule,
   WebEngineInfo,
 } from "./types"
 
@@ -68,6 +69,16 @@ export function kvGet(key: string): Promise<string | null> {
 
 export function kvSet(key: string, value: string | null): Promise<void> {
   return invoke("kv_set", { key, value })
+}
+
+/** 项目级权限规则清单（B-13）：设置页读取；按项目分组由前端完成 */
+export function permissionRules(): Promise<PermissionRule[]> {
+  return invoke<PermissionRule[]>("permission_rules")
+}
+
+/** 删除一条项目级权限规则；返回删除后的最新列表（设置页一次往返更新） */
+export function permissionRuleDelete(id: string): Promise<PermissionRule[]> {
+  return invoke<PermissionRule[]>("permission_rule_delete", { id })
 }
 
 /** 联网搜索引擎目录（A-29）：静态注册表，设置页按此渲染分组清单 */

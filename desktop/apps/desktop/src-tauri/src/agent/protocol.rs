@@ -7,6 +7,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::permissions::PermissionRuleHint;
+
 /* ============ 事件信封 ============ */
 
 /// 下行事件信封（v1）。data 按事件类型取不同形状，见各 *Data 说明。
@@ -75,6 +77,9 @@ pub enum ConfirmVerdict {
     Approved,
     Skipped,
     Rejected,
+    /// 「始终允许（本项目）」：先落项目级 allow 规则，再按允许执行（B-13）；
+    /// 仅 change 类审批卡提供，plan / question 按拒绝兜底。
+    Always,
 }
 
 /// 确认通道的一次回包：verdict + 可选答案（ask_user_question 的 question 类请求携带）。
@@ -106,6 +111,10 @@ pub struct ConfirmRequest {
     /// change 类请求携带风险分级；计划审批固定 high
     #[serde(skip_serializing_if = "Option::is_none")]
     pub risk: Option<&'static str>,
+    /// 项目级 allow 规则提示（B-13）：存在时审批卡显示「始终允许（本项目）」。
+    /// 危险命令 / 无项目会话 / 无法生成规则主体时为 None。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<PermissionRuleHint>,
     /// question 类请求的问题载荷（ask_user_question 校验后的 questions 数组）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub questions: Option<Value>,
@@ -188,6 +197,10 @@ pub struct AgentRunInput {
     /// 此时写文件仍正常，只是不产生可回退检查点）
     #[serde(default)]
     pub message_id: Option<String>,
+    /// 会话所属项目 id（B-13 项目级权限规则）：无项目会话为 None——不读写持久规则，
+    /// 审批卡也不提供「始终允许（本项目）」。
+    #[serde(default)]
+    pub project_id: Option<String>,
     /// 权限模式："confirm" | "auto" | "full"
     pub mode: String,
     pub plan_mode: bool,
@@ -351,6 +364,7 @@ mod tests {
             title: "执行命令".into(),
             detail: "rm -rf dist".into(),
             risk: Some("high"),
+            rule: None,
             questions: None,
         };
         assert_eq!(
@@ -363,10 +377,32 @@ mod tests {
                 "risk": "high",
             })
         );
-        // risk / questions 缺省时键不出现在 JSON 里（与 JSON.stringify 的 undefined 行为一致）
-        let req = ConfirmRequest { step_id: "x".into(), kind: "plan", title: "计划审批".into(), detail: String::new(), risk: None, questions: None };
+        // risk / rule / questions 缺省时键不出现在 JSON 里（与 JSON.stringify 的 undefined 行为一致）
+        let req = ConfirmRequest { step_id: "x".into(), kind: "plan", title: "计划审批".into(), detail: String::new(), risk: None, rule: None, questions: None };
         let value = serde_json::to_value(&req).unwrap();
-        assert!(value.get("risk").is_none() && value.get("questions").is_none());
+        assert!(
+            value.get("risk").is_none()
+                && value.get("rule").is_none()
+                && value.get("questions").is_none()
+        );
+        // change 类请求携带项目规则提示（B-13：前端卡片据此显示「始终允许（本项目）」）
+        let req = ConfirmRequest {
+            step_id: "command-4".into(),
+            kind: "change",
+            title: "执行命令".into(),
+            detail: "npm run build".into(),
+            risk: Some("medium"),
+            rule: Some(PermissionRuleHint {
+                tool: "run_command".into(),
+                rule_content: Some("npm run build:*".into()),
+                label: "运行命令「npm run build」".into(),
+            }),
+            questions: None,
+        };
+        let value = serde_json::to_value(&req).unwrap();
+        assert_eq!(value["rule"]["tool"], "run_command");
+        assert_eq!(value["rule"]["ruleContent"], "npm run build:*");
+        assert_eq!(value["rule"]["label"], "运行命令「npm run build」");
         // question 类请求携带问题载荷（前端 QuestionConfirmCard 消费）
         let req = ConfirmRequest {
             step_id: "t-1".into(),
@@ -374,6 +410,7 @@ mod tests {
             title: "向用户提问".into(),
             detail: String::new(),
             risk: None,
+            rule: None,
             questions: Some(json!([{ "question": "选哪个方案？", "header": "方案", "options": [{ "label": "A", "description": "" }], "multiSelect": false }])),
         };
         let value = serde_json::to_value(&req).unwrap();
@@ -381,9 +418,22 @@ mod tests {
     }
 
     #[test]
+    fn confirm_verdict_accepts_always() {
+        let verdict: ConfirmVerdict = serde_json::from_value(json!("always")).unwrap();
+        assert_eq!(verdict, ConfirmVerdict::Always);
+        assert_eq!(serde_json::to_value(verdict).unwrap(), json!("always"));
+        // 既有三态不变
+        assert_eq!(
+            serde_json::from_value::<ConfirmVerdict>(json!("approved")).unwrap(),
+            ConfirmVerdict::Approved
+        );
+    }
+
+    #[test]
     fn agent_run_input_deserializes_camel_case() {
         let input: AgentRunInput = serde_json::from_value(json!({
             "sessionId": "s-1",
+            "projectId": "p-1",
             "mode": "auto",
             "planMode": false,
             "retrievalPlan": { "mode": "auto", "baseIds": ["b1"], "requestedButUnavailable": false },
@@ -402,6 +452,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(input.session_id, "s-1");
+        assert_eq!(input.project_id.as_deref(), Some("p-1"), "projectId 项目级权限规则归属");
         assert_eq!(input.retrieval_plan.base_ids, vec!["b1".to_string()]);
         assert_eq!(input.turns[0]["role"], "user");
         assert_eq!(input.skills[0].name, "commit");

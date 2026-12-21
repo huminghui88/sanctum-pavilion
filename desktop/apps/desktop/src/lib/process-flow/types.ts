@@ -14,6 +14,7 @@ import type { ChatTurn } from "../chat-service"
 import type {
   ModeId,
   ModelConfig,
+  PermissionRuleHint,
   Provider,
   RetrievalPlan,
   RetrievalRecord,
@@ -157,6 +158,10 @@ export type StepPayload = {
   confirm?: ConfirmState
   /** 操作风险分级（HITL 决策依据；随步骤创建 / 审批状态更新推送） */
   risk?: RiskLevel
+  /** 命中项目级权限规则自动放行（B-13）：规则可读说明（时间线「规则放行」归因） */
+  permissionRule?: string
+  /** 「始终允许」落盘失败（B-13）：本次操作未执行的原因 */
+  permissionRuleError?: string
   /** 压缩触发方式（compact 步骤）：microcompact 清旧工具结果 / reactive 超窗恢复 */
   trigger?: string
   /** 压缩前后的上下文 tokens 估算（compact 步骤） */
@@ -303,8 +308,9 @@ export function toMessageProcess(state: ProcessState, interrupted = false): Mess
 
 /* ============ HITL 审批（协议层：后端循环 → 桥接层 → 审批卡片） ============ */
 
-/** 审批结论：允许 / 跳过（中断或本轮不再询问的变更类操作）/ 拒绝（计划审批） */
-export type ConfirmVerdict = "approved" | "skipped" | "rejected"
+/** 审批结论：允许 / 跳过（中断或本轮不再询问的变更类操作）/ 拒绝（计划审批）/
+ *  始终允许（B-13：落项目级 allow 规则后再执行） */
+export type ConfirmVerdict = "approved" | "skipped" | "rejected" | "always"
 
 /** 审批请求类型：change = 变更前确认（写文件 / 命令），plan = 计划批准，
  *  question = ask_user_question 的结构化追问（答案经 answers 回传） */
@@ -342,6 +348,9 @@ export type ConfirmRequest = {
   detail: string
   /** 操作风险分级（change 类请求携带；计划审批固定为 high 语义，由卡片文案体现） */
   risk?: RiskLevel
+  /** 项目级 allow 规则提示（B-13）：存在时卡片显示「始终允许（本项目）」并回传 always。
+   *  危险命令 / 无项目会话 / 无法生成规则主体时不出现。 */
+  rule?: PermissionRuleHint
   /** question 类请求的问题载荷（1-4 题，后端已校验归一化） */
   questions?: AskQuestion[]
 }
@@ -388,6 +397,8 @@ export type AgentFlowInput = {
   sessionId: string
   /** 本轮对应的 assistant 消息 id（B-05：写文件检查点归属；缺省时本轮改动不可回退） */
   messageId?: string
+  /** 会话所属项目 id（B-13 项目级权限规则）：无项目时不传，后端不读写持久规则 */
+  projectId?: string | null
   /** 权限模式（决定审批行为） */
   mode: ModeId
   /** 计划模式：只读探索 + 方案设计 */

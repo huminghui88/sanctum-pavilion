@@ -2,6 +2,37 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-21 · 第四十轮：项目级权限规则持久化（B-13，2026-12-21 含 GUI 验收）
+
+**目标**：审批卡新增「始终允许（本项目）」——把用户的放行决定按项目维度落 kv，新会话 / 后续同类调用不再重复询问；审批链变为「危险命令强制询问 → 项目 allow 规则 → 逐次询问」；设置页可查看 / 删除规则。无项目会话不落盘（无稳定作用域，保留「本轮不再询问」）。
+
+### ZCode 依据（本轮核实）
+
+- **规则形状与项目级持久化** `packages/contracts/src/interfaces/permission.port.ts:10-39`、`packages/core/src/tool/executor/permission-rules-persistence.ts:19-76`：`{toolName, ruleContent?}` 存项目 ruleset，同一项目所有会话共享；写盘失败按工具失败返回（`:82-110`，记不住就不当作已记住）。
+- **匹配语义** `packages/core/src/permission/service.ts:365-402`：`ruleContent` 以 `:*` 结尾按命令 token 边界前缀匹配（`npm run:*` 匹配 `npm run test`，不匹配 `npm runx`）；含 `*` 走整串锚定通配符（`rule-matching.ts:1-7`）；否则精确。WebFetch 主体归一化 `domain:<host>`，完整 URL 规则不命中。
+- **命令建议** `packages/core/src/tool/handlers/bash-command-permission-policy.ts:143-175,195-246`：安全命令生成稳定前缀 + `:*`（`git push:*` / `npm run lint:*` / `python -m pytest:*`）；复合 / 重定向 / 动态词 / 无稳定前缀回退整条精确。
+- **危险优先** `service.ts:147-149,495-509`：guarded 危险命令在一切 allow 之前强制单次询问，项目 allow 不能代批。方寸阁沿用既有 `command.rs::dangerous_reason` 正则作为强制询问层。
+- **裁剪**：ZCode 无规则管理页（设计非目标）；本 todo 要求查看 / 删除，故规则带确定性 id（`<projectId>::<tool>::<ruleContent|*>`）支持撤销。ZCode 的复合命令多规则拆分为已知能力，本轮按 exactUpdate 回退（整条精确），不做 AST 级拆分。
+
+### 变更
+
+1. **新 `permissions.rs`（Rust）**：规则模型（`id / projectId / tool / ruleContent? / label / createdAt`）、kv `fangcun-permission-rules` v1（`{version, rules[]}`，坏条目单条跳过）、候选生成（run_command 稳定前缀 / 精确回退 / 危险无候选；file_write 目录前缀；web_fetch `domain:<host>`；MCP 整个工具）、ZCode 同口径匹配（`:*` 边界前缀 / `*` 通配 / 精确）、项目隔离、`add_rule`（load→合并→去重→save 同一 db 锁）与 `remove_rule`。
+2. **审批协议**：`ConfirmVerdict::Always`；`ConfirmRequest.rule`（`{tool, ruleContent?, label}` 提示）；`AgentRunInput.projectId`（前端透传会话项目；无项目为 None）。
+3. **审批链（`loop.rs::guard_confirm`）**：`approval_required` 之后、发卡之前——`Risk::High` / 无项目直接跳过规则；短作用域现读 kv（不跨 await 持锁）命中即写步骤 `permissionRule` 并放行；未命中发卡（携带规则提示）；回包 `always` 落盘后放行，落盘失败按拒绝收口并回传明确原因。串行与并行组两个闸门同口径。
+4. **审批卡与时间线**：`ChangeConfirmCard` 在 `req.rule` 存在时显示「始终允许（本项目）」+「将记住：…（仅本项目；危险命令仍逐次询问）」；按钮行改换行自适应；`process-timeline.tsx` 对 `payload.permissionRule` 显示「规则放行」徽标（title 为规则说明）。
+5. **设置页**：`SettingsPage` 新增「扩展管理 → 权限」分区，新 `PermissionsPanel` 经 IPC `permission_rules` / `permission_rule_delete` 读取与删除（按项目分组、项目已删除可单独清理、空态 / 失败重试）；不使用 `useLocalList` 直写该 kv，避免设置页旧副本 debounce 回写覆盖会话中刚记住的规则。
+6. **IPC**：`commands.rs` 新增 `permission_rules` / `permission_rule_delete` 并注册 `lib.rs`。
+
+### 验证
+
+- `cargo test --lib` **272 passed / 4 ignored**（新增 permissions 10 项 + protocol always / rule wire 形状）；`cargo check` 0 警告。
+- 前端 `npm run typecheck` / `npm run lint`（0/0）/ `npm run build` ✅。
+- GUI 验收（2026-12-21 用户实测通过）：项目会话普通命令 / 写文件目录 / web_fetch 域名 / MCP 工具「始终允许」→ 新会话不再询问；危险命令仍询问；无项目会话不出现按钮；设置 → 权限删除后恢复询问。`git status` 为只读低风险原本不询问，GUI 用普通命令验证，`git status:*` 前缀匹配由单测覆盖。
+
+### 待办（下轮）
+
+- 后续候选：A-06~A-08 / A-11 / A-12 / A-18 未收尾项，或 B-16 任务搜索 / B-18 消息编辑重发。
+
 ## 2026-12-21 · 第三十九轮：会话标题模型生成（B-12，2026-12-21 含 GUI 验收）
 
 **目标**：新会话标题不再固定为首条消息截断 24 字——首轮正常完成后异步请求辅助模型生成 ≤16 字可读标题；失败 / 超时 / 输出无效时保留截断标题；用户手动改名与 fork 标题永不被覆盖。

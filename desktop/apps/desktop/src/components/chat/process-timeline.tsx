@@ -17,6 +17,7 @@ import {
   Scissors,
   Search,
   SearchCheck,
+  ShieldCheck,
   Terminal,
   Wrench,
   Zap,
@@ -179,6 +180,15 @@ function StepHeader({
       >
         {step.title}
       </span>
+      {step.payload.permissionRule ? (
+        <span
+          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-status-info/40 bg-status-info/10 px-1.5 py-0.5 text-caption font-medium text-status-info"
+          title={`命中项目权限规则：${step.payload.permissionRule}`}
+        >
+          <ShieldCheck className="size-3" />
+          规则放行
+        </span>
+      ) : null}
       {extra}
       <StatusBadge step={step} now={now} />
     </div>

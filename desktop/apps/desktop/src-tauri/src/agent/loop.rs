@@ -35,6 +35,7 @@ use crate::mcp::client::McpToolRef;
 use crate::net::{
     ModelMessage, ModelStepRequest, StepError, StepStreamEvent, ThinkingBlock, ToolCall,
 };
+use crate::permissions;
 use crate::{kb, mcp, AppState};
 
 /* ============ 节奏（毫秒） ============ */
@@ -273,6 +274,9 @@ impl TurnCtx<'_> {
 enum GuardOutcome {
     Allowed,
     Denied,
+    /// 用户选择「始终允许」但规则落盘失败（B-13）：本次操作不执行，模型收到明确原因。
+    /// 对齐 ZCode：记不住的「始终允许」不能当作已记住（`permission-rules-persistence.ts`）。
+    RuleSaveFailed(String),
     Aborted,
 }
 
@@ -288,18 +292,75 @@ fn approval_required(mode: &str, risk: tools::Risk) -> bool {
     }
 }
 
+/// 项目级 allow 规则命中（B-13）：kv 为权威，每次审批前短作用域现读——
+/// 设置页删除 / 其它会话刚写入的规则都在下一次审批即时生效；不跨 await 持锁。
+fn match_project_rule(
+    ctx: &TurnCtx<'_>,
+    candidate: &permissions::RuleCandidate,
+) -> Option<permissions::PermissionRule> {
+    let project_id = ctx.input.project_id.as_deref()?;
+    let rules = {
+        let conn = ctx.state.db.lock();
+        permissions::load_rules(&conn)
+    };
+    permissions::matching_rule(&rules, project_id, candidate).cloned()
+}
+
+/// 「始终允许（本项目）」落盘（同一 db 锁内 load → merge → dedupe → save）
+fn remember_project_rule(
+    ctx: &TurnCtx<'_>,
+    candidate: &permissions::RuleCandidate,
+) -> Result<(), String> {
+    let project_id = ctx
+        .input
+        .project_id
+        .as_deref()
+        .ok_or_else(|| "会话未关联项目".to_string())?;
+    let conn = ctx.state.db.lock();
+    permissions::add_rule(&conn, project_id, candidate)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
 /// HITL 决策矩阵：full 全放行；auto 仅高风险询问；confirm 中 / 高风险询问
 /// （低风险直接放行）。询问前先把步骤置 pending。
+///
+/// B-13 项目级 allow 规则（顺序与 ZCode 同构：危险强制询问 → 项目 allow → 逐次询问）：
+/// - `risk == High`（当前即危险命令）永不查规则，审批卡也不给「始终允许」；
+/// - 无项目会话不读写持久规则（用户口径：仅项目会话提供）；
+/// - 命中 → 步骤 payload 记 `permissionRule` 归因并直接放行；
+/// - 回包 `Always` → 落盘后放行；落盘失败按拒绝收口。
 async fn guard_confirm(
     ctx: &mut TurnCtx<'_>,
     step_id: &str,
     title: &str,
     detail: &str,
     risk: tools::Risk,
+    rule: Option<&permissions::RuleCandidate>,
 ) -> GuardOutcome {
     let risk_str = risk.as_str();
     if !approval_required(ctx.input.mode.as_str(), risk) {
         return GuardOutcome::Allowed;
+    }
+    // 危险命令在一切 allow 之前强制询问（ZCode guarded user-once 同口径）；
+    // 无项目会话没有持久化作用域（用户口径：仅项目会话提供「始终允许」）。
+    let rule = if risk == tools::Risk::High || ctx.input.project_id.is_none() {
+        None
+    } else {
+        rule
+    };
+    if let Some(candidate) = rule {
+        if let Some(hit) = match_project_rule(ctx, candidate) {
+            ctx.update_step(
+                step_id,
+                json!({
+                    "confirm": "approved",
+                    "risk": risk_str,
+                    "permissionRule": hit.label,
+                }),
+            );
+            return GuardOutcome::Allowed;
+        }
     }
     ctx.update_step(step_id, json!({ "confirm": "pending", "risk": risk_str }));
     let req = ConfirmRequest {
@@ -308,11 +369,22 @@ async fn guard_confirm(
         title: title.to_string(),
         detail: detail.to_string(),
         risk: Some(risk_str),
+        rule: rule.map(|candidate| candidate.hint()),
         questions: None,
     };
     match ctx.request_confirm(req).await {
-        Some(response) if response.verdict == ConfirmVerdict::Approved => GuardOutcome::Allowed,
-        Some(_) => GuardOutcome::Denied,
+        Some(response) => match response.verdict {
+            ConfirmVerdict::Approved => GuardOutcome::Allowed,
+            ConfirmVerdict::Always => match rule {
+                // 没有可记的规则（无项目 / 无法生成主体）：按一次允许执行
+                None => GuardOutcome::Allowed,
+                Some(candidate) => match remember_project_rule(ctx, candidate) {
+                    Ok(()) => GuardOutcome::Allowed,
+                    Err(error) => GuardOutcome::RuleSaveFailed(error),
+                },
+            },
+            _ => GuardOutcome::Denied,
+        },
         None => GuardOutcome::Aborted,
     }
 }
@@ -336,6 +408,13 @@ const PLAN_MODE_DENY_TEXT: &str =
 
 const DENIED_TEXT: &str =
     "用户拒绝了这次操作（未执行）。不要原样重试相同调用；调整方案换路走，或直接向用户说明情况。";
+
+/// 「始终允许」规则落盘失败时的模型可见文案（B-13：操作未执行，原因如实告知）
+fn rule_save_failed_text(error: &str) -> String {
+    format!(
+        "用户选择了「始终允许（本项目）」，但权限规则保存失败（{error}），本次操作未执行。请告知用户检查应用数据后重试。"
+    )
+}
 
 const INTERRUPTED_TOOL_TEXT: &str =
     "用户中断了本轮操作，该工具调用未执行。停止当前工作，等待用户指示。";
@@ -652,7 +731,18 @@ async fn execute_serial_call(
         &descriptor.title,
         &ctx.input.workspace_roots,
     );
-    match guard_confirm(ctx, &step_id, &descriptor.title, &detail, descriptor.risk).await {
+    // B-13：候选规则只由工具名 + 入参决定（危险命令为 None），与审批模式无关
+    let rule = permissions::candidate_for(&call.name, &call.arguments);
+    match guard_confirm(
+        ctx,
+        &step_id,
+        &descriptor.title,
+        &detail,
+        descriptor.risk,
+        rule.as_ref(),
+    )
+    .await
+    {
         GuardOutcome::Aborted => {
             ctx.finish_step(&step_id, false, None, None);
             ctx.history.push(ModelMessage::Tool {
@@ -669,6 +759,27 @@ async fn execute_serial_call(
             ctx.history.push(ModelMessage::Tool {
                 tool_call_id: call.id.clone(),
                 content: DENIED_TEXT.to_string(),
+                is_error: true,
+            });
+            completed[index] = true;
+            return CallFlow::Next;
+        }
+        GuardOutcome::RuleSaveFailed(error) => {
+            ctx.update_step(
+                &step_id,
+                json!({
+                    "confirm": "skipped",
+                    "risk": descriptor.risk.as_str(),
+                    "permissionRuleError": error,
+                }),
+            );
+            ctx.finish_step(&step_id, true, None, Some("权限规则保存失败"));
+            ctx.history.push(ModelMessage::Tool {
+                tool_call_id: call.id.clone(),
+                content: format!(
+                    "<tool_use_error>{}</tool_use_error>",
+                    rule_save_failed_text(&error)
+                ),
                 is_error: true,
             });
             completed[index] = true;
@@ -755,7 +866,17 @@ async fn execute_parallel_group(
             &descriptor.title,
             &ctx.input.workspace_roots,
         );
-        match guard_confirm(ctx, &step_id, &descriptor.title, &detail, descriptor.risk).await {
+        let rule = permissions::candidate_for(&call.name, &call.arguments);
+        match guard_confirm(
+            ctx,
+            &step_id,
+            &descriptor.title,
+            &detail,
+            descriptor.risk,
+            rule.as_ref(),
+        )
+        .await
+        {
             GuardOutcome::Allowed => {
                 ctx.update_step(&step_id, json!({ "confirm": "approved", "risk": descriptor.risk.as_str() }));
                 run.push((index, step_id));
@@ -766,6 +887,26 @@ async fn execute_parallel_group(
                 ctx.history.push(ModelMessage::Tool {
                     tool_call_id: call.id.clone(),
                     content: DENIED_TEXT.to_string(),
+                    is_error: true,
+                });
+                completed[index] = true;
+            }
+            GuardOutcome::RuleSaveFailed(error) => {
+                ctx.update_step(
+                    &step_id,
+                    json!({
+                        "confirm": "skipped",
+                        "risk": descriptor.risk.as_str(),
+                        "permissionRuleError": error,
+                    }),
+                );
+                ctx.finish_step(&step_id, true, None, Some("权限规则保存失败"));
+                ctx.history.push(ModelMessage::Tool {
+                    tool_call_id: call.id.clone(),
+                    content: format!(
+                        "<tool_use_error>{}</tool_use_error>",
+                        rule_save_failed_text(&error)
+                    ),
                     is_error: true,
                 });
                 completed[index] = true;
@@ -1240,6 +1381,7 @@ async fn handle_ask_user(ctx: &mut TurnCtx<'_>, args: &Value) -> AskOutcome {
         title: "向用户提问".to_string(),
         detail: String::new(),
         risk: None,
+        rule: None,
         questions: Some(Value::Array(normalized.clone())),
     };
     let response = match ctx.request_confirm(req).await {
@@ -1319,6 +1461,7 @@ async fn handle_exit_plan(ctx: &mut TurnCtx<'_>, args: &Value, plan_mode: bool) 
             title: "计划审批".to_string(),
             detail: plan.to_string(),
             risk: Some("high"),
+            rule: None,
             questions: None,
         })
         .await

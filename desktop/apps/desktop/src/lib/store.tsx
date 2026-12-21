@@ -367,6 +367,7 @@ export type SettingsSectionId =
   | "experts"
   | "skills"
   | "web"
+  | "permissions"
   | "about"
 
 export function WorkbenchProvider({ children }: { children: React.ReactNode }) {

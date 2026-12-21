@@ -222,6 +222,31 @@ export type Session = {
 /** 权限模式（三档；计划模式独立于权限模式，可与任一档并存） */
 export type ModeId = "confirm" | "auto" | "full"
 
+/**
+ * 项目级权限规则（B-13）：审批卡「始终允许（本项目）」的持久化 allow 规则。
+ * 与 Rust `permissions::PermissionRule` 对齐；kv 键 `fangcun-permission-rules`。
+ * 规则主体语义（对标 ZCode）：`:*` 为命令 token 边界前缀，`*` 为整串通配，
+ * 其余精确匹配；`ruleContent` 缺省 = 整个工具（MCP）。
+ */
+export type PermissionRule = {
+  /** 确定性 id：`<projectId>::<tool>::<ruleContent|*>` */
+  id: string
+  projectId: string
+  /** 规则族：run_command / file_write / web_fetch / MCP 工具全名 */
+  tool: string
+  ruleContent?: string
+  /** 用户可读说明（设置页展示） */
+  label: string
+  createdAt: number
+}
+
+/** 审批请求携带的规则提示（卡片显示「将记住：…」并回传 always） */
+export type PermissionRuleHint = {
+  tool: string
+  ruleContent?: string
+  label: string
+}
+
 export type Mode = {
   id: ModeId
   name: string

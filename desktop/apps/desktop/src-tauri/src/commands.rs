@@ -8,7 +8,7 @@ use tauri::State;
 use tauri_plugin_dialog::DialogExt;
 
 use crate::error::{AppError, AppResult};
-use crate::{agent, db, kb, net, AppState};
+use crate::{agent, db, kb, net, permissions, AppState};
 
 /* ============ 启动装载与元数据镜像 ============ */
 
@@ -260,6 +260,27 @@ pub fn kv_get(state: State<'_, AppState>, key: String) -> AppResult<Option<Strin
 pub fn kv_set(state: State<'_, AppState>, key: String, value: Option<String>) -> AppResult<()> {
     let conn = state.db.lock();
     db::kv_set(&conn, &key, value.as_deref())
+}
+
+/// 项目级权限规则（B-13）：设置页查看全部规则（按项目分组由前端完成）。
+/// kv 为权威数据源；审批循环写规则后前端经本命令重新拉取即可看到最新状态。
+#[tauri::command]
+pub fn permission_rules(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<permissions::PermissionRule>> {
+    let conn = state.db.lock();
+    Ok(permissions::load_rules(&conn))
+}
+
+/// 删除一条项目级权限规则（B-13）；返回删除后的最新列表，设置页一次往返更新。
+/// 删除从下一次审批起生效：循环每次审批前现读 kv（同一 db 锁内 load → 过滤 → save）。
+#[tauri::command]
+pub fn permission_rule_delete(
+    state: State<'_, AppState>,
+    id: String,
+) -> AppResult<Vec<permissions::PermissionRule>> {
+    let conn = state.db.lock();
+    permissions::remove_rule(&conn, &id)
 }
 
 /// 联网搜索引擎目录（A-29）：设置页按此渲染分组清单与默认开关。

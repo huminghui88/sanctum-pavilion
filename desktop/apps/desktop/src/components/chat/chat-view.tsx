@@ -27,6 +27,7 @@ import {
   Presentation,
   RotateCw,
   ShieldAlert,
+  ShieldCheck,
   Trash2,
   Undo2,
   X,
@@ -897,6 +898,8 @@ function InlineCompactionDivider({ step }: { step: ProcessStep }) {
 type ActiveConfirm = ConfirmRequest & {
   onAllow: () => void
   onAllowAll: () => void
+  /** 「始终允许（本项目）」：落项目级 allow 规则后再执行（B-13） */
+  onAlwaysAllow: () => void
   onSkip: () => void
   /** 拒绝（计划审批专用：拒绝后本轮结束） */
   onReject: () => void
@@ -947,11 +950,17 @@ function ChangeConfirmCard({ req }: { req: ActiveConfirm }) {
       <pre className="mt-2 overflow-x-auto rounded-md border border-border bg-surface-sunken px-2.5 py-2 font-mono text-caption leading-relaxed whitespace-pre-wrap text-text-2">
         {req.detail}
       </pre>
-      <div className="mt-2 flex items-center gap-1.5">
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
         <Button variant="default" size="xs" onClick={req.onAllow}>
           <Check className="size-3" />
           允许
         </Button>
+        {req.rule ? (
+          <Button variant="secondary" size="xs" onClick={req.onAlwaysAllow}>
+            <ShieldCheck className="size-3" />
+            始终允许（本项目）
+          </Button>
+        ) : null}
         <Button variant="secondary" size="xs" onClick={req.onAllowAll}>
           本轮不再询问
         </Button>
@@ -959,6 +968,11 @@ function ChangeConfirmCard({ req }: { req: ActiveConfirm }) {
           跳过
         </Button>
       </div>
+      {req.rule ? (
+        <p className="mt-1.5 text-caption leading-relaxed text-text-3">
+          将记住：{req.rule.label}。仅对本项目后续匹配的请求生效；危险命令仍会逐次询问。
+        </p>
+      ) : null}
     </div>
   )
 }
@@ -1668,6 +1682,8 @@ export function ChatView({
     planMode: boolean
     thinking: string
     workspaceRoots: string[]
+    /** 项目级权限规则归属（B-13）：无项目为 null，后端不读写持久规则 */
+    projectId: string | null
   }
 
   /** 按会话记录解析目标配置：模型按 session.modelId 找供应商（回退首个可用模型），
@@ -1711,6 +1727,7 @@ export function ChatView({
         workspaceRoots: (project?.folders ?? [])
           .map((folder) => folder.path)
           .filter((path) => path.trim().length > 0),
+        projectId: targetSession.projectId,
       }
     },
     [getSession, providers, projects, sessions]
@@ -2021,6 +2038,7 @@ export function ChatView({
           allowAllRef.current[sessionId] = true
           resolveSessionConfirm(sessionId, "approved")
         },
+        onAlwaysAllow: () => resolveSessionConfirm(sessionId, "always"),
         onSkip: () => resolveSessionConfirm(sessionId, "skipped"),
         onReject: () => resolveSessionConfirm(sessionId, "rejected"),
         onAnswer: (answers) => resolveSessionConfirm(sessionId, "approved", answers),
@@ -2513,6 +2531,7 @@ export function ChatView({
       const turn: TurnResult = await runAgentFlow({
         sessionId,
         messageId: assistantId,
+        projectId: target.projectId,
         mode: target.mode,
         planMode: target.planMode,
         retrievalPlan: plan,
