@@ -29,6 +29,7 @@ use super::protocol::{
     PlanTodo, RetrievalHit, RetrievalRecord, TurnResult, TurnUsage, WrittenFile,
 };
 use super::prompt;
+use super::produced;
 use super::tools;
 use crate::mcp::client::McpToolRef;
 use crate::net::{
@@ -1037,6 +1038,58 @@ fn record_written(written: &mut Vec<WrittenFile>, file: WrittenFile) {
     written.push(file);
 }
 
+/// 轮末登记命令 / 脚本生成的交付文件（A-31）：最终回答引用了本轮新生成、
+/// 且未走 `write_file` 的工作区文件（典型：脚本生成的 SVG / PNG / PDF）时，
+/// 补一条 `file_write` 过程步骤，让产出页与「已生成」声明校验都看到它。
+/// 只认最终回答的引用 + 本轮 mtime + 非临时路径，避免把既有文件误当产出。
+fn register_generated_files(
+    ctx: &mut TurnCtx<'_>,
+    roots: &[String],
+    content: &str,
+    since_ms: i64,
+) {
+    let written: Vec<String> = ctx.written.iter().map(|file| file.path.clone()).collect();
+    for file in produced::referenced_generated_files(roots, content, since_ms, &written) {
+        let name = file
+            .path
+            .rsplit('/')
+            .next()
+            .unwrap_or(file.path.as_str())
+            .to_string();
+        let line_delta = format!("+{}", file.lines);
+        let step_id = ctx.create_step(
+            step_kind::FILE_WRITE,
+            &format!("生成文件 {name}"),
+            Some(json!({
+                "path": file.path,
+                "created": true,
+                "action": "create",
+                "lineDelta": line_delta,
+                "lines": file.lines,
+                "temporary": false,
+                "generated": true,
+            })),
+        );
+        ctx.emit(
+            event::STEP_DELTA,
+            json!({
+                "stepId": step_id,
+                "text": format!("由本轮命令生成并在回答中引用：{}（{} 行）", file.path, file.lines),
+            }),
+        );
+        ctx.finish_step(&step_id, false, None, None);
+        record_written(
+            &mut ctx.written,
+            WrittenFile {
+                path: file.path,
+                created: true,
+                line_delta,
+                temporary: false,
+            },
+        );
+    }
+}
+
 /* ============ 控制类工具 ============ */
 
 /// todo_write：全量替换任务清单（plan 步骤惰性创建）
@@ -1860,6 +1913,9 @@ pub async fn run_agent_turn(
         ctx.inject_steer_inputs();
     }
 
+    // 轮末登记命令 / 脚本生成的交付文件（A-31）：在 answer.start 之前补步骤，
+    // 产出页与跨轮 written 都能看到（如脚本生成的 SVG / PNG / PDF）。
+    register_generated_files(&mut ctx, &input.workspace_roots, &content, started_at);
     ctx.converge_open();
     let usage = TurnUsage {
         input_tokens: if ctx.last_prompt_tokens > 0 {

@@ -175,7 +175,7 @@ pub fn build_system_prompt(ctx: &PromptContext<'_>) -> String {
 
     // 交付文件契约（A-27）：防止模型只写临时脚本、却在最终回答里声称交付文件已生成
     sections.push(
-        "# 交付文件契约\n- 交付给用户的文件（文档、报表、用户点名要的脚本）必须用 write_file 写入工作区，路径用相对路径；不要用 run_command 的 shell 重定向 / Set-Content / Out-File 生成交付文件——这类写入不会进入产出页，也无法在会话中预览。\n- 只有 write_file / edit_file 成功返回后，才能说文件「已生成 / 已写入 / 已保存」；最终回答引用的文件必须是本轮真实写入的路径。\n- 如果只完成了分析、没有实际写入文件，明确说「尚未生成文件」，不要给出文件名或可点击文件引用。\n- temporary=true 只用于过程脚本 / 中间数据；最终交付文件不要标 temporary。"
+        "# 交付文件契约\n- 文本交付文件（文档、报表、用户点名要的脚本）必须用 write_file 写入工作区，路径用相对路径；不要用 run_command 的 shell 重定向 / Set-Content / Out-File 生成文本交付文件——这类写入无法可靠追踪。\n- 确需脚本生成的二进制 / 矢量交付物（PNG / PDF / SVG / 图表等）可以用 run_command 生成；命令成功后必须在最终回答中用行内代码或 Markdown 链接引用其工作区相对路径（系统据此登记产出页），不要把它改写成 write_file 的文本。\n- 只有 write_file / edit_file 成功返回、或 run_command 成功且产物文件确实存在时，才能说文件「已生成 / 已写入 / 已保存」；最终回答引用的文件必须是本轮真实生成的路径。\n- 如果只完成了分析、没有实际写入 / 生成文件，明确说「尚未生成文件」，不要给出文件名或可点击文件引用。\n- temporary=true 只用于过程脚本 / 中间数据；最终交付文件不要标 temporary，也不要放在 temp/ 等临时目录。"
             .to_string(),
     );
 
@@ -399,7 +399,11 @@ mod tests {
         let prompt = build_system_prompt(&ctx(&roots, &[], &[], false, false));
         assert!(prompt.contains("# 交付文件契约"), "{prompt}");
         assert!(
-            prompt.contains("只有 write_file / edit_file 成功返回后"),
+            prompt.contains("只有 write_file / edit_file 成功返回、或 run_command 成功且产物文件确实存在时"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("可以用 run_command 生成"),
             "{prompt}"
         );
         assert!(

@@ -1161,6 +1161,31 @@ type ArtifactRound = {
   artifacts: CodeArtifact[]
 }
 
+/** 解析写入行数变化（"+12" / "+3 / -1"）；旧消息没有总行数时用于累加回退 */
+function parseLineDelta(delta: string): { added: number; removed: number } | null {
+  const text = delta.trim()
+  if (!text.startsWith("+")) {
+    return null
+  }
+  const [addedPart, removedPart] = text.slice(1).split("/")
+  const added = Number(addedPart.trim())
+  if (!Number.isFinite(added)) {
+    return null
+  }
+  if (removedPart === undefined) {
+    return { added, removed: 0 }
+  }
+  const removedText = removedPart.trim()
+  if (!removedText.startsWith("-")) {
+    return null
+  }
+  const removed = Number(removedText.slice(1))
+  if (!Number.isFinite(removed)) {
+    return null
+  }
+  return { added, removed }
+}
+
 /**
  * 本轮智能体真实写入的工作区文件（过程块 file_write 步骤的事实来源，
  * 与后端 TurnResult.written 同源）：已批准且真实落盘的步骤逐个登记，
@@ -1172,6 +1197,8 @@ function collectWrittenFiles(process?: MessageProcess): CodeArtifact[] {
     return []
   }
   const byPath = new Map<string, CodeArtifact>()
+  /** 每个路径的累计总行数（新消息直接用后端 lines；旧消息按 lineDelta 累加） */
+  const lineTotals = new Map<string, number>()
   for (const step of process.steps) {
     if (step.kind !== "file_write" || !step.payload.path || step.payload.simulated) {
       continue
@@ -1181,12 +1208,28 @@ function collectWrittenFiles(process?: MessageProcess): CodeArtifact[] {
     }
     const path = step.payload.path
     const name = path.split("/").pop() ?? path
+    const delta = parseLineDelta(step.payload.lineDelta ?? "")
+    const prior = lineTotals.get(path)
+    let lines = prior ?? 0
+    if (typeof step.payload.lines === "number") {
+      // A-31：后端返回写入后的真实总行数（新建 / 修改都准确）
+      lines = step.payload.lines
+      lineTotals.set(path, lines)
+    } else if (delta && prior !== undefined) {
+      // 旧消息：从首次创建的 +N 起，按后续 +A / -R 累计
+      lines = Math.max(0, prior + delta.added - delta.removed)
+      lineTotals.set(path, lines)
+    } else if (delta && step.payload.created && delta.removed === 0) {
+      // 旧消息：首次创建即 "+N"（旧文件为空，新增行数就是总行数）
+      lines = delta.added
+      lineTotals.set(path, lines)
+    }
     byPath.set(path, {
       id: `ws:${path}`,
       name,
       language: name.includes(".") ? (name.split(".").pop() ?? "") : "",
       code: "",
-      lines: 0,
+      lines,
       workspacePath: path,
       ...(step.payload.temporary ? { temporary: true } : {}),
     })

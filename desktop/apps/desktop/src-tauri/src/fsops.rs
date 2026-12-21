@@ -42,6 +42,8 @@ pub struct FsWriteOutcome {
     pub created: bool,
     /// 写入后的文件字节数
     pub size: u64,
+    /// 写入后的文件总行数（按 `\n` 计，与文件预览口径一致）
+    pub lines: usize,
     /// 行数变化摘要（"+12 / -3"；新建为 "+N"）
     pub line_delta: String,
     pub patch: Vec<DiffHunk>,
@@ -381,6 +383,7 @@ pub fn write_file(
         path: rel,
         created,
         size,
+        lines: final_text.split('\n').count(),
         line_delta: rows_delta(&old_text, &final_text),
         patch: diff_lines(&old_text, &final_text),
     })
@@ -474,6 +477,7 @@ pub fn edit_file(
         path: rel,
         created: false,
         size,
+        lines: final_text.split('\n').count(),
         line_delta: rows_delta(&old_text, &final_text),
         patch: diff_lines(&old_text, &final_text),
     })

@@ -191,6 +191,7 @@ pub fn write_file(roots: &[String], args: &Value) -> ToolOutcome {
             ToolOutcome::simple(text).with_payload(json!({
                 "path": outcome.path,
                 "lineDelta": outcome.line_delta,
+                "lines": outcome.lines,
                 "created": outcome.created,
                 "action": if outcome.created { "create" } else { "overwrite" },
                 "temporary": args.get("temporary").and_then(Value::as_bool).unwrap_or(false),
@@ -222,6 +223,7 @@ pub fn edit_file(roots: &[String], args: &Value) -> ToolOutcome {
             ToolOutcome::simple(text).with_payload(json!({
                 "path": outcome.path,
                 "lineDelta": outcome.line_delta,
+                "lines": outcome.lines,
                 "created": false,
                 "action": "edit",
                 "temporary": args.get("temporary").and_then(Value::as_bool).unwrap_or(false),

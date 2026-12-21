@@ -2,6 +2,32 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-21 · 第三十六轮：产出卡行数修复 + 命令生成交付文件登记（A-31）
+
+**目标**：修复产出页「内容正确但行数全是 0」；把由命令 / 脚本生成、且被最终回答引用的交付文件（如 SVG）补登进产出页，同时不把 `temp/` 下的生成脚本当交付物。
+
+### 根因
+
+- 前端 `collectWrittenFiles` 对工作区文件固定写 `lines: 0`；后端 `FsWriteOutcome` 只有 `lineDelta`（`+N` / `+A / -R`）没有写入后的总行数，卡片无从显示真实行数。
+- 产出页只收集 `file_write` 步骤。用户实测会话 `s-mxwoocbg-1` 的 `mllm-training-flow.svg` 由 `python temp/gen_svg.py` 生成（`run_command`），没有 `file_write` 步骤；最终回答虽列出该交付物，产出页只显示 md / html。生成脚本在 `temp/` 属过程文件，SVG 本身不是临时文件。
+
+### 变更
+
+1. **写入结果补总行数（`fsops` / `tools::workspace`）**：`FsWriteOutcome` 新增 `lines`（按 `\n` 计，与预览口径一致），`write_file` / `edit_file` 计算并经步骤 payload 的 `lines` 下发。
+2. **产出卡行数（`chat-view.tsx`）**：`StepPayload.lines` + `collectWrittenFiles` 用后端总行数；旧消息没有 `lines` 时按「首次创建 `+N`、后续 `+A / -R` 累加」回退（历史 md / html 不再显示 0）。
+3. **命令 / 脚本生成交付物登记（新 `agent/produced.rs` + `loop`）**：
+   - 从最终回答的行内代码 / Markdown 本地链接提取工作区相对文件引用；跳过代码围栏、URL / 盘符 / 绝对路径 / `..` / 隐藏 / 临时路径。
+   - 只登记「本轮 mtime 之后 + 工作区真实存在 + 未在 `write_file` 登记」的文件；文本类读总行数，二进制记 0。
+   - 轮末在 `answer.start` 前补一条 `file_write` 步骤（`generated: true`）并 `record_written`，产出页 / 跨轮 `written` / 「已生成」声明校验同时收口。
+4. **提示词交付契约**：文本交付物仍必须 `write_file`；确需脚本生成的二进制 / 矢量交付物（PNG / PDF / SVG / 图表）允许 `run_command`，但必须在最终回答中引用相对路径并确认产物存在。
+5. **单测**：`produced` 4 组（引用提取 / 路径拒绝 / 临时路径 / 新文件发现 + 去重 + 未引用 + temp 过滤）；`prompt` 契约断言更新。
+
+### 验证
+
+- `cargo test --lib` **241 项全绿**（4 ignored）；`cargo check` 0 警告。
+- 前端 `npm run typecheck` / `npm run lint`（0/0）/ `npm run build` ✅。
+- GUI 验收通过（2026-12-21 用户实测）：产出页文件行数与预览一致；脚本生成的 SVG 已登记进产出页并可打开预览，回答不再触发「没有实际写入记录」误报；`temp/` 下的生成脚本仍不进产出页；旧会话 md / html 行数回退不为 0。
+
 ## 2026-12-21 · 第三十五轮：技能装载与工具结果呈现修复（A-30，全部即时 + 技能步摘要 + 真实耗时）
 
 **目标**：消除合成打字机对智能体循环的阻塞——工具结果（技能 / 文件 / 命令 / 搜索）一律单条 `step.delta` 一次送达；技能步在时间线只显示摘要，模型仍收 SKILL.md 全文；串行步骤耗时按真实执行统计。

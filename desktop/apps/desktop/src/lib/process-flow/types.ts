@@ -121,6 +121,10 @@ export type StepPayload = {
   path?: string
   /** 写入类步骤的行数变化（+12 / -3） */
   lineDelta?: string
+  /** 写入后的文件总行数（A-31：产出卡行数；旧消息缺省） */
+  lines?: number
+  /** 由命令 / 脚本生成的交付文件（A-31：轮末补登记，非 write_file 工具步骤） */
+  generated?: boolean
   /** 写入类操作（create / overwrite / edit；真实写入步骤携带） */
   action?: string
   /** 是否新建文件（真实写入步骤） */
