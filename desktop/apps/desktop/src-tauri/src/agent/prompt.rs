@@ -36,6 +36,9 @@ pub struct PromptContext<'a> {
     pub web_search_note: Option<&'a str>,
     /// 会话选用的专家（A-03）——persona 与领域约束段；None = 无专家态
     pub expert: Option<&'a ExpertConfig>,
+    /// 本轮执行指令模板（A-06：`commands::section_for_turn` 渲染好的
+    /// 「# 当前执行指令」段）；None = 本轮未使用 `/` 指令
+    pub command_section: Option<&'a str>,
 }
 
 pub fn build_system_prompt(ctx: &PromptContext<'_>) -> String {
@@ -111,6 +114,15 @@ pub fn build_system_prompt(ctx: &PromptContext<'_>) -> String {
         }
         lines.push("- 专家约束在本会话内优先于你的默认表达风格，但不覆盖下述工作方式、安全与审批规则；冲突时以后者为准。".to_string());
         sections.push(lines.join("\n"));
+    }
+
+    // 执行指令（A-06）：本轮 `/` 指令对应的工作方式模板紧随专家段（只补充工作
+    // 方式，不覆盖后文安全 / 审批 / 计划模式纪律——模板内已写明优先级）
+    if let Some(command_section) = ctx.command_section {
+        let section = command_section.trim();
+        if !section.is_empty() {
+            sections.push(section.to_string());
+        }
     }
 
     // 知识库
@@ -263,6 +275,7 @@ mod tests {
             web_search_enabled: false,
             web_search_note: None,
             expert: None,
+            command_section: None,
         }
     }
 
@@ -290,6 +303,27 @@ mod tests {
         // 无专家态：段不出现（验收：删除专家后回退无专家）
         let bare = build_system_prompt(&ctx(&roots, &[], &[], false, false));
         assert!(!bare.contains("# 当前专家"), "{bare}");
+    }
+
+    #[test]
+    fn prompt_injects_exec_command_section() {
+        let roots = vec!["D:/proj".to_string()];
+        let mut base = ctx(&roots, &[], &[], false, false);
+        let section = "# 当前执行指令\n- 用户本轮通过 /review 指令（审查代码）指定了工作方式；用户参数：src/。\n\n## /review 审查代码\n- 默认只读，不修改文件。";
+        base.command_section = Some(section);
+        let prompt = build_system_prompt(&base);
+        assert!(prompt.contains("# 当前执行指令"), "{prompt}");
+        assert!(prompt.contains("## /review 审查代码"), "{prompt}");
+        assert!(prompt.contains("用户参数：src/"), "{prompt}");
+        // 段位：身份 / 环境之后、工作方式之前（先定人格与指令，再谈通用纪律）
+        let at = prompt.find("# 当前执行指令").unwrap();
+        assert!(at > prompt.find("# 环境").unwrap());
+        assert!(at < prompt.find("# 工作方式").unwrap());
+        // 无指令 / 空白段：整段不出现
+        let bare = build_system_prompt(&ctx(&roots, &[], &[], false, false));
+        assert!(!bare.contains("# 当前执行指令"), "{bare}");
+        base.command_section = Some("   ");
+        assert!(!build_system_prompt(&base).contains("# 当前执行指令"));
     }
 
     #[test]

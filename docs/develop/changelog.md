@@ -2,6 +2,34 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-21 · 第四十一轮：执行指令语义化（A-06，2026-12-21 含 GUI 验收）
+
+**目标**：12 条 `/` 指令不再只是把指令名拼进请求文案——保留全部指令，11 条映射为后端工作方式模板并在本轮系统提示词生效，`/compact` 保持前端本地压缩；指令表文档化，确保每条指令都有可观察行为。
+
+### ZCode 依据（本轮核实）
+
+- **内置 prompt 型命令** `apps/zcode-cli/packages/bootstrap/src/builtin-prompt-command.ts`：`/init`、`/workflow` 由 bootstrap 展开成完整提示词（任务 / 流程 / 输出要求）后进入普通 runtime turn，`$ARGUMENTS` 替换用户参数，命令正文与技能随 CLI 内置。
+- **自定义指令** `apps/zcode-cli/docs/design/v2/custom-commands.md`：Markdown prompt 模板（frontmatter `description` / `argument-hint`），正文作为 hidden model-visible command context 影响下一轮；`$ARGUMENTS` / `$1` / `$2` 替换；命令不能绕过工具权限、计划模式与审批（`allowed-tools` 只做 invocation 级授权）。
+- **方寸阁裁剪**：不引入用户自定义指令文件 / `allowed-tools` / 模型覆盖；内置模板由后端 `agent/commands.rs` 权威维护，前端只保留展示元数据（名称 / 描述 / 图标）；`/compact` 是本地控制命令，不进模板表。
+
+### 变更
+
+1. **新 `agent/commands.rs`**：11 条模板表（review / fix / test / refactor / doc / summary / polish / commit / run / goal / workflow），每条含 `{args}` 占位；`section_for_turn` 只读最后一条 user 消息的 command refs，支持多指令合并；`extract_args` 取第一个 token 之后的文本并剔除其它指令 token，token 前后边界与前端 tokenizer 同口径（`/reviewx`、URL 路径、邮箱不误判），连续空格折叠、保留换行。
+2. **提示词注入（`prompt.rs` / `loop.rs`）**：`PromptContext.command_section` 在专家段后、工作方式段前注入「# 当前执行指令」；模板内与段首均声明只补充工作方式，不覆盖安全 / 审批 / 计划模式 / 交付文件契约；轮首由 `commands::section_for_turn(&input.turns)` 渲染，历史轮不重复注入。
+3. **指令语义**：`/review` 默认只读审查未提交改动；`/fix` 根因 → 最小修复 → 验证；`/test` 遵循现有测试框架并覆盖边界；`/refactor` 先建行为基线；`/doc` 只写可证实行为；`/summary` / `/polish` 约束输出结构；`/commit` 检查 diff → 只暂存相关文件 → Conventional Commits 中文信息 → `git commit`（不 push）；`/run` 直接 `run_command`；`/goal` 建 todo 清单与完成标准；`/workflow` 分步执行并明确不启动子代理 / 动态工作流。
+4. **前端展示元数据（`composer-context.ts`）**：commit / goal / workflow 描述按真实行为更新（「创建一次不推送的提交」「复述目标 + 任务清单」「分步执行」）。
+5. **文档**：新 [commands.md](./commands.md)（机制 / ZCode 依据 / 12 条指令表 / 示例 / 维护约定）；README 索引、architecture §6.8、todo A-06 同步。
+
+### 验证
+
+- `cargo test --lib` **279 passed / 4 ignored**（新增 commands 6 项 + prompt 注入 1 项）；`cargo check` 0 警告。
+- 前端 `npm run typecheck` / `npm run lint`（0/0）/ `npm run build` ✅。
+- GUI 验收（2026-12-21 用户实测通过）：`/review` 只读审查并列出发现；`/run git status` 真实执行；`/fix` 走根因 → 最小修复 → 验证；`/commit` 查看 diff 后直接提交（不 push）；`/goal` / `/workflow` 建立并推进任务清单；无「只拼文案」的指令。
+
+### 待办（下轮）
+
+- 后续候选：A-07 终端面板真实化 / A-08 PDF 结构化解析、A-11 前端测试、A-12 ErrorBoundary、A-18 验收收尾，或 B-16 / B-18。
+
 ## 2026-12-21 · 第四十轮：项目级权限规则持久化（B-13，2026-12-21 含 GUI 验收）
 
 **目标**：审批卡新增「始终允许（本项目）」——把用户的放行决定按项目维度落 kv，新会话 / 后续同类调用不再重复询问；审批链变为「危险命令强制询问 → 项目 allow 规则 → 逐次询问」；设置页可查看 / 删除规则。无项目会话不落盘（无稳定作用域，保留「本轮不再询问」）。

@@ -9,12 +9,14 @@
 //! - `protocol`：事件信封与 IPC 契约类型（serde 形状单测守护）；
 //! - `history`：provider 无关历史 → 双协议线上格式的纯投影；
 //! - `prompt`：会话系统提示词构建；
+//! - `commands`：执行指令（`/review` 等）→ 本轮系统提示词工作方式模板（A-06）；
 //! - `produced`：轮末登记命令 / 脚本生成的交付文件（A-31）；
 //! - `compact`：轮内上下文压缩（microcompact + reactive 摘要；A-04/B-03）；
 //! - `title`：会话标题生成的提示词与输出清洗（B-12）；
 //! - `tools`：工具注册表（schema / 步骤描述 / 风险分类 / 真实执行）；
 //! - `loop`（raw identifier）：轮次循环（模型步 + 工具批次 + 审批闸门 + 中断收敛）。
 
+pub mod commands;
 pub mod compact;
 pub mod history;
 pub mod produced;

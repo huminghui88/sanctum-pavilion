@@ -23,6 +23,7 @@ use serde_json::{json, Value};
 use tauri::ipc::Channel;
 use tokio::sync::{mpsc, Notify};
 
+use super::commands;
 use super::compact;
 use super::protocol::{
     event, step_kind, AgentRunInput, ConfirmRequest, ConfirmResponse, ConfirmVerdict, Envelope,
@@ -1709,6 +1710,9 @@ pub async fn run_agent_turn(
         .expert_id
         .as_deref()
         .and_then(|id| crate::experts::load_expert(&state.db.lock(), id));
+    // 执行指令（A-06）：最后一条 user 消息携带 command ref 时，把对应模板注入
+    // 本轮系统提示词；`/compact` 由前端本地执行并在发送前移除，不会到这里。
+    let command_section = commands::section_for_turn(&input.turns);
     let shell = if cfg!(windows) { prompt::SHELL_WINDOWS } else { prompt::SHELL_UNIX };
     let system = prompt::build_system_prompt(&prompt::PromptContext {
         plan_mode: input.plan_mode,
@@ -1724,6 +1728,7 @@ pub async fn run_agent_turn(
         web_search_enabled,
         web_search_note: web_search_note.as_deref(),
         expert: expert.as_ref(),
+        command_section: command_section.as_deref(),
     });
 
     let mut ctx = TurnCtx {

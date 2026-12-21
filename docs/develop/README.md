@@ -8,6 +8,7 @@
 | 文件 | 内容 |
 | --- | --- |
 | [architecture.md](./architecture.md) | 最新版架构：技术栈、monorepo 结构、目录约定、状态管理、服务层、图标管道、主题系统、UI 适配规范、桌面端（Tauri 2）架构与命令 |
+| [commands.md](./commands.md) | 会话 `/` 执行指令表：触发、行为模板、示例与维护约定（A-06） |
 | [todo.md](./todo.md) | 开发任务清单：自身欠账（表 A）与对标 ZCode 的待开发项（表 B），按阶段排序、带验收标准 |
 
 ## 快速开始
