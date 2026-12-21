@@ -28,9 +28,12 @@ pub struct PromptContext<'a> {
     pub shell_name: &'static str,
     /// 已接入的 MCP 服务器（名称, 工具数）——外部工具面说明（A-01）
     pub mcp_servers: &'a [(String, usize)],
-    /// 联网抓取工具面（B-10 修订）：web_fetch 由设置总开关决定；联网检索由已启用
-    /// 技能驱动（不内置付费搜索源）
+    /// 联网抓取工具面（A-29）：总开关默认关闭
     pub web_fetch_enabled: bool,
+    /// 原生搜索工具面（A-29）：总开关开启且至少一个引擎启用
+    pub web_search_enabled: bool,
+    /// 已启用引擎 / 默认组合说明（`web_search` 不可用时为 None）
+    pub web_search_note: Option<&'a str>,
     /// 会话选用的专家（A-03）——persona 与领域约束段；None = 无专家态
     pub expert: Option<&'a ExpertConfig>,
 }
@@ -69,12 +72,19 @@ pub fn build_system_prompt(ctx: &PromptContext<'_>) -> String {
     } else {
         "当前没有可用的工作目录"
     };
-    // 联网说明（B-10 修订）：无内置搜索工具——检索走已启用的搜索类技能，用
-    // web_fetch 抓技能给出的搜索引擎结果页 URL（或运行技能包自带聚合脚本）
+    // 联网说明（A-29）：搜索为应用原生能力（多引擎聚合），抓取用于具体页面正文
     let web_note = if ctx.web_fetch_enabled {
-        Some(
-            "- 联网：web_fetch 可抓取公开网页正文（转 Markdown）；没有内置搜索工具——需要联网检索时，先装载已启用的搜索类技能（如 multi-search-engine），按其说明用 web_fetch 抓取各搜索引擎结果页 URL，或运行技能包自带的聚合脚本；引用网络内容时必须以 Markdown 链接标注来源 URL；需要登录或内网的地址不可抓取。".to_string(),
-        )
+        let search_note = if ctx.web_search_enabled {
+            format!(
+                "；需要联网检索时优先用 web_search（多引擎聚合、跨引擎去重并标注来源）；{}",
+                ctx.web_search_note.unwrap_or("")
+            )
+        } else {
+            "；当前没有可用的搜索引擎，只能直接抓取已知 URL".to_string()
+        };
+        Some(format!(
+            "- 联网：web_fetch 可抓取公开网页正文（转 Markdown）{search_note}引用网络内容时必须以 Markdown 链接标注来源 URL；需要登录或内网的地址不可抓取。"
+        ))
     } else {
         None
     };
@@ -129,10 +139,13 @@ pub fn build_system_prompt(ctx: &PromptContext<'_>) -> String {
                 }
             })
             .collect();
-        // 联网指引分口径（B-10 修订）：有 web_fetch 时按技能说明抓搜索页 / 页面；
-        // 无 web_fetch 时保留脚本抓取兜底。zip 技能包附件已随技能目录落盘（A-28）。
-        let net_note = if ctx.web_fetch_enabled {
-            "技能需要联网查询时，按技能说明用 web_fetch 抓取搜索引擎结果页 URL 或目标页面（以本轮工具面为准）；技能包自带的脚本 / references 已随技能目录落盘，装载结果会给出技能目录，脚本用 run_command 执行，附件用 read_file 读取。"
+        // 联网指引分口径（A-29）：优先内置 web_search，抓取用于具体页面；
+        // 仅抓取时按技能说明直接抓 URL；无联网工具时保留脚本兜底。
+        // zip 技能包附件已随技能目录落盘（A-28）。
+        let net_note = if ctx.web_search_enabled {
+            "技能需要联网查询时，优先用内置 web_search 检索、需要具体页面再用 web_fetch 打开（以本轮工具面为准）；技能包自带的脚本 / references 已随技能目录落盘，装载结果会给出技能目录，脚本用 run_command 执行，附件用 read_file 读取。"
+        } else if ctx.web_fetch_enabled {
+            "技能需要联网查询时，按技能说明用 web_fetch 抓取目标页面（以本轮工具面为准；当前没有可用的内置搜索引擎）；技能包自带的脚本 / references 已随技能目录落盘，装载结果会给出技能目录，脚本用 run_command 执行，附件用 read_file 读取。"
         } else {
             "技能需要运行脚本或联网查询时：先用 write_file 在工作区按 SKILL.md 写入脚本，再用 run_command 执行（curl / Invoke-WebRequest / python / node 等）；zip 技能包自带的脚本 / references 随技能目录落盘，装载结果会给出技能目录；不要因为缺少专用网页工具而拒绝执行技能流程。"
         };
@@ -174,9 +187,12 @@ pub fn build_system_prompt(ctx: &PromptContext<'_>) -> String {
         );
     }
 
-    // 计划模式（只读清单按联网抓取面动态补齐，B-10 修订）
+    // 计划模式（只读清单按联网工具面动态补齐，A-29）
     if ctx.plan_mode {
         let mut readonly = "list_files / read_file / kb_list / kb_search / todo_write / load_skill".to_string();
+        if ctx.web_search_enabled {
+            readonly.push_str(" / web_search");
+        }
         if ctx.web_fetch_enabled {
             readonly.push_str(" / web_fetch");
         }
@@ -244,6 +260,8 @@ mod tests {
             shell_name: SHELL_WINDOWS,
             mcp_servers: &[],
             web_fetch_enabled: false,
+            web_search_enabled: false,
+            web_search_note: None,
             expert: None,
         }
     }
@@ -409,24 +427,39 @@ mod tests {
         assert!(!bare.contains("web_search"), "{bare}");
         assert!(bare.contains("不要因为缺少专用网页工具而拒绝执行技能流程"), "{bare}");
 
-        // 开启：环境行说明「无内置搜索工具、检索走技能 + web_fetch」+ 来源纪律
-        let mut web = ctx(&roots, &[], &skills, false, false);
-        web.web_fetch_enabled = true;
-        let prompt = build_system_prompt(&web);
+        // 仅抓取：说明没有可用搜索引擎，但 web_fetch 可用
+        let mut fetch_only = ctx(&roots, &[], &skills, false, false);
+        fetch_only.web_fetch_enabled = true;
+        let prompt = build_system_prompt(&fetch_only);
         assert!(prompt.contains("web_fetch 可抓取公开网页正文"), "{prompt}");
-        assert!(prompt.contains("没有内置搜索工具"), "{prompt}");
-        assert!(prompt.contains("multi-search-engine"), "{prompt}");
+        assert!(prompt.contains("当前没有可用的搜索引擎"), "{prompt}");
         assert!(prompt.contains("必须以 Markdown 链接标注来源 URL"), "{prompt}");
         assert!(prompt.contains("技能需要联网查询时，按技能说明用 web_fetch"), "{prompt}");
         assert!(prompt.contains("技能包自带的脚本 / references 已随技能目录落盘"), "{prompt}");
         assert!(!prompt.contains("web_search"), "{prompt}");
-        assert!(!prompt.contains("缺少专用网页工具"), "{prompt}");
+        assert!(!prompt.contains("没有内置搜索工具"), "{prompt}");
 
-        // 计划模式：只读清单按联网抓取面动态补齐
+        // 抓取 + 原生搜索：环境行列出默认组合与引擎说明，技能段优先 web_search
+        let mut web = ctx(&roots, &[], &skills, false, false);
+        web.web_fetch_enabled = true;
+        web.web_search_enabled = true;
+        web.web_search_note = Some(
+            "搜索引擎（已启用）：必应中国（bing-cn）、百度（baidu）；web_search 省略 engines 时默认查 必应中国 / 百度 / DuckDuckGo（单次最多 4 个）。",
+        );
+        let prompt = build_system_prompt(&web);
+        assert!(prompt.contains("web_search（多引擎聚合"), "{prompt}");
+        assert!(prompt.contains("默认查 必应中国 / 百度 / DuckDuckGo"), "{prompt}");
+        assert!(prompt.contains("多引擎聚合"), "{prompt}");
+        assert!(prompt.contains("必须以 Markdown 链接标注来源 URL"), "{prompt}");
+        assert!(prompt.contains("技能需要联网查询时，优先用内置 web_search"), "{prompt}");
+        assert!(!prompt.contains("没有内置搜索工具"), "{prompt}");
+
+        // 计划模式：只读清单按联网工具面动态补齐
         let mut plan_web = ctx(&roots, &[], &skills, true, false);
         plan_web.web_fetch_enabled = true;
+        plan_web.web_search_enabled = true;
         let prompt = build_system_prompt(&plan_web);
-        assert!(prompt.contains("todo_write / load_skill / web_fetch），"), "{prompt}");
+        assert!(prompt.contains("todo_write / load_skill / web_search / web_fetch），"), "{prompt}");
         let prompt = build_system_prompt(&ctx(&roots, &[], &skills, true, false));
         assert!(prompt.contains("todo_write / load_skill），"), "{prompt}");
     }

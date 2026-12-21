@@ -421,18 +421,40 @@ export type McpImportResult =
   | { ok: true; entries: McpImportEntry[]; /** 缺少启动命令或服务地址而跳过的条目数 */ skipped: number }
   | { ok: false; error: string }
 
-/* ============ 联网抓取（B-10 修订） ============ */
+/* ============ 联网（A-29：抓取 + 原生多引擎搜索） ============ */
 
 /** 设置 → 联网 的持久化配置（kv 键 fangcun-web-tools，后端轮首现读）。
- *  联网检索不内置搜索源（无 API Key）——由已启用的搜索类技能驱动；
- *  历史 searchProvider / searchApiKey 字段不再读取。 */
+ *  v2 结构：旧版无 version 的配置在前后端都一次性迁移为关闭（旧默认 true
+ *  是面板自动落库的，不代表用户选择）。引擎缺失时按目录的 defaultOn 回落。 */
 export type WebToolsSettings = {
-  /** 总开关：关闭则 web_fetch 不进工具面（下一轮生效） */
+  version: 2
+  /** 总开关（默认关闭）：关闭则 web_fetch / web_search 都从工具面移除 */
   enabled: boolean
+  /** 引擎 id → 显式开关；未出现的 id 用引擎目录的 defaultOn */
+  engines: Record<string, boolean>
 }
 
+export const WEB_TOOLS_VERSION = 2 as const
+
 export const DEFAULT_WEB_TOOLS_SETTINGS: WebToolsSettings = {
-  enabled: true,
+  version: WEB_TOOLS_VERSION,
+  enabled: false,
+  engines: {},
+}
+
+export type WebEngineGroup = "cn" | "global" | "vertical"
+export type WebEngineAntibot = "low" | "medium" | "high"
+export type WebEngineAccess = "direct" | "intl"
+
+/** 后端引擎目录（IPC web_engines）：设置页分组清单的唯一显示数据源 */
+export type WebEngineInfo = {
+  id: string
+  name: string
+  group: WebEngineGroup
+  note: string
+  antibot: WebEngineAntibot
+  access: WebEngineAccess
+  defaultOn: boolean
 }
 
 

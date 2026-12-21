@@ -8,6 +8,7 @@ pub mod command;
 pub mod kb;
 pub mod search;
 pub mod web;
+pub mod web_search;
 pub mod workspace;
 
 use serde_json::{json, Value};
@@ -176,8 +177,8 @@ fn grep_spec() -> ToolSpec {
 /// 它不按「是否关联项目」判断，只按「是否有地方读写 / 执行」判断；has_attachments
 /// 让无工作区根的会话也能用 read_file / grep 读取附件库；kb_enabled 决定知识库
 /// 工具；plan_mode 决定是否暴露 exit_plan_mode；has_skills 决定 load_skill；
-/// web_fetch_enabled 为联网抓取门控（B-10，设置 → 联网 总开关；联网检索由已
-/// 启用技能驱动，不内置搜索源）；mcp_specs 为已启用 MCP 服务器的外部工具面
+/// web_fetch_enabled / web_search_enabled 为联网门控（A-29：总开关默认关闭；
+/// 搜索还需至少一个引擎开启）；mcp_specs 为已启用 MCP 服务器的外部工具面
 /// （A-01，命名空间 mcp__ 前缀）。
 pub fn registry(
     has_workspace: bool,
@@ -186,6 +187,7 @@ pub fn registry(
     plan_mode: bool,
     has_skills: bool,
     web_fetch_enabled: bool,
+    web_search_enabled: bool,
     mcp_specs: &[ToolSpec],
 ) -> Vec<ToolSpec> {
     let mut specs = Vec::new();
@@ -373,13 +375,37 @@ pub fn registry(
     if web_fetch_enabled {
         specs.push(tool(
             "web_fetch",
-            "抓取一个公开网页，提取正文并转为 Markdown 返回。\n- 仅支持 http/https 公网地址；http 自动升级为 https；需要登录或内网 / 本地地址不可抓取（本地服务请改用 run_command 执行 curl）。\n- 联网搜索没有内置搜索工具：按已启用的搜索类技能（如 multi-search-engine）的说明，用本工具抓取各搜索引擎结果页 URL（如 https://cn.bing.com/search?q=... ），或运行技能包自带的聚合脚本。\n- 跨站 / 降级重定向不会自动跟随，会返回重定向 URL，需要时请用该 URL 重新调用。\n- 同一 URL 的结果缓存 15 分钟；正文超过 20KB 截断。\n- 抓取会把请求发送到本地网络之外（中风险，confirm 模式下逐次征求确认）。\n入参：url（必填）。",
+            "抓取一个公开网页，提取正文并转为 Markdown 返回。\n- 仅支持 http/https 公网地址；http 自动升级为 https；需要登录或内网 / 本地地址不可抓取（本地服务请改用 run_command 执行 curl）。\n- 需要联网检索时优先用 web_search（内置多引擎聚合）；拿到结果 URL 后再用本工具读取正文。\n- 跨站 / 降级重定向不会自动跟随，会返回重定向 URL，需要时请用该 URL 重新调用。\n- 同一 URL 的结果缓存 15 分钟；正文超过 20KB 截断。\n- 抓取会把请求发送到本地网络之外（中风险，confirm 模式下逐次征求确认）。\n入参：url（必填）。",
             json!({
                 "type": "object",
                 "properties": {
                     "url": { "type": "string", "description": "要抓取的网页 URL（http/https）" }
                 },
                 "required": ["url"]
+            }),
+        ));
+    }
+    if web_search_enabled {
+        specs.push(tool(
+            "web_search",
+            "聚合多个搜索引擎的公开结果并去重返回（标题 / URL / 来源引擎 / 摘要）。\n- engines 可选：指定 1–4 个已启用引擎 id；省略时查默认组合（必应中国 / 百度 / DuckDuckGo，按开关过滤后顺延）。\n- time 可选：h / d / w / m / y，仅 Google 系 / 搜狗 / DuckDuckGo 生效。\n- limit 可选：每引擎结果条数（1–10，默认 8）；跨引擎去重后最多返回 30 条。\n- 搜索会把查询发送到已启用的固定搜索引擎（低风险，不逐次审批；总开关即授权）。\n- 引用结果必须以 Markdown 链接标注来源 URL；需要正文时用 web_fetch 打开具体结果页。\n入参：query（必填）。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "搜索关键词（支持 site: / filetype: 等操作符）" },
+                    "engines": {
+                        "type": "array",
+                        "description": "指定引擎 id（1–4 个，须已启用）；省略用默认组合",
+                        "items": { "type": "string" }
+                    },
+                    "time": {
+                        "type": "string",
+                        "description": "时间过滤：h 小时 / d 天 / w 周 / m 月 / y 年（仅部分引擎生效）",
+                        "enum": ["h", "d", "w", "m", "y"]
+                    },
+                    "limit": { "type": "integer", "description": "每引擎结果条数（1–10，默认 8）" }
+                },
+                "required": ["query"]
             }),
         ));
     }
@@ -588,6 +614,25 @@ pub fn describe(
                 concurrency: Concurrency::Parallel,
             }
         }
+        "web_search" => {
+            let query = args.get("query").and_then(Value::as_str).unwrap_or("");
+            let short = web_search::short_query(query, 40);
+            let engines = args.get("engines").cloned().unwrap_or(Value::Null);
+            Descriptor {
+                kind: crate::agent::protocol::step_kind::TOOL_CALL,
+                title: format!("搜索网络 {short}"),
+                payload: json!({
+                    "args": format!("web_search {short}"),
+                    "query": query,
+                    "engines": engines,
+                }),
+                // 低风险（A-29）：目标是用户已开启的固定引擎集合，总开关即授权；
+                // 与 ZCode WebSearch 低风险 / WebFetch 中风险的分离同构。
+                risk: Risk::Low,
+                control: Control::None,
+                concurrency: Concurrency::Parallel,
+            }
+        }
         "exit_plan_mode" => Descriptor {
             kind: crate::agent::protocol::step_kind::THINKING,
             title: "制定实施计划".to_string(),
@@ -736,7 +781,34 @@ pub async fn execute(
             .await
         }
         "load_skill" => load_skill(input, args),
-        "web_fetch" => web::fetch_tool(args).await,
+        "web_fetch" => {
+            // 端到端门控（A-29）：工具面已裁剪，这里再拦一次模型幻觉调用。
+            // 锁只在小作用域内取，绝不跨 await 持锁（A-24）。
+            let config = {
+                let conn = state.db.lock();
+                web::load_web_config(&conn)
+            };
+            if !config.enabled {
+                ToolOutcome::error("联网能力已关闭（设置 → 联网）；本轮未执行网页抓取。")
+            } else {
+                web::fetch_tool(args).await
+            }
+        }
+        "web_search" => {
+            let config = {
+                let conn = state.db.lock();
+                web::load_web_config(&conn)
+            };
+            if !config.enabled {
+                ToolOutcome::error("联网能力已关闭（设置 → 联网）；本轮未执行搜索。")
+            } else if !web_search::any_enabled(&config) {
+                ToolOutcome::error(
+                    "联网已开启，但没有任何已启用的搜索引擎（设置 → 联网 → 搜索引擎）。",
+                )
+            } else {
+                web_search::search_tool(&config, args).await
+            }
+        }
         other => ToolOutcome::error(format!("未实现的工具：{other}")),
     }
 }
@@ -986,7 +1058,9 @@ fn load_skill(input: &AgentRunInput, args: &Value) -> ToolOutcome {
         return ToolOutcome::error(format!("技能「{}」没有 SKILL.md 内容（仅登记未导入正文）", skill.name));
     };
     const SKILL_MAX_CHARS: usize = 16_000;
-    let body = if content.chars().count() > SKILL_MAX_CHARS {
+    let full_chars = content.chars().count();
+    let truncated = full_chars > SKILL_MAX_CHARS;
+    let body = if truncated {
         format!(
             "{}\n（技能文档超长，已按 {SKILL_MAX_CHARS} 字上限截断）",
             content.chars().take(SKILL_MAX_CHARS).collect::<String>()
@@ -1004,7 +1078,7 @@ fn load_skill(input: &AgentRunInput, args: &Value) -> ToolOutcome {
             .map(|root| root.join(crate::paths::sanitize_skill_id(&skill.id)))
             .filter(|dir| dir.is_dir())
     };
-    let directory_note = match base_dir {
+    let directory_note = match &base_dir {
         Some(dir) => format!(
             "\n技能目录（绝对路径）：{}\n技能包内的 scripts / references 已随技能包落盘：脚本用 run_command 执行（如 `python \"{}/scripts/xxx.py\" …`，路径含空格时加引号）；附件用 read_file 读取，路径写 `{}/<相对路径>`（技能包目录对智能体只读）。\n",
             dir.display(),
@@ -1017,7 +1091,20 @@ fn load_skill(input: &AgentRunInput, args: &Value) -> ToolOutcome {
         "已装载技能「{}」，全文如下。遵循其中的流程与输出约定：\n{directory_note}\n{}",
         skill.name, body
     );
-    ToolOutcome::simple(text)
+    // A-30：步骤正文只留摘要（随消息过程快照持久化，界面展开可见），不再把
+    // 12k SKILL.md 塞进时间线；模型侧仍收上面的 text 全文与目录指引。
+    let mut summary = if truncated {
+        format!(
+            "已装载技能「{}」：原文 {full_chars} 字，已截断至 {SKILL_MAX_CHARS} 字交给模型。",
+            skill.name
+        )
+    } else {
+        format!("已装载技能「{}」全文 {full_chars} 字，模型已读取。", skill.name)
+    };
+    if let Some(dir) = &base_dir {
+        summary.push_str(&format!("\n技能目录：{}", dir.display()));
+    }
+    ToolOutcome::simple(text).with_body(summary)
 }
 
 /* ============ 单测 ============ */
@@ -1028,19 +1115,18 @@ mod tests {
 
     #[test]
     fn registry_respects_capabilities() {
-        let full = registry(true, true, true, true, true, true, &[]);
+        let full = registry(true, true, true, true, true, true, true, &[]);
         let names: Vec<&str> = full.iter().map(|t| t.name.as_str()).collect();
         for expected in [
             "list_files", "glob", "grep", "read_file", "write_file", "edit_file",
             "todo_write", "todo_read", "enter_plan_mode", "ask_user_question",
             "run_command", "kb_list", "kb_search", "load_skill", "exit_plan_mode",
-            "web_fetch",
+            "web_fetch", "web_search",
         ] {
             assert!(names.contains(&expected), "缺工具 {expected}：{names:?}");
         }
-        // 无工作区 → 无文件 / 命令工具；联网抓取门控关闭 → 无 web_fetch；
-        // web_search 已移除（联网检索由技能驱动，B-10 修订）
-        let bare = registry(false, false, false, false, false, false, &[]);
+        // 无工作区 → 无文件 / 命令工具；联网总开关关闭 → 无 web_fetch / web_search
+        let bare = registry(false, false, false, false, false, false, false, &[]);
         let bare_names: Vec<&str> = bare.iter().map(|t| t.name.as_str()).collect();
         assert!(!bare_names.contains(&"run_command"));
         assert!(!bare_names.contains(&"write_file"));
@@ -1048,13 +1134,19 @@ mod tests {
         assert!(!bare_names.contains(&"exit_plan_mode"));
         assert!(!bare_names.contains(&"web_fetch"));
         assert!(!bare_names.contains(&"web_search"));
-        // 联网门控：开启时仅 web_fetch 出现
-        let fetch_only = registry(false, false, false, false, false, true, &[]);
+        // 联网门控：仅抓取
+        let fetch_only = registry(false, false, false, false, false, true, false, &[]);
         let fetch_names: Vec<&str> = fetch_only.iter().map(|t| t.name.as_str()).collect();
         assert!(fetch_names.contains(&"web_fetch"), "{fetch_names:?}");
         assert!(!fetch_names.contains(&"web_search"), "{fetch_names:?}");
+        // 联网门控：仅搜索（总开关开 + 至少一个引擎开，未开抓取不会出现此组合，
+        // 但注册表按两个独立门控组装，单测锚定解耦）
+        let search_only = registry(false, false, false, false, false, false, true, &[]);
+        let search_names: Vec<&str> = search_only.iter().map(|t| t.name.as_str()).collect();
+        assert!(search_names.contains(&"web_search"), "{search_names:?}");
+        assert!(!search_names.contains(&"web_fetch"), "{search_names:?}");
         // 无工作区但有附件 → read_file / grep 仍可用（附件库只读附加根）
-        let attach_only = registry(false, true, false, false, false, false, &[]);
+        let attach_only = registry(false, true, false, false, false, false, false, &[]);
         let attach_names: Vec<&str> = attach_only.iter().map(|t| t.name.as_str()).collect();
         assert!(attach_names.contains(&"read_file"), "{attach_names:?}");
         assert!(attach_names.contains(&"grep"), "{attach_names:?}");
@@ -1066,7 +1158,7 @@ mod tests {
             description: "d".into(),
             input_schema: json!({ "type": "object" }),
         }];
-        let with_mcp = registry(false, false, false, false, false, false, &external);
+        let with_mcp = registry(false, false, false, false, false, false, false, &external);
         assert!(with_mcp.iter().any(|t| t.name == "mcp__fs__read"));
     }
 
@@ -1152,17 +1244,26 @@ mod tests {
         let desc = describe("load_skill", &json!({ "name": "x" }), &roots, &empty_index).unwrap();
         assert_eq!(desc.concurrency, Concurrency::Serial, "纯内存装载不参与并行批次");
 
-        // 联网抓取（B-10）：中风险 + 并行（网络只读），标题带目标摘要；
-        // web_search 已移除（联网检索由技能驱动）
+        // 联网抓取（B-10）：中风险 + 并行（网络只读），标题带目标摘要
         let desc = describe("web_fetch", &json!({ "url": "https://example.com/a" }), &roots, &empty_index).unwrap();
         assert_eq!(desc.risk, Risk::Medium, "外发请求为中风险（confirm 询问）");
         assert_eq!(desc.concurrency, Concurrency::Parallel);
         assert_eq!(desc.title, "抓取网页 example.com/a", "标题剥协议前缀");
         assert_eq!(desc.payload["url"], "https://example.com/a");
-        assert!(
-            describe("web_search", &json!({ "query": "x" }), &roots, &empty_index).is_none(),
-            "web_search 已移除"
-        );
+
+        // 原生搜索（A-29）：低风险 + 并行，标题带查询摘要，payload 带 engines
+        let desc = describe(
+            "web_search",
+            &json!({ "query": "Rust 异步", "engines": ["bing-cn"] }),
+            &roots,
+            &empty_index,
+        )
+        .unwrap();
+        assert_eq!(desc.risk, Risk::Low, "固定引擎集合 + 总开关即授权");
+        assert_eq!(desc.concurrency, Concurrency::Parallel);
+        assert_eq!(desc.title, "搜索网络 Rust 异步");
+        assert_eq!(desc.payload["query"], "Rust 异步");
+        assert_eq!(desc.payload["engines"][0], "bing-cn");
 
         let desc = describe("exit_plan_mode", &json!({ "plan": "x" }), &roots, &empty_index).unwrap();
         assert_eq!(desc.control, Control::ExitPlan);
@@ -1198,6 +1299,45 @@ mod tests {
         let desc = describe("mcp__mcp-1__write", &json!({}), &roots, &index).unwrap();
         assert_eq!(desc.risk, Risk::Medium);
         assert_eq!(desc.concurrency, Concurrency::Serial);
+    }
+
+    #[test]
+    fn load_skill_keeps_full_text_for_model_and_summary_for_timeline() {
+        let mut input = test_input();
+        let content = "技能正文".repeat(300); // 1,200 字
+        input.skills = vec![crate::agent::protocol::SkillRef {
+            id: String::new(),
+            name: "演示技能".into(),
+            description: String::new(),
+            content: Some(content.clone()),
+        }];
+        let outcome = load_skill(&input, &json!({ "name": "演示技能" }));
+        assert!(!outcome.failed, "{}", outcome.model_text);
+        assert!(outcome.model_text.contains(&content), "模型必须收到全文");
+        assert!(outcome.body.contains("全文 1200 字"), "{}", outcome.body);
+        assert!(outcome.body.contains("模型已读取"), "{}", outcome.body);
+        assert!(!outcome.body.contains(&content), "时间线正文不应包含技能全文");
+    }
+
+    #[test]
+    fn load_skill_summary_marks_truncation() {
+        let mut input = test_input();
+        input.skills = vec![crate::agent::protocol::SkillRef {
+            id: String::new(),
+            name: "超长技能".into(),
+            description: String::new(),
+            content: Some("字".repeat(16_001)),
+        }];
+        let outcome = load_skill(&input, &json!({ "name": "超长技能" }));
+        assert!(!outcome.failed, "{}", outcome.model_text);
+        assert!(
+            outcome.model_text.contains("已按 16000 字上限截断"),
+            "{}",
+            outcome.model_text
+        );
+        assert!(outcome.body.contains("原文 16001 字"), "{}", outcome.body);
+        assert!(outcome.body.contains("已截断至 16000 字"), "{}", outcome.body);
+        assert!(outcome.model_text.chars().count() < 17_000);
     }
 
     #[test]

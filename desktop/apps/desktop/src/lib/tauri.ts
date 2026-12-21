@@ -6,6 +6,7 @@ import type {
   DocFile,
   DocProcessEvent,
   DocProcessRun,
+  WebEngineInfo,
 } from "./types"
 
 /**
@@ -67,6 +68,11 @@ export function kvGet(key: string): Promise<string | null> {
 
 export function kvSet(key: string, value: string | null): Promise<void> {
   return invoke("kv_set", { key, value })
+}
+
+/** 联网搜索引擎目录（A-29）：静态注册表，设置页按此渲染分组清单 */
+export function webEngines(): Promise<WebEngineInfo[]> {
+  return invoke<WebEngineInfo[]>("web_engines")
 }
 
 /* ============ 知识大脑 ============ */

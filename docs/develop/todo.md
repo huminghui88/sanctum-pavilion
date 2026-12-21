@@ -11,7 +11,7 @@
 | 0 | 止血 | A-09 → A-13 → A-10 → A-16 → A-17 | ✅ 2026-12-17 全部完成（CI 首跑两 job 全绿）；先消除真实缺陷与工程空白 |
 | 1 | 补齐已承诺能力 | A-01 → A-02 → A-03 → A-05 → A-04+B-03 | ✅ 全部完成（A-01/02/03 2026-12-17；A-05、A-04+B-03 2026-12-18，含 GUI 验收与数据守护 A-25） |
 | 2 | 智能体循环强化 | B-01 → B-02 → B-04 → A-26 → A-27 | 对标收益最大的三件；B-01 ✅ 2026-12-18（含 GUI 验收）；B-02 ✅ 2026-12-18（含 GUI 验收）；B-04 ✅ 2026-12-18（含 GUI 验收）；A-26 无项目会话临时工作区 ✅ 2026-12-18（含 GUI 验收）；A-27 过程时间线空白 + 交付文件契约/引用预览 ✅ 2026-12-18（含 GUI 验收）；阶段 3 已开工（B-10 ✅ 2026-12-18，GUI 验收待实测），下一项 B-11 → B-05 |
-| 3 | 体验扩展 | B-10 → B-11 → B-05 → B-12/B-13 → A-06~A-08、A-11、A-12、A-18 → B-16/B-18 | ✅ A-19（2026-12-17，处理步骤持久化 + 进度弹窗）、A-20（2026-12-17，预览原文/解析双视图）、A-21（2026-12-17，Office 版式原文）、A-22（2026-12-17，表格切片红线修复）、A-23（2026-12-17，全格式表格语义保护）、A-24（2026-12-17，索引冻结：锁重入死锁修复）、A-18（2026-12-17，多会话并行）、B-10（2026-12-18 实现 WebFetch/WebSearch；2026-12-21 修订：移除付费搜索源、联网检索改由 `multi-search-engine` 技能驱动，保留免费 web_fetch ✅ 含 GUI 验收）、A-28（2026-12-21，技能包 scripts/references 全量落盘 + base directory ✅ 含 GUI 验收）；下一项 B-11 → B-05 |
+| 3 | 体验扩展 | B-10 → B-11 → B-05 → B-12/B-13 → A-06~A-08、A-11、A-12、A-18 → B-16/B-18 | ✅ A-19（2026-12-17，处理步骤持久化 + 进度弹窗）、A-20（2026-12-17，预览原文/解析双视图）、A-21（2026-12-17，Office 版式原文）、A-22（2026-12-17，表格切片红线修复）、A-23（2026-12-17，全格式表格语义保护）、A-24（2026-12-17，索引冻结：锁重入死锁修复）、A-18（2026-12-17，多会话并行）、B-10（2026-12-18 实现 WebFetch/WebSearch；2026-12-21 两次修订：移除付费搜索源 → 联网检索改由技能驱动 → 再改为应用原生多引擎搜索）、A-28（2026-12-21，技能包 scripts/references 全量落盘 + base directory ✅ 含 GUI 验收）、A-29（2026-12-21，原生多引擎搜索 + 联网总开关默认关闭 + 联网页重做 🟡 GUI 验收待实测）、A-30（2026-12-21，工具结果全部即时呈现 + 技能步摘要 + 串行耗时实测 ✅ 含 GUI 验收）；下一项 B-11 → B-05 |
 | 4 | 平台化（按需） | B-21/B-22 → B-24 → 其余 P3 | 有真实个人需求再做 |
 
 优先级标记：`P1` 尽快做 · `P2` 排期做 · `P3` 有需要再做。
@@ -354,6 +354,45 @@
 **验收**：
 - [x] 重新导入 `multi-search-engine-3.0.4.zip` → `data/skills/<id>/scripts/multi_search.py` 与 references 真实存在；会话 load_skill 后方式 B 可运行、references 可 read_file 读取；删除技能后目录清理（2026-12-21 用户实测通过；自动化部分：`cargo test --lib` 218 项全绿含 3 项解包测试 + 1 项 id 清洗测试）
 
+### A-29 原生多引擎搜索（16 通用 + 4 垂直，联网总开关默认关闭）`P1`·阶段 3 🟡 2026-12-21（实现 + 自动化验证通过；GUI 验收待实测）
+
+**现状**：B-10 两次修订后，联网只剩 `web_fetch` 单开关（默认开启），搜索必须先导入 `multi-search-engine` 技能、再让模型 `load_skill` 后按技能说明抓搜索页或运行 Python 脚本；技能包不导入则完全没有搜索能力。用户要求把搜索升级为应用基本能力：一个联网总开关（默认关闭）统管抓取与搜索，搜索引擎内置并逐项开关（通用引擎默认开启），不再依赖导入技能，同时重做「扩展管理 → 联网」页。
+**ZCode 依据**：ZCode `WebSearch` 是 provider-native（Anthropic 服务端 `web_search`），没有多引擎 / 引擎列表 / API Key 配置，`WebSearch` 低风险免审批、`WebFetch` 中风险 + egress guard，结果统一为 query/results/sources + 固定 Sources 引用提醒（最多 20 条）。方寸阁用户端点不统一，不能假设 provider 提供搜索，因此自建 client-side 引擎注册表；沿用其「单一模型可见工具 + 归一化结果 + 单一输出预算 + 低 / 中风险分离」，并补上引擎来源标注（ZCode 工具卡不展示来源）。
+**用户决策（2026-12-21）**：16 通用 + 精选垂直 4（GitHub / 知乎 / 百度学术 / Google 学术，垂直默认关闭）；默认组合 `bing-cn + baidu + duckduckgo`（按开关过滤后顺延）；联网页用「总控 + 国内 / 国际 / 垂直分组清单」。
+
+**动作**：
+- [x] 配置 v2（`agent/tools/web.rs`）：kv `fangcun-web-tools` 改为 `{ version: 2, enabled, engines }`；总开关默认关闭；旧结构无 version 一次性迁移为关闭（旧默认 true 是面板自动落库）；引擎缺失回落注册表 `default_on`；抽出 `clamp_model_text` 供抓取 / 搜索共用 20KB 钳制（2026-12-21）
+- [x] 新模块 `agent/tools/web_search.rs`：20 引擎静态注册表（国内 7 / 国际 9 / 垂直 4），逐项带 id / 名称 / 分组 / URL 模板 / 解析器 / 反爬等级 / 是否需国际网络 / 默认开关 / UI 说明；`web_engines` IPC 输出同一事实源（2026-12-21）
+- [x] 搜索管线：`query` 必填 + `engines`（1–4）+ `time`（h/d/w/m/y）+ `limit`（1–10，默认 8）；默认组合按开关过滤后顺延；查询词保留 `:` / `=` 操作符；独立 Chrome UA + gzip；单引擎 12s 超时、组内并发 3；不重试 / 不规避验证码；DuckDuckGo POST → lite GET 回退；WolframAlpha 只给直达链接（2026-12-21）
+- [x] 解析与合并：Bing / H3 系（百度 / 360 data-mdurl / 搜狗 / Yahoo）/ DuckDuckGo（摘要按序配对）/ Google / 微信 / GitHub 三套结构回退 + 全页锚点兜底；中转还原（DDG / Bing / Google / Yahoo）；噪声 / 站内导航 / tracker 过滤；URL 规范化（去 `www.`、tracking 参数、fragment、尾斜杠，query 排序）；跨引擎去重、多源命中优先、其次引擎内排名，最多 30 条；结果 ≤20KB（2026-12-21）
+- [x] 安全：请求 host / path 一律来自注册表静态基础地址，查询词只通过 `.query()` / `.form()` 传入；请求前 `validate_search_target`（域名白名单 + `web::validate_url` 公网守卫）；重定向只允许白名单域名的 https 地址（最多 5 跳）；结果 URL 只展示不抓取（2026-12-21）
+- [x] 门控与审批：`registry` 增加 `web_search_enabled`（总开关 + 至少一个引擎）；`execute` 对 `web_fetch` / `web_search` 二次校验（小作用域取锁，不跨 await 持锁），修复「只裁工具面、执行仍放行」；`web_search` Risk::Low（固定引擎集合，总开关即授权）+ Parallel；`web_fetch` 保持 Medium；计划模式两者放行（2026-12-21）
+- [x] 提示词：环境行说明 `web_search` 多引擎聚合 + 默认组合 + 已启用引擎 id / 名称；技能段改为「优先内置 web_search，需要正文再 web_fetch」；关闭时保留脚本兜底；计划只读清单动态加入 `web_search` / `web_fetch`（2026-12-21）
+- [x] 前端：`WebToolsSettings` v2 + `useLocalStateWith` 迁移；新增 `WebEngineInfo` / `webEngines()`；联网页重做为「总控卡 + 国内 / 国际 / 垂直分组清单」（名称 + id + 反爬 / 国际网络 Badge + 逐项 Switch + 全开 / 全关；总开关关闭时引擎区禁用并提示；目录加载 / 失败重试态；脚注说明低风险搜索与中风险抓取、非系统级断网）（2026-12-21）
+- [x] 附带呈现修复（初版，A-30 已统一）：串行工具正文 >2000 字符改一次送达，解决 12KB 技能全文 36 秒 / 20KB 搜索结果 60 秒的打字机等待（短结果当时仍逐字）；A-30 进一步取消全部合成打字机，`body_mode_for` 阈值已移除（2026-12-21）
+
+**验收**：
+- [x] 自动化：`cargo test --lib` 235 项全绿（覆盖配置迁移 / 查询编码 / 时间参数 / 解析器 fixtures / 中转还原 / 噪声过滤 / URL 规范化 / 合并排序 / 20KB 钳制 / 注册表与 describe / prompt / 计划模式 / `search_tool` future Send / IPC 目录序列化 / 长工具正文即时呈现（A-30 收口）等）；`cargo check` 0 警告；前端 `npm run typecheck` / `npm run lint`（0/0）/ `npm run build` 通过（2026-12-21）
+- [ ] GUI 验收（用户实测）：清空 kv 后打开联网页 → 总开关关闭、20 引擎（7/9/4）、垂直 4 关闭其余开启、关闭态开关禁用；打开总开关 → 会话提问触发 `web_search`（默认三引擎）且回答带来源链接，confirm 档搜索不弹审批、web_fetch 仍弹；关闭百度 / DuckDuckGo → 默认组合顺延；全关 → `web_search` 从工具面消失；关闭总开关 → 两个工具都不可用（幻觉调用被 execute 拒绝）；重启后开关保留
+
+### A-30 技能装载与工具结果呈现修复（全部即时 + 技能步摘要 + 真实耗时）`P1`·阶段 3 ✅ 2026-12-21（含 GUI 验收）
+
+**现状**：`loop.rs::stream_into` 以固定 2 字 / 6ms（≈333 字/秒）合成打字机效果，串行工具在 `settle_tool_execution` 里 await 它，动画不结束智能体循环不继续；`load_skill` 把 SKILL.md 全文同时作为模型文本与步骤正文，12k 文本进入时间线并随消息过程快照持久化；串行步骤耗时用建卡到收口的墙钟差，把呈现（与审批等待）算进 `durationMs`。开发库实测：`load_skill` 12,610 字 36–38s，串行 `read_file` 48,248 字 144.7s，同批并行 73,924 字 14ms。A-29 的 >2000 字 Instant 兜底只解决最坏情况：1,999 字仍要 6s，计划正文 16ms/2 字更慢（3k 字计划约 24s 才弹审批卡），耗时口径与技能步全文仍在。
+**ZCode 依据**：工具结果没有逐字渲染——TUI 的 `tool_call_result` 只把 tool part 置 completed 并附有界 display（正文不参与 live 渲染，恢复时最多取 8 行），桌面端一次 `row.upserted`；`Skill` 的 `<skill_content>` 全文原样进模型上下文（工具预算约 200KB + 外壳，不落 artifact），TUI 只显示名称 / args，桌面摘要行也只有名称 / args（展开后是有界滚动框）；执行 / 持久化与绘制解耦（事件入库与模型历史先落定，UI 由 30fps / 30–150ms flush 驱动），没有把最终 tool result 分 chunk 回放的机制。
+**用户决策（2026-12-21）**：工具结果一律即时（不要逐字动画）；技能步展开显示摘要行，模型仍收 SKILL.md 全文。
+
+**动作**：
+- [x] `loop.rs`：删除 `STREAM_TICK_MS` / `FAST_TICK_MS` / `INSTANT_BODY_CHARS` / `BodyMode` / `body_mode_for` / `TurnCtx::stream_into`；`settle_tool_execution` 改同步，非空正文单条 `step.delta` 一次送达，保留执行期间取消的中断语义（2026-12-21）
+- [x] `loop.rs`：串行 `tools::execute` 用 `std::time::Instant` 实测，经 `finish_step_with_duration` 落 `durationMs`（不含审批等待与呈现；并行同口径）；未知工具错误、`exit_plan_mode` 计划正文改为单条 `step.delta`（审批卡立即出现）（2026-12-21）
+- [x] `tools/mod.rs::load_skill`：`model_text` 仍为 16k 上限全文 + 截断提示 + 技能目录 / 脚本 / 附件指引；步骤正文改摘要（`已装载技能「X」全文 N 字，模型已读取。` + 技能目录；截断时注明原文 / 上限），不再把 SKILL.md 塞进时间线与消息快照（2026-12-21）
+- [x] 单测：`load_skill_keeps_full_text_for_model_and_summary_for_timeline` / `load_skill_summary_marks_truncation`；移除 `large_tool_body_bypasses_typewriter_pacing`（2026-12-21）
+
+**不做**：跨轮工具结果回放（`buildTurns` 仍不回放）与每轮随行 `skills` 全文 IPC 属上下文协议 / 存储设计，本轮不动；模型上下文仍需 SKILL.md 全文，12k 主要来自技能文件本身（含营销段），必要时可精简技能文件。
+
+**验收**：
+- [x] 自动化：`cargo test --lib` 236 项全绿（4 ignored）；`cargo check` 0 警告；前端 `npm run typecheck` / `npm run lint`（0/0）/ `npm run build` 通过（2026-12-21）
+- [x] GUI 验收（用户实测 2026-12-21）：装载 `multi-search-engine`（12,178 字）→ 步骤立即完成、耗时毫秒级、展开只显示摘要，模型继续按技能执行；大文件 `read_file` / `run_command` 输出 / `web_search` 结果均一次出现；计划模式计划正文立即显示、审批卡立即出现；刷新会话后技能步骤仍为摘要、消息快照不含 12k 文本
+
 ### A-14 Tauri CSP 收口 `P2`·阶段 4（发布前必做）
 
 **现状**：`tauri.conf.json` `"csp": null`（开发方便），发布前应收口。
@@ -485,11 +524,12 @@
 
 ### B2 工具面扩充
 
-#### B-10 WebFetch / WebSearch 工具 `P1`·阶段 3 ✅ 2026-12-21（含 GUI 验收；2026-12-18 实现，2026-12-21 修订：移除付费搜索源，联网检索改由技能驱动）
+#### B-10 WebFetch / WebSearch 工具 `P1`·阶段 3 ✅ 2026-12-21（含 GUI 验收；2026-12-18 实现，2026-12-21 两次修订：移除付费搜索源 → 技能驱动 → 原生多引擎搜索归 A-29）
 
 **现状**：15 个工具全部本地，模型无法联网查资料——个人知识工作台高频场景缺失。
 **ZCode 依据**：WebFetch 抓网页转 markdown（缓存 + egress 守卫 + 预批准域名）；WebSearch 走支持原生搜索的 provider + 域 allowlist。
 **修订口径（2026-12-21 用户决策）**：`web_search` 依赖 Tavily / 博查付费 API Key，与「用已导入的 `multi-search-engine` 技能联网」冲突——该技能明确无需 Key：方式 A 用 `web_fetch` 抓 16 引擎搜索页（工具名/参数与方寸阁完全吻合），方式 B 运行技能自带零依赖脚本。故移除 web_search 全链路，保留免费 web_fetch 作为技能方式 A 的结构性依赖；技能包附件落盘拆为 A-28。
+**二次修订（2026-12-21，同日）**：用户进一步要求「不再导入技能，搜索作为应用基本能力」——A-29 把 20 个引擎内置为原生 `web_search`，联网改为单总开关（默认关闭）+ 引擎逐项开关；B-10 的 `web_fetch` 保留，技能驱动搜索口径由 A-29 取代。
 
 **动作**：
 - [x] Rust fetch 工具：URL → 正文提取 markdown，大小 / 超时钳制，仅 http/https，结果 20KB 钳制（对齐 grep 口径）（2026-12-18 实现为 `agent/tools/web.rs`：对标 ZCode webfetch 全套守卫——URL ≤2000、HTTP 升级 HTTPS、凭据 / localhost / `*.local` / 无点单标签拒绝、字面 IP 公网白名单（v4 十段黑名单 + IPv6 特殊段 + mapped/NAT64 解包）、重定向手动 ≤10 跳跨站回呈、60s 超时、10MiB 流式上限、text-like MIME 门、encoding_rs 按 charset 解码、HTML→Markdown 手写正则管道（regex 无反向引用 → 成对块手动配对）、15min URL 缓存 50MB、20KB 钳制）

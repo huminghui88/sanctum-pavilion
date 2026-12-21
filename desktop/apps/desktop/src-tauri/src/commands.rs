@@ -257,6 +257,13 @@ pub fn kv_set(state: State<'_, AppState>, key: String, value: Option<String>) ->
     db::kv_set(&conn, &key, value.as_deref())
 }
 
+/// 联网搜索引擎目录（A-29）：设置页按此渲染分组清单与默认开关。
+/// 静态注册表，无副作用；后端行为与 UI 共用同一事实源。
+#[tauri::command]
+pub fn web_engines() -> Vec<crate::agent::tools::web_search::EngineInfo> {
+    crate::agent::tools::web_search::engine_catalog()
+}
+
 /// 标记引导完成（首次启动种子数据写盘后调用）
 #[tauri::command]
 pub fn db_mark_bootstrapped(state: State<'_, AppState>) -> AppResult<()> {

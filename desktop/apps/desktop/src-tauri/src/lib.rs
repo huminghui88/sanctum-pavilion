@@ -116,6 +116,7 @@ pub fn run() {
             commands::db_mark_bootstrapped,
             commands::kv_get,
             commands::kv_set,
+            commands::web_engines,
             commands::kb_state,
             commands::kb_save_config,
             commands::kb_search,

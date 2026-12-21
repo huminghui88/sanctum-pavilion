@@ -38,10 +38,6 @@ use crate::{kb, mcp, AppState};
 
 /* ============ 节奏（毫秒） ============ */
 
-/// 思考 / 计划正文的流式节奏
-const STREAM_TICK_MS: u64 = 16;
-/// 工具结果正文的快速流式节奏
-const FAST_TICK_MS: u64 = 6;
 /// 步骤之间的留白
 const STEP_GAP_MS: u64 = 150;
 /// 单轮模型步的软上限：到达后禁用工具并要求直接收尾
@@ -200,31 +196,6 @@ impl TurnCtx<'_> {
         step_id
     }
 
-    /// 流式节奏推进（delta 粒度 2 字符）：按墙钟时间计算应发进度
-    async fn stream_into(&mut self, step_id: &str, text: &str, tick: u64) -> FlowResult<()> {
-        let chars: Vec<char> = text.chars().collect();
-        let started_at = now_ms();
-        let mut emitted: usize = 0;
-        loop {
-            if self.cancelled() {
-                return Err(Aborted);
-            }
-            let elapsed = (now_ms() - started_at).max(0);
-            let target = (chars.len() as i64)
-                .min((elapsed / tick.max(1) as i64) * 2)
-                .max(0) as usize;
-            if target > emitted {
-                let chunk: String = chars[emitted..target].iter().collect();
-                self.emit(event::STEP_DELTA, json!({ "stepId": step_id, "text": chunk }));
-                emitted = target;
-            }
-            if emitted >= chars.len() {
-                return Ok(());
-            }
-            self.gap(tick).await?;
-        }
-    }
-
     fn finish_step(&mut self, step_id: &str, failed: bool, exit_code: Option<i64>, error: Option<&str>) {
         let started = match self.open.iter().position(|(id, _)| id == step_id) {
             Some(index) => self.open.remove(index).1,
@@ -351,9 +322,9 @@ fn plan_mode_allowed(name: &str, risk: tools::Risk) -> bool {
         name,
         "list_files" | "glob" | "grep" | "read_file" | "kb_list" | "kb_search"
             | "todo_write" | "todo_read" | "load_skill"
-            // 联网抓取（B-10）：只读外发探索，计划模式可用；仍受审批矩阵约束
-            // （中风险 → confirm 档逐次询问，对标 ZCode「plan 模式按原模式审批」）
-            | "web_fetch"
+            // 联网（A-29）：只读外发探索，计划模式可用；抓取仍受审批矩阵约束
+            // （中风险 → confirm 档逐次询问），搜索为低风险（总开关即授权）
+            | "web_fetch" | "web_search"
     ) || (name == "run_command" && risk == tools::Risk::Low)
         // 外部 MCP 工具：服务器声明 readOnlyHint 的按只读放行（A-01）
         || (name.starts_with("mcp__") && risk == tools::Risk::Low)
@@ -432,13 +403,6 @@ enum CallFlow {
     Next,
     Abort,
     PlanRejected,
-}
-
-/// 工具结果正文的呈现方式：串行工具沿用逐字流式；并行组一次送达
-/// （否则 N 份长结果会重新排队，抵消并发收益）
-enum BodyMode {
-    Stream,
-    Instant,
 }
 
 /// 执行一次模型步返回的全部工具调用（组间串行、组内并发；每个调用必有结果）。
@@ -537,9 +501,8 @@ async fn execute_serial_call(
             "未知工具",
             Some(json!({ "args": call.name, "risk": "low" })),
         );
-        ctx.gap(60).await.unwrap_or_else(|_| {});
         let text = format!("未知工具：{}。可用工具见系统提示。", call.name);
-        ctx.stream_into(&step_id, &text, FAST_TICK_MS).await.unwrap_or_else(|_| {});
+        ctx.emit(event::STEP_DELTA, json!({ "stepId": step_id, "text": text }));
         ctx.finish_step(&step_id, true, None, Some(&text));
         ctx.history.push(ModelMessage::Tool {
             tool_call_id: call.id.clone(),
@@ -714,9 +677,11 @@ async fn execute_serial_call(
     }
     ctx.update_step(&step_id, json!({ "confirm": "approved", "risk": descriptor.risk.as_str() }));
 
-    // 真实执行（串行）
+    // 真实执行（串行）：耗时只计执行，不含审批等待与呈现
+    let started = std::time::Instant::now();
     let execution = tools::execute(ctx.state, ctx.input, call, mcp_index).await;
-    if settle_tool_execution(ctx, call, &step_id, execution, BodyMode::Stream, None).await {
+    let elapsed = started.elapsed().as_millis() as i64;
+    if settle_tool_execution(ctx, call, &step_id, execution, elapsed) {
         ctx.history.push(ModelMessage::Tool {
             tool_call_id: call.id.clone(),
             content: INTERRUPTED_TOOL_TEXT.to_string(),
@@ -865,17 +830,8 @@ async fn execute_parallel_group(
 
     // 5) 按模型调用顺序落账：历史 / 协议配对顺序与完成顺序无关
     for ((index, step_id), (execution, elapsed)) in run.into_iter().zip(results) {
-        if settle_tool_execution(
-            ctx,
-            &calls[index],
-            &step_id,
-            execution,
-            BodyMode::Instant,
-            Some(elapsed),
-        )
-        .await
-        {
-            // Instant 模式无 await 点，理论上不会中断；兜底保持配对
+        if settle_tool_execution(ctx, &calls[index], &step_id, execution, elapsed) {
+            // 组内并发已先做中断检查；此处兜底保持 call/result 严格配对
             ctx.history.push(ModelMessage::Tool {
                 tool_call_id: calls[index].id.clone(),
                 content: INTERRUPTED_TOOL_TEXT.to_string(),
@@ -892,14 +848,16 @@ async fn execute_parallel_group(
 
 /// 工具结果落步骤卡与历史（串 / 并行共用）：payload 合并、写入 / 检索登记、
 /// 正文呈现、步骤收口、重复调用提醒、tool result 入史。
-/// 返回 true 表示流式呈现被中断（调用方补中断结果并收口本轮）。
-async fn settle_tool_execution(
+/// 返回 true 表示执行期间被中断（调用方补中断结果并收口本轮）。
+///
+/// 正文一律单条 `step.delta` 一次送达（A-30）：不做合成打字机，智能体循环
+/// 不为呈现等待；`duration_ms` 由调用方实测执行耗时，不含审批与呈现时间。
+fn settle_tool_execution(
     ctx: &mut TurnCtx<'_>,
     call: &ToolCall,
     step_id: &str,
     execution: tools::ToolOutcome,
-    mode: BodyMode,
-    measured_ms: Option<i64>,
+    duration_ms: i64,
 ) -> bool {
     if !execution.payload_extra.is_null() {
         ctx.update_step(step_id, execution.payload_extra.clone());
@@ -934,33 +892,24 @@ async fn settle_tool_execution(
     }
 
     let error_text = if execution.failed { Some(execution.body.clone()) } else { None };
-    match mode {
-        BodyMode::Stream => {
-            if ctx.stream_into(step_id, &execution.body, FAST_TICK_MS).await.is_err() {
-                ctx.finish_step(step_id, true, None, Some("已中断"));
-                return true;
-            }
-        }
-        BodyMode::Instant => {
-            // 并行组：正文一次送达；耗时只计真实执行，不掺呈现时间
-            if !execution.body.is_empty() {
-                ctx.emit(
-                    event::STEP_DELTA,
-                    json!({ "stepId": step_id, "text": execution.body }),
-                );
-            }
-        }
+    // 执行期间被取消：不再展示正文，按中断收口（调用方补中断结果）
+    if ctx.cancelled() {
+        ctx.finish_step(step_id, true, None, Some("已中断"));
+        return true;
     }
-    match measured_ms {
-        Some(duration) => ctx.finish_step_with_duration(
-            step_id,
-            execution.failed,
-            duration,
-            None,
-            error_text.as_deref(),
-        ),
-        None => ctx.finish_step(step_id, execution.failed, None, error_text.as_deref()),
+    if !execution.body.is_empty() {
+        ctx.emit(
+            event::STEP_DELTA,
+            json!({ "stepId": step_id, "text": execution.body }),
+        );
     }
+    ctx.finish_step_with_duration(
+        step_id,
+        execution.failed,
+        duration_ms,
+        None,
+        error_text.as_deref(),
+    );
 
     // 连续相同调用提醒（安全阀：提醒而非硬停，对标 ZCode anomaly 提醒）
     let mut result_text = execution.model_text;
@@ -1306,10 +1255,8 @@ async fn handle_exit_plan(ctx: &mut TurnCtx<'_>, args: &Value, plan_mode: bool) 
         return ExitPlanOutcome::Invalid("缺少必填参数 plan（完整实施计划文本）".to_string());
     };
     let step_id = ctx.create_step(step_kind::THINKING, "制定实施计划", None);
-    if ctx.stream_into(&step_id, plan, STREAM_TICK_MS).await.is_err() {
-        ctx.finish_step(&step_id, false, None, None);
-        return ExitPlanOutcome::Aborted;
-    }
+    // 计划正文一次送达：审批卡立即出现，不为合成打字机等待（A-30）
+    ctx.emit(event::STEP_DELTA, json!({ "stepId": step_id, "text": plan }));
     ctx.finish_step(&step_id, false, None, None);
     let _ = ctx.gap(STEP_GAP_MS).await;
     match ctx
@@ -1548,9 +1495,16 @@ pub async fn run_agent_turn(
         .iter()
         .map(|server| (server.name.clone(), server.tools.len()))
         .collect();
-    // 联网工具面（B-10 修订）：kv 为权威、轮首现读（设置 → 联网 改动即时生效）——
-    // web_fetch 由总开关决定；联网检索由已启用技能驱动（无内置搜索源）
-    let web_fetch_enabled = tools::web::load_web_config(&state.db.lock()).fetch_enabled;
+    // 联网工具面（A-29）：kv 为权威、轮首现读（设置 → 联网 改动即时生效）——
+    // 总开关默认关闭；抓取由总开关决定，搜索还需至少一个引擎开启。
+    let web_config = tools::web::load_web_config(&state.db.lock());
+    let web_fetch_enabled = web_config.enabled;
+    let web_search_enabled = web_config.enabled && tools::web_search::any_enabled(&web_config);
+    let web_search_note = if web_search_enabled {
+        Some(tools::web_search::prompt_note(&web_config))
+    } else {
+        None
+    };
     // 专家 persona（A-03）：与 MCP 同口径——kv 为权威、轮首现读（编辑 / 删除即时
     // 生效）；入参只带 id，找不到（已删除）自然回退无专家态
     let expert = input
@@ -1569,6 +1523,8 @@ pub async fn run_agent_turn(
         shell_name: shell,
         mcp_servers: &mcp_summary,
         web_fetch_enabled,
+        web_search_enabled,
+        web_search_note: web_search_note.as_deref(),
         expert: expert.as_ref(),
     });
 
@@ -1705,6 +1661,7 @@ pub async fn run_agent_turn(
                 plan_mode_current,
                 has_skills,
                 web_fetch_enabled,
+                web_search_enabled,
                 &ctx.mcp_specs,
             )
         } else {
@@ -2177,10 +2134,10 @@ mod tests {
         assert!(!plan_mode_allowed("run_command", tools::Risk::Medium));
         assert!(!plan_mode_allowed("write_file", tools::Risk::Medium));
         assert!(!plan_mode_allowed("edit_file", tools::Risk::Medium));
-        // 联网抓取（B-10）：只读外发探索放行（中风险由审批矩阵另行约束）；
-        // web_search 已移除（联网检索由技能驱动）
+        // 联网（A-29）：抓取为中风险（审批矩阵另行约束），搜索为低风险；
+        // 两者都是只读外发探索，计划模式放行
         assert!(plan_mode_allowed("web_fetch", tools::Risk::Medium));
-        assert!(!plan_mode_allowed("web_search", tools::Risk::Medium));
+        assert!(plan_mode_allowed("web_search", tools::Risk::Low));
         // MCP 外部工具：readOnlyHint（低风险）放行，其余按改动拒绝（A-01）
         assert!(plan_mode_allowed("mcp__fs__read", tools::Risk::Low));
         assert!(!plan_mode_allowed("mcp__fs__write", tools::Risk::Medium));

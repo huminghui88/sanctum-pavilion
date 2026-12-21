@@ -9,17 +9,19 @@
 //!   结果按 URL 缓存 15 分钟（进程内，50MB 容量）；模型可见输出 20KB 钳制（对齐
 //!   grep 口径）。
 //!
-//! 联网检索走技能（不内置付费搜索源）：用户导入搜索类技能（如
-//! `multi-search-engine`，SKILL.md 明确无需 API Key），模型装载技能后按技能说明
-//! 用 `web_fetch` 请求各搜索引擎的结果页 URL（技能「方式 A」），或运行技能包自带
-//! 的聚合脚本（「方式 B」，脚本经技能目录 + run_command 执行）。
+//! 联网检索为应用原生能力（A-29）：`web_search` 内置多引擎聚合搜索（引擎注册表
+//! 与解析器见 `web_search.rs`），本模块只负责抓取单个公开网页。二者共用同一联网
+//! 总开关（默认关闭）与同一套 HTML 文本处理 / 响应体钳制工具。
 //!
 //! 与 ZCode 的裁剪差异（todo 口径）：不做「小型模型按 prompt 提炼」的二级调用
-//! （正文直接交给主模型）；无预批准域名免审批清单——工具统一标中风险，
-//! confirm 档逐次询问（外发查询需知情），auto / full 档放行。
+//! （正文直接交给主模型）；无预批准域名免审批清单——抓取任意 URL 统一标中风险，
+//! confirm 档逐次询问（外发查询需知情），auto / full 档放行。搜索目的地是用户
+//! 已开启的固定引擎集合，标低风险（总开关即授权），与 ZCode `WebSearch` 低风险
+//! / `WebFetch` 中风险的分离同构。
 //!
-//! 门控：kv 键 `fangcun-web-tools`（前端设置 → 联网写入）；关闭则 web_fetch 不进
-//! 工具面（历史 `searchApiKey` 等字段不再读取，保留在本地库中不主动删除）。
+//! 门控：kv 键 `fangcun-web-tools`（v2 结构：`{ version, enabled, engines }`，
+//! 前端设置 → 联网写入）；关闭则 web_fetch / web_search 均不进工具面，执行入口
+//! 也会二次拒绝（防模型幻觉调用）。旧版配置无 version，一次性迁移为关闭。
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -32,25 +34,47 @@ use super::ToolOutcome;
 /* ============ 配置（kv 为权威，与 MCP 同构） ============ */
 
 pub const WEB_KEY: &str = "fangcun-web-tools";
+/// 设置结构版本：旧版（无 version）一次性迁移为关闭，不沿用旧默认 true
+pub const WEB_SETTINGS_VERSION: u64 = 2;
 
-/// 前端 设置 → 联网 写入的 JSON：`{ enabled }`（历史字段忽略）
-#[derive(Debug, Clone)]
+/// 前端 设置 → 联网 写入的 JSON：`{ version, enabled, engines }`
+#[derive(Debug, Clone, Default)]
 pub struct WebConfig {
-    /// 总开关：关闭则 web_fetch 不注册
-    pub fetch_enabled: bool,
+    /// 总开关：关闭则 web_fetch / web_search 均不注册
+    pub enabled: bool,
+    /// 引擎 id → 显式开关；缺失时由引擎注册表的 default_on 决定
+    pub engines: HashMap<String, bool>,
 }
 
 pub fn load_web_config(conn: &rusqlite::Connection) -> WebConfig {
     let stored = crate::db::kv_get(conn, WEB_KEY).ok().flatten();
-    let value: Value = stored
-        .as_deref()
-        .and_then(|raw| serde_json::from_str(raw).ok())
+    parse_web_config(stored.as_deref())
+}
+
+/// 纯解析（单测锚定）：v2 才读取 enabled / engines；旧结构一律回默认关闭
+fn parse_web_config(raw: Option<&str>) -> WebConfig {
+    let value: Value = raw
+        .and_then(|stored| serde_json::from_str(stored).ok())
         .unwrap_or(Value::Null);
+    // 旧版配置没有 version：旧默认 true 是面板自动落库的，不代表用户选择——
+    // 统一按新默认（关闭）处理，用户重新开启后写入 v2。
+    let version = value.get("version").and_then(Value::as_u64).unwrap_or(0);
+    if version < WEB_SETTINGS_VERSION {
+        return WebConfig::default();
+    }
     let enabled = value
         .get("enabled")
         .and_then(Value::as_bool)
-        .unwrap_or(true);
-    WebConfig { fetch_enabled: enabled }
+        .unwrap_or(false);
+    let mut engines = HashMap::new();
+    if let Some(map) = value.get("engines").and_then(Value::as_object) {
+        for (id, flag) in map {
+            if let Some(on) = flag.as_bool() {
+                engines.insert(id.clone(), on);
+            }
+        }
+    }
+    WebConfig { enabled, engines }
 }
 
 /* ============ 常量（对标 ZCode webfetch-constants.ts） ============ */
@@ -625,6 +649,20 @@ async fn fetch_flow(raw_url: &str) -> Result<FlowOutput, String> {
     Ok(FlowOutput { body, final_url, content_type, bytes: bytes.len() })
 }
 
+/// 模型可见文本统一钳制：按字符边界截到 `WEB_MODEL_BYTES` 内并追加说明。
+/// web_fetch / web_search 共用，保持「一个工具只有一个权威输出上限」。
+pub(crate) fn clamp_model_text(mut text: String, note: &str) -> String {
+    if text.len() <= WEB_MODEL_BYTES {
+        return text;
+    }
+    let mut cut = WEB_MODEL_BYTES;
+    while cut > 0 && !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    text.truncate(cut);
+    format!("{text}\n\n…（{note}）")
+}
+
 fn format_fetch_text(body: &str, final_url: &str, content_type: &str, cached: bool, bytes: usize) -> String {
     let head = content_type.split(';').next().unwrap_or("text/plain").trim();
     let cache_note = if cached { "，缓存命中" } else { "" };
@@ -633,21 +671,12 @@ fn format_fetch_text(body: &str, final_url: &str, content_type: &str, cached: bo
         bytes as f64 / 1024.0
     );
     text.push_str(body);
-    if text.len() > WEB_MODEL_BYTES {
-        let mut cut = WEB_MODEL_BYTES;
-        while cut > 0 && !text.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        text = format!(
-            "{}\n\n…（正文超过 20KB 已截断；如需更多细节请搜索该站点的具体页面或分节访问）",
-            &text[..cut]
-        );
-    }
-    text
+    clamp_model_text(text, "正文超过 20KB 已截断；如需更多细节请搜索该站点的具体页面或分节访问")
 }
 
-/// 流式累计读取响应体，超限即中止（防 content-length 缺失 / 撒谎）
-async fn read_body_capped(response: reqwest::Response) -> Result<Vec<u8>, String> {
+/// 流式累计读取响应体，超限即中止（防 content-length 缺失 / 撒谎）。
+/// web_search 复用同一守卫。
+pub(crate) async fn read_body_capped(response: reqwest::Response) -> Result<Vec<u8>, String> {
     use futures_util::StreamExt;
     let mut stream = response.bytes_stream();
     let mut buffer: Vec<u8> = Vec::with_capacity(64 * 1024);
@@ -661,8 +690,9 @@ async fn read_body_capped(response: reqwest::Response) -> Result<Vec<u8>, String
     Ok(buffer)
 }
 
-/// 按 Content-Type charset 解码（reqwest 默认只认 UTF-8；中文站点常见 GBK 需显式处理）
-fn decode_body(bytes: &[u8], content_type: &str) -> String {
+/// 按 Content-Type charset 解码（reqwest 默认只认 UTF-8；中文站点常见 GBK 需显式处理）。
+/// web_search 的搜索页同样可能声明 GBK，复用同一解码。
+pub(crate) fn decode_body(bytes: &[u8], content_type: &str) -> String {
     let charset = content_type
         .split(';')
         .filter_map(|part| part.trim().strip_prefix("charset="))
@@ -929,21 +959,29 @@ mod tests {
     /* ---- 配置解析 ---- */
 
     #[test]
-    fn web_config_enabled_toggle() {
-        // 无记录：默认启用（关闭是显式动作）
-        let value: Value = serde_json::from_str("{}").unwrap();
-        let enabled = value.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-        assert!(enabled);
-        // 显式关闭
-        let off: Value = serde_json::from_str(r#"{ "enabled": false }"#).unwrap();
-        let enabled = off.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-        assert!(!enabled);
-        // 历史字段不参与（web_search 已移除，遗留 searchApiKey 被忽略）
-        let legacy: Value = serde_json::from_str(
+    fn web_config_v2_defaults_off_and_migrates_legacy() {
+        // 无记录：默认关闭
+        assert!(!parse_web_config(None).enabled);
+        // 旧结构（无 version）：即使 enabled=true 也迁移为关闭
+        let legacy = parse_web_config(Some(
             r#"{ "enabled": true, "searchProvider": "bocha", "searchApiKey": "stale" }"#,
-        )
-        .unwrap();
-        assert!(legacy.get("enabled").and_then(Value::as_bool).unwrap_or(true));
+        ));
+        assert!(!legacy.enabled);
+        assert!(legacy.engines.is_empty());
+        // v2 显式开启 + 引擎开关
+        let v2 = parse_web_config(Some(
+            r#"{ "version": 2, "enabled": true, "engines": { "baidu": false, "github": true } }"#,
+        ));
+        assert!(v2.enabled);
+        assert_eq!(v2.engines.get("baidu"), Some(&false));
+        assert_eq!(v2.engines.get("github"), Some(&true));
+        // v2 缺 enabled：默认关闭；非法引擎值忽略
+        let partial = parse_web_config(Some(
+            r#"{ "version": 2, "engines": { "baidu": "on", "sogou": true } }"#,
+        ));
+        assert!(!partial.enabled);
+        assert!(!partial.engines.contains_key("baidu"));
+        assert_eq!(partial.engines.get("sogou"), Some(&true));
     }
 
     /* ---- 协议级端到端（--ignored 本机跑，A-01/A-02 惯例） ---- */
