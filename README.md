@@ -78,14 +78,6 @@ npm run dev            # turbo → vite，默认 http://localhost:5173（与桌�
 | [设计语言](./docs/design/design-language.md) | 「墨与朱」：品牌、色彩、表面层次、排印、动效、图标体系 |
 | [开发变更记录](./docs/develop/changelog.md) | 逐轮开发的目标、变更清单与验证结论 |
 
-## 🗺️ 路线图
-
-- [ ] 图片与扫描件 PDF 的 OCR / VLM 摄入
-- [ ] MCP 真实握手并入工具注册表
-- [ ] 轮内上下文压缩（长会话自动管理）
-
-完整已知限制与下一步候选见 [架构说明 §8](./docs/develop/architecture.md#8-已知限制--遗留)。
-
 ## 🤝 参与贡献
 
 1. Fork 本仓库，新建特性分支（如 `feat/xxx`、`fix/xxx`）

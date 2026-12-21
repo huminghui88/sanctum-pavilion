@@ -80,14 +80,6 @@ npm run dev            # turbo → vite, http://localhost:5173 by default (can r
 
 > Note: the docs are currently written in Chinese; this README serves as the English overview.
 
-## 🗺️ Roadmap
-
-- [ ] OCR / VLM ingestion for images and scanned PDFs
-- [ ] Real MCP handshake wired into the tool registry
-- [ ] In-round context compression (automatic long-session management)
-
-See [Architecture §8](./docs/develop/architecture.md#8-已知限制--遗留) for the full list of known limitations and next-step candidates.
-
 ## 🤝 Contributing
 
 1. Fork the repository and create a feature branch (e.g. `feat/xxx`, `fix/xxx`)
