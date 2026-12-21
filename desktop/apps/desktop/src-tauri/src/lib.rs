@@ -6,6 +6,7 @@
 
 mod agent;
 mod attach;
+mod checkpoints;
 mod commands;
 mod db;
 mod doc;
@@ -63,6 +64,8 @@ fn bootstrap_state() -> (AppState, std::path::PathBuf) {
     kb::sweep_stale_runs(&conn).expect("处理运行记录收口失败");
     // 附件库清扫（A-05）：无消息引用的附件目录（删轮遗留 / 崩溃断尾）启动时回收
     let _ = attach::sweep_stale(&conn);
+    // 检查点清扫（B-05）：会话行已不存在的孤儿检查点（崩溃 / fork 半成品）
+    checkpoints::sweep_orphans(&conn);
     let fts_dir = paths::fts_dir().expect("无法创建全文索引目录");
     let mut fts = fts::FtsIndex::open(&fts_dir).expect("全文索引初始化失败");
     if migrated_from.is_some() {
@@ -149,6 +152,9 @@ pub fn run() {
             commands::fs_reveal_file,
             commands::fs_preview_file,
             commands::scratch_preview_file,
+            commands::checkpoint_preview,
+            commands::session_rewind,
+            commands::session_fork,
             commands::doc_preview_doc,
             commands::doc_preview_raw,
             commands::mcp_sync_tools,

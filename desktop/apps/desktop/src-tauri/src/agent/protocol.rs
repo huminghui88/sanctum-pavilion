@@ -184,6 +184,10 @@ pub struct RetrievalPlan {
 #[serde(rename_all = "camelCase")]
 pub struct AgentRunInput {
     pub session_id: String,
+    /// 本轮对应的前端 assistant 消息 id（B-05 检查点归属；旧前端 / 无消息场景缺省，
+    /// 此时写文件仍正常，只是不产生可回退检查点）
+    #[serde(default)]
+    pub message_id: Option<String>,
     /// 权限模式："confirm" | "auto" | "full"
     pub mode: String,
     pub plan_mode: bool,

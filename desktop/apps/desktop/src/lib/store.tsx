@@ -11,6 +11,7 @@ import {
   dbSaveProviders,
   dbSaveSessions,
   kvSet,
+  sessionFork,
 } from "./tauri"
 
 import {
@@ -26,7 +27,7 @@ import {
 } from "./types"
 
 /** 收集消息里引用的附件 id（A-05：删除会话后清理附件库；后端对仍有引用者跳过） */
-function collectAttachIds(messages: ChatMessage[]): string[] {
+export function collectAttachIds(messages: ChatMessage[]): string[] {
   const ids = new Set<string>()
   for (const message of messages) {
     for (const ref of message.contextRefs ?? []) {
@@ -36,6 +37,22 @@ function collectAttachIds(messages: ChatMessage[]): string[] {
     }
   }
   return Array.from(ids)
+}
+
+/**
+ * fork 标题（对标 ZCode `builders.ts::buildForkedSessionInput`）：只递增末尾 `(N)`，
+ * 无编号则追加 `(2)`（父标题保持不变，连续 fork 不堆叠前缀）。
+ * 方寸阁会话标题按 24 字展示，超长时截断正文并保留编号后缀。
+ */
+function forkedTitle(title: string): string {
+  const next = title.replace(/(?:\((\d+)\))?$/, (_suffix, number: string | undefined) =>
+    `(${Number(number ?? 1) + 1})`
+  )
+  if (next.length <= 24) {
+    return next
+  }
+  const suffix = next.match(/\(\d+\)$/)?.[0] ?? ""
+  return `${next.slice(0, Math.max(0, 24 - suffix.length))}${suffix}`
 }
 
 /** Composer 全局默认的持久化键（kv 表） */
@@ -250,6 +267,18 @@ type WorkbenchActions = {
     autoStart?: boolean
   }) => Session
   deleteSession: (id: string) => void
+  /**
+   * 会话 fork（B-05，对标 ZCode stable fork）：把给定消息前缀克隆为新会话，
+   * 每条消息重新生成 id；后端复制会话私有 scratch，不复制检查点、不碰项目工作区。
+   * 失败抛错且不产生半成品会话。
+   */
+  forkSession: (input: {
+    sourceSessionId: string
+    messages: ChatMessage[]
+    title: string
+  }) => Promise<Session>
+  /** 回退（B-05）：整轮及之后的消息被移除，替换为 keptMessages 并清空排队输入 */
+  rewindSession: (sessionId: string, keptMessages: ChatMessage[]) => void
   selectSession: (id: string | null) => void
   setComposer: (patch: Partial<ComposerState>) => void
   /** 清除会话的待自动首轮标记（首轮启动后调用） */
@@ -503,6 +532,49 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     []
   )
 
+  /**
+   * 会话 fork（B-05）：后端先复制会话私有 scratch（失败即中止），成功后克隆消息
+   * 前缀并生成全新消息 id——`messages.id` 是 SQLite 全局主键，复用会让 upsert
+   * 改不到 session_id。排队的追加输入 / autoStart 不复制（只继承会话配置）。
+   */
+  const forkSession = React.useCallback(
+    async (input: { sourceSessionId: string; messages: ChatMessage[]; title: string }) => {
+      const source = sessionsRef.current.find(
+        (session) => session.id === input.sourceSessionId
+      )
+      if (!source) {
+        throw new Error("源会话不存在")
+      }
+      const id = nextId("s")
+      await sessionFork(source.id, id)
+      const messages: ChatMessage[] = input.messages.map((message) => ({
+        ...structuredClone(message),
+        id: nextId("m"),
+      }))
+      const session: Session = {
+        id,
+        title: forkedTitle(input.title),
+        projectId: source.projectId,
+        updatedAt: Date.now(),
+        status: deriveSessionStatus(messages),
+        messages,
+        mode: source.mode,
+        plan: source.plan,
+        ...(source.modelId ? { modelId: source.modelId } : {}),
+        thinking: source.thinking ?? "",
+      }
+      markSessionDirty(id)
+      setSessions((current) => [session, ...current])
+      setSelectedSessionId(id)
+      // 立即落库：fork 消息引用的附件先登记，避免随后删除源会话时被引用计数误回收
+      void dbSaveSessions([session]).catch((error) => {
+        console.error("[sanctum] 分叉会话落库失败", error)
+      })
+      return session
+    },
+    []
+  )
+
   /** 入队（B-04）：上限 20 条与 normalizeQueue 同口径 */
   const enqueueInput = React.useCallback((sessionId: string, item: QueuedInput) => {
     markSessionDirty(sessionId)
@@ -621,6 +693,27 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
                 updatedAt: Date.now(),
                 messages,
                 status: deriveSessionStatus(messages),
+              }
+            : session
+        )
+      )
+    },
+    []
+  )
+
+  /** 回退（B-05）：历史截断到 keptMessages；排队输入属于被移除的未来，一并清空 */
+  const rewindSession = React.useCallback(
+    (sessionId: string, keptMessages: ChatMessage[]) => {
+      markSessionDirty(sessionId)
+      setSessions((current) =>
+        current.map((session) =>
+          session.id === sessionId
+            ? {
+                ...session,
+                updatedAt: Date.now(),
+                messages: keptMessages,
+                queue: undefined,
+                status: deriveSessionStatus(keptMessages),
               }
             : session
         )
@@ -863,6 +956,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       deleteProject,
       createSession,
       deleteSession,
+      forkSession,
+      rewindSession,
       selectSession,
       setComposer,
       clearAutoStart,
@@ -906,6 +1001,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       deleteProject,
       createSession,
       deleteSession,
+      forkSession,
+      rewindSession,
       selectSession,
       setComposer,
       clearAutoStart,

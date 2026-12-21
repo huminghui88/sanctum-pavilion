@@ -193,9 +193,13 @@ pub fn db_save_sessions(state: State<'_, AppState>, sessions: Vec<Value>) -> App
             tx.execute("DELETE FROM messages WHERE id = ?1", [message_id])?;
         }
     }
-    // 会话行本身被删除时，其消息一并清理
+    // 会话行本身被删除时，其消息与检查点一并清理
     tx.execute(
         "DELETE FROM messages WHERE session_id NOT IN (SELECT id FROM sessions)",
+        [],
+    )?;
+    tx.execute(
+        "DELETE FROM file_checkpoints WHERE session_id NOT IN (SELECT id FROM sessions)",
         [],
     )?;
     tx.commit()?;
@@ -209,6 +213,7 @@ pub fn db_delete_session(state: State<'_, AppState>, id: String) -> AppResult<()
     {
         let conn = state.db.lock();
         conn.execute("DELETE FROM messages WHERE session_id = ?1", [&id])?;
+        crate::checkpoints::delete_for_session(&conn, &id)?;
         conn.execute("DELETE FROM sessions WHERE id = ?1", [&id])?;
     }
     // 会话级临时工作区随会话删除清理（A-26）；失败不阻塞会话删除
@@ -1521,6 +1526,83 @@ pub fn scratch_preview_file(session_id: String, rel_path: String) -> AppResult<P
     let dir = crate::paths::agent_scratch_dir(&session_id)?;
     let roots = vec![dir.to_string_lossy().into_owned()];
     preview_file_in(&roots, &rel_path)
+}
+
+/* ============ 检查点回退 / 会话 fork（B-05） ============ */
+
+/// 回退预览：只读，返回可安全恢复的文件（含 当前→before diff）与不可恢复清单。
+/// 无项目会话的 scratch 根按 session id 补入（它是会话私有目录，不依赖前端传参）。
+#[tauri::command]
+pub fn checkpoint_preview(
+    state: State<'_, AppState>,
+    session_id: String,
+    message_ids: Vec<String>,
+    workspace_roots: Vec<String>,
+) -> AppResult<crate::checkpoints::CheckpointPreview> {
+    let scratch = crate::paths::agent_scratch_dir(&session_id).ok();
+    let conn = state.db.lock();
+    crate::checkpoints::preview(
+        &conn,
+        &session_id,
+        &message_ids,
+        &workspace_roots,
+        scratch.as_deref(),
+    )
+}
+
+/// 回退：先按预检结果恢复文件（全有或全无），再在事务内删除检查点与消息行。
+/// 生成中的会话拒绝——运行中的工具可能还在写同一批文件。
+#[tauri::command]
+pub fn session_rewind(
+    state: State<'_, AppState>,
+    input: crate::checkpoints::RewindInput,
+) -> AppResult<crate::checkpoints::RewindOutcome> {
+    if state.agents.lock().contains_key(&input.session_id) {
+        return Err(AppError::msg("会话正在生成，无法回退；请先停止本轮"));
+    }
+    let scratch = crate::paths::agent_scratch_dir(&input.session_id).ok();
+    let mut conn = state.db.lock();
+    crate::checkpoints::rewind(&mut conn, &input, scratch.as_deref())
+}
+
+/// 会话 fork（对标 ZCode stable fork）：只复制会话私有的 scratch 工作区，
+/// 不碰项目工作区、不复制检查点。消息克隆 / 新 id / 入库由前端完成。
+#[tauri::command]
+pub fn session_fork(
+    state: State<'_, AppState>,
+    source_session_id: String,
+    target_session_id: String,
+) -> AppResult<()> {
+    let source_id = source_session_id.trim();
+    let target_id = target_session_id.trim();
+    if source_id.is_empty() || target_id.is_empty() {
+        return Err(AppError::msg("会话 id 不能为空"));
+    }
+    if source_id == target_id {
+        return Err(AppError::msg("源会话与目标会话相同"));
+    }
+    if state.agents.lock().contains_key(source_id) {
+        return Err(AppError::msg("会话正在生成，无法创建分支；请先停止本轮"));
+    }
+    {
+        let conn = state.db.lock();
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+            [target_id],
+            |row| row.get(0),
+        )?;
+        if exists {
+            return Err(AppError::msg("目标会话已存在，无法创建分支"));
+        }
+    }
+    // 目标 id 刚由前端生成；清理可能残留的同名 scratch（上次半途失败）后整目录复制。
+    // 项目会话的源 scratch 为空目录，复制结果同样为空，不影响项目工作区。
+    let _ = crate::paths::remove_agent_scratch(target_id);
+    let source = crate::paths::agent_scratch_dir(source_id)?;
+    let target = crate::paths::agent_scratch_dir(target_id)?;
+    crate::paths::copy_dir_all(&source, &target)
+        .map_err(|error| AppError::msg(format!("复制临时工作区失败：{error}")))?;
+    Ok(())
 }
 
 /* ============ 文件写入 / 编辑 / 删除（智能体真实落盘能力） ============ */

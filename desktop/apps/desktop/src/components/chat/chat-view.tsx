@@ -14,6 +14,7 @@ import {
   FileSpreadsheet,
   FileText,
   Folder,
+  GitBranch,
   Globe,
   Image,
   Lightbulb,
@@ -26,6 +27,7 @@ import {
   RotateCw,
   ShieldAlert,
   Trash2,
+  Undo2,
   X,
 } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
@@ -39,11 +41,13 @@ import {
 import { ContextTokensText } from "@/components/workbench/composer-inline"
 import {
   agentSteer,
+  attachDelete,
   attachmentPreview,
   docPreviewDoc,
   fsListFiles,
   fsPreviewFile,
   scratchPreviewFile,
+  type RewindOutcome,
 } from "@/lib/tauri"
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -118,7 +122,14 @@ import type {
 import { toMessageProcess } from "@/lib/process-flow/types"
 import { ProcessTimeline } from "./process-timeline"
 import { QueueBar } from "./queue-bar"
-import { useSelectedModel, useWorkbench, loadComposerPrefs, NARROW_QUERY } from "@/lib/store"
+import { RewindDialog } from "./rewind-dialog"
+import {
+  useSelectedModel,
+  useWorkbench,
+  loadComposerPrefs,
+  NARROW_QUERY,
+  collectAttachIds,
+} from "@/lib/store"
 import { useCopyToClipboard } from "@/lib/use-clipboard"
 import { useKnowledgeBases } from "@/lib/use-knowledge"
 import type {
@@ -234,14 +245,20 @@ function UsageChip({ message }: { message: ChatMessage }) {
   )
 }
 
-/** 消息 footer：复制 + 删除（popover 二次确认） + 用量 + 时间，顺序固定 */
+/** 消息 footer：复制 + 回退 / 分叉 + 删除（popover 二次确认） + 用量 + 时间，顺序固定 */
 function MessageFooter({
   message,
   roundSize,
+  busy,
+  onRewindRound,
+  onForkRound,
   onDeleteRound,
 }: {
   message: ChatMessage
   roundSize: number
+  busy: boolean
+  onRewindRound: () => void
+  onForkRound: () => void
   onDeleteRound: () => void
 }) {
   const { copied, copy } = useCopyToClipboard()
@@ -265,6 +282,28 @@ function MessageFooter({
         )}
       >
         {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        aria-label="回退到本轮之前（可选恢复文件）"
+        title="回退到本轮之前"
+        disabled={busy}
+        onClick={onRewindRound}
+        className="text-text-3"
+      >
+        <Undo2 className="size-3.5" />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        aria-label="从本轮创建分支会话"
+        title="从本轮创建分支"
+        disabled={busy}
+        onClick={onForkRound}
+        className="text-text-3"
+      >
+        <GitBranch className="size-3.5" />
       </Button>
       <Popover open={confirmOpen} onOpenChange={setConfirmOpen}>
         <PopoverTrigger asChild>
@@ -525,6 +564,8 @@ function MessageRow({
   roundSize,
   onRetry,
   onDeleteRound,
+  onRewindRound,
+  onForkRound,
   onPreviewHtml,
   onPreviewMermaid,
   liveProcess,
@@ -538,6 +579,10 @@ function MessageRow({
   roundSize: number
   onRetry: (message: ChatMessage) => void
   onDeleteRound: () => void
+  /** B-05：回退到本轮之前（截断历史 + 可选恢复文件） */
+  onRewindRound: () => void
+  /** B-05：从本轮创建分支会话 */
+  onForkRound: () => void
   onPreviewHtml: (html: HtmlBlockRef) => void
   onPreviewMermaid: (mermaid: MermaidBlockRef) => void
   /** 本轮正在生成时的活工作流（过程块内联在本消息中） */
@@ -596,7 +641,14 @@ function MessageRow({
               附件 pill 可点击预览附件库原件（A-05） */}
           <ContextTokensText text={message.content} onAttachClick={onAttachClick} />
         </div>
-        <MessageFooter message={message} roundSize={roundSize} onDeleteRound={onDeleteRound} />
+        <MessageFooter
+          message={message}
+          roundSize={roundSize}
+          busy={busy}
+          onRewindRound={onRewindRound}
+          onForkRound={onForkRound}
+          onDeleteRound={onDeleteRound}
+        />
       </div>
     )
   }
@@ -694,7 +746,14 @@ function MessageRow({
         <RetrievalSources record={message.retrieval} onOpenChunk={onOpenChunkSource} />
       ) : null}
 
-      <MessageFooter message={message} roundSize={roundSize} onDeleteRound={onDeleteRound} />
+      <MessageFooter
+        message={message}
+        roundSize={roundSize}
+        busy={busy}
+        onRewindRound={onRewindRound}
+        onForkRound={onForkRound}
+        onDeleteRound={onDeleteRound}
+      />
     </div>
   )
 }
@@ -1534,6 +1593,8 @@ export function ChatView({
     updateMessage,
     deleteMessages,
     applyCompaction,
+    forkSession,
+    rewindSession,
     setSessionModel,
     setSessionComposer,
     clearAutoStart,
@@ -1954,6 +2015,43 @@ export function ChatView({
         onAnswer: (answers) => resolveSessionConfirm(sessionId, "approved", answers),
       }
     : null
+  /** B-05：待回退的轮次 key（弹窗打开时按当前会话快照计算截断范围） */
+  const [rewindTargetKey, setRewindTargetKey] = React.useState<string | null>(null)
+  /** 分叉进行中的轮次 key（防重复点击；不做整页 loading） */
+  const [forkingRoundKey, setForkingRoundKey] = React.useState<string | null>(null)
+  const rewindTarget = rewindTargetKey
+    ? (rounds.find((round) => round.key === rewindTargetKey) ?? null)
+    : null
+
+  /**
+   * 回退范围（B-05）：目标轮起点之后的消息全部移除；位于数组前部、但摘要时间
+   * 已覆盖目标轮的未来压缩摘要一并移除（否则模型仍会看到已删历史的摘要）。
+   */
+  const rewindPlan = React.useMemo(() => {
+    if (!rewindTarget || !session) {
+      return null
+    }
+    const first = rewindTarget.messages[0]
+    const startIndex = first
+      ? session.messages.findIndex((message) => message.id === first.id)
+      : -1
+    if (startIndex < 0) {
+      return null
+    }
+    const startAt = first.createdAt
+    const removed = session.messages.filter(
+      (message, index) =>
+        index >= startIndex ||
+        (message.compaction !== undefined && message.compaction.at >= startAt)
+    )
+    const removedIds = new Set(removed.map((message) => message.id))
+    const kept = session.messages.filter((message) => !removedIds.has(message.id))
+    const roundIndex = rounds.findIndex((round) => round.key === rewindTarget.key)
+    if (roundIndex < 0) {
+      return null
+    }
+    return { kept, removed, removedRounds: rounds.length - roundIndex }
+  }, [rewindTarget, rounds, session])
   React.useEffect(() => {
     const el = scrollRef.current
     if (el && !userScrolledRef.current) {
@@ -2353,6 +2451,7 @@ export function ChatView({
 
       const turn: TurnResult = await runAgentFlow({
         sessionId,
+        messageId: assistantId,
         mode: target.mode,
         planMode: target.planMode,
         retrievalPlan: plan,
@@ -3501,6 +3600,78 @@ export function ChatView({
     toast("info", "已删除该轮对话", `共删除 ${round.messages.length} 条消息`)
   }
 
+  /** 回退完成后：截断内存消息、清队列 / 过程流 / 待审批，并清理被删消息的附件 */
+  const handleRewound = (outcome: RewindOutcome, kept: ChatMessage[]) => {
+    const removed = session
+      ? session.messages.filter(
+          (message) => !kept.some((keptMessage) => keptMessage.id === message.id)
+        )
+      : []
+    const attachIds = collectAttachIds(removed)
+    rewindSession(sessionId, kept)
+    // 被移除轮次的过程流 / 待审批不再有任何消费方
+    startProcess(sessionId)
+    clearSessionConfirm(sessionId)
+    exitManage()
+    setRewindTargetKey(null)
+    stickToBottomRef.current = true
+    if (attachIds.length > 0) {
+      // 消息行已在 session_rewind 事务内删除，附件引用计数此时才安全
+      void attachDelete(attachIds).catch((error) => {
+        console.error("[sanctum] 回退后清理附件失败", error)
+      })
+    }
+    const parts = [`已移除 ${outcome.removedMessages} 条消息`]
+    if (outcome.restored.length > 0) {
+      parts.push(`恢复 ${outcome.restored.length} 个文件`)
+    }
+    if (outcome.deleted.length > 0) {
+      parts.push(`删除 ${outcome.deleted.length} 个文件`)
+    }
+    toast("success", "已回退会话", parts.join("，"))
+  }
+
+  /** 从指定轮分叉：只复制该轮及之前的消息前缀；后端复制会话私有 scratch */
+  const forkRound = async (round: MessageRound) => {
+    if (busy || !session || forkingRoundKey) {
+      return
+    }
+    const first = round.messages[0]
+    const last = round.messages[round.messages.length - 1]
+    const endIndex = last
+      ? session.messages.findIndex((message) => message.id === last.id)
+      : -1
+    if (!first || endIndex < 0) {
+      return
+    }
+    const prefix = session.messages.filter(
+      (message, index) =>
+        index <= endIndex &&
+        (message.compaction === undefined || message.compaction.at < first.createdAt)
+    )
+    setForkingRoundKey(round.key)
+    try {
+      await forkSession({
+        sourceSessionId: sessionId,
+        messages: prefix,
+        title: session.title,
+      })
+      toast(
+        "success",
+        "已创建分支会话",
+        "原会话保持不变；分叉前的历史不携带文件检查点，项目工作区仍共享。"
+      )
+    } catch (error) {
+      toast(
+        "danger",
+        "创建分支失败",
+        error instanceof Error ? error.message : String(error)
+      )
+    } finally {
+      setForkingRoundKey(null)
+    }
+  }
+
   const exitManage = () => {
     setManageMode(false)
     setSelectedRounds(new Set())
@@ -3783,6 +3954,8 @@ export function ChatView({
             roundSize={round.messages.length}
             onRetry={handleRetry}
             onDeleteRound={() => deleteRound(round)}
+            onRewindRound={() => setRewindTargetKey(round.key)}
+            onForkRound={() => void forkRound(round)}
             onPreviewHtml={(html) => openHtmlPreview(message.id, html)}
             onPreviewMermaid={(mermaid) => openMermaidPreview(message.id, mermaid)}
             liveProcess={
@@ -4135,6 +4308,20 @@ export function ChatView({
             </div>
           </div>
         )
+      ) : null}
+
+      {/* B-05：回退弹窗（截断历史 + 可选恢复本轮及之后的文件改动） */}
+      {rewindTarget && rewindPlan ? (
+        <RewindDialog
+          sessionId={sessionId}
+          sessionTitle={session?.title ?? ""}
+          keptMessages={rewindPlan.kept}
+          removedMessages={rewindPlan.removed}
+          removedRounds={rewindPlan.removedRounds}
+          workspaceRoots={workspaceRoots}
+          onClose={() => setRewindTargetKey(null)}
+          onRewound={handleRewound}
+        />
       ) : null}
     </div>
   )

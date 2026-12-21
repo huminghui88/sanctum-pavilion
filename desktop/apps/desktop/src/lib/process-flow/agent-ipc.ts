@@ -105,6 +105,7 @@ export async function runAgentFlow(input: AgentFlowInput): Promise<TurnResult> {
     invoke<TurnResult>("agent_run", {
       input: {
         sessionId: input.sessionId,
+        messageId: input.messageId ?? null,
         mode: input.mode,
         planMode: input.planMode,
         retrievalPlan: input.retrievalPlan,

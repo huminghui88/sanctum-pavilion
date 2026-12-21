@@ -350,6 +350,75 @@ export function scratchPreviewFile(sessionId: string, relPath: string): Promise<
   return invoke<PreviewPayload>("scratch_preview_file", { sessionId, relPath })
 }
 
+/* ============ 检查点回退 / 会话 fork（B-05） ============ */
+
+/** 可安全恢复的文件：restore = 恢复到 before；delete = 回到「原不存在」 */
+export type CheckpointSafeFile = {
+  path: string
+  /** 同一文件的其他相对路径写法（与过程步骤路径匹配用） */
+  aliases: string[]
+  action: "restore" | "delete"
+  /** 区间内该文件被工具写入的次数（同轮 / 多轮合并） */
+  writes: number
+  /** 当前内容 → before 的行级 diff（二进制为空） */
+  patch: FsDiffHunk[]
+  binary: boolean
+  sizeBefore: number
+}
+
+export type CheckpointUnsafeFile = {
+  path: string
+  /** external_modified / checkpoint_missing / discontinuous / file_read_failed / outside_workspace */
+  reason: string
+  detail?: string | null
+}
+
+/** 回退预览：safe 只含可安全恢复项；任一 unsafe 时 canApply = false（不做部分恢复） */
+export type CheckpointPreview = {
+  safe: CheckpointSafeFile[]
+  unsafeFiles: CheckpointUnsafeFile[]
+  canApply: boolean
+}
+
+export type RewindInput = {
+  sessionId: string
+  /** 要移除的消息 id（目标轮及之后的完整后缀） */
+  messageIds: string[]
+  workspaceRoots: string[]
+  /** false = 仅截断历史；true = 先恢复文件（预检不安全则整轮拒绝） */
+  restoreFiles: boolean
+}
+
+export type RewindOutcome = {
+  restored: string[]
+  deleted: string[]
+  removedMessages: number
+  unsafeFiles: CheckpointUnsafeFile[]
+}
+
+/** 回退预览（只读）：返回可安全恢复的文件 diff 与不可恢复清单 */
+export function checkpointPreview(
+  sessionId: string,
+  messageIds: string[],
+  workspaceRoots: string[]
+): Promise<CheckpointPreview> {
+  return invoke<CheckpointPreview>("checkpoint_preview", {
+    sessionId,
+    messageIds,
+    workspaceRoots,
+  })
+}
+
+/** 回退：可选恢复文件 + 删除检查点与消息行（后端全有或全无） */
+export function sessionRewind(input: RewindInput): Promise<RewindOutcome> {
+  return invoke<RewindOutcome>("session_rewind", { input })
+}
+
+/** 会话 fork：复制会话私有 scratch（项目工作区共享，不复制检查点） */
+export function sessionFork(sourceSessionId: string, targetSessionId: string): Promise<void> {
+  return invoke<void>("session_fork", { sourceSessionId, targetSessionId })
+}
+
 /** 知识库文档预览：后端读 cache/docs/<doc_id>/ 原始副本（原件可能已被移动） */
 export function docPreviewDoc(docId: string): Promise<PreviewPayload> {
   return invoke<PreviewPayload>("doc_preview_doc", { docId })

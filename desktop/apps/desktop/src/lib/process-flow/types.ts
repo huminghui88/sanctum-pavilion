@@ -386,6 +386,8 @@ export type TurnUsage = {
  */
 export type AgentFlowInput = {
   sessionId: string
+  /** 本轮对应的 assistant 消息 id（B-05：写文件检查点归属；缺省时本轮改动不可回退） */
+  messageId?: string
   /** 权限模式（决定审批行为） */
   mode: ModeId
   /** 计划模式：只读探索 + 方案设计 */

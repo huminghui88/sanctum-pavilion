@@ -2,6 +2,34 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-21 · 第三十七轮：文件检查点 / 回退 / 会话 fork（B-05）
+
+**目标**：模型改过的文件可按轮回退——回退到某一轮之前时截断历史并可选择恢复文件；从任意轮 fork 出新会话，原会话保持不变。
+
+### ZCode 依据（本轮核实）
+
+- **检查点捕获**：`core/src/tool/executor/timeout.ts:262-310` 的 `performFileMutation` 统一在写盘操作前后记录 `FileMutationRecord{beforeContent, afterContent, existedBefore, structuredPatch, checkpointMissing}`；Write / Edit 在 `tool/handlers/write.ts:101-176`、`edit.ts:548-578` 捕获，删除 / 移动走 `apply-patch.ts:81-183`。**ZCode 没有独立 Delete 工具**，bash 文件改动明确不进入文件撤销（`docs/file-summary-safe-rewind.md:12-16`）。
+- **回退语义**：`runtime/methods/rewind-message.ts:47-74` 三 scope（conversation / workspace / both），目标是 user prompt（assistant 锚点回溯到所属 user prompt），保留其之前的消息；workspace 恢复按 checkpoint 倒序回放（`rewind-message.ts:217-367`）。
+- **安全预检**：`file-rewind.ts:498-547` 要求当前文件内容 == 该笔 checkpoint 的 `after`，否则判 `external_modified` 并整轮拒绝；写入失败用 journal 逆序补偿（`file-rewind.ts:84-258`）；缺口 / 外部修改 / 不可读等 unsafe 原因在 `ConversationFileRewindDialog.tsx` 分组展示，只提供「仅截断会话」兜底。
+- **fork**：`session-fork.ts:318-446` 的 stable fork 只复制 transcript 前缀（消息重新生成 id、`forkOrigin` 溯源），**不碰工作区、不复制检查点**；标题按 `session-fork-commit/builders.ts:124-157` 把末尾 `(N)` 递增（无则 `(2)`）。
+
+### 变更
+
+1. **检查点归属（`AgentRunInput.messageId`）**：`agent/protocol.rs` 增 `message_id: Option<String>`（`#[serde(default)]`）；前端 `AgentFlowInput.messageId` → `agent-ipc.ts` → `chat-view.tsx::runTurn` 传本轮 assistant 消息 id。缺省时工具照常执行，只是不产生可回退检查点（老前端 / 非会话调用）。
+2. **检查点存储（`checkpoints.rs` + `file_checkpoints` 表）**：写入前 `begin` 读 before 原始字节，工具执行后 `finish` 读回 after（即使工具报错也读回，覆盖「写盘后失败」）；内容与存在性均未变不入库。`before` / `after` 用 SQLite BLOB 保真（CRLF / 二进制），超过 8MB 或读取失败记 `gap`。选择 SQLite 而非规划中的 `data/checkpoints/<session>/`：复用既有备份 / 迁移 / 会话删除链路，无新目录；每会话保留最近 500 条且 ≤128MB，插入后按 id 倒序裁剪；`db_delete_session` / `db_save_sessions` 孤儿清理 / 启动 `sweep_orphans` 三处收口。
+3. **回退预览与应用（`checkpoint_preview` / `session_rewind`）**：按 `abs_path` 分组检查点，安全条件对齐 ZCode——无 gap、同文件相邻检查点连续（`before == 上笔 after`）、当前文件存在性与字节 == 最后一笔 `after`、路径仍在当前工作区根内（无项目会话补 `cache/agent-scratch/<session>`）。任一 unsafe 即 `canApply=false`，不做部分恢复；面板同时给出「当前 → before」的行级 diff（二进制不给 patch）。
+   - 应用时先完整读取全部 before，再逐个 `atomic_write`（原存在）或 `remove_file`（原不存在）；写前记录 journal，任一失败逆序补偿。文件成功后再在 DB 事务内删除该区间检查点与消息行；事务失败也补偿文件。
+   - 会话正在生成时拒绝（运行中的工具可能还在写同一批文件）。
+4. **会话 fork（`session_fork` + store `forkSession`）**：后端复制会话私有 scratch（项目工作区共享、不复制），不复制检查点；前端克隆消息前缀并为每条生成新 id（`messages.id` 是 SQLite 全局主键，复用会让 upsert 改不到 `session_id`），不复制 `queue` / `autoStart`；标题按 ZCode 规则递增末尾 `(N)`；成功后立即 `dbSaveSessions`，让 fork 消息的附件引用先登记，避免随后删除源会话时被引用计数误回收。
+5. **前端入口（`chat-view.tsx` + `rewind-dialog.tsx`）**：消息 footer 新增 `Undo2`「回退到本轮之前」与 `GitBranch`「从本轮创建分支」（`busy` 时禁用，现有删除按钮保留——只删历史不恢复文件）。回退弹窗打开即预览：安全文件（可展开 diff）/ unsafe 原因（external_modified / checkpoint_missing / discontinuous / file_read_failed / outside_workspace）/ 前端补充缺口（过程流有真实写入但无检查点）/ 命令生成或临时文件 (ignored) / 命令步骤告警；按钮为取消、仅截断历史、截断并恢复文件。
+6. **删除口径**：不新增 delete 工具（与 ZCode 一致）。当前删除只能经 `run_command` / MCP，按 ZCode 的 bash-ignored 语义不进入检查点，回退弹窗明确告警「命令 / 外部工具的文件修改无法自动回滚」。
+
+### 验证
+
+- `cargo test --lib` **249 项全绿**（新增 checkpoints 8 项：新建文件回退删除、编辑恢复、外部修改 / 不连续 / gap 判 unsafe、二进制往返、保留裁剪、scratch 根；4 ignored）；`cargo check` 0 警告。
+- 前端 `npm run typecheck` / `npm run lint`（0/0）/ `npm run build` ✅。
+- GUI 验收通过（2026-12-21 用户实测）：回退预览 diff、截断并恢复文件、仅截断历史、新建文件回退删除、外部修改拦截、任意轮 fork 后两会话历史互不影响均符合预期。
+
 ## 2026-12-21 · 第三十六轮：产出卡行数修复 + 命令生成交付文件登记（A-31）
 
 **目标**：修复产出页「内容正确但行数全是 0」；把由命令 / 脚本生成、且被最终回答引用的交付文件（如 SVG）补登进产出页，同时不把 `temp/` 下的生成脚本当交付物。

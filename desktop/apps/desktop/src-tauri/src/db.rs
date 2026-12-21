@@ -66,6 +66,26 @@ pub(crate) fn init_schema(conn: &Connection) -> AppResult<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, seq);
 
+        -- 文件检查点（B-05）：每次 write_file / edit_file 落盘前后各存一份原始字节。
+        -- before / after 用 BLOB 保真（CRLF / 二进制），gap 标记内容未能完整留档。
+        CREATE TABLE IF NOT EXISTS file_checkpoints (
+          id            INTEGER PRIMARY KEY AUTOINCREMENT,
+          session_id    TEXT NOT NULL,
+          message_id    TEXT NOT NULL,
+          abs_path      TEXT NOT NULL,
+          rel_path      TEXT NOT NULL,
+          root          TEXT NOT NULL,
+          action        TEXT NOT NULL,
+          before_exists INTEGER NOT NULL,
+          before        BLOB,
+          after_exists  INTEGER NOT NULL,
+          after         BLOB,
+          gap           INTEGER NOT NULL DEFAULT 0,
+          created_at    INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_checkpoints_session ON file_checkpoints(session_id, id);
+        CREATE INDEX IF NOT EXISTS idx_checkpoints_message ON file_checkpoints(session_id, message_id);
+
         CREATE TABLE IF NOT EXISTS providers (
           id       TEXT PRIMARY KEY,
           name     TEXT NOT NULL,

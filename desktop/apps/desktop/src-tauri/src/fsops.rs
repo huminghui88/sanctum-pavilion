@@ -250,7 +250,7 @@ fn rows_delta(old_text: &str, new_text: &str) -> String {
 /// 解析写入目标：文件已存在走 commands::resolve_workspace_file（含 canonicalize
 /// 包含校验）；不存在时在第一个根下定位，父目录自动创建并 canonicalize 校验。
 /// 返回 (绝对路径, 相对路径, 是否新建)。
-fn resolve_write_target(
+pub(crate) fn resolve_write_target(
     roots: &[String],
     rel: &str,
 ) -> AppResult<(std::path::PathBuf, String, bool)> {
@@ -296,8 +296,9 @@ fn detect_crlf(text: &str) -> bool {
     lf > 0 && crlf * 2 > lf
 }
 
-/// 原子写：同目录临时文件 + rename（Windows 覆盖语义），失败清理临时文件
-fn atomic_write(target: &std::path::Path, bytes: &[u8]) -> AppResult<()> {
+/// 原子写：同目录临时文件 + rename（Windows 覆盖语义），失败清理临时文件。
+/// `pub(crate)` 供检查点回退复用（B-05）。
+pub(crate) fn atomic_write(target: &std::path::Path, bytes: &[u8]) -> AppResult<()> {
     let name = target
         .file_name()
         .map(|n| n.to_string_lossy().to_string())

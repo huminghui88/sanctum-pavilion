@@ -16,6 +16,7 @@ use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 use crate::agent::protocol::{AgentRunInput, RetrievalRecord};
+use crate::checkpoints::{self, CheckpointKind};
 use crate::net::{ToolCall, ToolSpec};
 use crate::AppState;
 
@@ -709,6 +710,32 @@ impl command::CommandVerdict {
 
 /* ============ 执行分发 ============ */
 
+/// 写盘前检查点快照（B-05）。缺 assistant 消息归属 / 路径无法解析时返回 None：
+/// 工具照常执行，只是本笔改动不可回退（老前端 / 非会话调用）。
+fn checkpoint_begin(
+    input: &AgentRunInput,
+    args: &Value,
+    kind: CheckpointKind,
+) -> Option<checkpoints::PendingCheckpoint> {
+    let rel = args.get("path").and_then(Value::as_str)?;
+    checkpoints::begin(
+        &input.workspace_roots,
+        &input.session_id,
+        input.message_id.as_deref(),
+        kind,
+        rel,
+    )
+}
+
+/// 写盘后落库检查点。失败只损失可回退性，不改写工具结果；同步持锁、不跨 await。
+fn checkpoint_finish(state: &AppState, pending: Option<checkpoints::PendingCheckpoint>) {
+    let Some(pending) = pending else {
+        return;
+    };
+    let conn = state.db.lock();
+    let _ = checkpoints::finish(&conn, pending);
+}
+
 /// 执行一次工具调用（除控制类工具）。入参 JSON 解析失败（_unparsed）回
 /// InputValidationError，让模型自行修正。mcp__ 前缀的外部工具经连接池转发。
 pub async fn execute(
@@ -765,8 +792,19 @@ pub async fn execute(
             let roots = read_only_extra_roots(input);
             read_file_router(state, &roots, args).await
         }
-        "write_file" => workspace::write_file(&input.workspace_roots, args),
-        "edit_file" => workspace::edit_file(&input.workspace_roots, args),
+        "write_file" => {
+            // 检查点（B-05）：写前快照 before，写后读回 after 入库；捕获失败不阻断工具
+            let pending = checkpoint_begin(input, args, CheckpointKind::Write);
+            let outcome = workspace::write_file(&input.workspace_roots, args);
+            checkpoint_finish(state, pending);
+            outcome
+        }
+        "edit_file" => {
+            let pending = checkpoint_begin(input, args, CheckpointKind::Edit);
+            let outcome = workspace::edit_file(&input.workspace_roots, args);
+            checkpoint_finish(state, pending);
+            outcome
+        }
         "run_command" => run_command_tool(input, args).await,
         "kb_list" => kb::kb_list(state, &input.workspace_roots),
         "kb_search" => {

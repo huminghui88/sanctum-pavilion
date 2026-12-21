@@ -58,8 +58,9 @@ function useNow(active: boolean): number {
   return now
 }
 
-/** 真实写入的行级 diff（unified 风格 hunk；默认折叠，点开展开） */
-function WritePatchView({ patch }: { patch: DiffHunk[] }) {
+/** 真实写入的行级 diff（unified 风格 hunk；默认折叠，点开展开）。
+ *  B-05 回退弹窗复用同一渲染（检查点 patch 与工具步骤 patch 结构一致）。 */
+export function WritePatchView({ patch }: { patch: DiffHunk[] }) {
   const [open, setOpen] = React.useState(false)
   const added = patch.reduce(
     (count, hunk) => count + hunk.lines.filter((line) => line.startsWith("+")).length,
