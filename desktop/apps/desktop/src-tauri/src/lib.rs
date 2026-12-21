@@ -151,6 +151,7 @@ pub fn run() {
             commands::doc_preview_doc,
             commands::doc_preview_raw,
             commands::mcp_sync_tools,
+            commands::skill_delete,
         ])
         .setup(move |app| {
             // 数据层副作用（storage 根折叠 / 迁移 / SQLite / Tantivy / MonaVec）

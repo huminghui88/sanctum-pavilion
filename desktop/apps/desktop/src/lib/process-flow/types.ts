@@ -346,6 +346,8 @@ export type ConfirmRequest = {
 
 /** 已启用技能（SKILL.md 原文随行，load_skill 工具消费；description 进系统提示词清单） */
 export type SkillRef = {
+  /** 技能 id（A-28：后端按 id 定位 data/skills/<id>/ 技能包目录，返回 base directory） */
+  id: string
   name: string
   description?: string
   content?: string

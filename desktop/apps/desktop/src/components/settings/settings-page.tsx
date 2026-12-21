@@ -15,6 +15,7 @@ import {
   EyeOff,
   Folder,
   FolderOpen,
+  Globe,
   Info,
   Loader2,
   Lock,
@@ -32,6 +33,7 @@ import {
 
 import { ExpertsPanel } from "@/components/settings/extension/experts-panel"
 import { SkillsPanel } from "@/components/settings/extension/skills-panel"
+import { WebPanel } from "@/components/settings/extension/web-panel"
 import { KnowledgeBasesPanel } from "@/components/settings/knowledge/knowledge-bases-panel"
 import { KnowledgeDocsPanel } from "@/components/settings/knowledge/knowledge-docs-panel"
 import { ChunkPoliciesPanel } from "@/components/settings/knowledge/chunk-policies-panel"
@@ -104,6 +106,7 @@ const SECTIONS: {
     items: [
       { id: "experts", name: "专家", icon: Bot },
       { id: "skills", name: "技能", icon: Blocks },
+      { id: "web", name: "联网", icon: Globe },
     ],
   },
   {
@@ -221,6 +224,7 @@ export function SettingsPage({
           {active === "recall-policies" ? <RecallPoliciesPanel /> : null}
           {active === "experts" ? <ExpertsPanel /> : null}
           {active === "skills" ? <SkillsPanel /> : null}
+          {active === "web" ? <WebPanel /> : null}
           {active === "about" ? <AboutPanel /> : null}
         </div>
       </main>

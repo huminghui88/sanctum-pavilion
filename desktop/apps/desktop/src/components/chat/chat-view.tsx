@@ -2278,11 +2278,13 @@ export function ChatView({
       // —— 智能体轮次循环（后端 Rust 工具调用循环，见 src-tauri/src/agent）——
       // 已启用技能（SKILL.md 原文随行）：模型经 load_skill 工具按需装载
       const storedSkills = (await readStored("fangcun-skills")) as
-        | { name: string; description?: string; enabled: boolean; content?: string }[]
+        | { id: string; name: string; description?: string; enabled: boolean; content?: string }[]
         | null
       const enabledSkills: SkillRef[] = (storedSkills ?? [])
         .filter((skill) => skill.enabled && skill.content)
         .map((skill) => ({
+          // id 用于后端定位技能包目录（data/skills/<id>/，A-28）
+          id: skill.id,
           name: skill.name,
           description: skill.description ?? "",
           content: skill.content,

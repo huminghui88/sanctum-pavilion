@@ -37,7 +37,7 @@ import { Input } from "@workspace/ui/components/input"
 import { Switch } from "@workspace/ui/components/switch"
 import { Textarea } from "@workspace/ui/components/textarea"
 import { parseMcpConfig, toMcpToolMeta } from "@/lib/extensions-data"
-import { mcpSyncTools, pickSkillZip } from "@/lib/tauri"
+import { mcpSyncTools, pickSkillZip, skillDelete } from "@/lib/tauri"
 import { mcpServerTarget } from "@/lib/types"
 import type {
   McpImportEntry,
@@ -150,25 +150,32 @@ function SkillSection() {
     toast("success", "技能已导入", `「${name}」已从 SKILL.md 导入`)
   }
 
-  /** 导入 zip 技能包：原生选包 → 后端解出 SKILL.md → 存为与 .md 上传同构的可用技能 */
+  /** 导入 zip 技能包：原生选包 → 后端解出 SKILL.md 并全量解包（A-28）→
+   *  存为与 .md 上传同构的可用技能（id 先由前端生成，附件目录按同一 id 落盘） */
   const handlePickZip = async () => {
     try {
-      const picked = await pickSkillZip()
+      const id = nextExtensionId("skill")
+      const picked = await pickSkillZip(id)
       if (!picked) {
         return
       }
       const skill: Skill = {
-        id: nextExtensionId("skill"),
+        id,
         name: picked.name,
         description: picked.description,
         source: "local-zip",
         content: picked.content,
         fileName: picked.fileName,
+        attachments: picked.extractedFiles,
         enabled: true,
         installedAt: nowStamp(),
       }
       setSkills((current) => [...current, skill])
-      toast("success", "技能包已导入", `「${picked.name}」已从 ${picked.fileName} 解出 SKILL.md`)
+      toast(
+        "success",
+        "技能包已导入",
+        `「${picked.name}」已从 ${picked.fileName} 解出 SKILL.md 与 ${Math.max(picked.extractedFiles - 1, 0)} 个附件`
+      )
     } catch (error) {
       toast("danger", "导入技能包失败", String((error as Error).message ?? error))
     }
@@ -176,6 +183,8 @@ function SkillSection() {
 
   const remove = (skill: Skill) => {
     setSkills((current) => current.filter((item) => item.id !== skill.id))
+    // 技能包附件目录清理（A-28；失败不阻塞删除——目录孤儿不影响使用）
+    void skillDelete(skill.id).catch(() => {})
     toast("info", "技能已删除", `「${skill.name}」已移除`)
   }
 

@@ -170,16 +170,25 @@ export function attachDelete(ids: string[]): Promise<void> {
   return invoke<void>("attach_delete", { ids })
 }
 
-/** 原生选择 zip 技能包并解出 SKILL.md（name / description / content / fileName） */
+/** 原生选择 zip 技能包：解出 SKILL.md 并全量解包到 data/skills/<id>/
+ *（A-28；name / description / content / fileName / extractedFiles） */
 export type ParsedSkillZip = {
   name: string
   description: string
   content: string
   fileName: string
+  /** 落盘文件数（含 SKILL.md；0 = 仅解析未落盘时不会出现） */
+  extractedFiles: number
 }
 
-export function pickSkillZip(): Promise<ParsedSkillZip | null> {
-  return invoke<ParsedSkillZip | null>("pick_skill_zip")
+/** 选择并导入 zip 技能包；id 由前端生成（与 kv 记录一致，附件目录按 id 命名） */
+export function pickSkillZip(id: string): Promise<ParsedSkillZip | null> {
+  return invoke<ParsedSkillZip | null>("pick_skill_zip", { id })
+}
+
+/** 删除技能包落盘目录（A-28；不存在视为成功） */
+export function skillDelete(id: string): Promise<void> {
+  return invoke("skill_delete", { id })
 }
 
 /* ============ 存储路径 ============ */
@@ -359,3 +368,4 @@ export function mcpSyncTools(server: unknown): Promise<{
 }> {
   return invoke("mcp_sync_tools", { server })
 }
+

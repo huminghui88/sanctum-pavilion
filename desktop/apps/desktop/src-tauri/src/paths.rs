@@ -4,7 +4,8 @@
 //!   ├── data/                     # 稳定数据（丢失后果严重，迁移时复制走）
 //!   │   ├── sanctum.db            #   SQLite：项目 / 会话 / 消息 / 供应商 / 知识库配置
 //!   │   │                         #   + 切片内容 / 提取文本 / 向量 BLOB（重建需调模型）
-//!   │   └── docs/                 #   导入文档的原件副本（丢失需重新找文件 + 重新导入）
+//!   │   ├── docs/                 #   导入文档的原件副本（丢失需重新找文件 + 重新导入）
+//!   │   └── skills/               #   zip 技能包全量解包（A-28：scripts / references 等）
 //!   └── cache/                    # 可重建缓存（迁移时不复制，到新位置自动重建）
 //!       ├── agent-scratch/        #   无项目会话临时工作区（A-26，每会话一子目录）
 //!       ├── tantivy/              #   全文索引（从 data 里的切片内容无模型重建）
@@ -115,6 +116,36 @@ pub fn attachments_dir() -> std::io::Result<PathBuf> {
     let dir = data_root().join("attachments");
     ensure_dir(&dir)?;
     Ok(dir)
+}
+
+/// zip 技能包附件目录（A-28）：导入时全量解包到 `skills/<id>/`，SKILL.md 声明的
+/// `scripts/` / `references/` 与技能目录同址落盘；与 docs / attachments 同属稳定
+/// 数据（迁移时随 data 复制走）。
+pub fn skills_dir() -> std::io::Result<PathBuf> {
+    let dir = data_root().join("skills");
+    ensure_dir(&dir)?;
+    Ok(dir)
+}
+
+/// 技能 id → 安全目录名（A-28）：只保留 ASCII 字母数字 / `-` / `_`，其余替换为
+/// `_`；最长 80 字符；空 id 回落 `skill`。防路径穿越，同时作为 load_skill 的
+/// 只读附件别名（`<id>/references/…`）前缀。
+pub fn sanitize_skill_id(skill_id: &str) -> String {
+    let mut name: String = skill_id
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .take(80)
+        .collect();
+    if name.is_empty() {
+        name.push_str("skill");
+    }
+    name
 }
 
 /// 数据守护备份目录：启动快照与「清空型保存」前的自动留档。
@@ -290,5 +321,21 @@ mod tests {
         // 超长 id 截断，防 Windows 路径过长
         let long = "x".repeat(200);
         assert_eq!(scratch_dir_name(&long).len(), 80);
+    }
+
+    #[test]
+    fn sanitize_skill_id_is_path_safe() {
+        // 常规技能 id 原样保留（前端 nextExtensionId 形如 skill-mxxx-1）
+        assert_eq!(sanitize_skill_id("skill-mxpvbrsf-1"), "skill-mxpvbrsf-1");
+        // 路径分隔符 / 冒号 / 点全部替换，杜绝目录穿越与盘符语义
+        assert_eq!(sanitize_skill_id("../evil"), "___evil");
+        let name = sanitize_skill_id("a/b\\c:d");
+        assert!(!name.contains('/'), "{name}");
+        assert!(!name.contains('\\'), "{name}");
+        assert!(!name.contains(':'), "{name}");
+        // 空 id 回落固定名（.md 技能无目录，load_skill 侧另有 id 非空守卫）
+        assert_eq!(sanitize_skill_id(""), "skill");
+        // 超长 id 截断
+        assert_eq!(sanitize_skill_id(&"x".repeat(200)).len(), 80);
     }
 }

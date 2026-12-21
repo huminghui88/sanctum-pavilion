@@ -28,6 +28,9 @@ pub struct PromptContext<'a> {
     pub shell_name: &'static str,
     /// 已接入的 MCP 服务器（名称, 工具数）——外部工具面说明（A-01）
     pub mcp_servers: &'a [(String, usize)],
+    /// 联网抓取工具面（B-10 修订）：web_fetch 由设置总开关决定；联网检索由已启用
+    /// 技能驱动（不内置付费搜索源）
+    pub web_fetch_enabled: bool,
     /// 会话选用的专家（A-03）——persona 与领域约束段；None = 无专家态
     pub expert: Option<&'a ExpertConfig>,
 }
@@ -66,12 +69,22 @@ pub fn build_system_prompt(ctx: &PromptContext<'_>) -> String {
     } else {
         "当前没有可用的工作目录"
     };
+    // 联网说明（B-10 修订）：无内置搜索工具——检索走已启用的搜索类技能，用
+    // web_fetch 抓技能给出的搜索引擎结果页 URL（或运行技能包自带聚合脚本）
+    let web_note = if ctx.web_fetch_enabled {
+        Some(
+            "- 联网：web_fetch 可抓取公开网页正文（转 Markdown）；没有内置搜索工具——需要联网检索时，先装载已启用的搜索类技能（如 multi-search-engine），按其说明用 web_fetch 抓取各搜索引擎结果页 URL，或运行技能包自带的聚合脚本；引用网络内容时必须以 Markdown 链接标注来源 URL；需要登录或内网的地址不可抓取。".to_string(),
+        )
+    } else {
+        None
+    };
     sections.push(format!(
-        "你是「方寸阁」的个人 AI 助手，运行在用户的桌面工作台里，通过工具调用完成实际工作。\n\n# 环境\n- 今天日期：{today}\n- {workspace}\n- 终端：{shell}（{command_note}；命令的影响范围不限于工作区，务必谨慎）",
+        "你是「方寸阁」的个人 AI 助手，运行在用户的桌面工作台里，通过工具调用完成实际工作。\n\n# 环境\n- 今天日期：{today}\n- {workspace}\n- 终端：{shell}（{command_note}；命令的影响范围不限于工作区，务必谨慎）{web_line}",
         today = today,
         workspace = workspace,
         shell = ctx.shell_name,
         command_note = command_note,
+        web_line = web_note.map(|note| format!("\n{note}")).unwrap_or_default(),
     ));
 
     // 当前专家（A-03）：persona 与领域约束紧随身份段生效；只影响表达与领域方法，
@@ -116,8 +129,15 @@ pub fn build_system_prompt(ctx: &PromptContext<'_>) -> String {
                 }
             })
             .collect();
+        // 联网指引分口径（B-10 修订）：有 web_fetch 时按技能说明抓搜索页 / 页面；
+        // 无 web_fetch 时保留脚本抓取兜底。zip 技能包附件已随技能目录落盘（A-28）。
+        let net_note = if ctx.web_fetch_enabled {
+            "技能需要联网查询时，按技能说明用 web_fetch 抓取搜索引擎结果页 URL 或目标页面（以本轮工具面为准）；技能包自带的脚本 / references 已随技能目录落盘，装载结果会给出技能目录，脚本用 run_command 执行，附件用 read_file 读取。"
+        } else {
+            "技能需要运行脚本或联网查询时：先用 write_file 在工作区按 SKILL.md 写入脚本，再用 run_command 执行（curl / Invoke-WebRequest / python / node 等）；zip 技能包自带的脚本 / references 随技能目录落盘，装载结果会给出技能目录；不要因为缺少专用网页工具而拒绝执行技能流程。"
+        };
         sections.push(format!(
-            "- 已启用技能（任务与某技能匹配时先调 load_skill 装载其全文，再遵循其流程与输出约定；与任务无关则不装载）：\n{}\n  技能需要运行脚本或联网查询时：先用 write_file 在工作区按 SKILL.md 写入脚本，再用 run_command 执行（curl / Invoke-WebRequest / python / node 等）；技能包内的附属文件不会自动落盘；不要因为缺少专用网页工具而拒绝执行技能流程。",
+            "- 已启用技能（任务与某技能匹配时先调 load_skill 装载其全文，再遵循其流程与输出约定；与任务无关则不装载）：\n{}\n  {net_note}",
             lines.join("\n")
         ));
     }
@@ -154,12 +174,15 @@ pub fn build_system_prompt(ctx: &PromptContext<'_>) -> String {
         );
     }
 
-    // 计划模式
+    // 计划模式（只读清单按联网抓取面动态补齐，B-10 修订）
     if ctx.plan_mode {
-        sections.push(
-            "# 计划模式\n- 当前处于计划模式：只允许只读操作（list_files / read_file / kb_list / kb_search / todo_write / load_skill），写文件、改文件与非只读命令会被拒绝。\n- 先完成只读探索，再用 exit_plan_mode 提交一份实施计划征求用户批准；批准前不得做任何改动。\n- 计划要具体：列出要创建 / 修改哪些文件、每一步做什么。"
-                .to_string(),
-        );
+        let mut readonly = "list_files / read_file / kb_list / kb_search / todo_write / load_skill".to_string();
+        if ctx.web_fetch_enabled {
+            readonly.push_str(" / web_fetch");
+        }
+        sections.push(format!(
+            "# 计划模式\n- 当前处于计划模式：只允许只读操作（{readonly}），写文件、改文件与非只读命令会被拒绝。\n- 先完成只读探索，再用 exit_plan_mode 提交一份实施计划征求用户批准；批准前不得做任何改动。\n- 计划要具体：列出要创建 / 修改哪些文件、每一步做什么。"
+        ));
     }
 
     // 完成工作（对标 ZCode # Finishing work）
@@ -220,6 +243,7 @@ mod tests {
             skills,
             shell_name: SHELL_WINDOWS,
             mcp_servers: &[],
+            web_fetch_enabled: false,
             expert: None,
         }
     }
@@ -336,6 +360,7 @@ mod tests {
         let roots = vec!["D:/proj".to_string()];
         let kb = vec!["产品资料库".to_string()];
         let skills = vec![SkillRef {
+            id: "skill-commit".into(),
             name: "commit".into(),
             description: "按规范生成提交信息".into(),
             content: None,
@@ -367,6 +392,43 @@ mod tests {
             prompt.contains("temporary=true 只用于过程脚本"),
             "{prompt}"
         );
+    }
+
+    #[test]
+    fn prompt_web_tools_lines_and_skill_note() {
+        let roots = vec!["D:/proj".to_string()];
+        let skills = vec![SkillRef {
+            id: "skill-1".into(),
+            name: "multi-search-engine".into(),
+            description: "多引擎WEB搜索".into(),
+            content: None,
+        }];
+        // 关闭：无联网行、无 web 工具字样；技能段保持「脚本抓取 + 不因缺工具拒绝」指引
+        let bare = build_system_prompt(&ctx(&roots, &[], &skills, false, false));
+        assert!(!bare.contains("web_fetch"), "{bare}");
+        assert!(!bare.contains("web_search"), "{bare}");
+        assert!(bare.contains("不要因为缺少专用网页工具而拒绝执行技能流程"), "{bare}");
+
+        // 开启：环境行说明「无内置搜索工具、检索走技能 + web_fetch」+ 来源纪律
+        let mut web = ctx(&roots, &[], &skills, false, false);
+        web.web_fetch_enabled = true;
+        let prompt = build_system_prompt(&web);
+        assert!(prompt.contains("web_fetch 可抓取公开网页正文"), "{prompt}");
+        assert!(prompt.contains("没有内置搜索工具"), "{prompt}");
+        assert!(prompt.contains("multi-search-engine"), "{prompt}");
+        assert!(prompt.contains("必须以 Markdown 链接标注来源 URL"), "{prompt}");
+        assert!(prompt.contains("技能需要联网查询时，按技能说明用 web_fetch"), "{prompt}");
+        assert!(prompt.contains("技能包自带的脚本 / references 已随技能目录落盘"), "{prompt}");
+        assert!(!prompt.contains("web_search"), "{prompt}");
+        assert!(!prompt.contains("缺少专用网页工具"), "{prompt}");
+
+        // 计划模式：只读清单按联网抓取面动态补齐
+        let mut plan_web = ctx(&roots, &[], &skills, true, false);
+        plan_web.web_fetch_enabled = true;
+        let prompt = build_system_prompt(&plan_web);
+        assert!(prompt.contains("todo_write / load_skill / web_fetch），"), "{prompt}");
+        let prompt = build_system_prompt(&ctx(&roots, &[], &skills, true, false));
+        assert!(prompt.contains("todo_write / load_skill），"), "{prompt}");
     }
 
     #[test]

@@ -351,6 +351,9 @@ fn plan_mode_allowed(name: &str, risk: tools::Risk) -> bool {
         name,
         "list_files" | "glob" | "grep" | "read_file" | "kb_list" | "kb_search"
             | "todo_write" | "todo_read" | "load_skill"
+            // 联网抓取（B-10）：只读外发探索，计划模式可用；仍受审批矩阵约束
+            // （中风险 → confirm 档逐次询问，对标 ZCode「plan 模式按原模式审批」）
+            | "web_fetch"
     ) || (name == "run_command" && risk == tools::Risk::Low)
         // 外部 MCP 工具：服务器声明 readOnlyHint 的按只读放行（A-01）
         || (name.starts_with("mcp__") && risk == tools::Risk::Low)
@@ -1057,6 +1060,13 @@ fn approval_detail(name: &str, args: &Value, title: &str, roots: &[String]) -> S
             ));
             lines.join("\n")
         }
+        // 联网抓取（B-10）：外发请求知情卡——目标地址 + 数据外发说明
+        "web_fetch" => {
+            let url = args.get("url").and_then(Value::as_str).unwrap_or("");
+            format!(
+                "{url}\n本次抓取会把请求发送到本地网络之外（中风险：外发查询知情）；需要登录或内网地址不可抓取。"
+            )
+        }
         _ => title.to_string(),
     }
 }
@@ -1130,7 +1140,7 @@ enum ExitPlanOutcome {
 
 /// enter_plan_mode 成功后的工具结果（计划模式纪律随文本下达——系统提示词是
 /// 轮首构建的，轮中进入时靠这段文本补齐约束，对标 ZCode plan-mode-prompts）
-const ENTER_PLAN_TEXT: &str = "已进入计划模式：本轮转为只读探索——list_files / glob / grep / read_file / kb_list / kb_search / todo_write / todo_read / load_skill 与只读命令仍可用；write_file / edit_file 与有副作用的命令会被拒绝。\n- 先完成只读探索，充分理解需求与现状；遇到真正拿不准的取舍，用 ask_user_question 向用户提问。\n- 就绪后用 exit_plan_mode 提交实施计划征求用户批准；计划获批前不得做任何改动。";
+const ENTER_PLAN_TEXT: &str = "已进入计划模式：本轮转为只读探索——只读工具（列目录 / 读取 / 检索 / 联网查询 / 任务清单 / 技能装载）与只读命令仍可用；write_file / edit_file 与有副作用的命令会被拒绝。\n- 先完成只读探索，充分理解需求与现状；遇到真正拿不准的取舍，用 ask_user_question 向用户提问。\n- 就绪后用 exit_plan_mode 提交实施计划征求用户批准；计划获批前不得做任何改动。";
 
 /// todo_read：读取任务清单（input.todos 已回填上一轮快照，跨轮可读）
 fn handle_todo_read(ctx: &TurnCtx<'_>) -> String {
@@ -1538,6 +1548,9 @@ pub async fn run_agent_turn(
         .iter()
         .map(|server| (server.name.clone(), server.tools.len()))
         .collect();
+    // 联网工具面（B-10 修订）：kv 为权威、轮首现读（设置 → 联网 改动即时生效）——
+    // web_fetch 由总开关决定；联网检索由已启用技能驱动（无内置搜索源）
+    let web_fetch_enabled = tools::web::load_web_config(&state.db.lock()).fetch_enabled;
     // 专家 persona（A-03）：与 MCP 同口径——kv 为权威、轮首现读（编辑 / 删除即时
     // 生效）；入参只带 id，找不到（已删除）自然回退无专家态
     let expert = input
@@ -1555,6 +1568,7 @@ pub async fn run_agent_turn(
         skills: &input.skills,
         shell_name: shell,
         mcp_servers: &mcp_summary,
+        web_fetch_enabled,
         expert: expert.as_ref(),
     });
 
@@ -1690,6 +1704,7 @@ pub async fn run_agent_turn(
                 kb_enabled,
                 plan_mode_current,
                 has_skills,
+                web_fetch_enabled,
                 &ctx.mcp_specs,
             )
         } else {
@@ -2162,6 +2177,10 @@ mod tests {
         assert!(!plan_mode_allowed("run_command", tools::Risk::Medium));
         assert!(!plan_mode_allowed("write_file", tools::Risk::Medium));
         assert!(!plan_mode_allowed("edit_file", tools::Risk::Medium));
+        // 联网抓取（B-10）：只读外发探索放行（中风险由审批矩阵另行约束）；
+        // web_search 已移除（联网检索由技能驱动）
+        assert!(plan_mode_allowed("web_fetch", tools::Risk::Medium));
+        assert!(!plan_mode_allowed("web_search", tools::Risk::Medium));
         // MCP 外部工具：readOnlyHint（低风险）放行，其余按改动拒绝（A-01）
         assert!(plan_mode_allowed("mcp__fs__read", tools::Risk::Low));
         assert!(!plan_mode_allowed("mcp__fs__write", tools::Risk::Medium));

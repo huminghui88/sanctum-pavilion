@@ -151,6 +151,10 @@ pub struct RetrievalRecord {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillRef {
+    /// 技能 id（A-28：zip 技能包按 id 落盘到 data/skills/<id>/，load_skill 据此
+    /// 返回 base directory；旧输入 / .md 技能可能缺省为空串）
+    #[serde(default)]
+    pub id: String,
     pub name: String,
     /// 技能一句话描述（旧输入可能缺省为空串）
     #[serde(default)]

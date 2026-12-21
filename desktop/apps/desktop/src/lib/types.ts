@@ -353,6 +353,8 @@ export type Skill = {
   content?: string
   /** 本地 zip 包的原始文件名（导入时后端已解出 SKILL.md，存于 content） */
   fileName?: string
+  /** zip 技能包落盘文件数（A-28：scripts / references 全量解包到 data/skills/<id>/） */
+  attachments?: number
   enabled: boolean
   installedAt: number
 }
@@ -418,6 +420,20 @@ export type McpImportEntry = {
 export type McpImportResult =
   | { ok: true; entries: McpImportEntry[]; /** 缺少启动命令或服务地址而跳过的条目数 */ skipped: number }
   | { ok: false; error: string }
+
+/* ============ 联网抓取（B-10 修订） ============ */
+
+/** 设置 → 联网 的持久化配置（kv 键 fangcun-web-tools，后端轮首现读）。
+ *  联网检索不内置搜索源（无 API Key）——由已启用的搜索类技能驱动；
+ *  历史 searchProvider / searchApiKey 字段不再读取。 */
+export type WebToolsSettings = {
+  /** 总开关：关闭则 web_fetch 不进工具面（下一轮生效） */
+  enabled: boolean
+}
+
+export const DEFAULT_WEB_TOOLS_SETTINGS: WebToolsSettings = {
+  enabled: true,
+}
 
 
 /* ============ 知识大脑（知识库 / 知识文档 / 切片策略 / 召回策略） ============ */

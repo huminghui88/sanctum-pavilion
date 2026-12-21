@@ -7,6 +7,7 @@
 pub mod command;
 pub mod kb;
 pub mod search;
+pub mod web;
 pub mod workspace;
 
 use serde_json::{json, Value};
@@ -175,13 +176,16 @@ fn grep_spec() -> ToolSpec {
 /// 它不按「是否关联项目」判断，只按「是否有地方读写 / 执行」判断；has_attachments
 /// 让无工作区根的会话也能用 read_file / grep 读取附件库；kb_enabled 决定知识库
 /// 工具；plan_mode 决定是否暴露 exit_plan_mode；has_skills 决定 load_skill；
-/// mcp_specs 为已启用 MCP 服务器的外部工具面（A-01，命名空间 mcp__ 前缀）。
+/// web_fetch_enabled 为联网抓取门控（B-10，设置 → 联网 总开关；联网检索由已
+/// 启用技能驱动，不内置搜索源）；mcp_specs 为已启用 MCP 服务器的外部工具面
+/// （A-01，命名空间 mcp__ 前缀）。
 pub fn registry(
     has_workspace: bool,
     has_attachments: bool,
     kb_enabled: bool,
     plan_mode: bool,
     has_skills: bool,
+    web_fetch_enabled: bool,
     mcp_specs: &[ToolSpec],
 ) -> Vec<ToolSpec> {
     let mut specs = Vec::new();
@@ -363,6 +367,19 @@ pub fn registry(
                     "name": { "type": "string", "description": "技能名" }
                 },
                 "required": ["name"]
+            }),
+        ));
+    }
+    if web_fetch_enabled {
+        specs.push(tool(
+            "web_fetch",
+            "抓取一个公开网页，提取正文并转为 Markdown 返回。\n- 仅支持 http/https 公网地址；http 自动升级为 https；需要登录或内网 / 本地地址不可抓取（本地服务请改用 run_command 执行 curl）。\n- 联网搜索没有内置搜索工具：按已启用的搜索类技能（如 multi-search-engine）的说明，用本工具抓取各搜索引擎结果页 URL（如 https://cn.bing.com/search?q=... ），或运行技能包自带的聚合脚本。\n- 跨站 / 降级重定向不会自动跟随，会返回重定向 URL，需要时请用该 URL 重新调用。\n- 同一 URL 的结果缓存 15 分钟；正文超过 20KB 截断。\n- 抓取会把请求发送到本地网络之外（中风险，confirm 模式下逐次征求确认）。\n入参：url（必填）。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "要抓取的网页 URL（http/https）" }
+                },
+                "required": ["url"]
             }),
         ));
     }
@@ -557,6 +574,20 @@ pub fn describe(
                 concurrency: Concurrency::Serial,
             }
         }
+        "web_fetch" => {
+            let url = args.get("url").and_then(Value::as_str).unwrap_or("");
+            let short = web::short_url(url, 60);
+            Descriptor {
+                kind: crate::agent::protocol::step_kind::TOOL_CALL,
+                title: format!("抓取网页 {short}"),
+                payload: json!({ "args": format!("web_fetch {short}"), "url": url }),
+                // 中风险（B-10）：外发请求需知情——confirm 档逐次询问，auto / full 放行
+                risk: Risk::Medium,
+                control: Control::None,
+                // 纯网络只读，可并发（对标 ZCode WebFetch readOnly：scheduler 并行组）
+                concurrency: Concurrency::Parallel,
+            }
+        }
         "exit_plan_mode" => Descriptor {
             kind: crate::agent::protocol::step_kind::THINKING,
             title: "制定实施计划".to_string(),
@@ -678,20 +709,15 @@ pub async fn execute(
         "list_files" => workspace::list_files(&input.workspace_roots, args),
         "glob" => search::glob_tool(input.workspace_roots.clone(), args.clone()).await,
         "grep" => {
-            // 附件库（A-05）同为只读搜索根：大文本附件可先 grep 定位再分页读取
-            let mut roots = input.workspace_roots.clone();
-            if let Ok(dir) = crate::paths::attachments_dir() {
-                roots.push(dir.to_string_lossy().into_owned());
-            }
+            // 附件库（A-05）与技能包目录（A-28）同为只读搜索根
+            let roots = read_only_extra_roots(input);
             search::grep_tool(roots, args.clone()).await
         }
         "read_file" => {
             // 附件库（A-05）作为只读附加根：超大附件在轮次块里给的是
-            // `<id>/<name>` 相对路径，模型用 read_file 分页读取（write/edit 不挂）
-            let mut roots = input.workspace_roots.clone();
-            if let Ok(dir) = crate::paths::attachments_dir() {
-                roots.push(dir.to_string_lossy().into_owned());
-            }
+            // `<id>/<name>` 相对路径，模型用 read_file 分页读取（write/edit 不挂）；
+            // 技能包目录（A-28）同样只读挂载：load_skill 返回 `<skill-id>/<相对路径>`
+            let roots = read_only_extra_roots(input);
             read_file_router(state, &roots, args).await
         }
         "write_file" => workspace::write_file(&input.workspace_roots, args),
@@ -710,11 +736,28 @@ pub async fn execute(
             .await
         }
         "load_skill" => load_skill(input, args),
+        "web_fetch" => web::fetch_tool(args).await,
         other => ToolOutcome::error(format!("未实现的工具：{other}")),
     }
 }
 
 /* ============ read_file 统一读取器（文本 / 文档 / 图片） ============ */
+
+/// 只读附加根：工作区根 + 附件库（A-05）+ 技能包目录（A-28，仅本轮有启用技能时）。
+/// 技能包目录整体挂载，模型用 load_skill 返回的 `<skill-id>/<相对路径>` 别名读取
+/// references 等附件（write/edit 不挂载，技能包对智能体只读）。
+fn read_only_extra_roots(input: &AgentRunInput) -> Vec<String> {
+    let mut roots = input.workspace_roots.clone();
+    if let Ok(dir) = crate::paths::attachments_dir() {
+        roots.push(dir.to_string_lossy().into_owned());
+    }
+    if !input.skills.is_empty() {
+        if let Ok(dir) = crate::paths::skills_dir() {
+            roots.push(dir.to_string_lossy().into_owned());
+        }
+    }
+    roots
+}
 
 /// 文档提取结果缓存（路径 + mtime + size 为键）：PDF / Office 整篇解析较慢，
 /// 模型翻页读取时复用同一份 Markdown，避免每页都重新解析。
@@ -918,7 +961,9 @@ async fn run_command_tool(input: &AgentRunInput, args: &Value) -> ToolOutcome {
     .with_body(body)
 }
 
-/// load_skill：SKILL.md 原文（截断到 12000 字符）
+/// load_skill：SKILL.md 原文（截断到 16000 字符）+ 技能目录（A-28，ZCode 同构）：
+/// zip 导入时技能包已全量解包到 `data/skills/<id>/`，返回 base directory 与只读
+/// 附件别名后，模型可 run_command 执行 scripts、read_file 读取 references。
 fn load_skill(input: &AgentRunInput, args: &Value) -> ToolOutcome {
     let Some(name) = args.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
         return ToolOutcome::error("缺少必填参数 name");
@@ -940,7 +985,7 @@ fn load_skill(input: &AgentRunInput, args: &Value) -> ToolOutcome {
     let Some(content) = skill.content.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
         return ToolOutcome::error(format!("技能「{}」没有 SKILL.md 内容（仅登记未导入正文）", skill.name));
     };
-    const SKILL_MAX_CHARS: usize = 12_000;
+    const SKILL_MAX_CHARS: usize = 16_000;
     let body = if content.chars().count() > SKILL_MAX_CHARS {
         format!(
             "{}\n（技能文档超长，已按 {SKILL_MAX_CHARS} 字上限截断）",
@@ -949,8 +994,27 @@ fn load_skill(input: &AgentRunInput, args: &Value) -> ToolOutcome {
     } else {
         content.to_string()
     };
+    // 技能目录（仅 zip 技能包有）：绝对路径给 run_command 跑脚本；`<id>/…` 别名给 read_file。
+    // 空 id（旧输入 / 纯 .md 技能）不解析目录，避免误命中 skills 根或回落名。
+    let base_dir = if skill.id.trim().is_empty() {
+        None
+    } else {
+        crate::paths::skills_dir()
+            .ok()
+            .map(|root| root.join(crate::paths::sanitize_skill_id(&skill.id)))
+            .filter(|dir| dir.is_dir())
+    };
+    let directory_note = match base_dir {
+        Some(dir) => format!(
+            "\n技能目录（绝对路径）：{}\n技能包内的 scripts / references 已随技能包落盘：脚本用 run_command 执行（如 `python \"{}/scripts/xxx.py\" …`，路径含空格时加引号）；附件用 read_file 读取，路径写 `{}/<相对路径>`（技能包目录对智能体只读）。\n",
+            dir.display(),
+            dir.display(),
+            crate::paths::sanitize_skill_id(&skill.id),
+        ),
+        None => String::new(),
+    };
     let text = format!(
-        "已装载技能「{}」，全文如下。遵循其中的流程与输出约定：\n\n{}",
+        "已装载技能「{}」，全文如下。遵循其中的流程与输出约定：\n{directory_note}\n{}",
         skill.name, body
     );
     ToolOutcome::simple(text)
@@ -964,24 +1028,33 @@ mod tests {
 
     #[test]
     fn registry_respects_capabilities() {
-        let full = registry(true, true, true, true, true, &[]);
+        let full = registry(true, true, true, true, true, true, &[]);
         let names: Vec<&str> = full.iter().map(|t| t.name.as_str()).collect();
         for expected in [
             "list_files", "glob", "grep", "read_file", "write_file", "edit_file",
             "todo_write", "todo_read", "enter_plan_mode", "ask_user_question",
             "run_command", "kb_list", "kb_search", "load_skill", "exit_plan_mode",
+            "web_fetch",
         ] {
             assert!(names.contains(&expected), "缺工具 {expected}：{names:?}");
         }
-        // 无工作区 → 无文件 / 命令工具
-        let bare = registry(false, false, false, false, false, &[]);
+        // 无工作区 → 无文件 / 命令工具；联网抓取门控关闭 → 无 web_fetch；
+        // web_search 已移除（联网检索由技能驱动，B-10 修订）
+        let bare = registry(false, false, false, false, false, false, &[]);
         let bare_names: Vec<&str> = bare.iter().map(|t| t.name.as_str()).collect();
         assert!(!bare_names.contains(&"run_command"));
         assert!(!bare_names.contains(&"write_file"));
         assert!(!bare_names.contains(&"kb_search"));
         assert!(!bare_names.contains(&"exit_plan_mode"));
+        assert!(!bare_names.contains(&"web_fetch"));
+        assert!(!bare_names.contains(&"web_search"));
+        // 联网门控：开启时仅 web_fetch 出现
+        let fetch_only = registry(false, false, false, false, false, true, &[]);
+        let fetch_names: Vec<&str> = fetch_only.iter().map(|t| t.name.as_str()).collect();
+        assert!(fetch_names.contains(&"web_fetch"), "{fetch_names:?}");
+        assert!(!fetch_names.contains(&"web_search"), "{fetch_names:?}");
         // 无工作区但有附件 → read_file / grep 仍可用（附件库只读附加根）
-        let attach_only = registry(false, true, false, false, false, &[]);
+        let attach_only = registry(false, true, false, false, false, false, &[]);
         let attach_names: Vec<&str> = attach_only.iter().map(|t| t.name.as_str()).collect();
         assert!(attach_names.contains(&"read_file"), "{attach_names:?}");
         assert!(attach_names.contains(&"grep"), "{attach_names:?}");
@@ -993,7 +1066,7 @@ mod tests {
             description: "d".into(),
             input_schema: json!({ "type": "object" }),
         }];
-        let with_mcp = registry(false, false, false, false, false, &external);
+        let with_mcp = registry(false, false, false, false, false, false, &external);
         assert!(with_mcp.iter().any(|t| t.name == "mcp__fs__read"));
     }
 
@@ -1078,6 +1151,18 @@ mod tests {
 
         let desc = describe("load_skill", &json!({ "name": "x" }), &roots, &empty_index).unwrap();
         assert_eq!(desc.concurrency, Concurrency::Serial, "纯内存装载不参与并行批次");
+
+        // 联网抓取（B-10）：中风险 + 并行（网络只读），标题带目标摘要；
+        // web_search 已移除（联网检索由技能驱动）
+        let desc = describe("web_fetch", &json!({ "url": "https://example.com/a" }), &roots, &empty_index).unwrap();
+        assert_eq!(desc.risk, Risk::Medium, "外发请求为中风险（confirm 询问）");
+        assert_eq!(desc.concurrency, Concurrency::Parallel);
+        assert_eq!(desc.title, "抓取网页 example.com/a", "标题剥协议前缀");
+        assert_eq!(desc.payload["url"], "https://example.com/a");
+        assert!(
+            describe("web_search", &json!({ "query": "x" }), &roots, &empty_index).is_none(),
+            "web_search 已移除"
+        );
 
         let desc = describe("exit_plan_mode", &json!({ "plan": "x" }), &roots, &empty_index).unwrap();
         assert_eq!(desc.control, Control::ExitPlan);

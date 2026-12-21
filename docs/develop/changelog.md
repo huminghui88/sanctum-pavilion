@@ -1,6 +1,71 @@
 # 开发变更记录
 
-> 格式：日期 → 目标 → 变更清单 → 验证 → 待办。设计决策见 docs/design/。
+> 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
+
+## 2026-12-21 · 第三十三轮：联网检索改由技能驱动（移除付费 web_search + 技能包附件落盘 A-28）
+
+**目标**：B-10 的 `web_search` 依赖 Tavily / 博查的付费 API Key，与用户「用已导入的 `multi-search-engine` 技能联网」的诉求冲突。该技能 v3.0.4 明确**无需任何 API Key**：方式 A 直接 `web_fetch({url})` 抓 16 引擎搜索页（与方寸阁工具名/参数完全吻合），方式 B 运行技能自带零依赖 `scripts/multi_search.py`。同时修复既有缺陷：zip 技能导入只保留 SKILL.md，`scripts/` / `references/` 全被丢弃、`load_skill` 不返回技能目录 → 方式 B 不可用。
+
+### ZCode 依据（本轮核实）
+
+- 技能装载返回 `<skill_content>` + `Base directory for this skill: <abs path>`（`core/src/tool/handlers/skill.ts:141-154`）；`references/` / `scripts/` 由模型按需 Read / Bash 执行（`docs/design/v2/skill.md:52-89、378-386`）；ZCode 导入技能保留整个技能目录（`docs/external-agent-skills-import.md:30-44`）。
+- 该技能不在 ZCode 仓库内（公开 17 引擎指令型血统：联网完全依赖宿主 `web_fetch`；本地库中的 3.0.4 版本另含 scripts/references，SKILL.md 自述）。
+
+### 变更
+
+1. **移除付费 web_search（全链路）**：`agent/tools/web.rs` 删除搜索半区（SearchConfig / Tavily·博查请求与解析 / 来源格式化 / 相关常量与测试），配置收敛为 `WebConfig { fetch_enabled }`（kv `fangcun-web-tools` 只读 `enabled`，历史 `searchApiKey` 字段保留在本地库但不再读取）；`registry` 去掉 `web_search_enabled` 门控与 spec；`describe` / `execute` / `approval_detail` / `plan_mode_allowed` / 系统提示词 / `web_search_test` IPC 全部移除；`web-panel.tsx` 只剩「启用 web_fetch」开关 + 「联网检索走技能」说明（无任何 API Key 输入）。
+2. **web_fetch 保留为技能方式 A 的结构性依赖**：工具描述与系统提示词明确「无内置搜索工具——装载已启用的搜索类技能，按其说明用 web_fetch 抓各引擎搜索页 URL（或运行技能包自带聚合脚本）；引用须标注来源 URL」。技能段分口径：有 web_fetch 时按技能说明抓搜索页，无 web_fetch 时保留脚本抓取兜底。
+3. **技能包附件落盘（A-28，对标 ZCode base directory）**：
+   - `paths.rs` 新增 `skills_dir()`（`data/skills/`，稳定数据随迁移复制）+ `sanitize_skill_id`（`[A-Za-z0-9-_]`、≤80、空回落，防穿越）。
+   - `commands.rs::read_skill_zip(path, dest)`：定位并读取 SKILL.md 后**全量解包**到 `data/skills/<id>/`——跳过 `__MACOSX`/目录项，条目路径拒绝绝对路径 / `..` / `.` / 空段 / 盘符（zip-slip 整包拒绝并清理半成品目录），单文件 ≤4MiB、合计 ≤10MiB、文件数 ≤300；`pick_skill_zip(id)` 由前端先生成 skill id 传入；新增 IPC `skill_delete(id)` 清理技能目录。
+   - `protocol.rs::SkillRef` 增 `id`（chat-view 映射带上）；`load_skill` 按 id 定位目录，返回技能目录绝对路径（run_command 跑脚本用）与只读附件别名 `<id>/<相对路径>`（read_file 读取），SKILL.md 截断上限 12,000 → 16,000 字符。
+   - `read_file` / `grep` 的只读附加根增加 `data/skills/`（仅本轮有启用技能时），复用附件库多根机制。
+   - 前端：`pickSkillZip(id)` / `skillDelete`；技能卡片记录 `attachments`（解出文件数），导入 toast 显示「SKILL.md 与 N 个附件」，删除技能时同步清理目录；`Skill.attachments` 类型字段。
+4. **兼容说明**：已导入的旧记录只有 SKILL.md（附件在导入时已被丢弃），方式 A 立即可用；方式 B 需重新导入一次 zip 获得脚本目录。
+
+### 验证
+
+- `cargo test --lib` **218 项全绿**（搜索测试移除；新增 zip 解包 3 项：scripts/references 全量落盘、`../evil.txt` 穿越整包拒绝并清理目录、单文件超限拒绝；paths `sanitize_skill_id` 1 项；prompt web 段与 registry/describe 断言按修订口径更新）；`e2e_fetch_public_page_roundtrip`（`--ignored`）仍绿；`cargo check` 0 警告。
+- 前端 `npm run typecheck`、`npm run lint`（0 errors / 0 warnings）、`npm run build` ✅。
+
+### 待办
+
+- [x] GUI 验收（2026-12-21 用户实测通过）：① 设置 → 联网 只剩 web_fetch 开关、无 API Key 输入，关闭后下一轮工具面消失；② 重新导入 `multi-search-engine-3.0.4.zip` → `data/skills/<id>/scripts/multi_search.py` 与 references 真实存在，卡片/ toast 显示附件数；③ 会话「查一下 XX 并总结」：模型 load_skill → 方式 A（web_fetch 抓必应/百度搜索页）或方式 B（`python <技能目录>/scripts/multi_search.py ...`）→ 回答带真实来源链接；④ confirm 档 web_fetch 弹外发知情审批、auto/full 放行；⑤ 删除技能后 `data/skills/<id>/` 被清理。
+
+
+
+## 2026-12-18 · 第三十二轮：WebFetch / WebSearch 联网工具（B-10）
+
+**目标**：15 个工具全部本地、模型无法联网查资料——个人知识工作台高频场景缺失。新增 `web_fetch`（抓取公开网页转 Markdown）与 `web_search`（可配置搜索源），对标 ZCode WebFetch / WebSearch 的安全口径与结果契约；设置可整体关闭。
+
+### ZCode 依据（本轮源码核实）
+
+- `packages/core/src/tool/handlers/webfetch-*.ts`：URL ≤2000 字符、仅 http/https 且 **HTTP 一律升级 HTTPS**、凭据内嵌拒绝、localhost / `*.localhost` / `*.local` / 无点单标签主机拒绝；字面 IP 必须公网（共享 CIDR 黑名单：0/8、10/8、127/8、100.64/10、169.254/16、172.16/12、192.168/16、192.0.0/24、198.18/15、224/4、240/4 + IPv6 `::`、`::1`、fc00::/7、fe80::/10、ff00::/8、64:ff9b:1::/48、100::/64、2001:2::/48、2001:10::/28、2001:20::/28；IPv4-mapped 与 NAT64 well-known 前缀先解包低 32 位再判定）+ **对域名不做 DNS 预解析**（企业内网 DNS 慢会把公网 URL 挡在 fetch 之前）；重定向手动逐跳 ≤10，自动跟随仅限「无凭据 + https + 公网 + host 仅差 www. + 端口一致」，其余回呈 `REDIRECT DETECTED`；60s 超时、10MiB 上限、UA `*-WebFetch/0.1`、Accept `text/markdown, text/html, */*`、15 分钟 URL 缓存（50MB 容量）；HTML→Markdown 为**手写正则管道**（无 readability / 第三方解析库）：注释与 script/style/noscript 剥除 → h1-h6→`#` → `<a href>`→行内链接 → `<li>`→`- ` → `<br>`→换行 → 块级标签→换行 → 剥残余标签 → 实体解码 → 压空白；text-like MIME 之外失败（`text/*`、`application/json|xml|javascript`、`+json`、`+xml`）。
+- `websearch.ts` + `websearch-results.ts`：`allowed_domains` / `blocked_domains` 互斥（同给报错）；输出 = 查询回显 + 结果明细 + 去重来源链接（上限 `MAX_SOURCE_LINKS = 20`）+ `REMINDER: You MUST include the sources above in your response using markdown hyperlinks`。
+- 权限：ZCode WebFetch = medium + needsApproval（计划模式按原模式审批，`permission/service.ts:529-533`），WebSearch = low 免审批。
+- **裁剪差异（todo 口径）**：① ZCode WebFetch 用小型模型按 `prompt` 提炼——方寸阁直接返回正文让主模型自读（todo 明确「URL→正文提取 markdown」）；② 不做预批准域名免审批清单——todo 明确两工具统一标中风险走审批矩阵（confirm 档逐次询问 = 外发知情，auto / full 放行）；③ ZCode search 走 provider 原生 `web_search_20260209`——仅极少数 anthropic 端点支持，方寸阁按 todo 走可配置搜索 API（Tavily / 博查）。
+
+### 变更
+
+1. **新增 `agent/tools/web.rs`**：
+   - `web_fetch`：`validate_url`（上述全部守卫）→ 专用客户端（`redirect(Policy::none())` + UA `fangcun-webfetch/0.1`，与供应商全局 client 隔离防默认自动跟随绕过跨站守卫）→ 逐跳守卫跟随 ≤10 → Content-Length 预检 + **流式累计 10MiB 钳制**（防 length 缺失 / 撒谎）→ text-like MIME 门 → `encoding_rs` 按 charset 解码（GBK/GB2312 中文站点；reqwest 只认 UTF-8）→ HTML→Markdown 管道 → 结果行 `已抓取 {final_url}（{mime}，{KB}{缓存命中}）：` + 正文 → 20KB 钳制（is_char_boundary 回退 + 截断尾注，对齐 grep 口径）。缓存：进程内 `HashMap`，TTL 15min、容量 50MB 超限淘汰最旧，`cache_get/put_with(now)` 注入时钟可测。
+   - `web_search`：`search_query` 为工具与设置页测试共用的单一实现——Tavily（`POST /search`，`max_results: 8`）与博查（`POST /v1/web-search`，`count: 8` + `summary: true`）双源，`Authorization: Bearer` 鉴权，`include_domains` / `exclude_domains` 透传（合计上限 16 项），60s 超时，HTTP 非 2xx / 非 JSON 给含响应头的中文诊断；解析为纯函数（Tavily `results[].content` + `answer`、博查 `data.webPages.value[]`，`summary` 优先于 `snippet`）；`format_search_results` 输出查询回显 + 摘要 + 结果明细（前 8 条，标题 / 400 字片段 / URL）+ 去重来源链接（≤20）+ 中文强制引用 REMINDER；整体 20KB 钳制。
+   - **regex crate 无反向引用**（`</\1>` 编译期 panic）：script/style/noscript/template/svg/head 成对块剥除改为 `remove_paired_blocks`（开标签正则定位 + 按捕获的标签名临时构造闭标签正则向后配对，无闭标签剥到文末容错）；标题匹配用 `</h\s*[1-6]` 通配闭合层级（良构页面等价）。
+2. **注册表接入（`tools/mod.rs` 三处）**：`registry()` 新增 `web_fetch_enabled` / `web_search_enabled` 门控参数（总开关关 → 双双不注册；搜索源未配 → 仅 fetch）；`describe` 两臂——步骤卡 `抓取网页 {host}` / `联网搜索 {query}`，**Risk::Medium + Concurrency::Parallel**（网络只读可并发，与 grep 同组调度；中风险 → B-02 并行组统一审批闸门逐项询问）；`execute` 两臂——web_search 配置现读且 **guard 为语句级作用域绝不跨 await 持 db 锁**（A-24 锁纪律）。
+3. **审批与计划模式（`loop.rs`）**：`approval_detail` 新增外发知情卡（fetch：目标 URL + 「请求将发送到本地网络之外」；search：查询词 + 第三方搜索服务 + 域名过滤清单）；`plan_mode_allowed` 放行两工具（只读外发探索，仍受审批矩阵约束，对标 ZCode plan 按原模式审批）；`ENTER_PLAN_TEXT` 措辞去穷举（避免轮中进入计划模式时模型据旧清单误判 web 工具不可用）。
+4. **系统提示词（`prompt.rs`）**：`PromptContext` 增 `web_fetch_enabled` / `web_search_enabled`；`# 环境` 增联网行（四态：双开 / 仅 fetch（注明 search 未配置）/ 仅 search / 无行）+ 「引用网络内容必须以 Markdown 链接标注来源 URL」纪律；技能段分口径——有专用网页工具时「优先 web_fetch / web_search」，否则保留「脚本抓取 + 不要因缺少专用网页工具拒绝执行技能流程」；计划模式只读清单按联网面动态补齐。
+5. **设置 → 联网（新分区）**：`settings-page.tsx` SECTIONS 扩展管理组加 `{ id: "web", name: "联网", icon: Globe }`（`SettingsSectionId` 同步，`openSettings("web")` 直达可用）；新 `components/settings/extension/web-panel.tsx`——启用总开关（关闭后两工具移出工具面、搜索源配置保留）、搜索源 PopoverSelect（Tavily / 博查）、API Key、端点覆盖（自建代理）、「测试搜索」按钮（真实调用探针查询，镜像 MCP 同步按钮的「配置页真实握手」先例）；持久化 `useLocalState("fangcun-web-tools")`，**kv 为权威、后端轮首现读**（改动下一轮即时生效，与 MCP 同构）。
+6. **新 IPC `web_search_test`**（`commands.rs` + `lib.rs` + `tauri.ts::webSearchTest`）：按当前配置真实搜索一次，返回 `{ ok, latencyMs, count, message }`；未配置给「请先填写搜索 API Key」。
+
+### 验证
+
+- `cargo test --lib` **218 项全绿**（新增 13 项：URL 守卫 11 组断言〔升级 / 长度 / 协议 / 凭据 / localhost / 单标签 / v4 私网 10 段 / v6 特殊段与 `::ffff:7f00:1`、`64:ff9b::7f00:1` 变体〕、重定向同站跟随跨站拒绝、HTML→Markdown 结构提取、实体解码含非法 / 控制字符、MIME 门、缓存 TTL + 容量淘汰、20KB 钳制多字节安全、域过滤互斥、Tavily / 博查解析 fixture、来源链接去重上限 20、配置门控三态）；`e2e_fetch_public_page_roundtrip`（`--ignored` 本机跑）：真实抓取 example.com（http→https 升级 + 正文提取 + 来源行）→ 第二次调用缓存命中 → `127.0.0.1` 在工具入口即被 SSRF 守卫拒绝（无网络请求）。
+- `cargo check` 0 警告；前端 `npm run typecheck`、`npm run lint`（0 errors / 0 warnings）、`npm run build` ✅。
+- 门控回归：`registry` 门控三态（仅 fetch / 仅 search / 全关）单测覆盖；`plan_mode_allowed` web 用例入既有矩阵测试。
+
+### 待办
+
+- [ ] GUI 验收：①「查一下 XX 官方文档并总结」回答引用真实网页且带来源 URL（时间线出现「联网搜索 / 抓取网页」步骤卡）；② confirm 档每次联网操作弹审批卡（含外发知情说明），auto / full 放行；③ 设置 → 联网 关闭总开关后下一轮工具面无 web_fetch / web_search，重新开启即恢复；④ 未配搜索源时 web_search 给「未配置搜索源」明确提示，web_fetch 不受影响；⑤ 「测试搜索」按钮在 Key 正确 / 错误两种情况下分别给成功与可操作错误 toast。
 
 ## 2026-12-18 · 第三十一轮：过程时间线空白 + 交付文件契约/引用预览
 

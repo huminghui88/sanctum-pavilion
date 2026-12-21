@@ -865,13 +865,24 @@ pub struct ParsedSkillZip {
     pub content: String,
     /// 技能包原始文件名
     pub file_name: String,
+    /// 全量解包落盘的文件数（含 SKILL.md；A-28，toast 展示）
+    pub extracted_files: usize,
 }
 
-/// 原生选择 zip 技能包并解出其中的 SKILL.md。
-/// 与「上传 SKILL.md」对齐：解出正文 + frontmatter（name / description），
-/// 使导入的技能包在会话中成为真正可用的技能（不再是仅登记文件名的空壳）。
+/// 技能包解包上限（防恶意 / 超大 zip 打爆磁盘）
+const SKILL_EXTRACT_MAX_FILES: usize = 300;
+const SKILL_EXTRACT_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const SKILL_EXTRACT_MAX_TOTAL_BYTES: u64 = 10 * 1024 * 1024;
+
+/// 原生选择 zip 技能包，解出 SKILL.md 并**全量解包**到 `data/skills/<id>/`（A-28）。
+/// 与「上传 SKILL.md」对齐：解出正文 + frontmatter（name / description）；
+/// 附件落盘后 load_skill 可返回技能目录，技能自带的 scripts / references 可直接
+/// 用 run_command 执行 / read_file 读取（对标 ZCode 技能 base directory）。
 #[tauri::command]
-pub async fn pick_skill_zip(app: tauri::AppHandle) -> AppResult<Option<ParsedSkillZip>> {
+pub async fn pick_skill_zip(
+    app: tauri::AppHandle,
+    id: String,
+) -> AppResult<Option<ParsedSkillZip>> {
     let picked = tokio::task::spawn_blocking(move || {
         app.dialog()
             .file()
@@ -882,14 +893,32 @@ pub async fn pick_skill_zip(app: tauri::AppHandle) -> AppResult<Option<ParsedSki
     .map_err(|error| AppError::msg(format!("选择技能包失败：{error}")))?;
     let Some(path) = picked else { return Ok(None) };
     let path_str = path.to_string();
-    let parsed = tokio::task::spawn_blocking(move || read_skill_zip(&path_str))
+    let dest = crate::paths::skills_dir()
+        .map_err(|error| AppError::msg(format!("无法创建技能目录：{error}")))?
+        .join(crate::paths::sanitize_skill_id(&id));
+    let parsed = tokio::task::spawn_blocking(move || read_skill_zip(&path_str, &dest))
         .await
         .map_err(|error| AppError::msg(format!("读取技能包失败：{error}")))??;
     Ok(Some(parsed))
 }
 
-/// 打开 zip、定位 SKILL.md、读取正文并解析 frontmatter。
-fn read_skill_zip(path: &str) -> AppResult<ParsedSkillZip> {
+/// 删除技能包目录（A-28；不存在视为成功）。前端删除技能时调用，防止孤儿附件
+/// 常驻 `data/skills/`。
+#[tauri::command]
+pub fn skill_delete(id: String) -> AppResult<()> {
+    let dir = crate::paths::skills_dir()
+        .map_err(|error| AppError::msg(format!("无法定位技能目录：{error}")))?
+        .join(crate::paths::sanitize_skill_id(&id));
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(AppError::msg(format!("技能目录清理失败：{error}"))),
+    }
+}
+
+/// 打开 zip、定位 SKILL.md、读取正文并解析 frontmatter，随后全量解包到 `dest`。
+/// 任何解包失败都会清理半成品目录，避免留下残缺技能目录。
+fn read_skill_zip(path: &str, dest: &std::path::Path) -> AppResult<ParsedSkillZip> {
     use std::io::Read;
 
     let file = std::fs::File::open(path)
@@ -930,13 +959,31 @@ fn read_skill_zip(path: &str) -> AppResult<ParsedSkillZip> {
         return Err(AppError::msg("技能包内未找到 SKILL.md"));
     };
 
-    let mut content = String::new();
-    let mut entry = archive
-        .by_name(&skill_entry)
-        .map_err(|error| AppError::msg(format!("读取 SKILL.md 失败：{error}")))?;
-    entry
-        .read_to_string(&mut content)
-        .map_err(|error| AppError::msg(format!("SKILL.md 非有效 UTF-8 文本：{error}")))?;
+    let content = {
+        let mut content = String::new();
+        let mut entry = archive
+            .by_name(&skill_entry)
+            .map_err(|error| AppError::msg(format!("读取 SKILL.md 失败：{error}")))?;
+        entry
+            .read_to_string(&mut content)
+            .map_err(|error| AppError::msg(format!("SKILL.md 非有效 UTF-8 文本：{error}")))?;
+        content
+    };
+
+    // 全量解包（A-28）：先清后写，失败清理半成品目录
+    if dest.exists() {
+        std::fs::remove_dir_all(dest)
+            .map_err(|error| AppError::msg(format!("清理旧技能目录失败：{error}")))?;
+    }
+    std::fs::create_dir_all(dest)
+        .map_err(|error| AppError::msg(format!("创建技能目录失败：{error}")))?;
+    let extracted_files = match extract_skill_zip(&mut archive, dest) {
+        Ok(count) => count,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(dest);
+            return Err(error);
+        }
+    };
 
     let stem = std::path::Path::new(path)
         .file_stem()
@@ -954,7 +1001,90 @@ fn read_skill_zip(path: &str) -> AppResult<ParsedSkillZip> {
         description,
         content,
         file_name,
+        extracted_files,
     })
+}
+
+/// 全量解包到 `dest`（含 SKILL.md）。安全口径：
+/// 跳过目录项与 `__MACOSX`；条目路径必须是相对路径且不含 `.` / `..` / 空段
+/// （防 zip-slip 与盘符路径）；单文件 ≤4MiB、合计 ≤10MiB、文件数 ≤300。
+/// 返回解出文件数。
+fn extract_skill_zip(
+    archive: &mut zip::ZipArchive<std::fs::File>,
+    dest: &std::path::Path,
+) -> AppResult<usize> {
+    use std::io::Read;
+
+    let mut extracted = 0usize;
+    let mut total_bytes: u64 = 0;
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|error| AppError::msg(format!("读取技能包条目失败：{error}")))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Ok(raw_name) = entry.name() else {
+            return Err(AppError::msg("技能包内存在文件名编码非法的条目"));
+        };
+        let clean = raw_name.replace('\\', "/");
+        if clean.starts_with("__MACOSX") {
+            continue;
+        }
+        let path_safe = !clean.is_empty()
+            && !clean.starts_with('/')
+            && !clean.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
+            // 盘符路径（C:/…）在 zip 内同样视为绝对路径
+            && !(clean.len() >= 2
+                && clean.as_bytes()[1] == b':'
+                && clean.as_bytes()[0].is_ascii_alphabetic());
+        if !path_safe {
+            return Err(AppError::msg(format!(
+                "技能包内含非法路径条目（拒绝解包）：{clean}"
+            )));
+        }
+        if entry.size() > SKILL_EXTRACT_MAX_FILE_BYTES {
+            return Err(AppError::msg(format!(
+                "技能包内文件过大（上限 {}MB）：{clean}",
+                SKILL_EXTRACT_MAX_FILE_BYTES / 1024 / 1024
+            )));
+        }
+        let mut buffer: Vec<u8> = Vec::with_capacity(entry.size() as usize);
+        // take 防条目实际大小撒谎
+        entry
+            .by_ref()
+            .take(SKILL_EXTRACT_MAX_FILE_BYTES + 1)
+            .read_to_end(&mut buffer)
+            .map_err(|error| AppError::msg(format!("读取技能包条目失败（{clean}）：{error}")))?;
+        if buffer.len() as u64 > SKILL_EXTRACT_MAX_FILE_BYTES {
+            return Err(AppError::msg(format!(
+                "技能包内文件过大（上限 {}MB）：{clean}",
+                SKILL_EXTRACT_MAX_FILE_BYTES / 1024 / 1024
+            )));
+        }
+        total_bytes += buffer.len() as u64;
+        if total_bytes > SKILL_EXTRACT_MAX_TOTAL_BYTES {
+            return Err(AppError::msg(format!(
+                "技能包解包总量超过 {}MB 上限",
+                SKILL_EXTRACT_MAX_TOTAL_BYTES / 1024 / 1024
+            )));
+        }
+        extracted += 1;
+        if extracted > SKILL_EXTRACT_MAX_FILES {
+            return Err(AppError::msg(format!(
+                "技能包文件数超过 {SKILL_EXTRACT_MAX_FILES} 个上限"
+            )));
+        }
+        let target = dest.join(&clean);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                AppError::msg(format!("创建技能子目录失败（{clean}）：{error}"))
+            })?;
+        }
+        std::fs::write(&target, &buffer)
+            .map_err(|error| AppError::msg(format!("写入技能文件失败（{clean}）：{error}")))?;
+    }
+    Ok(extracted)
 }
 
 /// 解析 SKILL.md 顶部 frontmatter 的 name / description（缺失回落到包名 / 空串）。
@@ -1791,6 +1921,15 @@ mod tests {
         assert_eq!(desc3, "无引号说明");
     }
 
+    /// 技能测试临时目录（唯一化，结束清理）
+    fn unique_skill_dir(prefix: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()))
+    }
+
     #[test]
     fn read_skill_zip_extracts_skill_md() {
         use std::io::Write;
@@ -1816,13 +1955,112 @@ mod tests {
             writer.finish().unwrap();
         }
 
-        let parsed = read_skill_zip(path.to_str().unwrap()).unwrap();
+        let dest = unique_skill_dir("sanctum-skill-dest");
+        let parsed = read_skill_zip(path.to_str().unwrap(), &dest).unwrap();
         let _ = std::fs::remove_file(&path);
 
         assert_eq!(parsed.name, "演示技能");
         assert_eq!(parsed.description, "测试用");
         assert!(parsed.content.contains("正文"));
         assert!(parsed.file_name.ends_with(".zip"));
+        // __MACOSX 被跳过：只解出 SKILL.md
+        assert_eq!(parsed.extracted_files, 1);
+        assert!(dest.join("demo-skill/SKILL.md").is_file());
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn skill_zip_extracts_scripts_and_references() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipWriter};
+
+        // A-28：技能包 scripts / references 全量落盘（方式 B 可执行）
+        let path = unique_skill_dir("sanctum-skill-attach");
+        let path = path.with_extension("zip");
+        let file = std::fs::File::create(&path).unwrap();
+        {
+            let mut writer = ZipWriter::new(file);
+            let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            writer.start_file("multi-search-engine/SKILL.md", options).unwrap();
+            writer
+                .write_all("---\nname: 多引擎搜索\ndescription: 多引擎WEB搜索\n---\n正文".as_bytes())
+                .unwrap();
+            writer.start_file("multi-search-engine/scripts/multi_search.py", options).unwrap();
+            writer.write_all(b"print('search')\n").unwrap();
+            writer.start_file("multi-search-engine/references/engines.md", options).unwrap();
+            writer.write_all("# 引擎目录\n".as_bytes()).unwrap();
+            writer.finish().unwrap();
+        }
+
+        let dest = unique_skill_dir("sanctum-skill-attach-dest");
+        let parsed = read_skill_zip(path.to_str().unwrap(), &dest).unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(parsed.extracted_files, 3, "SKILL.md + 2 个附件");
+        assert_eq!(
+            std::fs::read_to_string(dest.join("multi-search-engine/scripts/multi_search.py")).unwrap(),
+            "print('search')\n"
+        );
+        assert!(dest.join("multi-search-engine/references/engines.md").is_file());
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn skill_zip_rejects_path_traversal_and_cleans_dest() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        use zip::ZipWriter;
+
+        let path = unique_skill_dir("sanctum-skill-slip").with_extension("zip");
+        let file = std::fs::File::create(&path).unwrap();
+        {
+            let mut writer = ZipWriter::new(file);
+            let options = SimpleFileOptions::default();
+            writer.start_file("SKILL.md", options).unwrap();
+            writer.write_all(b"---\nname: x\ndescription: y\n---\nbody").unwrap();
+            writer.start_file("../evil.txt", options).unwrap();
+            writer.write_all(b"escape").unwrap();
+            writer.finish().unwrap();
+        }
+
+        let dest = unique_skill_dir("sanctum-skill-slip-dest");
+        let result = read_skill_zip(path.to_str().unwrap(), &dest);
+        let _ = std::fs::remove_file(&path);
+
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains("非法路径"), "{error}");
+        assert!(!dest.exists(), "失败后必须清理半成品目录");
+    }
+
+    #[test]
+    fn skill_zip_rejects_oversize_entry() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        use zip::ZipWriter;
+
+        let path = unique_skill_dir("sanctum-skill-big").with_extension("zip");
+        let file = std::fs::File::create(&path).unwrap();
+        {
+            let mut writer = ZipWriter::new(file);
+            let options = SimpleFileOptions::default();
+            writer.start_file("SKILL.md", options).unwrap();
+            writer.write_all(b"---\nname: x\ndescription: y\n---\nbody").unwrap();
+            writer.start_file("big.bin", options).unwrap();
+            // 4MiB + 1 字节：超过单文件上限（zip 元数据即可判定，不必真正读入）
+            writer
+                .write_all(&vec![0u8; SKILL_EXTRACT_MAX_FILE_BYTES as usize + 1])
+                .unwrap();
+            writer.finish().unwrap();
+        }
+
+        let dest = unique_skill_dir("sanctum-skill-big-dest");
+        let result = read_skill_zip(path.to_str().unwrap(), &dest);
+        let _ = std::fs::remove_file(&path);
+
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains("过大"), "{error}");
+        assert!(!dest.exists(), "失败后必须清理半成品目录");
     }
 
     #[test]
@@ -1841,8 +2079,10 @@ mod tests {
             writer.write_all(b"no skill here").unwrap();
             writer.finish().unwrap();
         }
-        let result = read_skill_zip(path.to_str().unwrap());
+        let dest = unique_skill_dir("sanctum-noskill-dest");
+        let result = read_skill_zip(path.to_str().unwrap(), &dest);
         let _ = std::fs::remove_file(&path);
         assert!(result.is_err());
+        let _ = std::fs::remove_dir_all(&dest);
     }
 }

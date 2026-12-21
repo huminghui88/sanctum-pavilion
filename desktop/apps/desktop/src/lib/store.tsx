@@ -324,6 +324,7 @@ export type SettingsSectionId =
   | "recall-policies"
   | "experts"
   | "skills"
+  | "web"
   | "about"
 
 export function WorkbenchProvider({ children }: { children: React.ReactNode }) {

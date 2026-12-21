@@ -10,8 +10,8 @@
 | --- | --- | --- | --- |
 | 0 | 止血 | A-09 → A-13 → A-10 → A-16 → A-17 | ✅ 2026-12-17 全部完成（CI 首跑两 job 全绿）；先消除真实缺陷与工程空白 |
 | 1 | 补齐已承诺能力 | A-01 → A-02 → A-03 → A-05 → A-04+B-03 | ✅ 全部完成（A-01/02/03 2026-12-17；A-05、A-04+B-03 2026-12-18，含 GUI 验收与数据守护 A-25） |
-| 2 | 智能体循环强化 | B-01 → B-02 → B-04 → A-26 → A-27 | 对标收益最大的三件；B-01 ✅ 2026-12-18（含 GUI 验收）；B-02 ✅ 2026-12-18（含 GUI 验收）；B-04 ✅ 2026-12-18（含 GUI 验收）；A-26 无项目会话临时工作区 ✅ 2026-12-18（含 GUI 验收）；A-27 过程时间线空白 + 交付文件契约/引用预览 ✅ 2026-12-18（含 GUI 验收）；下一项进入阶段 3（B-05 / B-10 / B-11 按需） |
-| 3 | 体验扩展 | B-10 → B-11 → B-05 → B-12/B-13 → A-06~A-08、A-11、A-12、A-18 → B-16/B-18 | ✅ A-19（2026-12-17，处理步骤持久化 + 进度弹窗）、A-20（2026-12-17，预览原文/解析双视图）、A-21（2026-12-17，Office 版式原文）、A-22（2026-12-17，表格切片红线修复）、A-23（2026-12-17，全格式表格语义保护）、A-24（2026-12-17，索引冻结：锁重入死锁修复）、A-18（2026-12-17，多会话并行）；其余按需穿插 |
+| 2 | 智能体循环强化 | B-01 → B-02 → B-04 → A-26 → A-27 | 对标收益最大的三件；B-01 ✅ 2026-12-18（含 GUI 验收）；B-02 ✅ 2026-12-18（含 GUI 验收）；B-04 ✅ 2026-12-18（含 GUI 验收）；A-26 无项目会话临时工作区 ✅ 2026-12-18（含 GUI 验收）；A-27 过程时间线空白 + 交付文件契约/引用预览 ✅ 2026-12-18（含 GUI 验收）；阶段 3 已开工（B-10 ✅ 2026-12-18，GUI 验收待实测），下一项 B-11 → B-05 |
+| 3 | 体验扩展 | B-10 → B-11 → B-05 → B-12/B-13 → A-06~A-08、A-11、A-12、A-18 → B-16/B-18 | ✅ A-19（2026-12-17，处理步骤持久化 + 进度弹窗）、A-20（2026-12-17，预览原文/解析双视图）、A-21（2026-12-17，Office 版式原文）、A-22（2026-12-17，表格切片红线修复）、A-23（2026-12-17，全格式表格语义保护）、A-24（2026-12-17，索引冻结：锁重入死锁修复）、A-18（2026-12-17，多会话并行）、B-10（2026-12-18 实现 WebFetch/WebSearch；2026-12-21 修订：移除付费搜索源、联网检索改由 `multi-search-engine` 技能驱动，保留免费 web_fetch ✅ 含 GUI 验收）、A-28（2026-12-21，技能包 scripts/references 全量落盘 + base directory ✅ 含 GUI 验收）；下一项 B-11 → B-05 |
 | 4 | 平台化（按需） | B-21/B-22 → B-24 → 其余 P3 | 有真实个人需求再做 |
 
 优先级标记：`P1` 尽快做 · `P2` 排期做 · `P3` 有需要再做。
@@ -340,6 +340,20 @@
 - [x] `cargo test --lib` 205 项全绿；`cargo check` 0 警告；前端 typecheck / lint / build 通过
 - [x] GUI 人工确认（2026-12-18 用户实测）：过程正文无大段空白；文件引用可点击预览（缺失时明确「文件不存在」）；回答声明与 `written` 不一致时出现警告；只有临时写入 + 回答含围栏的轮次产出可回退展示；外部链接 / 知识库预览不受影响
 
+### A-28 技能包附件落盘（scripts / references + base directory）`P1`·阶段 3 ✅ 2026-12-21（含 GUI 验收）
+
+**现状**：zip 技能导入只保留 SKILL.md（`commands.rs::read_skill_zip` 仅读一个条目），技能包自带的 `scripts/` / `references/` 全部丢弃；`load_skill` 只返回正文、不返回技能目录——`multi-search-engine` 的「方式 B：运行内置 multi_search.py」不可用（A-26 时已记录「技能包内的附属文件不会自动落盘」）。
+**ZCode 依据**：技能装载返回 `<skill_content>` + `Base directory for this skill: <abs>`（`core/src/tool/handlers/skill.ts:141-154`）；`references/scripts` 由模型按需 Read / Bash 执行（`docs/design/v2/skill.md:52-89、378-386`）；导入技能保留整个目录（`docs/external-agent-skills-import.md:30-44`）。
+
+**动作**：
+- [x] `paths.rs`：`skills_dir()`（`data/skills/`，稳定数据随迁移复制）+ `sanitize_skill_id`（`[A-Za-z0-9-_]`、≤80、空回落，防穿越）+ 单测（2026-12-21）
+- [x] `commands.rs`：`pick_skill_zip(id)`（前端先生成 skill id）→ `read_skill_zip(path, dest)` 定位 SKILL.md 后**全量解包**到 `data/skills/<id>/`——跳过 `__MACOSX`/目录项，条目路径拒绝绝对路径 / `..` / `.` / 空段 / 盘符（整包拒绝并清理半成品目录），单文件 ≤4MiB、合计 ≤10MiB、文件数 ≤300；新增 IPC `skill_delete(id)`；3 项解包测试（scripts/references 落盘 / 穿越拒绝 / 超限拒绝）（2026-12-21）
+- [x] `protocol.rs::SkillRef` 增 `id`（chat-view 映射带上）；`load_skill` 按 id 定位目录并返回：技能目录绝对路径（run_command 跑脚本）+ 只读附件别名 `<id>/<相对路径>`（read_file 读取）；SKILL.md 截断上限 12,000 → 16,000；`read_file` / `grep` 的只读附加根增加 `data/skills/`（仅本轮有启用技能时）（2026-12-21）
+- [x] 前端：`pickSkillZip(id)` / `skillDelete`；导入 toast 显示「SKILL.md 与 N 个附件」，`Skill.attachments` 记录落盘数，删除技能时同步清理目录（2026-12-21）
+
+**验收**：
+- [x] 重新导入 `multi-search-engine-3.0.4.zip` → `data/skills/<id>/scripts/multi_search.py` 与 references 真实存在；会话 load_skill 后方式 B 可运行、references 可 read_file 读取；删除技能后目录清理（2026-12-21 用户实测通过；自动化部分：`cargo test --lib` 218 项全绿含 3 项解包测试 + 1 项 id 清洗测试）
+
 ### A-14 Tauri CSP 收口 `P2`·阶段 4（发布前必做）
 
 **现状**：`tauri.conf.json` `"csp": null`（开发方便），发布前应收口。
@@ -471,18 +485,19 @@
 
 ### B2 工具面扩充
 
-#### B-10 WebFetch / WebSearch 工具 `P1`·阶段 3
+#### B-10 WebFetch / WebSearch 工具 `P1`·阶段 3 ✅ 2026-12-21（含 GUI 验收；2026-12-18 实现，2026-12-21 修订：移除付费搜索源，联网检索改由技能驱动）
 
 **现状**：15 个工具全部本地，模型无法联网查资料——个人知识工作台高频场景缺失。
 **ZCode 依据**：WebFetch 抓网页转 markdown（缓存 + egress 守卫 + 预批准域名）；WebSearch 走支持原生搜索的 provider + 域 allowlist。
+**修订口径（2026-12-21 用户决策）**：`web_search` 依赖 Tavily / 博查付费 API Key，与「用已导入的 `multi-search-engine` 技能联网」冲突——该技能明确无需 Key：方式 A 用 `web_fetch` 抓 16 引擎搜索页（工具名/参数与方寸阁完全吻合），方式 B 运行技能自带零依赖脚本。故移除 web_search 全链路，保留免费 web_fetch 作为技能方式 A 的结构性依赖；技能包附件落盘拆为 A-28。
 
 **动作**：
-- [ ] Rust fetch 工具：URL → 正文提取 markdown，大小 / 超时钳制，仅 http/https，结果 20KB 钳制（对齐 grep 口径）
-- [ ] search 工具：优先走支持服务端搜索的 provider；或可配置搜索 API（Tavily / Bocha 等），域 allowlist 可选
-- [ ] 能力门控：设置可整体关闭联网工具；审批矩阵标中风险（外发查询需知情）
+- [x] Rust fetch 工具：URL → 正文提取 markdown，大小 / 超时钳制，仅 http/https，结果 20KB 钳制（对齐 grep 口径）（2026-12-18 实现为 `agent/tools/web.rs`：对标 ZCode webfetch 全套守卫——URL ≤2000、HTTP 升级 HTTPS、凭据 / localhost / `*.local` / 无点单标签拒绝、字面 IP 公网白名单（v4 十段黑名单 + IPv6 特殊段 + mapped/NAT64 解包）、重定向手动 ≤10 跳跨站回呈、60s 超时、10MiB 流式上限、text-like MIME 门、encoding_rs 按 charset 解码、HTML→Markdown 手写正则管道（regex 无反向引用 → 成对块手动配对）、15min URL 缓存 50MB、20KB 钳制）
+- [x] search 工具：联网检索改由已启用的搜索类技能驱动（2026-12-21 修订：Tavily / 博查付费源整体移除——搜索半区代码 / `web_search` 注册与审批 / 设置页 API Key 表单 / `web_search_test` IPC 全部删除；工具描述与系统提示词改为「无内置搜索工具——装载搜索类技能，按说明用 web_fetch 抓各引擎搜索页 URL（或运行技能自带聚合脚本），引用须标注来源 URL」）
+- [x] 能力门控：设置可整体关闭联网工具；审批矩阵标中风险（外发查询需知情）（2026-12-18 实现、2026-12-21 收敛：kv `fangcun-web-tools` 后端轮首现读（与 MCP 同构），关闭 → web_fetch 移出工具面；Risk::Medium + Parallel——confirm 档统一闸门逐项询问（外发知情卡：URL + 数据外发说明），auto / full 放行；计划模式放行（对标 ZCode plan 按原模式审批）；系统提示词环境行 / 技能段 / 计划只读清单分口径动态注入；设置分区「联网」改为单开关 + 「联网检索走技能」说明，无任何 API Key 输入）
 
 **验收**：
-- [ ] 「查一下 XX 官方文档并总结」引用真实网页并标注来源 URL；关闭开关后工具面消失
+- [x] 「查一下 XX 官方文档并总结」引用真实网页并标注来源 URL（技能方式 A 或方式 B）；关闭开关后工具面消失（2026-12-21 用户实测通过；自动化部分：`cargo test --lib` 218 项全绿含 URL / SSRF / 重定向 / HTML→md / MIME / 缓存 / 钳制 等 fetch 测试 + `e2e_fetch_public_page_roundtrip`（`--ignored`）真实抓取 example.com 含缓存命中与 SSRF 拒绝；typecheck / lint 0/0 / build ✅）
 
 #### B-11 项目指令文件（AGENTS.md 等价物）`P1`·阶段 3
 
