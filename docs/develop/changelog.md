@@ -2,6 +2,36 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-22 · 第四十五轮：消息编辑重发（B-18，2026-12-22 实现，待 GUI 验收）
+
+**目标**：给用户消息补「编辑并重发」——仅最后一条真实用户消息可编辑；确认后截断本轮提问与回答（同事务删检查点，文件保留），内容与附件回填 composer，修改后重新生成；更早轮次与工作区文件不受影响。
+
+### ZCode 依据（本轮核实与口径修订）
+
+- 当前 HEAD 只允许编辑最后一条 real-user 消息：UI `ConversationTurnGroup.tsx` 只在 `row.actions.canEdit === true` 时给编辑入口，投影 `product-projection.ts` 用 `latestQueryEditOnly` 约束，命令层 `fork-edit-retry.ts` 对历史目标报 `V4EditTargetNotLatestError`；todo 原「任意历史用户消息编辑（fork 语义）」表述与实际实现不符。
+- 编辑语义是同会话 **rewind + 原生 rerun**（`rewind-message.ts` 裁 active branch、`rebuildConversationDerivedState` 重建上下文派生状态；replacement 重新生成消息 id），并可选 `workspaceMode: "rewind"` 做文件回退（`file-rewind.ts`，任一 unsafe 阻断组合编辑）。
+- 用户决策（2026-12-22）：仅最后一条（对齐 ZCode）；确认后立即截断（不移植 composer edit mode 的延迟裁切 / 独立草稿 scope）；保留工作区文件（不做 file rewind）。原验收「编辑第 2 轮」改为「编辑最后一轮」。
+
+### 变更
+
+1. **新 `apps/desktop/src/lib/session-edit.ts`**：`buildLastRoundEditPlan`（最后一条真实 user → removed/kept、未来压缩摘要按 `compaction.at >= 目标 createdAt` 一并移除、轮次号、是否首条）、`attachmentMetasFromRefs`（attach refs 去重、size 回填、kind 按扩展名补全）、`editTitleText`（剥 token + 24 字截断）；新增 8 项单测。
+2. **`store.tsx`**：新增 `resetSessionTitleForEdit`——编辑首条（唯一）提问后标题回到 `first_input` 并写入新临时标题，下一轮 B-12 按实时首条 user id CAS 重新生成；custom 永久保留。
+3. **`composer.tsx`**：`ComposerHandle.setDraft(text, attachments?)` 扩展为同时合并 `AttachmentMeta`，回填后 attach refs 保留 size（上下文估算 / 大附件提示不失真）；队列编辑旧调用不受影响。
+4. **新 `components/chat/edit-message-dialog.tsx`**：确认弹窗展示原提问（token pill）、移除消息数、附件保留 / 排队清空 / 检查点与产出失效 / 首条标题重置提示；确认调用 `session_rewind({restoreFiles:false})`，loading / error；成功后交回 ChatView。
+5. **`chat-view.tsx`**：最后一条 user 消息 footer 增加 hover / focus 铅笔（`busy` 禁用、`manageMode` 隐藏）；`beginEdit` 定位并快照编辑计划；`handleEditApplied` 执行 `rewindSession` + `startProcess` + `clearSessionConfirm` + `exitManage` + `forceStickToBottom`，按需重置标题，`setDraft` 回填（含附件元数据）；不调用 `attachDelete`（最后一条提问的附件随草稿继续使用，未重发时由启动 sweep 兜底）。
+6. **文档**：todo B-18 按新口径重写并勾选自动化验收；architecture §6.12 / 顶部摘要 / §8 限制；README 测试口径。
+
+### 验证
+
+- `npm test`：8 files / **74 passed**（新增 session-edit 8 项）。
+- `npm run typecheck` / `npm run lint`（0/0）/ `npm run build` ✅。
+- `cargo test --lib`：**293 passed / 4 ignored**（无 Rust 改动，回归确认）。
+- GUI 验收（待用户实测）：三轮回话仅最后一条 user 有编辑入口；取消不丢历史；确认后最后一轮回答消失、更早轮次不变、composer 回填可修改重发；重发后过程流 / 产出页签一致；附件回填可用；生成中禁用；首条编辑标题重新生成、custom 保留；900×600 弹窗不溢出。
+
+### 待办（下轮）
+
+- B-18 GUI 验收；A-18 多会话并行生成 GUI 实测。
+
 ## 2026-12-22 · 第四十四轮：任务搜索（B-16，2026-12-22 含 GUI 验收）
 
 **目标**：把早期移除的侧栏搜索补回来——按任务标题与消息内容在内存中即时过滤，结果显示命中片段并高亮；结果点击打开会话并定位到命中消息块。零后端 / DB / IPC 改动。

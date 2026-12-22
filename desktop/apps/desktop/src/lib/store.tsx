@@ -328,6 +328,8 @@ type WorkbenchActions = {
   renameSession: (sessionId: string, title: string) => void
   /** 应用模型生成的标题（B-12 CAS）：仅首条消息截断来源且首条用户消息未变时写入 */
   applyGeneratedTitle: (sessionId: string, title: string, messageId: string) => void
+  /** 编辑首条（唯一）提问后重置标题来源，允许 B-12 按新首条重新生成（custom 保留） */
+  resetSessionTitleForEdit: (sessionId: string, title: string) => void
   /** 新增自定义供应商并返回其 id */
   addProvider: () => string
   updateProvider: (id: string, patch: Partial<Omit<Provider, "id">>) => void
@@ -854,6 +856,37 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     []
   )
 
+  /**
+   * 消息编辑重发（B-18）：编辑首条（唯一）提问后标题回到首条消息来源，
+   * 下一轮 B-12 生成可重新覆盖（CAS 依据实时首条 user id）；custom 永久保留。
+   */
+  const resetSessionTitleForEdit = React.useCallback(
+    (sessionId: string, title: string) => {
+      const normalized = title.trim()
+      if (!normalized) {
+        return
+      }
+      markSessionDirty(sessionId)
+      setSessions((current) =>
+        current.map((session) => {
+          if (session.id !== sessionId) {
+            return session
+          }
+          if ((session.titleSource ?? "first_input") === "custom") {
+            return session
+          }
+          return {
+            ...session,
+            title: normalized,
+            titleSource: "first_input",
+            titleMessageId: undefined,
+          }
+        })
+      )
+    },
+    []
+  )
+
   const selectSession = React.useCallback((id: string | null) => {
     setSelectedSessionId(id)
   }, [])
@@ -1046,6 +1079,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setSessionComposer,
       renameSession,
       applyGeneratedTitle,
+      resetSessionTitleForEdit,
       addProvider,
       getSession,
       enqueueInput,
@@ -1093,6 +1127,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setSessionComposer,
       renameSession,
       applyGeneratedTitle,
+      resetSessionTitleForEdit,
       addProvider,
       getSession,
       enqueueInput,

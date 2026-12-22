@@ -575,8 +575,8 @@ function TriggerPanel({
 export type ComposerHandle = {
   /** 开启草稿会话：清空输入并聚焦 */
   startDraft: () => void
-  /** 把既有文本填回输入框（B-04：队列项「编辑」回填，替换当前内容并聚焦） */
-  setDraft: (text: string) => void
+  /** 把既有文本填回输入框；可同时注入附件元数据（B-18 编辑历史提问回填） */
+  setDraft: (text: string, attachments?: AttachmentMeta[]) => void
 }
 
 /** 会话页发送时附带的本轮选项 */
@@ -939,8 +939,18 @@ export const Composer = React.forwardRef<ComposerHandle, {
     requestAnimationFrame(() => editorRef.current?.focus())
   }
 
-  /** 把文本填回输入框（队列项编辑回填）：整段替换并聚焦 */
-  const setDraft = (text: string) => {
+  /** 把文本填回输入框（队列项编辑回填 / B-18 历史提问编辑）：整段替换并聚焦 */
+  const setDraft = (text: string, attachments?: AttachmentMeta[]) => {
+    if (attachments && attachments.length > 0) {
+      // 历史提问回填时补回附件 size（上下文估算 / 大附件提示）；kind 仅补全不消费
+      setAttachmentMeta((current) => {
+        const next = { ...current }
+        for (const meta of attachments) {
+          next[meta.id] = meta
+        }
+        return next
+      })
+    }
     const editor = editorRef.current
     if (!editor) {
       return

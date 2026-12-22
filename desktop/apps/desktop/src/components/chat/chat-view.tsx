@@ -100,6 +100,12 @@ import {
   generateSessionTitle,
 } from "@/lib/session-title"
 import {
+  attachmentMetasFromRefs,
+  buildLastRoundEditPlan,
+  editTitleText,
+  type EditPlan,
+} from "@/lib/session-edit"
+import {
   attachmentTokens,
   buildTurns,
   compactThresholdRatio,
@@ -130,6 +136,7 @@ import { toMessageProcess } from "@/lib/process-flow/types"
 import { ProcessTimeline } from "./process-timeline"
 import { QueueBar } from "./queue-bar"
 import { RewindDialog } from "./rewind-dialog"
+import { EditMessageDialog } from "./edit-message-dialog"
 import {
   useSelectedModel,
   useWorkbench,
@@ -252,11 +259,12 @@ function UsageChip({ message }: { message: ChatMessage }) {
   )
 }
 
-/** 消息 footer：复制 + 回退 / 分叉 + 删除（popover 二次确认） + 用量 + 时间，顺序固定 */
+/** 消息 footer：复制 + 编辑（仅最后一条用户提问）+ 回退 / 分叉 + 删除（popover 二次确认） + 用量 + 时间，顺序固定 */
 function MessageFooter({
   message,
   roundSize,
   busy,
+  onEditUserMessage,
   onRewindRound,
   onForkRound,
   onDeleteRound,
@@ -264,6 +272,8 @@ function MessageFooter({
   message: ChatMessage
   roundSize: number
   busy: boolean
+  /** B-18：编辑最后一轮提问（仅最新 user 消息传入） */
+  onEditUserMessage?: () => void
   onRewindRound: () => void
   onForkRound: () => void
   onDeleteRound: () => void
@@ -290,6 +300,19 @@ function MessageFooter({
       >
         {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
       </Button>
+      {isUser && onEditUserMessage ? (
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label="编辑最后一轮提问"
+          title={busy ? "生成中无法编辑" : "编辑并重新发送"}
+          disabled={busy}
+          onClick={onEditUserMessage}
+          className="text-text-3 opacity-0 transition-opacity duration-(--duration-instant) ease-glass group-hover/user-row:opacity-100 focus-visible:opacity-100"
+        >
+          <Pencil className="size-3.5" />
+        </Button>
+      ) : null}
       <Button
         variant="ghost"
         size="icon-xs"
@@ -573,6 +596,7 @@ function MessageRow({
   onDeleteRound,
   onRewindRound,
   onForkRound,
+  onEditMessage,
   onPreviewHtml,
   onPreviewMermaid,
   liveProcess,
@@ -590,6 +614,8 @@ function MessageRow({
   onRewindRound: () => void
   /** B-05：从本轮创建分支会话 */
   onForkRound: () => void
+  /** B-18：编辑最后一轮提问（仅最新 user 消息传入） */
+  onEditMessage?: () => void
   onPreviewHtml: (html: HtmlBlockRef) => void
   onPreviewMermaid: (mermaid: MermaidBlockRef) => void
   /** 本轮正在生成时的活工作流（过程块内联在本消息中） */
@@ -643,7 +669,7 @@ function MessageRow({
   if (message.role === "user") {
     return (
       <div
-        className="flex flex-col items-end gap-0.5"
+        className="group/user-row flex flex-col items-end gap-0.5"
         data-message-id={message.id}
       >
         <div className="max-w-[82%] rounded-xl rounded-br-md border border-border-strong bg-surface-2 px-4 py-2.5 text-body leading-relaxed break-words whitespace-pre-wrap text-text-1">
@@ -655,6 +681,7 @@ function MessageRow({
           message={message}
           roundSize={roundSize}
           busy={busy}
+          onEditUserMessage={onEditMessage}
           onRewindRound={onRewindRound}
           onForkRound={onForkRound}
           onDeleteRound={onDeleteRound}
@@ -1627,6 +1654,7 @@ export function ChatView({
     setSessionModel,
     setSessionComposer,
     applyGeneratedTitle,
+    resetSessionTitleForEdit,
     clearAutoStart,
     filesRequest,
     sidebarCollapsed,
@@ -1991,6 +2019,16 @@ export function ChatView({
     [messages]
   )
   const rounds = React.useMemo(() => groupRounds(messages), [messages])
+  /** 最后一条真实 user 消息 id（B-18：只有它能进入编辑） */
+  const latestUserId = React.useMemo(() => {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index]
+      if (message.role === "user" && !message.compaction) {
+        return message.id
+      }
+    }
+    return null
+  }, [messages])
   /**
    * 压缩卡片在轮次序列中的插入位置：压缩时刻之后新增的轮次之前（= 保留轮次之后）。
    * 压缩发生在轮末，compaction.at 晚于全部保留轮的 createdAt——按轮首消息时间比较，
@@ -2056,6 +2094,8 @@ export function ChatView({
     : null
   /** B-05：待回退的轮次 key（弹窗打开时按当前会话快照计算截断范围） */
   const [rewindTargetKey, setRewindTargetKey] = React.useState<string | null>(null)
+  /** B-18：最后一轮编辑计划（确认弹窗打开期间的快照，关闭即清空） */
+  const [editPlan, setEditPlan] = React.useState<EditPlan | null>(null)
   /** 分叉进行中的轮次 key（防重复点击；不做整页 loading） */
   const [forkingRoundKey, setForkingRoundKey] = React.useState<string | null>(null)
   const rewindTarget = rewindTargetKey
@@ -3807,6 +3847,54 @@ export function ChatView({
     toast("success", "已回退会话", parts.join("，"))
   }
 
+  /** B-18：打开最后一轮编辑确认（仅最新真实 user 消息；管理模式下入口不渲染） */
+  const beginEdit = (messageId: string) => {
+    const generatingNow =
+      busy || getGeneratingSessionIds().includes(sessionId)
+    if (generatingNow) {
+      toast("info", "生成中无法编辑", "请先停止本轮生成")
+      return
+    }
+    const plan = buildLastRoundEditPlan(messages)
+    if (!plan || plan.target.id !== messageId) {
+      toast("info", "仅最后一条提问可编辑")
+      return
+    }
+    setEditPlan(plan)
+  }
+
+  /** 编辑截断成功后（B-18）：截断内存历史、清理过程流 / 审批 / 队列，回填最后一轮提问 */
+  const handleEditApplied = (outcome: RewindOutcome) => {
+    if (!editPlan) {
+      return
+    }
+    const plan = editPlan
+    const resetTitle =
+      plan.isFirstUser && (session?.titleSource ?? "first_input") !== "custom"
+    rewindSession(sessionId, plan.kept)
+    // 被移除轮次的过程流 / 待审批不再有任何消费方
+    startProcess(sessionId)
+    clearSessionConfirm(sessionId)
+    exitManage()
+    setEditPlan(null)
+    forceStickToBottom()
+    if (resetTitle) {
+      // 首条提问被编辑：标题回到首条来源，下一轮 B-12 按新首条重新生成
+      resetSessionTitleForEdit(sessionId, editTitleText(plan.target.content))
+    }
+    // 仅最后一轮可编辑：被移除的 user 消息就是目标消息，其附件随草稿继续使用，
+    // 不调用 attachDelete；若用户删掉 token 且未重发，启动 sweep_stale 兜底回收。
+    composerRef.current?.setDraft(
+      plan.target.content,
+      attachmentMetasFromRefs(plan.target.contextRefs)
+    )
+    toast(
+      "success",
+      "已进入编辑",
+      `已移除本轮回答共 ${outcome.removedMessages} 条消息，可修改后重新发送`
+    )
+  }
+
   /** 从指定轮分叉：只复制该轮及之前的消息前缀；后端复制会话私有 scratch */
   const forkRound = async (round: MessageRound) => {
     if (busy || !session || forkingRoundKey) {
@@ -4132,6 +4220,11 @@ export function ChatView({
             onDeleteRound={() => deleteRound(round)}
             onRewindRound={() => setRewindTargetKey(round.key)}
             onForkRound={() => void forkRound(round)}
+            onEditMessage={
+              !manageMode && message.role === "user" && message.id === latestUserId
+                ? () => beginEdit(message.id)
+                : undefined
+            }
             onPreviewHtml={(html) => openHtmlPreview(message.id, html)}
             onPreviewMermaid={(mermaid) => openMermaidPreview(message.id, mermaid)}
             liveProcess={
@@ -4513,6 +4606,26 @@ export function ChatView({
           workspaceRoots={workspaceRoots}
           onClose={() => setRewindTargetKey(null)}
           onRewound={handleRewound}
+        />
+      ) : null}
+
+      {/* B-18：编辑最后一轮提问（确认后截断本轮回答，工作区文件保留） */}
+      {editPlan ? (
+        <EditMessageDialog
+          sessionId={sessionId}
+          sessionTitle={session?.title ?? ""}
+          plan={editPlan}
+          queuedCount={session?.queue?.length ?? 0}
+          resetsTitle={
+            editPlan.isFirstUser &&
+            (session?.titleSource ?? "first_input") !== "custom"
+          }
+          hasAttachments={(editPlan.target.contextRefs ?? []).some(
+            (ref) => ref.kind === "attach"
+          )}
+          workspaceRoots={workspaceRoots}
+          onClose={() => setEditPlan(null)}
+          onEdited={handleEditApplied}
         />
       ) : null}
 
