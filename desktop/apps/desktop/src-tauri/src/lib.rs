@@ -165,30 +165,28 @@ pub fn run() {
             commands::doc_preview_raw,
             commands::mcp_sync_tools,
             commands::skill_delete,
-            shell::close_to_tray_state,
-            shell::set_close_to_tray,
+            shell::close_behavior_state,
+            shell::set_close_behavior,
+            shell::shell_frontend_ready,
+            shell::resolve_close_request,
         ])
-        // B-21：关闭窗口时按设置隐藏到托盘；托盘未就绪或强制退出则放行默认关闭
+        // B-21：按三态策略放行 / 隐藏 / 通知前端弹确认框
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                let state = window.state::<shell::ShellState>();
-                if state.should_hide_on_close() {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
+                shell::handle_close_requested(window, api);
             }
         })
         .setup(move |app| {
             // 数据层副作用（storage 根折叠 / 迁移 / SQLite / Tantivy / MonaVec）
             // 全部在本钩子执行——插件初始化已在此之前完成单实例拦截
             let (state, webview_dir) = bootstrap_state();
-            // 关闭行为设置：先读 kv 初始化运行时缓存，后续关窗只读 AtomicBool
-            let close_to_tray = {
+            // 关闭策略：先读 kv（含旧布尔迁移）初始化运行时缓存，后续关窗只读内存
+            let close_behavior = {
                 let conn = state.db.lock();
-                shell::load_close_to_tray(&conn)
+                shell::load_close_behavior(&conn)
             };
             app.manage(state);
-            app.manage(shell::ShellState::new(close_to_tray));
+            app.manage(shell::ShellState::new(close_behavior));
 
             // 主窗口代码创建：webview 数据目录（localStorage 等）指向存储根下的 cache/webview
             let mut builder =

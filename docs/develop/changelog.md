@@ -2,6 +2,34 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-22 · 第四十七轮：关闭三态 + 确认弹窗（B-21 交互修订，2026-12-22 实现，待 GUI 复测）
+
+**目标**：关闭窗口不再只有「隐藏 / 退出」二态——默认每次询问，弹窗选择隐藏到托盘或退出应用，可勾选记住；设置 → 常规 → 窗口改为三选一。
+
+### 用户决策（2026-12-22 验收后反馈）
+
+- 三态：**每次询问（默认）/ 隐藏到托盘 / 退出应用**；「每次询问」弹确认框，按钮「取消 / 退出应用 / 隐藏到托盘」，可勾选「记住我的选择」。
+- 设置三选一即时生效；「记住」后写入对应三态值，下次不再询问。
+- 旧 bool 设置迁移：缺省→每次询问、`true`→隐藏到托盘、`false`→退出应用。
+
+### 变更
+
+1. **`src-tauri/src/shell.rs`**：`CloseBehavior { Ask, Hide, Exit }` / `CloseChoice { Hide, Exit }` / `CloseDecision { Exit, Hide, Prompt }`；新 kv `fangcun-close-behavior`（JSON 字符串），回退旧 `fangcun-close-to-tray` 裸 bool（兼容 `"true"` / `"false"` 字符串）；`decide_close` 在强制退出 / 托盘不可用 / 前端监听未就绪时一律放行退出；`handle_close_requested` 统一处理放行 / 隐藏 / 发 `close-requested`；新命令 `close_behavior_state` / `set_close_behavior` / `shell_frontend_ready` / `resolve_close_request`（记住时落库并发 `close-behavior-changed`，隐藏/退出前校验托盘）；5 项单测覆盖解析迁移、决策矩阵、旧键优先、序列化、菜单 id。
+2. **`src-tauri/src/lib.rs`**：注册四个新命令；setup 用 `load_close_behavior` 初始化；`CloseRequested` 收敛为 `shell::handle_close_requested`。
+3. **前端**：`lib/tauri.ts` 增三态类型与四个调用；`lib/shell-events.ts` 增 `close-requested` / `close-behavior-changed`；新 `components/workbench/close-confirm-dialog.tsx`（记住勾选、隐藏/退出、失败回滚）；设置「窗口」组改为 `PopoverSelect` 三选一（托盘不可用时展示退出并说明），监听变更事件刷新；`workbench.tsx` 监听 `close-requested` 打开弹窗，监听注册成功后 `shellFrontendReady`，托盘新建任务时顺带关闭弹窗。
+4. **文档**：todo B-21 交互修订；architecture §6.13 / 顶部摘要 / §8 限制。
+
+### 验证
+
+- `cargo test --lib`：**298 passed / 4 ignored**（shell 5 项改为三态解析迁移 / 决策矩阵 / 旧键优先 / 序列化 / 菜单 id）。
+- `npm test`：8 files / **74 passed**（前端无新增纯函数）。
+- `npm run typecheck` / `npm run lint`（0/0）/ `npm run build` ✅。
+- GUI 复测（待用户实测）：默认每次询问下 X / Alt+F4 弹窗；取消保留窗口；不记住仅本次生效；记住隐藏 / 退出后设置同步且下次不再询问；设置三选一即时生效；旧 bool 迁移；托盘不可用 / 启动早期回退退出。
+
+### 待办（下轮）
+
+- B-21 修订 GUI 复测；通过后 B-22 系统通知（依赖 B-21）。
+
 ## 2026-12-22 · 第四十六轮：系统托盘 + 关闭最小化（B-21，2026-12-22 含 GUI 验收）
 
 **目标**：关闭窗口不再中断长任务；托盘常驻，提供显示窗口 / 新建任务 / 退出；「关闭窗口时隐藏到托盘」默认开启。
@@ -30,6 +58,7 @@
 ### 待办（下轮）
 
 - B-22 系统通知（依赖 B-21）。
+- 同日用户验收后反馈关闭交互优化（三态 + 确认弹窗），见第四十七轮。
 
 ## 2026-12-22 · 第四十五轮：消息编辑重发（B-18，2026-12-22 含 GUI 验收）
 

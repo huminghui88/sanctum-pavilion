@@ -71,18 +71,35 @@ export function kvSet(key: string, value: string | null): Promise<void> {
   return invoke("kv_set", { key, value })
 }
 
-/** 桌面壳（B-21）：关闭窗口隐藏到托盘的设置与托盘可用状态 */
-export type CloseToTrayState = {
-  closeToTray: boolean
+/** 桌面壳（B-21）：三态关闭策略与托盘可用状态 */
+export type CloseBehavior = "ask" | "hide" | "exit"
+
+export type CloseBehaviorState = {
+  behavior: CloseBehavior
   trayReady: boolean
 }
 
-export function closeToTrayState(): Promise<CloseToTrayState> {
-  return invoke<CloseToTrayState>("close_to_tray_state")
+export type CloseChoice = "hide" | "exit"
+
+export function closeBehaviorState(): Promise<CloseBehaviorState> {
+  return invoke<CloseBehaviorState>("close_behavior_state")
 }
 
-export function setCloseToTray(enabled: boolean): Promise<void> {
-  return invoke("set_close_to_tray", { enabled })
+export function setCloseBehavior(behavior: CloseBehavior): Promise<void> {
+  return invoke("set_close_behavior", { behavior })
+}
+
+/** 关闭确认监听注册完成后调用；未就绪时「每次询问」回退退出，避免关不掉窗口 */
+export function shellFrontendReady(): Promise<void> {
+  return invoke("shell_frontend_ready")
+}
+
+/** 关闭确认弹窗的选择；remember 时后端同时更新三态设置 */
+export function resolveCloseRequest(
+  choice: CloseChoice,
+  remember: boolean
+): Promise<void> {
+  return invoke("resolve_close_request", { choice, remember })
 }
 
 /** 项目级权限规则清单（B-13）：设置页读取；按项目分组由前端完成 */

@@ -12,6 +12,7 @@ import {
   type FilePreviewRef,
 } from "@/components/chat/session-drawer"
 import { Composer, type ComposerHandle } from "./composer"
+import { CloseConfirmDialog } from "./close-confirm-dialog"
 import { Greeting } from "./greeting"
 import { ProjectDialog, type ProjectDialogState } from "./project-dialog"
 import { SessionSearchDialog } from "./session-search-dialog"
@@ -19,9 +20,12 @@ import { Sidebar } from "./sidebar"
 import { SettingsPage } from "@/components/settings/settings-page"
 import { useToast } from "@/components/toast"
 import { loadComposerPrefs, NARROW_QUERY, useWorkbench } from "@/lib/store"
-import { TRAY_NEW_TASK_EVENT } from "@/lib/shell-events"
+import {
+  CLOSE_REQUESTED_EVENT,
+  TRAY_NEW_TASK_EVENT,
+} from "@/lib/shell-events"
 import type { SessionSearchHit } from "@/lib/session-search"
-import { fsPreviewFile } from "@/lib/tauri"
+import { fsPreviewFile, shellFrontendReady } from "@/lib/tauri"
 import type { Project } from "@/lib/types"
 
 /** 工作台：主页（问候语 + Composer）/ 会话详情页（真实收发）/ 设置页（覆盖层） */
@@ -63,6 +67,8 @@ export function Workbench() {
   const composerRef = useRef<ComposerHandle>(null)
   /** 任务搜索（B-16）：Ctrl+F / 侧栏入口打开 */
   const [searchOpen, setSearchOpen] = useState(false)
+  /** 关闭确认（B-21 修订）：Rust 在「每次询问」时发事件打开 */
+  const [closePromptOpen, setClosePromptOpen] = useState(false)
   /** 搜索结果定位：带命中消息的结果选中后交给 ChatView 滚动一次 */
   const [searchJump, setSearchJump] = useState<{
     sessionId: string
@@ -191,6 +197,7 @@ export function Workbench() {
     let disposed = false
     let unlisten: (() => void) | undefined
     void listen(TRAY_NEW_TASK_EVENT, () => {
+      setClosePromptOpen(false)
       closeSettings()
       requestNewTask()
     })
@@ -209,6 +216,30 @@ export function Workbench() {
       unlisten?.()
     }
   }, [closeSettings, requestNewTask])
+
+  /**
+   * 关闭确认（B-21 修订）：Rust 在「每次询问」时拦截 close 并发事件。
+   * 监听注册成功后才标记 frontend ready；boot 期间 / 监听失败时后端回退退出，
+   * 避免窗口被 prevent_close 后无人应答、关不掉。
+   */
+  useEffect(() => {
+    let disposed = false
+    let unlisten: (() => void) | undefined
+    void listen(CLOSE_REQUESTED_EVENT, () => setClosePromptOpen(true))
+      .then((stop) => {
+        if (disposed) {
+          stop()
+          return
+        }
+        unlisten = stop
+        void shellFrontendReady().catch(() => {})
+      })
+      .catch(() => {})
+    return () => {
+      disposed = true
+      unlisten?.()
+    }
+  }, [])
 
   /** ChatView 完成一次搜索定位（含目标消息缺失）后清除一次性目标 */
   const handleSearchTargetHandled = useCallback((seq: number) => {
@@ -653,6 +684,11 @@ export function Workbench() {
           onClose={() => setSearchOpen(false)}
           onSelect={handleSearchSelect}
         />
+      ) : null}
+
+      {/* 关闭确认（B-21 修订）：三态为「每次询问」时由 Rust 事件打开 */}
+      {closePromptOpen ? (
+        <CloseConfirmDialog onCancel={() => setClosePromptOpen(false)} />
       ) : null}
     </div>
   )

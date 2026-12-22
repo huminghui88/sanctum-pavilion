@@ -1,6 +1,7 @@
 import * as React from "react"
 import { useEffect, useMemo, useState } from "react"
 import { getVersion } from "@tauri-apps/api/app"
+import { listen } from "@tauri-apps/api/event"
 import { cn } from "cn"
 import {
   AlertTriangle,
@@ -71,13 +72,15 @@ import type { RemoteModel } from "@/lib/model-service"
 import { THINKING_PRESETS, thinkingPresetById } from "@/lib/model-thinking"
 import { useWorkbench, type SettingsSectionId } from "@/lib/store"
 import {
-  closeToTrayState,
+  closeBehaviorState,
   pickDirectory,
-  setCloseToTray,
+  setCloseBehavior,
   storageInfo,
   storageMigrate,
+  type CloseBehavior,
   type StorageInfo,
 } from "@/lib/tauri"
+import { CLOSE_BEHAVIOR_CHANGED_EVENT } from "@/lib/shell-events"
 import { isGenerativeModel } from "@/lib/types"
 import type {
   EmbeddingModality,
@@ -137,6 +140,12 @@ const UI_SCALE_OPTIONS: PopoverSelectOption<string>[] = [
   { value: "1", label: "100%（默认）" },
   { value: "1.25", label: "125%" },
   { value: "1.5", label: "150%" },
+]
+
+const CLOSE_BEHAVIOR_OPTIONS: PopoverSelectOption<CloseBehavior>[] = [
+  { value: "ask", label: "每次询问", desc: "关闭时选择隐藏或退出" },
+  { value: "hide", label: "隐藏到托盘", desc: "后台继续运行，任务不中断" },
+  { value: "exit", label: "退出应用", desc: "关闭窗口即结束进程" },
 ]
 
 /** 设置页：占满屏幕（无侧栏），左侧导航 + 右侧内容，「返回工作区」回主页。
@@ -313,10 +322,10 @@ function GeneralPanel() {
   const [draftPath, setDraftPath] = useState("")
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [migrating, setMigrating] = useState(false)
-  /** B-21：关闭窗口隐藏到托盘（Rust 为权威值；trayReady=false 时开关置灰） */
-  const [closeToTray, setCloseToTrayValue] = useState(true)
+  /** B-21：三态关闭策略（Rust 为权威值；trayReady=false 时仅展示退出应用） */
+  const [closeBehavior, setCloseBehaviorValue] = useState<CloseBehavior>("ask")
   const [trayReady, setTrayReady] = useState(true)
-  const [savingTray, setSavingTray] = useState(false)
+  const [savingClose, setSavingClose] = useState(false)
 
   // 挂载时读取真实存储根；读取成功后同步草稿为当前路径
   React.useEffect(() => {
@@ -336,35 +345,52 @@ function GeneralPanel() {
     }
   }, [toast])
 
-  // B-21：托盘可用状态与关闭行为由 Rust 持有；设置页只展示 / 写入权威值
+  // B-21：三态关闭策略由 Rust 持有；设置页只展示 / 写入权威值。
+  // 弹窗「记住我的选择」后 Rust 发 close-behavior-changed，这里据此刷新。
   React.useEffect(() => {
     let alive = true
-    closeToTrayState()
-      .then((state) => {
-        if (!alive) return
-        setCloseToTrayValue(state.closeToTray)
-        setTrayReady(state.trayReady)
+    let disposed = false
+    let unlisten: (() => void) | undefined
+    const load = () => {
+      closeBehaviorState()
+        .then((state) => {
+          if (!alive) return
+          setCloseBehaviorValue(state.behavior)
+          setTrayReady(state.trayReady)
+        })
+        .catch(() => {
+          // 非 Tauri 环境 / 旧后端：保留默认值，控件仍可展示
+        })
+    }
+    load()
+    void listen(CLOSE_BEHAVIOR_CHANGED_EVENT, load)
+      .then((stop) => {
+        if (disposed) {
+          stop()
+        } else {
+          unlisten = stop
+        }
       })
-      .catch(() => {
-        // 非 Tauri 环境 / 旧后端：保留默认值，开关仍可展示
-      })
+      .catch(() => {})
     return () => {
       alive = false
+      disposed = true
+      unlisten?.()
     }
   }, [])
 
-  const toggleCloseToTray = async (enabled: boolean) => {
-    if (savingTray) return
-    const previous = closeToTray
-    setSavingTray(true)
-    setCloseToTrayValue(enabled)
+  const changeCloseBehavior = async (next: CloseBehavior) => {
+    if (savingClose) return
+    const previous = closeBehavior
+    setSavingClose(true)
+    setCloseBehaviorValue(next)
     try {
-      await setCloseToTray(enabled)
+      await setCloseBehavior(next)
     } catch (error) {
-      setCloseToTrayValue(previous)
+      setCloseBehaviorValue(previous)
       toast("danger", "保存窗口设置失败", String((error as Error).message ?? error))
     } finally {
-      setSavingTray(false)
+      setSavingClose(false)
     }
   }
 
@@ -416,19 +442,24 @@ function GeneralPanel() {
       <GroupTitle title="窗口" />
       <GroupCard>
         <SettingRow
-          label="关闭窗口时隐藏到托盘"
+          label="关闭窗口时"
           desc={
             trayReady
-              ? "关闭后应用继续在系统托盘运行，进行中的生成不会中断；从托盘菜单可退出。"
-              : "当前托盘不可用，关闭窗口将直接退出应用。"
+              ? "选择默认行为；隐藏到托盘后，进行中的任务会继续运行。"
+              : "当前系统托盘不可用，关闭窗口将直接退出应用。"
           }
         >
-          <Switch
-            checked={trayReady && closeToTray}
-            disabled={!trayReady || savingTray}
-            onCheckedChange={(checked) => void toggleCloseToTray(checked)}
-            aria-label="关闭窗口时隐藏到托盘"
-          />
+          {trayReady ? (
+            <PopoverSelect
+              value={closeBehavior}
+              options={CLOSE_BEHAVIOR_OPTIONS}
+              onChange={(value) => void changeCloseBehavior(value)}
+            />
+          ) : (
+            <div className="field-surface flex h-9 min-w-[9.375rem] items-center rounded-lg px-3 text-body-sm text-text-3">
+              退出应用
+            </div>
+          )}
         </SettingRow>
       </GroupCard>
 
