@@ -2,6 +2,35 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-22 · 第四十六轮：系统托盘 + 关闭最小化（B-21，2026-12-22 实现，待 GUI 验收）
+
+**目标**：关闭窗口不再中断长任务；托盘常驻，提供显示窗口 / 新建任务 / 退出；「关闭窗口时隐藏到托盘」默认开启。
+
+### ZCode 依据
+
+- ZCode 桌面端是 Electron（`packages/desktop`）：`desktopTray.ts` 托盘常驻、菜单「新建任务」先 `showCurrentWindow()` 再发命令，退出走 `quitApp()`；`desktopWindowLifecycle.ts` 在 close 事件里按 `closeToTray && trayReady && !forceQuit` 决定 `preventDefault + hide()`，否则放行退出；`closeToTrayOnWindows` 默认 `true`（`validationAppSettings.ts`）。
+- ZCode 明确托盘不挂未读角标（`docs/desktop/windows-taskbar-unread-badge.md`：未读由任务栏 overlay + 应用内蓝点承担）；方寸阁 B-17 尚未做未读状态，本轮不做托盘徽标。
+- 方寸阁为 Tauri 2.13：`tray-icon` 不是默认 feature；`TrayIcon` 是引用计数资源，必须由状态持有；`tauri::Builder::on_window_event` 可拦截 `CloseRequested`；Tauri 无 tray badge / 任务栏 overlay API。
+
+### 变更
+
+1. **`src-tauri/Cargo.toml`**：`tauri` 启用 `tray-icon` feature。
+2. **新 `src-tauri/src/shell.rs`**：`ShellState`（`close_to_tray / tray_ready / force_quit` AtomicBool + 持有 `TrayIcon`）；`parse_close_to_tray`（只接受 JSON bool，缺键 / 坏值默认 true）、`load_close_to_tray`、`should_minimize_to_tray`（托盘未就绪 / 强制退出必须放行关闭）、`TrayAction`、`reveal_main_window`；`build_tray` 建常驻托盘（默认窗口图标 + 显示窗口 / 新建任务 / 退出菜单，左键恢复窗口，新建任务先显示窗口再 `emit("tray-new-task")`，退出置 `force_quit` 后 `app.exit(0)`）；`close_to_tray_state` / `set_close_to_tray` IPC（先写 kv 再更新原子量）；5 项单测。
+3. **`src-tauri/src/lib.rs`**：注册 `shell` 模块与命令；单实例回调复用 `shell::reveal_main_window`；setup 中从 kv 初始化 `ShellState`、创建窗口后建托盘（失败只记日志，`tray_ready=false` 时关窗走退出）；`on_window_event` 拦截 `CloseRequested`，`should_hide_on_close()` 为真时 `prevent_close + hide()`。
+4. **前端**：`lib/tauri.ts` 增 `closeToTrayState` / `setCloseToTray`；新 `lib/shell-events.ts` 约定 `tray-new-task`；设置 → 常规新增「窗口」组开关（Rust 权威值、`trayReady=false` 置灰、失败回滚 + toast）；`workbench.tsx` 监听托盘事件后 `closeSettings() + requestNewTask()`，复用顶栏「+」链路。
+5. **文档**：todo B-21 勾选自动化验收（GUI 待实测）；architecture §6.13 / 顶部摘要 / §8 限制。
+
+### 验证
+
+- `cargo test --lib`：**298 passed / 4 ignored**（新增 shell 5 项：设置解析缺省 / true / false / 坏值、隐藏判定四象限、菜单 id、内存 SQLite kv 回退）。
+- `npm test`：8 files / **74 passed**（前端无新增纯函数）。
+- `npm run typecheck` / `npm run lint`（0/0）/ `npm run build` ✅。
+- GUI 验收（待用户实测）：托盘常驻与三项菜单；左键恢复窗口；默认开启下 X / Alt+F4 隐藏且长任务继续；托盘新建任务进入草稿；托盘退出真正退出；关闭设置后 X 直接退出；托盘隐藏时再次启动 exe 唤醒首实例。
+
+### 待办（下轮）
+
+- B-21 GUI 验收；通过后 B-22 系统通知（依赖 B-21）。
+
 ## 2026-12-22 · 第四十五轮：消息编辑重发（B-18，2026-12-22 含 GUI 验收）
 
 **目标**：给用户消息补「编辑并重发」——仅最后一条真实用户消息可编辑；确认后截断本轮提问与回答（同事务删检查点，文件保留），内容与附件回填 composer，修改后重新生成；更早轮次与工作区文件不受影响。

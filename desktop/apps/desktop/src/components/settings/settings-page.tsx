@@ -71,7 +71,9 @@ import type { RemoteModel } from "@/lib/model-service"
 import { THINKING_PRESETS, thinkingPresetById } from "@/lib/model-thinking"
 import { useWorkbench, type SettingsSectionId } from "@/lib/store"
 import {
+  closeToTrayState,
   pickDirectory,
+  setCloseToTray,
   storageInfo,
   storageMigrate,
   type StorageInfo,
@@ -311,6 +313,10 @@ function GeneralPanel() {
   const [draftPath, setDraftPath] = useState("")
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [migrating, setMigrating] = useState(false)
+  /** B-21：关闭窗口隐藏到托盘（Rust 为权威值；trayReady=false 时开关置灰） */
+  const [closeToTray, setCloseToTrayValue] = useState(true)
+  const [trayReady, setTrayReady] = useState(true)
+  const [savingTray, setSavingTray] = useState(false)
 
   // 挂载时读取真实存储根；读取成功后同步草稿为当前路径
   React.useEffect(() => {
@@ -329,6 +335,38 @@ function GeneralPanel() {
       alive = false
     }
   }, [toast])
+
+  // B-21：托盘可用状态与关闭行为由 Rust 持有；设置页只展示 / 写入权威值
+  React.useEffect(() => {
+    let alive = true
+    closeToTrayState()
+      .then((state) => {
+        if (!alive) return
+        setCloseToTrayValue(state.closeToTray)
+        setTrayReady(state.trayReady)
+      })
+      .catch(() => {
+        // 非 Tauri 环境 / 旧后端：保留默认值，开关仍可展示
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const toggleCloseToTray = async (enabled: boolean) => {
+    if (savingTray) return
+    const previous = closeToTray
+    setSavingTray(true)
+    setCloseToTrayValue(enabled)
+    try {
+      await setCloseToTray(enabled)
+    } catch (error) {
+      setCloseToTrayValue(previous)
+      toast("danger", "保存窗口设置失败", String((error as Error).message ?? error))
+    } finally {
+      setSavingTray(false)
+    }
+  }
 
   const current = info?.root ?? ""
   const dirty = !!info && draftPath !== current
@@ -371,6 +409,25 @@ function GeneralPanel() {
             value="zh-CN"
             options={[...LANGUAGE_OPTIONS]}
             onChange={() => {}}
+          />
+        </SettingRow>
+      </GroupCard>
+
+      <GroupTitle title="窗口" />
+      <GroupCard>
+        <SettingRow
+          label="关闭窗口时隐藏到托盘"
+          desc={
+            trayReady
+              ? "关闭后应用继续在系统托盘运行，进行中的生成不会中断；从托盘菜单可退出。"
+              : "当前托盘不可用，关闭窗口将直接退出应用。"
+          }
+        >
+          <Switch
+            checked={trayReady && closeToTray}
+            disabled={!trayReady || savingTray}
+            onCheckedChange={(checked) => void toggleCloseToTray(checked)}
+            aria-label="关闭窗口时隐藏到托盘"
           />
         </SettingRow>
       </GroupCard>

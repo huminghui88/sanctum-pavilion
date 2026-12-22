@@ -21,6 +21,7 @@ mod net;
 mod paths;
 mod permissions;
 mod reasoning;
+mod shell;
 mod terminal;
 mod vecs;
 
@@ -108,11 +109,7 @@ pub fn run() {
         // 单实例锁必须最先注册：第二实例在插件初始化阶段即退出（不建窗口、不跑
         // setup 里的数据层副作用），并把请求转给首实例回调——唤起并聚焦已有主窗口
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
+            shell::reveal_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
@@ -168,12 +165,30 @@ pub fn run() {
             commands::doc_preview_raw,
             commands::mcp_sync_tools,
             commands::skill_delete,
+            shell::close_to_tray_state,
+            shell::set_close_to_tray,
         ])
+        // B-21：关闭窗口时按设置隐藏到托盘；托盘未就绪或强制退出则放行默认关闭
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.state::<shell::ShellState>();
+                if state.should_hide_on_close() {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .setup(move |app| {
             // 数据层副作用（storage 根折叠 / 迁移 / SQLite / Tantivy / MonaVec）
             // 全部在本钩子执行——插件初始化已在此之前完成单实例拦截
             let (state, webview_dir) = bootstrap_state();
+            // 关闭行为设置：先读 kv 初始化运行时缓存，后续关窗只读 AtomicBool
+            let close_to_tray = {
+                let conn = state.db.lock();
+                shell::load_close_to_tray(&conn)
+            };
             app.manage(state);
+            app.manage(shell::ShellState::new(close_to_tray));
 
             // 主窗口代码创建：webview 数据目录（localStorage 等）指向存储根下的 cache/webview
             let mut builder =
@@ -186,6 +201,12 @@ pub fn run() {
                     .center();
             builder = builder.data_directory(webview_dir);
             builder.build()?;
+
+            // B-21：托盘常驻；创建失败只记录日志，tray_ready=false 时关窗走默认退出
+            let shell_state = app.state::<shell::ShellState>();
+            if let Err(error) = shell::build_tray(app.handle(), shell_state.inner()) {
+                eprintln!("系统托盘初始化失败：{error}");
+            }
             Ok(())
         })
         .run(tauri::generate_context!())

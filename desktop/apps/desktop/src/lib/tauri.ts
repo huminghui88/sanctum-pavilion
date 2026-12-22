@@ -71,6 +71,20 @@ export function kvSet(key: string, value: string | null): Promise<void> {
   return invoke("kv_set", { key, value })
 }
 
+/** 桌面壳（B-21）：关闭窗口隐藏到托盘的设置与托盘可用状态 */
+export type CloseToTrayState = {
+  closeToTray: boolean
+  trayReady: boolean
+}
+
+export function closeToTrayState(): Promise<CloseToTrayState> {
+  return invoke<CloseToTrayState>("close_to_tray_state")
+}
+
+export function setCloseToTray(enabled: boolean): Promise<void> {
+  return invoke("set_close_to_tray", { enabled })
+}
+
 /** 项目级权限规则清单（B-13）：设置页读取；按项目分组由前端完成 */
 export function permissionRules(): Promise<PermissionRule[]> {
   return invoke<PermissionRule[]>("permission_rules")

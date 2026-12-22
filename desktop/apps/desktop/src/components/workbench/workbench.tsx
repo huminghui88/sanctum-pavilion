@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
+import { listen } from "@tauri-apps/api/event"
 import { cn } from "cn"
 
 import { ChatView } from "@/components/chat/chat-view"
@@ -18,6 +19,7 @@ import { Sidebar } from "./sidebar"
 import { SettingsPage } from "@/components/settings/settings-page"
 import { useToast } from "@/components/toast"
 import { loadComposerPrefs, NARROW_QUERY, useWorkbench } from "@/lib/store"
+import { TRAY_NEW_TASK_EVENT } from "@/lib/shell-events"
 import type { SessionSearchHit } from "@/lib/session-search"
 import { fsPreviewFile } from "@/lib/tauri"
 import type { Project } from "@/lib/types"
@@ -39,6 +41,7 @@ export function Workbench() {
     toggleSidebar,
     setSidebarCollapsed,
     newTaskRequest,
+    requestNewTask,
     requestFilesDrawer,
   } = useWorkbench()
   const { toast } = useToast()
@@ -182,6 +185,30 @@ export function Workbench() {
     // startDraft 读取的都是 ref / context 稳定引用，仅随请求信号变化触发
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [newTaskRequest])
+
+  /** 托盘「新建任务」（B-21）：先关闭设置覆盖层，再走与顶栏「+」相同的请求链路 */
+  useEffect(() => {
+    let disposed = false
+    let unlisten: (() => void) | undefined
+    void listen(TRAY_NEW_TASK_EVENT, () => {
+      closeSettings()
+      requestNewTask()
+    })
+      .then((stop) => {
+        if (disposed) {
+          stop()
+        } else {
+          unlisten = stop
+        }
+      })
+      .catch(() => {
+        // 非 Tauri 环境 / 事件通道不可用时忽略；顶栏「+」仍可用
+      })
+    return () => {
+      disposed = true
+      unlisten?.()
+    }
+  }, [closeSettings, requestNewTask])
 
   /** ChatView 完成一次搜索定位（含目标消息缺失）后清除一次性目标 */
   const handleSearchTargetHandled = useCallback((seq: number) => {
