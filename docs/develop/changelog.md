@@ -2,7 +2,7 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
-## 2026-12-22 · 第四十五轮：消息编辑重发（B-18，2026-12-22 实现，待 GUI 验收）
+## 2026-12-22 · 第四十五轮：消息编辑重发（B-18，2026-12-22 含 GUI 验收）
 
 **目标**：给用户消息补「编辑并重发」——仅最后一条真实用户消息可编辑；确认后截断本轮提问与回答（同事务删检查点，文件保留），内容与附件回填 composer，修改后重新生成；更早轮次与工作区文件不受影响。
 
@@ -19,18 +19,18 @@
 3. **`composer.tsx`**：`ComposerHandle.setDraft(text, attachments?)` 扩展为同时合并 `AttachmentMeta`，回填后 attach refs 保留 size（上下文估算 / 大附件提示不失真）；队列编辑旧调用不受影响。
 4. **新 `components/chat/edit-message-dialog.tsx`**：确认弹窗展示原提问（token pill）、移除消息数、附件保留 / 排队清空 / 检查点与产出失效 / 首条标题重置提示；确认调用 `session_rewind({restoreFiles:false})`，loading / error；成功后交回 ChatView。
 5. **`chat-view.tsx`**：最后一条 user 消息 footer 增加常显铅笔（与其他 footer 动作一致，`busy` 禁用、`manageMode` 隐藏）；`beginEdit` 定位并快照编辑计划；`handleEditApplied` 执行 `rewindSession` + `startProcess` + `clearSessionConfirm` + `exitManage` + `forceStickToBottom`，按需重置标题，`setDraft` 回填（含附件元数据）；不调用 `attachDelete`（最后一条提问的附件随草稿继续使用，未重发时由启动 sweep 兜底）。
-6. **文档**：todo B-18 按新口径重写并勾选自动化验收；architecture §6.12 / 顶部摘要 / §8 限制；README 测试口径。
+6. **文档**：todo B-18 按新口径重写并勾选自动化 + GUI 验收；architecture §6.12 / 顶部摘要 / §8 限制；README 测试口径。
 
 ### 验证
 
 - `npm test`：8 files / **74 passed**（新增 session-edit 8 项）。
 - `npm run typecheck` / `npm run lint`（0/0）/ `npm run build` ✅。
 - `cargo test --lib`：**293 passed / 4 ignored**（无 Rust 改动，回归确认）。
-- GUI 验收（待用户实测）：三轮回话仅最后一条 user 有编辑入口；取消不丢历史；确认后最后一轮回答消失、更早轮次不变、composer 回填可修改重发；重发后过程流 / 产出页签一致；附件回填可用；生成中禁用；首条编辑标题重新生成、custom 保留；900×600 弹窗不溢出。
+- GUI 验收（2026-12-22 用户实测通过）：三轮回话仅最后一条 user 有常显编辑入口；取消不丢历史；确认后最后一轮回答消失、更早轮次不变、composer 回填可修改重发；重发后过程流 / 产出页签一致；附件回填可用；生成中禁用；首条编辑标题重新生成、custom 保留；900×600 弹窗不溢出。
 
 ### 待办（下轮）
 
-- B-18 GUI 验收；A-18 多会话并行生成 GUI 实测。
+- A-18 多会话并行生成 GUI 实测。
 
 ## 2026-12-22 · 第四十四轮：任务搜索（B-16，2026-12-22 含 GUI 验收）
 
