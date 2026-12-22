@@ -2,6 +2,57 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-22 · 第五十一轮：浏览器面板真实化（B-26，2026-12-22 含 GUI 验收）
+
+**目标**：浏览器面板不再只是「用户能看的 iframe」——模型可调用 `browser_snapshot` 打开指定网页，读取面板载入后的真实截图内容并回答 / 总结；满足「打开 example.com 并总结页面内容」。
+
+### ZCode 依据
+
+- Browser Use 是原生 BrowserView + CDP 控制；默认 DOM 快照，需要布局 / 图像判断时截图给模型。
+- 方寸阁按 todo 轻量路线裁剪：不做点击 / 登录 / DOM 操作，只做「导航 + 截图 + VLM 文本」；主 WebView2 的合成截图已包含跨域 iframe 内容。
+
+### 架构裁决
+
+- 展示仍由现有沙箱 iframe 承担；不引入 Tauri `unstable` 子 WebView / 不做代理，避免推翻窗口架构。
+- 模型导航经 Tauri 事件 `browser-navigate`（带 sessionId / requestId）→ 前端打开或聚焦浏览器页签 → iframe 加载后 `browser_panel_ready` 回传 CSS 像素几何 → Rust 用 CDP `Page.captureScreenshot` 的 `clip` 只截 iframe 区域 → A-02 `vision_transcribe` → 文本作为工具结果。截图不落盘、不直接进主模型上下文。
+- 安全边界：复用 `web_fetch` 的公网 URL 守卫（http/https 升级、拒绝 localhost / 私网 / 凭据）；域名权限规则独立于 web_fetch；页面内容按不可信数据处理；计划模式放行（只读），中风险仍走审批矩阵。
+- X-Frame-Options / CSP `frame-ancestors` 站点无法绕过：面板空白，VLM 明确说明并提示改用 `web_fetch`；原生多 webview 仍作为后续项。
+
+### 变更
+
+1. **新 `src-tauri/src/browser.rs`**：`BrowserBridge`（`OnceLock<AppHandle>` + requestId → oneshot waiter + 单调序号）；`browser_panel_ready` IPC；`browser-navigate` 事件；等待前端几何 15s（用户停止本轮可经 cancel/notify 立即中断）；`Clip` 偏移主页面滚动、按 viewport 钳制、最小 64×64；Windows 下 `with_webview` → `PlatformWebview::controller().CoreWebView2()` → `CallDevToolsProtocolMethod("Page.captureScreenshot", ...)`，异步 handler 经 oneshot 回传，不在 UI 线程阻塞；PNG ≤8 MiB。
+2. **VLM 与工具**：视觉只认当前会话模型（`kb::session_vision_plan`：VLM / 声明 `image` 输入才算视觉模型），不回退「文档模型」；浏览器专用 prompt（中文、只依据截图、空白 / 禁止内嵌提示、不可信内容防护）；`browser_snapshot {url, question?}` 与 web_fetch 共用联网总开关，Risk::Medium + Serial，步骤卡「浏览网页 …」；执行入口再次校验联网开关与 URL；结果载荷带实际使用的视觉供应商 / 模型。
+3. **权限**：`permissions.rs` 新增 `TOOL_BROWSER = "browser_snapshot"`，候选规则 `domain:<host>`、label「浏览「host」」，与 web_fetch 规则分开授权。
+4. **计划模式 / 提示词**：`plan_mode_allowed` 与只读清单加入 `browser_snapshot`；联网环境说明补充「需要看实际渲染 / 截图内容时用 browser_snapshot，禁止内嵌改用 web_fetch」。
+5. **前端**：`ChatView` 监听 `browser-navigate`（按 sessionId 过滤），复用 `openDrawerTool("browser")` 并递增 `browserNav.seq`；`SessionDrawer` / `BrowserPanel` 以 `initialUrl + requestId` 初始化，`onLoad` 后约 500ms 量 `getBoundingClientRect` 并回传（矩形过小重试、onLoad 不触发 6s 兜底、手动改地址后不回报）；顺手接通已展示的 `Ctrl+T` 浏览器页签快捷键。
+6. **文档**：todo B-26 动作 / 现状；architecture 新增 §6.17 与 §8 限制；同步移除用户明确不做的后置条目（编号不复用）。
+7. **验收反馈修复（视觉转写 400）**：新增 `net::vision_capable` / `is_unsupported_vision_error`；`vision_transcribe` 的 400 错误带「供应商 · 模型」与可操作提示。另修正同步模型 / 旧数据归一：VLM 输入类型必含 `image`（原逻辑把同步来的 VLM 一律落成 `["text"]`）。
+8. **验收反馈修订（会话视觉口径 + 附件门槛 + 链接 / 图片预览）**：
+   - 聊天侧视觉（`browser_snapshot` 截图识别、`read_file` 读图）**只用当前会话模型**，不再回退文档 VLM / OCR（`resolve_vision_candidates` 删除，改为 `kb::session_vision_plan`）；会话模型是文本模型时：`browser_snapshot` 仍打开浏览器面板（事件不带 `requestId`，不截图），正文改走 `web::fetch_tool`（同一 SSRF 守卫），结果首行标注「非视觉模式」并要求模型明确告知用户；`read_file` 读图直接返回「当前会话模型「X」是文本模型」的可操作错误。工具描述 / 提示词同步该口径。
+   - 文本模型下的附件门槛：Composer 添加附件时拒收图片 / PDF（`lib/attach-policy.ts`，toast 指出模型名与切换入口），`pick_attachments(vision)` 对话框不再提供图片过滤器；发送前再拦一次（添加后切模型 / 队列 / 历史回填），同步返回保留输入；后端 `attach::resolve_for_turn(refs, vision)` 在文本模型下把图片 / PDF 附件渲染为「无法处理」说明块（不让模型去 read_file）。模型选择器给支持图片输入的模型加「视觉」徽章。
+   - 会话内外链点击在内置浏览器打开：`MdLite` 新增 `linkHost`（`openUrl` / `openAttachment` / `resolveImage`）经 context 下发；`InlineLink` 的 http(s) 外链走 `ChatView.openLinkInBrowser`（与模型导航共用 `navigateBrowser`），`attach:<id>` 引用走附件预览；无宿主（知识库预览等）保持新窗口。
+   - 侧边栏图片预览补齐：过程步骤 `file_read` 的路径 chip 若是附件库相对路径（`att-…/name.png`）改走 `openAttachmentPreview`（原先按工作区路径解析必报「文件不存在」）；正文 `![alt](本地路径)` 经 `resolveImage` 解析为 data URL 内联显示（工作区文件 / 附件），点击在侧边栏放大；`ImagePanel` 支持「适应窗口 / 1:1」切换，图片页签头部改为「保存原图」（原「下载」会把空正文存成 .png）。
+
+### 验证
+
+- `cargo test --lib`：**322 passed / 4 ignored**（新增：clip 偏移 / 钳制 / 非法几何、waiter 单次完成、prompt 防注入、截图 JSON 解析、视觉能力 / 400 特征、会话视觉模型判定、非视觉降级文案、导航事件省略 requestId、文本模型附件块）。
+- `cargo check --lib`：0 警告；`rustfmt --edition 2021 --check src/browser.rs` 通过。
+- `npm test`：**13 files / 132 passed**（新增 inputTypes 归一 3 项、附件视觉门槛 4 项）；`npm run typecheck` / `npm run lint`（0/0）/ `npm run build` 通过（chunk 体积警告为既有构建提示）。
+- 顺带修正两处既有问题：`typecheck` 脚本原为 `tsc --noEmit`（根 tsconfig 是 `files: []` 的 solution 配置，实际不检查任何源码），改为 `tsc -b` 与 build 同口径；该检查随即暴露 `defaultInputTypes` 里数组字面量被拓宽为 `string[]`（`tsc -b` 下报 TS2322），补显式 `ModelInputType[]` 标注。
+
+### GUI 验收（2026-12-22 用户实测通过）
+
+- [x] 在聊天中选择支持视觉的模型（模型列表带「视觉」徽章，如 Qwen3-VL），会话内「用浏览器面板打开 example.com 并总结页面内容」→ 面板自动打开并显示页面，时间线出现「浏览网页 example.com」，工具返回真实摘要。
+- [x] 切到文本模型（无「视觉」徽章）再发同一句 → 面板仍打开页面，工具结果标注「非视觉模式」并给出网页抓取正文，模型明确告知当前模型不支持视觉；读取聊天附件图片（`read_file`）返回「当前会话模型「X」是文本模型」。
+- [x] 文本模型下拖入 / 选择图片或 PDF → toast 拒收并指出模型名，其余 Office / 纯文本附件照常添加；附件添加后再切到文本模型发送 → 输入保留并提示；文件对话框不再出现「图片」过滤器。
+- [x] 回复里的 http(s) 链接点击 → 右侧浏览器页签打开该地址；`[文件.png](相对路径)` / `![图](相对路径)` → 侧边栏图片预览（可切换 1:1、可保存原图）；过程里「读取 xxx.png」步骤的路径 chip 点击 → 显示图片而非「文件不存在」。
+- [x] XFO 站点（如 github.com）→ 面板空白，工具明确提示改用 web_fetch，不崩溃。
+- [x] 手动地址栏 / 前进后退 / 刷新 / 外链、Ctrl+T、切换会话与页签正常；关闭联网 / 窗口最小化时给出明确错误。
+
+### 待办（下轮）
+
+- 下一项：按需（其余 P3：B-07 / B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 / A-15 等）。
+
 ## 2026-12-22 · 第五十轮：后台命令 + 后台任务（B-06，2026-12-22 含 GUI 验收）
 
 **目标**：`run_command` 不再只能同步阻塞（默认 120s / 上限 600s）——支持显式后台启动 dev server / watch / 长构建，进程跨轮存活；模型可用 `task_output` 读输出（支持等待）、`task_stop` 结束进程树；任务结束时在下一轮注入终态通知。
@@ -52,7 +103,7 @@
 ### 待办（下轮）
 
 - B-06 已收口（2026-12-22）。
-- 下一项：按需（其余 P3：B-07 / B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-25 / B-26 / B-27、A-14 / A-15 等）。
+- 下一项：按需（其余 P3：B-07 / B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 / A-15 等）。
 
 ## 2026-12-22 · 第四十九轮：定时任务（B-24，含可视化排程修订，2026-12-22 含 GUI 验收）
 
