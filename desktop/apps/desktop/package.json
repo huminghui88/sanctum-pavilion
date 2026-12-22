@@ -7,6 +7,8 @@
     "dev": "vite --port 5183 --strictPort",
     "build": "tsc -b && vite build",
     "lint": "eslint",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "format": "prettier --write \"**/*.{ts,tsx}\"",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
@@ -26,9 +28,9 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.9.0",
     "@eslint/js": "^10",
     "@tailwindcss/vite": "^4",
+    "@tauri-apps/cli": "^2.9.0",
     "@types/node": "^24",
     "@types/react": "^19",
     "@types/react-dom": "^19",
@@ -39,6 +41,7 @@
     "globals": "^17",
     "typescript": "~6.0.2",
     "typescript-eslint": "^8",
-    "vite": "^8"
+    "vite": "^8",
+    "vitest": "^4.1.12"
   }
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { cn } from "cn"
 
 import { ChatView } from "@/components/chat/chat-view"
+import { ErrorBoundary } from "@/components/error-boundary"
 import {
   nextDrawerTabId,
   SessionDrawer,
@@ -425,10 +426,18 @@ export function Workbench() {
         ) : null}
 
         {selectedSession ? (
-          <ChatView
-            sessionId={selectedSession.id}
-            onCreateProject={() => setProjectDialog({ type: "create" })}
-          />
+          <ErrorBoundary
+            scope="chat"
+            resetKeys={[selectedSession.id]}
+            className="min-h-0 min-w-0 flex-1"
+            onDismiss={backToHome}
+            dismissLabel="返回主页"
+          >
+            <ChatView
+              sessionId={selectedSession.id}
+              onCreateProject={() => setProjectDialog({ type: "create" })}
+            />
+          </ErrorBoundary>
         ) : (
           <main className="relative flex min-w-0 flex-1 flex-col items-center justify-center px-4 pb-24">
             {/* 方格点阵只出现在主页空白区，向四周渐隐 */}

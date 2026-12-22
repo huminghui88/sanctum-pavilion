@@ -2,6 +2,33 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-22 · 第四十三轮：前端测试从 0 到 1 + React ErrorBoundary（A-11 / A-12，2026-12-22 含 GUI 验收）
+
+**目标**：给前端高价值纯函数补上可回归的单测并接入 CI；把渲染异常从「整窗白屏」收敛为可恢复的根 / 局部兜底，同时让启动与渲染错误有本地可查的面包屑。
+
+### ZCode 依据（本轮核实）
+
+- **错误边界** `packages/ui/src/ErrorBoundary.tsx`：`AppErrorBoundary` + `ScopedErrorBoundary` 用 `getDerivedStateFromError` / `componentDidCatch` 捕获渲染异常，错误序列化为 `{name,message,stack}` + componentStack；局部边界支持 `scope` / `resetKeys` 自动复位，fallback 提供重试 / 重载 / 堆栈详情。方寸阁照此实现中文兜底卡片，不接远端监控 / telemetry，改为把摘要写入本地 kv `boot-log`。
+- **测试**：ZCode 各包 `vitest.config.ts` 采用显式测试清单与显式 `import { describe, it, expect } from "vitest"`，不注入全局。方寸阁沿用 Node 环境 + 显式 import，不引入 jsdom / Testing Library；组件渲染行为由 GUI 验收覆盖。
+
+### 变更
+
+1. **A-11 测试基建**：`apps/desktop` 引入 `vitest@^4.1.12`（支持 Vite 8 / Node 20+）；`vite.config.ts` 改从 `vitest/config` 导入并增加 `test.environment = "node"` / `include = ["src/**/*.test.ts"]` / `restoreMocks`；根与 `apps/desktop` 增加 `test` / `test:watch`；CI 前端 job 在 lint 后执行 `npm test`，job 名与本地等价命令同步更新。
+2. **A-11 测试覆盖**：新增 6 个测试文件 / 52 项断言——`process-flow/reducer.test.ts`（seq 去重、乱序缓冲、2s 缺口超时、终态 delta / update 丢弃、轮次状态机）、`context-usage.test.ts`（阈值、轮次分组、turn 构建、压缩后锚点失效 / 新锚点、附件估算、比例钳制）、`doc-tree.test.ts`（移动合法性、三态勾选、上级拆分、关联去冗余）、`chat-service.test.ts`（tokens 估算、端点解析、上下文文案）、`composer-context.test.ts`（@ / 触发解析、token 编解码、排序）、`boot-log.test.ts`（旧单对象兼容、坏数据过滤、20 条上限）。
+3. **A-12 boot-log**：新 `lib/boot-log.ts`，kv 键仍为 `boot-log`，改为有界 20 条数组；模块级 Promise 串行读改写避免启动阶段并发覆盖；`Error` 归一化为 message、详情递归安全化、stack / componentStack 截断约 4KB；读取兼容旧版单对象格式。`App.tsx` / `store.tsx` 的启动阶段面包屑全部改走 `appendBootLog`，`BootGate` 的 `window.error` 监听补 cleanup。
+4. **A-12 错误边界**：新 `components/error-boundary.tsx`（class `ErrorBoundary`）——`scope` / `resetKeys` / `variant(page|panel)` / `className` / `onReset` / `onDismiss`；fallback 显示错误摘要、scope、可展开组件堆栈与完整报告，提供重试 / 重载 / 复制错误（失败时提示手动选择）；`componentDidCatch` 写 `render.error` 到 boot-log。`main.tsx` 在 ThemeProvider 外层包根边界；`workbench.tsx` 按 `selectedSession.id` 包 ChatView（崩溃后可返回主页）；`settings-page.tsx` 按活动分区包右侧内容（导航保留，切区自动复位）。
+5. **A-12 诊断入口**：设置 → 关于新增「诊断日志」行，Dialog 展示最近 20 条记录，支持刷新 / 复制全部；旧启动日志与单对象格式在原位可见。
+
+### 验证
+
+- `npm test`：6 files / **52 passed**；`npm run typecheck`、`npm run lint`（0/0）、`npm run build` 通过。
+- `cargo test --lib`：**293 passed / 4 ignored**（本轮无 Rust 改动，回归确认）。
+- GUI 验收（2026-12-22 用户验收通过）：设置内容抛错 → 右侧兜底卡片且导航仍可用、切分区自动恢复；ChatView 抛错 → 聊天区兜底、标题栏 / 侧栏保留、「返回主页」可用；AppShell 抛错 → 整页兜底；「复制错误」显示已复制；诊断日志可见 settings / chat / app 三类 `render.error`。
+
+### 待办（下轮）
+
+- A-18 多会话并行生成仍待 GUI 实测；A-11 未引入 jsdom / E2E / 覆盖率阈值，React 渲染行为目前由 GUI 验收覆盖。
+
 ## 2026-12-21 · 第四十二轮：终端轻量档 + PDF 页码/书签目录（A-07 轻量 / A-08，2026-12-21 含 GUI 验收）
 
 **目标**：把抽屉终端从演示壳换成真实命令执行（一命令一进程 + 流式输出 + 可终止），并让 PDF 正文在切片标题里同时携带章节线索与页码；A-07 完整 PTY 按用户决策留待后续，不改 DB / FTS schema。

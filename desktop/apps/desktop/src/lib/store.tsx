@@ -1,6 +1,7 @@
 import * as React from "react"
 
 import { nextId } from "./local-store"
+import { appendBootLog } from "./boot-log"
 import { defaultComposer, initialProviders } from "./mock"
 import {
   attachDelete,
@@ -81,10 +82,10 @@ let bootData: BootData | null = null
  */
 export async function bootWorkbench(): Promise<void> {
   const payload = await dbLoadAll().catch(async (error) => {
-    await kvSet("boot-log", JSON.stringify({ at: new Date().toISOString(), stage: "db_load_all.failed", detail: String(error) })).catch(() => {})
+    await appendBootLog("db_load_all.failed", String(error))
     throw error
   })
-  await kvSet("boot-log", JSON.stringify({ at: new Date().toISOString(), stage: "db_load_all.ok", detail: { firstRun: payload.firstRun, providers: payload.providers?.length } })).catch(() => {})
+  await appendBootLog("db_load_all.ok", { firstRun: payload.firstRun, providers: payload.providers?.length })
   if (payload.firstRun) {
     bootData = {
       projects: [],

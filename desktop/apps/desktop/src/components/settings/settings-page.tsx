@@ -11,6 +11,7 @@ import {
   Boxes,
   Check,
   ChevronDown,
+  Copy,
   Eye,
   EyeOff,
   Folder,
@@ -42,6 +43,8 @@ import { ChunkPoliciesPanel } from "@/components/settings/knowledge/chunk-polici
 import { RecallPoliciesPanel } from "@/components/settings/knowledge/recall-policies-panel"
 
 import { BrandLogo } from "@/components/brand"
+import { ErrorBoundary } from "@/components/error-boundary"
+import { readBootLog, type BootLogEntry } from "@/lib/boot-log"
 import { useTheme, type Palette as PaletteId, type Theme, type UiScale } from "@/components/theme-provider"
 import { useToast } from "@/components/toast"
 import {
@@ -211,26 +214,33 @@ export function SettingsPage({
 
       {/* 右侧内容 */}
       <main className="relative min-w-0 flex-1 overflow-y-auto">
-        <div
-          className={cn(
-            "@container mx-auto w-full px-5 py-5 min-[900px]:px-7 min-[900px]:py-8",
-            // 知识文档页是双栏文件管理器，放宽内容宽度
-            active === "knowledge-docs" ? "max-w-[62rem]" : "max-w-[45rem]"
-          )}
+        <ErrorBoundary
+          scope="settings"
+          resetKeys={[active]}
+          variant="panel"
+          className="min-h-full"
         >
-          {active === "general" ? <GeneralPanel /> : null}
-          {active === "appearance" ? <AppearancePanel /> : null}
-          {active === "models" ? <ModelsPanel /> : null}
-          {active === "knowledge-bases" ? <KnowledgeBasesPanel /> : null}
-          {active === "knowledge-docs" ? <KnowledgeDocsPanel /> : null}
-          {active === "chunk-policies" ? <ChunkPoliciesPanel /> : null}
-          {active === "recall-policies" ? <RecallPoliciesPanel /> : null}
-          {active === "experts" ? <ExpertsPanel /> : null}
-          {active === "skills" ? <SkillsPanel /> : null}
-          {active === "web" ? <WebPanel /> : null}
-          {active === "permissions" ? <PermissionsPanel /> : null}
-          {active === "about" ? <AboutPanel /> : null}
-        </div>
+          <div
+            className={cn(
+              "@container mx-auto w-full px-5 py-5 min-[900px]:px-7 min-[900px]:py-8",
+              // 知识文档页是双栏文件管理器，放宽内容宽度
+              active === "knowledge-docs" ? "max-w-[62rem]" : "max-w-[45rem]"
+            )}
+          >
+            {active === "general" ? <GeneralPanel /> : null}
+            {active === "appearance" ? <AppearancePanel /> : null}
+            {active === "models" ? <ModelsPanel /> : null}
+            {active === "knowledge-bases" ? <KnowledgeBasesPanel /> : null}
+            {active === "knowledge-docs" ? <KnowledgeDocsPanel /> : null}
+            {active === "chunk-policies" ? <ChunkPoliciesPanel /> : null}
+            {active === "recall-policies" ? <RecallPoliciesPanel /> : null}
+            {active === "experts" ? <ExpertsPanel /> : null}
+            {active === "skills" ? <SkillsPanel /> : null}
+            {active === "web" ? <WebPanel /> : null}
+            {active === "permissions" ? <PermissionsPanel /> : null}
+            {active === "about" ? <AboutPanel /> : null}
+          </div>
+        </ErrorBoundary>
       </main>
     </div>
   )
@@ -737,9 +747,43 @@ function AppearancePanel() {
   )
 }
 
+function formatBootLogDetail(detail: unknown): string {
+  if (typeof detail === "string") {
+    return detail
+  }
+  try {
+    return JSON.stringify(detail, null, 2)
+  } catch {
+    return String(detail)
+  }
+}
+
+function formatBootLog(entries: BootLogEntry[]): string {
+  if (entries.length === 0) {
+    return "（暂无诊断日志）"
+  }
+  return entries
+    .map((entry) => {
+      const parsed = new Date(entry.at)
+      const time = Number.isNaN(parsed.getTime())
+        ? entry.at || "未知时间"
+        : parsed.toLocaleString("zh-CN")
+      const detail =
+        entry.detail === undefined ? "" : `\n${formatBootLogDetail(entry.detail)}`
+      return `[${time}] ${entry.stage}${detail}`
+    })
+    .join("\n\n")
+}
+
 function AboutPanel() {
   // 版本读自打包配置（tauri.conf.json version），避免文案与真实版本漂移；读取失败回退内置版本
   const [version, setVersion] = useState("0.1.0")
+  const [logOpen, setLogOpen] = useState(false)
+  const [logEntries, setLogEntries] = useState<BootLogEntry[] | null>(null)
+  const [logLoading, setLogLoading] = useState(false)
+  const [logError, setLogError] = useState<string | null>(null)
+  const [logCopied, setLogCopied] = useState(false)
+
   useEffect(() => {
     getVersion()
       .then((v) => {
@@ -749,6 +793,38 @@ function AboutPanel() {
       })
       .catch(() => undefined)
   }, [])
+
+  const loadLog = React.useCallback(async () => {
+    setLogLoading(true)
+    setLogError(null)
+    setLogCopied(false)
+    try {
+      setLogEntries(await readBootLog())
+    } catch (error) {
+      setLogError(String((error as Error).message ?? error))
+    } finally {
+      setLogLoading(false)
+    }
+  }, [])
+
+  const openLog = () => {
+    setLogOpen(true)
+    void loadLog()
+  }
+
+  const copyLog = async () => {
+    try {
+      if (!navigator.clipboard) {
+        throw new Error("clipboard unavailable")
+      }
+      await navigator.clipboard.writeText(formatBootLog(logEntries ?? []))
+      setLogCopied(true)
+      setLogError(null)
+    } catch {
+      setLogError("复制失败，请手动选择日志文本。")
+    }
+  }
+
   return (
     <>
       <PanelTitle title="关于" desc="应用信息与版本。" />
@@ -771,7 +847,71 @@ function AboutPanel() {
             v{version}
           </span>
         </SettingRow>
+        <SettingRow
+          label="诊断日志"
+          desc="最近 20 条启动与渲染错误面包屑；重载后仍可查看。"
+        >
+          <Button variant="secondary" size="sm" onClick={openLog}>
+            查看
+          </Button>
+        </SettingRow>
       </GroupCard>
+
+      <Dialog open={logOpen} onOpenChange={setLogOpen}>
+        <DialogContent
+          aria-describedby={undefined}
+          className="w-[min(44rem,calc(100vw-2rem))]"
+        >
+          <DialogHeader>
+            <DialogTitle>启动与错误日志</DialogTitle>
+            <DialogClose asChild>
+              <DialogCloseButton />
+            </DialogClose>
+          </DialogHeader>
+          <DialogBody className="gap-3">
+            <p className="text-body-sm text-text-3">
+              记录最近 20 条启动阶段与渲染错误；新记录追加在末尾，旧记录超过上限自动淘汰。
+            </p>
+            {logLoading ? (
+              <p className="text-body-sm text-text-3">正在读取…</p>
+            ) : logEntries && logEntries.length > 0 ? (
+              <pre className="max-h-[55vh] overflow-auto rounded-lg border border-border bg-surface-1 p-3 text-label leading-5 whitespace-pre-wrap break-words text-text-2">
+                {formatBootLog(logEntries)}
+              </pre>
+            ) : (
+              <p className="rounded-lg border border-border bg-surface-1 p-3 text-body-sm text-text-3">
+                暂无诊断日志。
+              </p>
+            )}
+            {logError ? (
+              <p className="text-body-sm text-status-danger">{logError}</p>
+            ) : null}
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void loadLog()}
+              disabled={logLoading}
+            >
+              <RefreshCw />
+              刷新
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void copyLog()}
+              disabled={!logEntries || logEntries.length === 0}
+            >
+              <Copy />
+              {logCopied ? "已复制" : "复制全部"}
+            </Button>
+            <DialogClose asChild>
+              <Button size="sm">关闭</Button>
+            </DialogClose>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   )
 }

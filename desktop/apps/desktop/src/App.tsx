@@ -5,6 +5,7 @@ import { ToastProvider } from "@/components/toast"
 import { TitleBar } from "@/components/title-bar"
 import { TooltipProvider } from "@workspace/ui/components/tooltip"
 import { bootKb } from "@/lib/kb-store"
+import { appendBootLog } from "@/lib/boot-log"
 import { ProcessFlowProvider } from "@/lib/process-flow/store"
 import { bootWorkbench, WorkbenchProvider } from "@/lib/store"
 import { Workbench } from "@/components/workbench/workbench"
@@ -30,24 +31,12 @@ function BootGate({ onBooted }: { onBooted: () => void }) {
   React.useEffect(() => {
     let cancelled = false
     const breadcrumb = (stage: string, detail?: unknown) => {
-      void import("@/lib/tauri")
-        .then(({ kvSet }) =>
-          kvSet(
-            "boot-log",
-            JSON.stringify({
-              at: new Date().toISOString(),
-              stage,
-              detail: detail instanceof Error ? detail.message : detail ?? null,
-            })
-          )
-        )
-        .catch(() => {
-          // 面包屑失败不影响启动
-        })
+      void appendBootLog(stage, detail)
     }
-    window.addEventListener("error", (event) => {
+    const onWindowError = (event: ErrorEvent) => {
       breadcrumb("window.error", String(event.message))
-    })
+    }
+    window.addEventListener("error", onWindowError)
     breadcrumb("boot.begin")
     Promise.all([bootWorkbench(), bootKb()])
       .then(() => {
@@ -69,6 +58,7 @@ function BootGate({ onBooted }: { onBooted: () => void }) {
       })
     return () => {
       cancelled = true
+      window.removeEventListener("error", onWindowError)
     }
   }, [onBooted])
 

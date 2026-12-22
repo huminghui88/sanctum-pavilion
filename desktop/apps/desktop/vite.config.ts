@@ -1,7 +1,7 @@
 import { resolve } from "node:path"
 import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
-import { defineConfig } from "vite"
+import { defineConfig } from "vitest/config"
 
 // 桌面端构建配置：前端只做 UI，供应商请求与持久化全部由 src-tauri 后端承担，
 // 因此不再需要原型 web 版的同源转发中间件（vite/plugins/provider-relay.ts）。
@@ -18,6 +18,12 @@ export default defineConfig({
     target: "chrome115",
     minify: "esbuild",
     sourcemap: false,
+  },
+  test: {
+    // 只测 Node 可执行的纯函数；React 渲染行为由 GUI 验收覆盖，不引入 jsdom
+    environment: "node",
+    include: ["src/**/*.test.ts"],
+    restoreMocks: true,
   },
   resolve: {
     alias: [

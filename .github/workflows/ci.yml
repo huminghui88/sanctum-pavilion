@@ -1,6 +1,6 @@
 # 桌面端三件套门禁：typecheck / eslint / cargo test（docs/develop/todo.md A-10）
 # 前端检查在 ubuntu-latest（跨平台无差异、快）；cargo test 在 windows-latest（与开发环境一致）。
-# 本地等价命令（desktop/ 目录）：npm ci && npm run typecheck && npm run lint && npm run build，
+# 本地等价命令（desktop/ 目录）：npm ci && npm run typecheck && npm run lint && npm test && npm run build，
 # 随后 src-tauri/ 下 cargo test。
 name: CI
 
@@ -26,7 +26,7 @@ concurrency:
 
 jobs:
   frontend:
-    name: Desktop 前端（typecheck / lint / build）
+    name: Desktop 前端（typecheck / lint / test / build）
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -41,6 +41,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
+      - run: npm test
       - run: npm run build
       # src-tauri 的 tauri_build::generate_context! 编译期要求 frontendDist(../dist) 存在，
       # 构建产物传给 rust job 复用（CI 上免装 Node 二次构建）
