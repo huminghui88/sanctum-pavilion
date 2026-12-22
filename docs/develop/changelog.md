@@ -2,6 +2,37 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-22 · 第四十八轮：系统通知（B-22，2026-12-22 含 GUI 验收）
+
+**目标**：托盘化后长任务在后台继续运行，用户需要在不盯着窗口时知道「任务完成 / 出错 / 有审批在等」；通知点击回到归属会话，设置页可整体关闭。
+
+### ZCode 依据
+
+- `packages/desktop/src/main/desktopNotifications.ts`：renderer 只生成文案（main 无语言上下文，空标题 / 正文直接拒绝），main 收口「任意窗口聚焦不弹」「3 秒去重（审批用 requestId）」并在点击时 restore → show → focus 后把 taskId 回传 renderer。
+- `packages/ui/src/hooks/useTaskNotifications.ts` + `lib/taskNotificationOrchestrator.ts`：会话终态边沿（completed / failed）与 pending interaction 新增才通知；文案「任务已完成 / 任务出错 / 需要你的确认 / 计划等待确认 / 需要你的回复」；点击只激活对应任务，不代审批、不滚动。
+- 方寸阁为 Tauri 2：`tauri-plugin-notification` 桌面端 action 上报自 2.6.0 起（`Notification::on_action`，Windows/macOS 经 `wait_for_response`）；Rust 侧从通知 `extra.taskId` 精确关联会话。插件桌面端不消费 `silent`，因此不做声音开关，统一系统默认提示音（ZCode 的静音 + 应用内 mp3 需应用内音频，留待独立评估）。
+
+### 变更
+
+1. **`src-tauri/Cargo.toml`**：新增 `tauri-plugin-notification = "2.6"`（实解 2.8.1 / notify-rust 4.19）。
+2. **新 `src-tauri/src/notifications.rs`**：`TaskNotificationPayload`（taskId / status / dedupeId / title / body，camelCase）与 `NotificationStatus`（completed / failed / permission_request / elicitation_request）；`NotificationState` 以 3 秒窗口去重（键 `${status}:${dedupeId ?? taskId}`，过期键顺带清理）；`show_task_notification` IPC 先拒绝空文案、再按主窗口 `is_focused()` 抑制，最后经插件展示并携带 `extra.taskId`；`install` 注册 `on_action`（仅 `tap`），点击时 `shell::reveal_main_window` 后 `emit("notification-click", taskId)`；3 项单测（去重窗口 / 过期放行 / wire 形状与 dedupe 键）。
+3. **`src-tauri/src/lib.rs`**：注册 notification 插件、通知去重状态与命令；setup 中安装点击回调（失败仅记录日志）。
+4. **新 `src/lib/notification-copy.ts`**（纯函数）：kv `fangcun-notifications` v1 `{enabled}` 解析（默认开启、坏值 / 版本不符回默认）；轮次终态文案（含「排队任务已完成 / 出错」与无标题回退）与审批文案（change 取 detail 首行、plan 固定说明、question 首题）；标题 ≤64 / 正文 ≤200 字符裁切。
+5. **新 `src/lib/notifications.ts`**：读 kv 偏好后 fire-and-forget 调 `show_task_notification`，失败静默，不打断轮次收口 / 审批流程。
+6. **触发点**：`chat-view.tsx` `runTurn` 增加 `origin` 参数（队列提升传 `queue`），finally 在非中断 / 非计划被拒时发终态通知（dedupeId 用 assistantId）；`process-flow/store.tsx` `requestSessionConfirm` 发审批等待通知（dedupeId 用 stepId）。
+7. **导航与设置**：`workbench.tsx` 监听 `notification-click` → 关闭设置覆盖层与关闭确认框 + `selectSession(taskId)`；设置 → 常规新增「通知」分组单开关（`useLocalStateWith` 持久化，关闭后不再发 IPC）。
+8. **文档**：todo B-22 动作 / 自动化验收勾选、§0 阶段 4 更新；architecture 新增 §6.14，顶部摘要与 §8 限制同步。
+
+### 验证
+
+- `cargo test --lib`：**301 passed / 4 ignored**（新增 notifications 3 项）；`cargo check` 0 警告。
+- `npm test`：**9 files / 85 passed**（新增 notification-copy 11 项）；`npm run typecheck` / `npm run lint`（0/0）/ `npm run build` ✅。
+- GUI 验收（2026-12-22 用户实测通过）：托盘隐藏后轮次完成 / 出错弹通知，点击唤起窗口并定位归属会话；审批等待通知点击后审批卡可见；队列出队轮次弹「排队任务已完成」；窗口聚焦时无通知；关闭设置开关后不再弹；托盘退出 / 新建任务无回归。
+
+### 待办（下轮）
+
+- 下一项：B-24 定时任务（automations）。
+
 ## 2026-12-22 · 第四十七轮：关闭三态 + 确认弹窗（B-21 交互修订，2026-12-22 含 GUI 验收）
 
 **目标**：关闭窗口不再只有「隐藏 / 退出」二态——默认每次询问，弹窗选择隐藏到托盘或退出应用，可勾选记住；设置 → 常规 → 窗口改为三选一。
