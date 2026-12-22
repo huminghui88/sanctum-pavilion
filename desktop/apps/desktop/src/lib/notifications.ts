@@ -46,6 +46,7 @@ export function notifyTurnFinished(params: {
   sessionTitle?: string
   failed: boolean
   queued?: boolean
+  scheduled?: boolean
 }): void {
   void dispatch(turnNotificationPayload(params))
 }

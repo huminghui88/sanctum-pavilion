@@ -18,11 +18,20 @@ function PopoverClose(
   return <PopoverPrimitive.Close data-slot="popover-close" {...props} />
 }
 
+/** 自绘标题栏 h-9（2.25rem）且 z-70 在弹层之上：浮层顶部至少预留 4rem，
+ *  避免翻转向上时被标题栏盖住；左右 / 底部保持 12px 视口边距。 */
+const DEFAULT_COLLISION_PADDING = {
+  top: 64,
+  right: 12,
+  bottom: 12,
+  left: 12,
+}
+
 function PopoverContent({
   className,
   align = "start",
   sideOffset = 10,
-  collisionPadding = 12,
+  collisionPadding = DEFAULT_COLLISION_PADDING,
   ...props
 }: React.ComponentProps<typeof PopoverPrimitive.Content>) {
   return (

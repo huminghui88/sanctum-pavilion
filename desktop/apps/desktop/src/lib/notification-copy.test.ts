@@ -71,6 +71,17 @@ describe("turn notification copy", () => {
     expect(queued.status).toBe("completed")
   })
 
+  it("定时任务用独立标题（完成 / 失败）", () => {
+    expect(
+      turnNotificationPayload({ taskId: "s-1", failed: false, scheduled: true })
+        .title
+    ).toBe("定时任务已完成")
+    expect(
+      turnNotificationPayload({ taskId: "s-1", failed: true, scheduled: true })
+        .title
+    ).toBe("定时任务出错")
+  })
+
   it("无会话标题时正文回退标题文案", () => {
     expect(
       turnNotificationPayload({ taskId: "s-1", sessionTitle: "  ", failed: false }).body

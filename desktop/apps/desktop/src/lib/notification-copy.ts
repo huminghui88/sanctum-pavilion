@@ -56,7 +56,8 @@ function firstLine(value: string | null | undefined): string {
 }
 
 /**
- * 轮次终态通知：完成 / 失败，队列出队轮次用「排队任务…」区分（B-04）。
+ * 轮次终态通知：完成 / 失败，队列出队轮次用「排队任务…」、定时任务用
+ * 「定时任务…」区分（B-04 / B-24）。
  * `dedupeId` 传 assistantId：3 秒内连续出队的两个轮次不会被后端去重吞掉。
  */
 export function turnNotificationPayload(params: {
@@ -65,14 +66,19 @@ export function turnNotificationPayload(params: {
   sessionTitle?: string
   failed: boolean
   queued?: boolean
+  scheduled?: boolean
 }): TaskNotificationPayload {
   const title = params.failed
-    ? params.queued
-      ? "排队任务出错"
-      : "任务出错"
-    : params.queued
-      ? "排队任务已完成"
-      : "任务已完成"
+    ? params.scheduled
+      ? "定时任务出错"
+      : params.queued
+        ? "排队任务出错"
+        : "任务出错"
+    : params.scheduled
+      ? "定时任务已完成"
+      : params.queued
+        ? "排队任务已完成"
+        : "任务已完成"
   const sessionTitle = clampText(params.sessionTitle, SESSION_TITLE_MAX_CHARS)
   return {
     taskId: params.taskId,

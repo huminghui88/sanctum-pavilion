@@ -49,7 +49,16 @@ export function PopoverSelect<T extends string>({
           )}
         />
       </PopoverTrigger>
-      <PopoverContent align="end" className={cn("w-52", className)}>
+      <PopoverContent
+        align="end"
+        // 选项较多时（如频率）限制最大高度并内滚，避免弹出层顶到窗口外。
+        // 用 inline style 确保覆盖 PopoverContent 的默认 max-height。
+        style={{
+          maxHeight:
+            "min(20rem, var(--radix-popover-content-available-height, 70dvh))",
+        }}
+        className={cn("w-52 overscroll-contain", className)}
+      >
         {options.map((option) => {
           const active = option.value === value
           return (

@@ -275,6 +275,17 @@ type WorkbenchActions = {
     firstMessage?: ChatMessage
     /** 主页发送时置位：进入会话页后自动发起首轮生成（启动后清除） */
     autoStart?: boolean
+    /** 后台创建（B-24 定时任务）：不切换侧栏当前选中会话 */
+    select?: boolean
+    /** 标题来源覆盖：定时任务用 custom，避免 B-12 自动标题覆盖任务名 */
+    titleSource?: "first_input" | "custom"
+    /** 显式会话配置（定时任务）：缺省沿用 composer 快照 */
+    config?: {
+      modelId?: string | null
+      thinking?: string
+      mode?: ComposerState["mode"]
+      plan?: boolean
+    }
   }) => Session
   deleteSession: (id: string) => void
   /**
@@ -371,6 +382,7 @@ export type SettingsSectionId =
   | "skills"
   | "web"
   | "permissions"
+  | "automations"
   | "about"
 
 export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
@@ -518,27 +530,47 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       firstMessage?: ChatMessage
       /** 主页发送时置位：进入会话页后自动发起首轮生成（启动后清除） */
       autoStart?: boolean
+      /** 后台创建（B-24 定时任务）：不切换侧栏当前选中会话 */
+      select?: boolean
+      /** 标题来源覆盖：定时任务用 custom，避免 B-12 自动标题覆盖任务名 */
+      titleSource?: "first_input" | "custom"
+      /** 显式会话配置（定时任务）：缺省沿用 composer 快照 */
+      config?: {
+        modelId?: string | null
+        thinking?: string
+        mode?: ComposerState["mode"]
+        plan?: boolean
+      }
     }) => {
       const fullTitle =
         input.title.length > 24 ? `${input.title.slice(0, 24)}…` : input.title
       const draft = composerRef.current
+      const mode = input.config?.mode ?? draft.mode
+      const plan = input.config?.plan ?? draft.plan
+      const modelId =
+        input.config?.modelId !== undefined
+          ? input.config.modelId
+          : draft.modelId
+      const thinking = input.config?.thinking ?? draft.thinking
       const session: Session = {
         id: nextId("s"),
         title: fullTitle,
-        titleSource: "first_input",
+        titleSource: input.titleSource ?? "first_input",
         projectId: input.projectId,
         updatedAt: Date.now(),
         status: deriveSessionStatus(input.firstMessage ? [input.firstMessage] : []),
         messages: input.firstMessage ? [input.firstMessage] : [],
-        mode: draft.mode,
-        plan: draft.plan,
-        ...(draft.modelId ? { modelId: draft.modelId } : {}),
-        thinking: draft.thinking,
+        mode,
+        plan,
+        ...(modelId ? { modelId } : {}),
+        thinking,
         ...(input.autoStart ? { autoStart: true } : {}),
       }
       markSessionDirty(session.id)
       setSessions((current) => [session, ...current])
-      setSelectedSessionId(session.id)
+      if (input.select !== false) {
+        setSelectedSessionId(session.id)
+      }
       return session
     },
     []

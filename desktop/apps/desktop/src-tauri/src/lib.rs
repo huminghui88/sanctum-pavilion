@@ -6,6 +6,7 @@
 
 mod agent;
 mod attach;
+mod automation_tick;
 mod checkpoints;
 mod commands;
 mod db;
@@ -196,6 +197,8 @@ pub fn run() {
             if let Err(error) = notifications::install(app.handle()) {
                 eprintln!("系统通知点击回调注册失败：{error}");
             }
+            // B-24：前端定时任务调度器的唤醒 tick（真正的到期判定 / 执行在渲染层）
+            automation_tick::spawn(app.handle().clone());
 
             // 主窗口代码创建：webview 数据目录（localStorage 等）指向存储根下的 cache/webview
             let mut builder =

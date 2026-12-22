@@ -10,6 +10,7 @@ import {
   BookOpen,
   Bot,
   Boxes,
+  CalendarClock,
   Check,
   ChevronDown,
   Copy,
@@ -35,6 +36,7 @@ import {
 } from "lucide-react"
 
 import { ExpertsPanel } from "@/components/settings/extension/experts-panel"
+import { AutomationsPanel } from "@/components/settings/automation/automations-panel"
 import { PermissionsPanel } from "@/components/settings/extension/permissions-panel"
 import { SkillsPanel } from "@/components/settings/extension/skills-panel"
 import { WebPanel } from "@/components/settings/extension/web-panel"
@@ -125,6 +127,10 @@ const SECTIONS: {
       { id: "web", name: "联网", icon: Globe },
       { id: "permissions", name: "权限", icon: ShieldCheck },
     ],
+  },
+  {
+    group: "自动化",
+    items: [{ id: "automations", name: "定时任务", icon: CalendarClock }],
   },
   {
     group: "系统",
@@ -255,6 +261,7 @@ export function SettingsPage({
             {active === "skills" ? <SkillsPanel /> : null}
             {active === "web" ? <WebPanel /> : null}
             {active === "permissions" ? <PermissionsPanel /> : null}
+            {active === "automations" ? <AutomationsPanel /> : null}
             {active === "about" ? <AboutPanel /> : null}
           </div>
         </ErrorBoundary>

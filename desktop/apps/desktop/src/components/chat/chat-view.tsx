@@ -106,6 +106,7 @@ import {
   type EditPlan,
 } from "@/lib/session-edit"
 import { notifyTurnFinished } from "@/lib/notifications"
+import { abortControllers } from "@/lib/session-abort"
 import {
   attachmentTokens,
   buildTurns,
@@ -1180,9 +1181,6 @@ const fitDrawerWidth = (value: number, sidebarOccupied: boolean) => {
   )
   return Math.min(Math.max(value, DRAWER_WIDTH_MIN), max)
 }
-
-/** 进行中生成的中断控制器（按会话索引；切走再切回仍可停止） */
-const abortControllers = new Map<string, AbortController>()
 
 /**
  * 从完成回复中提取代码块产出（``` 围栏，split 解析；每块视为一个挂载文件）。

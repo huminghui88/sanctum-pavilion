@@ -8,6 +8,7 @@ import { bootKb } from "@/lib/kb-store"
 import { appendBootLog } from "@/lib/boot-log"
 import { ProcessFlowProvider } from "@/lib/process-flow/store"
 import { bootWorkbench, WorkbenchProvider } from "@/lib/store"
+import { AutomationRunner } from "@/components/workbench/automation-runner"
 import { Workbench } from "@/components/workbench/workbench"
 
 /**
@@ -104,7 +105,9 @@ function AppShell() {
               <div className="relative min-h-0 flex-1">
                 <Scene />
                 <div className="relative z-1 h-full">
-                  <Workbench />
+                  <AutomationRunner>
+                    <Workbench />
+                  </AutomationRunner>
                 </div>
               </div>
             </div>

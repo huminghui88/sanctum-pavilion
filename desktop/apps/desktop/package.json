@@ -21,6 +21,7 @@
     "@tauri-apps/plugin-dialog": "^2.4.0",
     "@types/katex": "^0.16.8",
     "@workspace/ui": "*",
+    "croner": "^11.2.0",
     "katex": "^0.19.1",
     "lucide-react": "^1.88.0",
     "mermaid": "^12.4.1",
