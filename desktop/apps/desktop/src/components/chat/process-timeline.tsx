@@ -1,6 +1,7 @@
 import * as React from "react"
 import { cn } from "cn"
 import {
+  Activity,
   Brain,
   Check,
   ChevronDown,
@@ -31,7 +32,7 @@ import {
   type ProcessStep,
   type StepKind,
 } from "@/lib/process-flow/types"
-import { formatDuration, formatTokensCompact } from "@/lib/format"
+import { formatBytes, formatDuration, formatTokensCompact } from "@/lib/format"
 
 const KIND_ICON: Record<StepKind, LucideIcon> = {
   thinking: Brain,
@@ -45,7 +46,23 @@ const KIND_ICON: Record<StepKind, LucideIcon> = {
   summary: Check,
   compact: Scissors,
   retry: RotateCw,
+  background: Activity,
   steer: CornerDownRight,
+}
+
+/** 后台任务状态（B-06）：task_output / task_stop 步骤的 header 徽标 */
+const TASK_STATUS_LABEL: Record<string, string> = {
+  running: "运行中",
+  completed: "已完成",
+  failed: "失败",
+  cancelled: "已停止",
+}
+
+const TASK_STATUS_CLASS: Record<string, string> = {
+  running: "text-status-warning",
+  completed: "text-status-success",
+  failed: "text-status-danger",
+  cancelled: "text-text-3",
 }
 
 /** 每秒刷新一次，用于运行中步骤 / 工作块的实时耗时 */
@@ -270,7 +287,12 @@ function StepBody({
           {step.payload.command ? (
             <div className="flex items-center gap-1.5 border-b border-border px-2.5 py-1.5 font-mono text-caption text-text-2">
               <span className="text-status-success">$</span>
-              <span className="truncate">{step.payload.command}</span>
+              <span className="min-w-0 flex-1 truncate">{step.payload.command}</span>
+              {step.payload.background ? (
+                <span className="shrink-0 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 text-caption text-text-3">
+                  后台
+                </span>
+              ) : null}
             </div>
           ) : null}
           {output ? (
@@ -288,6 +310,55 @@ function StepBody({
               )}
             >
               退出码 {step.payload.exitCode}
+            </div>
+          ) : null}
+        </div>
+      )
+    }
+
+    case "background": {
+      const output = cleanStepText(step.text, streaming)
+      const taskStatus = step.payload.taskStatus
+      return (
+        <div className="mt-2 overflow-hidden rounded-md border border-border bg-surface-sunken">
+          <div className="flex items-center gap-1.5 border-b border-border px-2.5 py-1.5 font-mono text-caption text-text-2">
+            <span className="min-w-0 flex-1 truncate">
+              {step.payload.taskId ?? step.payload.command ?? "后台任务"}
+            </span>
+            {taskStatus ? (
+              <span
+                className={cn(
+                  "shrink-0 text-caption font-medium",
+                  TASK_STATUS_CLASS[taskStatus] ?? "text-text-3"
+                )}
+              >
+                {TASK_STATUS_LABEL[taskStatus] ?? taskStatus}
+              </span>
+            ) : null}
+          </div>
+          {output ? (
+            <pre className="max-h-[180px] overflow-auto p-2.5 font-mono text-caption leading-relaxed whitespace-pre-wrap text-text-1">
+              {output}
+            </pre>
+          ) : null}
+          {typeof step.payload.outputBytes === "number" ||
+          typeof step.payload.exitCode === "number" ? (
+            <div className="flex items-center justify-between gap-2 border-t border-border px-2.5 py-1 text-caption text-text-3">
+              <span className="min-w-0 truncate font-mono">
+                {typeof step.payload.outputBytes === "number"
+                  ? `${formatBytes(step.payload.outputBytes)} 输出`
+                  : ""}
+              </span>
+              {typeof step.payload.exitCode === "number" ? (
+                <span
+                  className={cn(
+                    "shrink-0",
+                    step.payload.exitCode === 0 ? "text-text-3" : "text-status-danger"
+                  )}
+                >
+                  退出码 {step.payload.exitCode}
+                </span>
+              ) : null}
             </div>
           ) : null}
         </div>

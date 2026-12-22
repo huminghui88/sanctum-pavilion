@@ -325,15 +325,40 @@ pub fn registry(
     if has_workspace {
         specs.push(tool(
             "run_command",
-            "在工作区根目录执行一条终端命令（无项目会话为会话临时工作区）。命令的影响范围不限于工作区，务必谨慎；只读命令（如 dir / git status）直接执行，有副作用或高风险的命令需要用户批准。文件读写请优先用专用工具。入参：command（必填）、cwd（可选，相对工作区根的子目录，默认第一个有效工作区根）、timeout_ms（可选，5s–600s，默认 120s）。",
+            "在工作区根目录执行一条终端命令（无项目会话为会话临时工作区）。命令的影响范围不限于工作区，务必谨慎；只读命令（如 dir / git status）直接执行，有副作用或高风险的命令需要用户批准。文件读写请优先用专用工具。\n- 需要长时间运行（dev server / watch / 长构建 / 等待条件）时设 run_in_background=true：命令在后台启动并立即返回任务 ID，进程不随本轮结束而停止；用 task_output 读取输出、task_stop 停止，任务结束时会通知你。\n- 入参：command（必填）、cwd（可选，相对工作区根的子目录，默认第一个有效工作区根）、timeout_ms（可选，5s–600s，默认 120s；后台运行时不生效）、run_in_background（可选）。",
             json!({
                 "type": "object",
                 "properties": {
                     "command": { "type": "string", "description": "要执行的命令行" },
                     "cwd": { "type": "string", "description": "工作目录（相对工作区根的子目录；缺省为第一个有效工作区根）" },
-                    "timeout_ms": { "type": "integer", "description": "超时毫秒数（5s–600s，默认 120s）" }
+                    "timeout_ms": { "type": "integer", "description": "超时毫秒数（5s–600s，默认 120s；run_in_background=true 时不生效）" },
+                    "run_in_background": { "type": "boolean", "description": "后台运行：进程不随本轮结束而停止；用 task_output 读输出、task_stop 停止。适用于 dev server / watch / 长时间构建。" }
                 },
                 "required": ["command"]
+            }),
+        ));
+        specs.push(tool(
+            "task_output",
+            "读取后台任务（run_command 的 run_in_background）的输出与状态。\n- block=true（默认）最多等待 timeout_ms（默认 30000，最大 600000）直到任务结束；block=false 立即返回当前快照。\n- 对持续运行的服务用 block=false，不要反复阻塞等待。\n- 输出只保留尾部（环形缓冲 256 KiB），单次最多返回最后约 24000 字符；更早内容会标注省略。\n- 任务 ID 来自 run_command 的后台启动结果或系统提示词中的后台任务列表；只能读取当前会话的任务。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string", "description": "后台任务 ID（如 bg-1234-1）" },
+                    "block": { "type": "boolean", "description": "是否等待任务结束（默认 true；持续运行的服务用 false）" },
+                    "timeout_ms": { "type": "integer", "description": "最长等待毫秒数（0–600000，默认 30000）" }
+                },
+                "required": ["task_id"]
+            }),
+        ));
+        specs.push(tool(
+            "task_stop",
+            "停止一个正在运行的后台任务（结束进程树）。入参：task_id（必填，来自 run_command 的后台启动结果或后台任务列表）。只能停止当前会话的任务。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string", "description": "要停止的后台任务 ID" }
+                },
+                "required": ["task_id"]
             }),
         ));
     }
@@ -530,15 +555,44 @@ pub fn describe(
         "run_command" => {
             let command_line = args.get("command").and_then(Value::as_str).unwrap_or("");
             let verdict = command::classify(command_line);
+            let background =
+                args.get("run_in_background").and_then(Value::as_bool).unwrap_or(false);
             Descriptor {
                 kind: crate::agent::protocol::step_kind::COMMAND,
-                title: "执行命令".to_string(),
-                payload: json!({ "command": command_line, "risk": verdict.risk_str() }),
+                title: if background { "后台执行命令" } else { "执行命令" }.to_string(),
+                payload: json!({
+                    "command": command_line,
+                    "risk": verdict.risk_str(),
+                    "background": background,
+                }),
+                // 后台运行不改变命令风险：危险命令仍按原等级审批
                 risk: verdict.risk(),
                 control: Control::None,
                 // 对齐 ZCode Bash `concurrentSafe: false`：即使本次命令被分类器
                 // 判为只读也串行执行（进程资源 / 交互语义不因静态只读而安全）
                 concurrency: Concurrency::Serial,
+            }
+        }
+        "task_output" => {
+            let task_id = args.get("task_id").and_then(Value::as_str).unwrap_or("");
+            Descriptor {
+                kind: crate::agent::protocol::step_kind::BACKGROUND,
+                title: format!("读取后台任务输出 {task_id}"),
+                payload: json!({ "taskId": task_id, "background": true }),
+                risk: Risk::Low,
+                control: Control::None,
+                concurrency: Concurrency::Parallel,
+            }
+        }
+        "task_stop" => {
+            let task_id = args.get("task_id").and_then(Value::as_str).unwrap_or("");
+            Descriptor {
+                kind: crate::agent::protocol::step_kind::BACKGROUND,
+                title: format!("停止后台任务 {task_id}"),
+                payload: json!({ "taskId": task_id, "background": true }),
+                risk: Risk::Low,
+                control: Control::None,
+                concurrency: Concurrency::Parallel,
             }
         }
         "kb_list" => Descriptor {
@@ -805,7 +859,9 @@ pub async fn execute(
             checkpoint_finish(state, pending);
             outcome
         }
-        "run_command" => run_command_tool(input, args).await,
+        "run_command" => run_command_tool(state, input, args).await,
+        "task_output" => crate::agent::background::task_output_tool(state, input, args).await,
+        "task_stop" => crate::agent::background::task_stop_tool(state, input, args).await,
         "kb_list" => kb::kb_list(state, &input.workspace_roots),
         "kb_search" => {
             kb::kb_search(
@@ -1052,8 +1108,13 @@ pub(crate) fn resolve_cwd_in_roots(
         .map_err(|error| format!("工作区目录解析失败：{error}"))
 }
 
-/// run_command：工作目录解析（限定工作区内，默认第一个有效根）+ 真实执行
-async fn run_command_tool(input: &AgentRunInput, args: &Value) -> ToolOutcome {
+/// run_command：工作目录解析（限定工作区内，默认第一个有效根）+ 真实执行。
+/// `run_in_background=true` 时交给后台注册表（进程跨轮存活；B-06）。
+async fn run_command_tool(
+    state: &AppState,
+    input: &AgentRunInput,
+    args: &Value,
+) -> ToolOutcome {
     let Some(command_line) = args.get("command").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
         return ToolOutcome::error("缺少必填参数 command");
     };
@@ -1061,6 +1122,14 @@ async fn run_command_tool(input: &AgentRunInput, args: &Value) -> ToolOutcome {
         Ok(cwd) => cwd,
         Err(error) => return ToolOutcome::error(error),
     };
+    if args.get("run_in_background").and_then(Value::as_bool).unwrap_or(false) {
+        return crate::agent::background::start_background_tool(
+            state,
+            input,
+            command_line,
+            &cwd,
+        );
+    }
     let timeout = command::clamp_timeout_ms(args);
     let output = command::run(command_line, Some(&cwd), timeout).await;
     let exit_line = match output.exit_code {
@@ -1162,7 +1231,8 @@ mod tests {
         for expected in [
             "list_files", "glob", "grep", "read_file", "write_file", "edit_file",
             "todo_write", "todo_read", "enter_plan_mode", "ask_user_question",
-            "run_command", "kb_list", "kb_search", "load_skill", "exit_plan_mode",
+            "run_command", "task_output", "task_stop",
+            "kb_list", "kb_search", "load_skill", "exit_plan_mode",
             "web_fetch", "web_search",
         ] {
             assert!(names.contains(&expected), "缺工具 {expected}：{names:?}");
@@ -1171,6 +1241,8 @@ mod tests {
         let bare = registry(false, false, false, false, false, false, false, &[]);
         let bare_names: Vec<&str> = bare.iter().map(|t| t.name.as_str()).collect();
         assert!(!bare_names.contains(&"run_command"));
+        assert!(!bare_names.contains(&"task_output"));
+        assert!(!bare_names.contains(&"task_stop"));
         assert!(!bare_names.contains(&"write_file"));
         assert!(!bare_names.contains(&"kb_search"));
         assert!(!bare_names.contains(&"exit_plan_mode"));
@@ -1269,6 +1341,31 @@ mod tests {
             Concurrency::Serial,
             "命令即使判定只读也串行（对齐 ZCode Bash concurrentSafe:false）"
         );
+
+        // 后台命令（B-06）：标题 / 载荷标记后台，风险仍按命令分类（不降低）
+        let desc = describe(
+            "run_command",
+            &json!({ "command": "npm run dev", "run_in_background": true }),
+            &roots,
+            &empty_index,
+        )
+        .unwrap();
+        assert_eq!(desc.kind, "command");
+        assert_eq!(desc.title, "后台执行命令");
+        assert_eq!(desc.risk, Risk::Medium);
+        assert_eq!(desc.concurrency, Concurrency::Serial);
+        assert_eq!(desc.payload["background"], json!(true));
+
+        // 后台任务读取 / 停止：低风险 + 可并发（对齐 ZCode TaskOutput/TaskStop）
+        for (name, title) in
+            [("task_output", "读取后台任务输出 bg-1"), ("task_stop", "停止后台任务 bg-1")]
+        {
+            let desc = describe(name, &json!({ "task_id": "bg-1" }), &roots, &empty_index).unwrap();
+            assert_eq!(desc.kind, "background", "{name}");
+            assert_eq!(desc.title, title, "{name}");
+            assert_eq!(desc.risk, Risk::Low, "{name}");
+            assert_eq!(desc.concurrency, Concurrency::Parallel, "{name}");
+        }
 
         let desc = describe("todo_write", &json!({ "todos": [] }), &roots, &empty_index).unwrap();
         assert_eq!(desc.control, Control::TodoWrite);

@@ -34,6 +34,8 @@ export type StepKind =
   | "summary"
   | "compact"
   | "retry"
+  /** 后台任务（B-06）：run_command 后台启动 / task_output / task_stop */
+  | "background"
   /** 运行中追加的用户要求（B-04 guide）：按注入时刻插进工作过程时间线 */
   | "steer"
 
@@ -180,6 +182,18 @@ export type StepPayload = {
   reason?: string
   /** 自动重试：HTTP 状态码（供应商返回时） */
   status?: number
+  /** 后台命令启动（B-06）：run_command 的 run_in_background=true */
+  background?: boolean
+  /** 后台任务 ID（run_command / task_output / task_stop 步骤） */
+  taskId?: string
+  /** 后台任务状态：running / completed / failed / cancelled */
+  taskStatus?: string
+  /** 后台任务累计输出字节数 */
+  outputBytes?: number
+  /** 环形缓冲已丢弃的字节数 */
+  droppedBytes?: number
+  /** task_output 检索状态：success / not_ready / timeout / aborted */
+  retrieval?: string
 }
 
 export type SessionStartData = { sessionId: string; seqBase: number }
@@ -263,6 +277,7 @@ export const STEP_KIND_LABEL: Record<StepKind, string> = {
   summary: "总结",
   compact: "上下文压缩",
   retry: "自动重试",
+  background: "后台任务",
   steer: "用户追加",
 }
 

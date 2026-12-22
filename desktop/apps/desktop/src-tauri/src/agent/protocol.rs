@@ -68,6 +68,8 @@ pub mod step_kind {
     pub const COMPACT: &str = "compact";
     /// 自动重试（B-01：请求失败，第 N 次重试）
     pub const RETRY: &str = "retry";
+    /// 后台任务（B-06：run_command 后台启动 / task_output / task_stop）
+    pub const BACKGROUND: &str = "background";
 }
 
 /// 审批结论（与 store.tsx ConfirmVerdict 对齐）

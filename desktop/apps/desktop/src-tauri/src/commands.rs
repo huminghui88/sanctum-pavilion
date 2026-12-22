@@ -210,6 +210,8 @@ pub fn db_save_sessions(state: State<'_, AppState>, sessions: Vec<Value>) -> App
 /// 但删除会话的即时清理在该命令中完成以避免 debounce 延迟期间读到悬挂行）
 #[tauri::command]
 pub fn db_delete_session(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    // 后台任务随会话删除结束（B-06）：进程树同步终止，注册表条目与待注入通知清理
+    state.background.shutdown_session(&id);
     {
         let conn = state.db.lock();
         conn.execute("DELETE FROM messages WHERE session_id = ?1", [&id])?;

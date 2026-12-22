@@ -28,6 +28,7 @@ mod terminal;
 mod vecs;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use parking_lot::Mutex;
 use tauri::Manager;
@@ -45,6 +46,8 @@ pub struct AppState {
     pub agents: Mutex<HashMap<String, agent::AgentEntry>>,
     /// 进行中的终端命令（runId → 取消句柄；A-07）
     pub terminal_runs: Mutex<HashMap<String, terminal::TerminalHandle>>,
+    /// 跨轮存活的后台命令注册表（run_in_background / task_output / task_stop；B-06）
+    pub background: Arc<agent::background::BackgroundHub>,
     /// MCP 服务器连接池（serverId → 常驻连接；A-01）
     pub mcp: mcp::McpPool,
 }
@@ -100,6 +103,7 @@ fn bootstrap_state() -> (AppState, std::path::PathBuf) {
         client: reqwest::Client::new(),
         agents: Mutex::new(HashMap::new()),
         terminal_runs: Mutex::new(HashMap::new()),
+        background: Arc::new(agent::background::BackgroundHub::new()),
         mcp: mcp::McpPool::new(),
     };
     (state, webview_dir)
@@ -107,7 +111,7 @@ fn bootstrap_state() -> (AppState, std::path::PathBuf) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         // 单实例锁必须最先注册：第二实例在插件初始化阶段即退出（不建窗口、不跑
         // setup 里的数据层副作用），并把请求转给首实例回调——唤起并聚焦已有主窗口
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
@@ -219,6 +223,14 @@ pub fn run() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("方寸阁桌面端启动失败");
+
+    // B-06：真正退出（含托盘「退出」）时结束全部后台任务进程树；关窗隐藏到托盘
+    // 不触发 Exit，后台任务按设计继续运行。`BackgroundHub::Drop` 再兜底一次。
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            app_handle.state::<AppState>().background.shutdown_all();
+        }
+    });
 }

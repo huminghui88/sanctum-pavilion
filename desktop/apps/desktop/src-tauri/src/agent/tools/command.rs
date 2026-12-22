@@ -195,16 +195,25 @@ pub struct StreamOutcome {
 /// 流式输出每路上限（超出后继续排空管道，避免子进程阻塞）
 const STREAM_CAP_BYTES: usize = 2 * 1024 * 1024;
 
-/// 流式执行命令：stdout/stderr 逐块送给 `tx`（UTF-8 增量解码 + 去 ANSI）。
-/// 取消经 `cancel + notify` 结束进程树；`timeout=None` 表示不限时。
-pub async fn run_streaming(
+/// 流式输出回调（stdout / stderr 已按 UTF-8 解码并剥离 ANSI）。
+/// 后台任务直接写入环形缓冲；终端 / 现有 `run_streaming` 经 mpsc 转发。
+pub(crate) type ChunkHandler = Arc<dyn Fn(StreamChunk) + Send + Sync>;
+
+/// 已拉起的流式子进程：`pid` 供后台任务登记 / 退出清理，`process_group`
+/// 标记 Unix 下是否独立成组（后台任务按组结束，避免孙子进程残留）。
+pub(crate) struct StreamingChild {
+    child: tokio::process::Child,
+    pub(crate) pid: Option<u32>,
+    process_group: bool,
+}
+
+/// 拉起流式子进程（同步返回 pid，启动失败可立即作为工具错误返回）。
+/// `new_process_group=true` 时 Unix 子进程独立成组（Windows 仍由 taskkill /T 收树）。
+pub(crate) fn spawn_streaming(
     command: &str,
     cwd: Option<&std::path::Path>,
-    timeout: Option<Duration>,
-    cancel: Arc<AtomicBool>,
-    notify: Arc<Notify>,
-    tx: mpsc::UnboundedSender<StreamChunk>,
-) -> Result<StreamOutcome, String> {
+    new_process_group: bool,
+) -> Result<StreamingChild, String> {
     let is_windows = cfg!(windows);
     let mut cmd = build_shell_command(command, is_windows);
     cmd.stdin(std::process::Stdio::null())
@@ -214,23 +223,45 @@ pub async fn run_streaming(
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
+    #[cfg(unix)]
+    if new_process_group {
+        use std::os::unix::process::CommandExt;
+        cmd.as_std_mut().process_group(0);
+    }
+    #[cfg(not(unix))]
+    let _ = new_process_group;
 
-    let mut child = cmd.spawn().map_err(|error| format!("命令启动失败：{error}"))?;
+    let child = cmd.spawn().map_err(|error| format!("命令启动失败：{error}"))?;
     let pid = child.id();
+    Ok(StreamingChild { child, pid, process_group: new_process_group })
+}
+
+/// 驱动已拉起的流式子进程：stdout/stderr 逐块交给 `on_chunk`（UTF-8 增量解码
+/// + 去 ANSI）。取消经 `cancel + notify` 结束进程树；`timeout=None` 表示不限时。
+pub(crate) async fn drive_streaming(
+    child: StreamingChild,
+    timeout: Option<Duration>,
+    cancel: Arc<AtomicBool>,
+    notify: Arc<Notify>,
+    cap: usize,
+    on_chunk: ChunkHandler,
+) -> StreamOutcome {
+    let StreamingChild { mut child, pid, process_group } = child;
+    let is_windows = cfg!(windows);
     let started = Instant::now();
 
     let stdout_task = child.stdout.take().map(|stream| {
-        let tx = tx.clone();
-        tokio::spawn(async move { stream_pipe(stream, false, tx).await })
+        let on_chunk = on_chunk.clone();
+        tokio::spawn(async move { stream_pipe(stream, false, cap, on_chunk).await })
     });
     let stderr_task = child.stderr.take().map(|stream| {
-        let tx = tx.clone();
-        tokio::spawn(async move { stream_pipe(stream, true, tx).await })
+        let on_chunk = on_chunk.clone();
+        tokio::spawn(async move { stream_pipe(stream, true, cap, on_chunk).await })
     });
 
     let mut wait = Box::pin(child.wait());
     let status: Option<std::process::ExitStatus> = if cancel.load(Ordering::Relaxed) {
-        kill_tree(is_windows, pid).await;
+        kill_tree(is_windows, pid, process_group).await;
         let _ = tokio::time::timeout(Duration::from_secs(3), &mut wait).await;
         None
     } else {
@@ -246,12 +277,12 @@ pub async fn run_streaming(
         tokio::select! {
             res = &mut wait => res.ok(),
             _ = &mut deadline => {
-                kill_tree(is_windows, pid).await;
+                kill_tree(is_windows, pid, process_group).await;
                 let _ = tokio::time::timeout(Duration::from_secs(3), &mut wait).await;
                 None
             }
             _ = &mut stop => {
-                kill_tree(is_windows, pid).await;
+                kill_tree(is_windows, pid, process_group).await;
                 let _ = tokio::time::timeout(Duration::from_secs(3), &mut wait).await;
                 None
             }
@@ -274,20 +305,38 @@ pub async fn run_streaming(
         }
     }
 
-    Ok(StreamOutcome {
+    StreamOutcome {
         exit_code,
         timed_out,
         cancelled,
         truncated,
         elapsed_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
-    })
+    }
 }
 
-/// 采集一路输出并逐块发送；返回是否因 cap 截断
+/// 流式执行命令：stdout/stderr 逐块送给 `tx`（UTF-8 增量解码 + 去 ANSI）。
+/// 取消经 `cancel + notify` 结束进程树；`timeout=None` 表示不限时。
+pub async fn run_streaming(
+    command: &str,
+    cwd: Option<&std::path::Path>,
+    timeout: Option<Duration>,
+    cancel: Arc<AtomicBool>,
+    notify: Arc<Notify>,
+    tx: mpsc::UnboundedSender<StreamChunk>,
+) -> Result<StreamOutcome, String> {
+    let child = spawn_streaming(command, cwd, false)?;
+    let on_chunk: ChunkHandler = Arc::new(move |chunk| {
+        let _ = tx.send(chunk);
+    });
+    Ok(drive_streaming(child, timeout, cancel, notify, STREAM_CAP_BYTES, on_chunk).await)
+}
+
+/// 采集一路输出并逐块回调；返回是否因 cap 截断
 async fn stream_pipe(
     mut stream: impl tokio::io::AsyncRead + Unpin,
     is_stderr: bool,
-    tx: mpsc::UnboundedSender<StreamChunk>,
+    cap: usize,
+    on_chunk: ChunkHandler,
 ) -> bool {
     use tokio::io::AsyncReadExt;
     let mut decoder = StreamDecoder::default();
@@ -298,18 +347,18 @@ async fn stream_pipe(
         match stream.read(&mut buffer).await {
             Ok(0) => break,
             Ok(n) => {
-                if raw >= STREAM_CAP_BYTES {
+                if raw >= cap {
                     truncated = true;
                     continue;
                 }
-                let allowed = (STREAM_CAP_BYTES - raw).min(n);
+                let allowed = (cap - raw).min(n);
                 if allowed < n {
                     truncated = true;
                 }
                 raw += allowed;
                 let text = decoder.push(&buffer[..allowed]);
                 if !text.is_empty() {
-                    send_stream_chunk(&tx, is_stderr, text);
+                    send_stream_chunk(&on_chunk, is_stderr, text);
                 }
             }
             Err(_) => break,
@@ -317,18 +366,17 @@ async fn stream_pipe(
     }
     let tail = decoder.finish();
     if !tail.is_empty() {
-        send_stream_chunk(&tx, is_stderr, tail);
+        send_stream_chunk(&on_chunk, is_stderr, tail);
     }
     truncated
 }
 
-fn send_stream_chunk(tx: &mpsc::UnboundedSender<StreamChunk>, is_stderr: bool, data: String) {
-    let chunk = if is_stderr {
+fn send_stream_chunk(on_chunk: &ChunkHandler, is_stderr: bool, data: String) {
+    on_chunk(if is_stderr {
         StreamChunk::Stderr(data)
     } else {
         StreamChunk::Stdout(data)
-    };
-    let _ = tx.send(chunk);
+    });
 }
 
 /// 增量 UTF-8 解码：块尾不完整的多字节字符留到下一块，非法字节 lossy 替换。
@@ -479,7 +527,7 @@ pub async fn run(command: &str, cwd: Option<&std::path::Path>, timeout: Duration
         Ok(Err(_)) => None,
         Err(_elapsed) => {
             // 超时：结束进程树（Windows 用 taskkill /T /F 杀子进程树）
-            kill_tree(is_windows, pid).await;
+            kill_tree(is_windows, pid, false).await;
             let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
             None
         }
@@ -593,8 +641,10 @@ fn clean_output(bytes: &[u8]) -> String {
     pattern.replace_all(&raw, "").to_string()
 }
 
-/// 结束进程树（Windows taskkill /T /F；Unix 直接 SIGKILL）
-async fn kill_tree(is_windows: bool, pid: Option<u32>) {
+/// 结束进程树（Windows taskkill /T /F；Unix 直接 SIGKILL）。
+/// `process_group=true` 时 Unix 对子进程组发信号（后台任务用独立进程组）。
+async fn kill_tree(is_windows: bool, pid: Option<u32>, process_group: bool) {
+    let _ = process_group;
     let Some(pid) = pid else { return };
     if is_windows {
         #[cfg(windows)]
@@ -614,14 +664,44 @@ async fn kill_tree(is_windows: bool, pid: Option<u32>) {
             extern "C" {
                 fn kill(pid: i32, sig: i32) -> i32;
             }
+            let target = if process_group { -(pid as i32) } else { pid as i32 };
             unsafe {
-                let _ = kill(pid as i32, 9);
+                let _ = kill(target, 9);
             }
         }
         #[cfg(not(unix))]
         {
             let _ = (pid, is_windows);
         }
+    }
+}
+
+/// 同步结束进程树（应用退出兜底，不依赖 tokio 运行时）。
+/// Windows 走 `taskkill /T /F`；Unix 有进程组标记时按组 SIGKILL。
+pub(crate) fn kill_tree_sync(pid: Option<u32>, process_group: bool) {
+    let _ = process_group;
+    let Some(pid) = pid else { return };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(0x0800_0000)
+            .output();
+    }
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        let target = if process_group { -(pid as i32) } else { pid as i32 };
+        unsafe {
+            let _ = kill(target, 9);
+        }
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = (pid, process_group);
     }
 }
 

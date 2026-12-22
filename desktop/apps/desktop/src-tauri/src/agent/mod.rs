@@ -16,6 +16,7 @@
 //! - `tools`：工具注册表（schema / 步骤描述 / 风险分类 / 真实执行）；
 //! - `loop`（raw identifier）：轮次循环（模型步 + 工具批次 + 审批闸门 + 中断收敛）。
 
+pub mod background;
 pub mod commands;
 pub mod compact;
 pub mod history;

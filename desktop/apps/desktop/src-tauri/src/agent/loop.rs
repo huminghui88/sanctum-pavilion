@@ -396,6 +396,8 @@ fn plan_mode_allowed(name: &str, risk: tools::Risk) -> bool {
         name,
         "list_files" | "glob" | "grep" | "read_file" | "kb_list" | "kb_search"
             | "todo_write" | "todo_read" | "load_skill"
+            // 后台任务（B-06）：读取输出是只读操作；task_stop 终止进程属副作用，不在此列
+            | "task_output"
             // 联网（A-29）：只读外发探索，计划模式可用；抓取仍受审批矩阵约束
             // （中风险 → confirm 档逐次询问），搜索为低风险（总开关即授权）
             | "web_fetch" | "web_search"
@@ -1150,6 +1152,12 @@ fn approval_detail(name: &str, args: &Value, title: &str, roots: &[String]) -> S
                 "风险：{}（命令的影响范围不限于工作区）",
                 verdict.reason
             ));
+            if args.get("run_in_background").and_then(Value::as_bool).unwrap_or(false) {
+                lines.push(
+                    "后台运行：是（进程不随本轮结束停止；任务结束后会在下一轮通知，可用 task_stop 停止）"
+                        .to_string(),
+                );
+            }
             lines.join("\n")
         }
         // 联网抓取（B-10）：外发请求知情卡——目标地址 + 数据外发说明
@@ -1714,6 +1722,10 @@ pub async fn run_agent_turn(
     // 本轮系统提示词；`/compact` 由前端本地执行并在发送前移除，不会到这里。
     let command_section = commands::section_for_turn(&input.turns);
     let shell = if cfg!(windows) { prompt::SHELL_WINDOWS } else { prompt::SHELL_UNIX };
+    // 后台任务（B-06）：列出本会话运行中的任务，模型跨轮可直接 task_output / task_stop
+    let background_tasks = state
+        .background
+        .running_lines(&input.session_id, crate::agent::background::MAX_SESSION_LINES);
     let system = prompt::build_system_prompt(&prompt::PromptContext {
         plan_mode: input.plan_mode,
         workspace_roots: &input.workspace_roots,
@@ -1729,6 +1741,7 @@ pub async fn run_agent_turn(
         web_search_note: web_search_note.as_deref(),
         expert: expert.as_ref(),
         command_section: command_section.as_deref(),
+        background_tasks: &background_tasks,
     });
 
     let mut ctx = TurnCtx {
@@ -1820,6 +1833,7 @@ pub async fn run_agent_turn(
     let mut continuations = 0u32;
     let mut model_steps: u32 = 0;
     let mut cap_reminder_sent = false;
+    let mut notices_drained = false;
     let mut plan_mode_current = input.plan_mode;
     let mut plan_entered = false;
     let mut reactive = ReactiveState {
@@ -1834,6 +1848,17 @@ pub async fn run_agent_turn(
         if ctx.cancelled() {
             interrupted = true;
             break;
+        }
+        // 后台任务终态通知（B-06）：只在下一轮首个模型步前注入一次（model-only
+        // synthetic user 消息，外包 SYSTEM NOTIFICATION 声明，防止模型当作授权）。
+        if !notices_drained {
+            notices_drained = true;
+            let notices = ctx.state.background.take_notices(&ctx.input.session_id);
+            if !notices.is_empty() {
+                ctx.history.push(ModelMessage::User {
+                    content: crate::agent::background::notification_message(&notices),
+                });
+            }
         }
         if model_steps >= HARD_STEP_CAP {
             break;
@@ -2333,9 +2358,11 @@ mod tests {
 
     #[test]
     fn plan_mode_gate_covers_read_only_tools() {
-        for name in ["list_files", "glob", "grep", "read_file", "kb_list", "kb_search", "todo_write", "todo_read", "load_skill"] {
+        for name in ["list_files", "glob", "grep", "read_file", "kb_list", "kb_search", "todo_write", "todo_read", "load_skill", "task_output"] {
             assert!(plan_mode_allowed(name, tools::Risk::Low), "{name} 应放行");
         }
+        // 后台任务读取是只读；停止任务会终止进程，计划模式拒绝
+        assert!(!plan_mode_allowed("task_stop", tools::Risk::Low));
         assert!(plan_mode_allowed("run_command", tools::Risk::Low), "只读命令应放行");
         assert!(!plan_mode_allowed("run_command", tools::Risk::Medium));
         assert!(!plan_mode_allowed("write_file", tools::Risk::Medium));
