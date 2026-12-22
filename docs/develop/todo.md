@@ -12,7 +12,7 @@
 | 1 | 补齐已承诺能力 | A-01 → A-02 → A-03 → A-05 → A-04+B-03 | ✅ 全部完成（A-01/02/03 2026-12-17；A-05、A-04+B-03 2026-12-18，含 GUI 验收与数据守护 A-25） |
 | 2 | 智能体循环强化 | B-01 → B-02 → B-04 → A-26 → A-27 | ✅ 2026-12-21 阶段收尾：五项全部完成且含 GUI 验收（B-01 / B-02 / B-04；A-26 无项目会话临时工作区；A-27 过程时间线空白 + 交付文件契约/引用预览；均 2026-12-18） |
 | 3 | 体验扩展 | B-10 → B-05 → B-12 → B-13 → A-06~A-08、A-11、A-12、A-18 → B-16/B-18 | ✅ A-19（2026-12-17，处理步骤持久化 + 进度弹窗）、A-20（2026-12-17，预览原文/解析双视图）、A-21（2026-12-17，Office 版式原文）、A-22（2026-12-17，表格切片红线修复）、A-23（2026-12-17，全格式表格语义保护）、A-24（2026-12-17，索引冻结：锁重入死锁修复）、A-18（2026-12-17 实现，2026-12-22 含 GUI 验收）、B-10（2026-12-18 实现 WebFetch/WebSearch；2026-12-21 两次修订：移除付费搜索源 → 联网检索改由技能驱动 → 再改为应用原生多引擎搜索）、A-28（2026-12-21，技能包 scripts/references 全量落盘 + base directory ✅ 含 GUI 验收）、A-29（2026-12-21，原生多引擎搜索 + 联网总开关默认关闭 + 联网页重做 ✅ 含 GUI 验收）、A-30（2026-12-21，工具结果全部即时呈现 + 技能步摘要 + 串行耗时实测 ✅ 含 GUI 验收）、A-31（2026-12-21，产出卡行数修复 + 命令/脚本生成交付文件轮末登记 ✅ 含 GUI 验收）、B-05（2026-12-21，文件检查点 / 回退 / 会话 fork ✅ 含 GUI 验收）、B-12（2026-12-21，会话标题模型生成 + 标题来源 CAS + 手动改名入口 ✅ 含 GUI 验收）、B-13（2026-12-21，项目级权限规则持久化 + 始终允许 + 设置页管理 ✅ 含 GUI 验收）、A-06（2026-12-21，执行指令语义化：11 条后端模板 + compact 本地 + 指令表文档 ✅ 含 GUI 验收）、A-07 轻量档（2026-12-21，真实终端 IPC + 流式输出 + 进程树终止 + Ctrl + 反引号；完整 PTY 未做 ✅ 含 GUI 验收）、A-08（2026-12-21，PDF 换页分页 + lopdf 书签目录 + 「章节 · 第 N 页」切片标题 + 7MB 预览卡死修复 ✅ 含 GUI 验收）、A-11（2026-12-22，前端 Vitest 从 0 到 1：6 个纯函数测试文件 / 52 项断言 + CI 接入 ✅ 含 GUI 验收）、A-12（2026-12-22，根 / ChatView / 设置内容 ErrorBoundary + 有界 boot-log 诊断日志 + 关于页查看入口 ✅ 含 GUI 验收）、B-16（2026-12-22，侧栏任务搜索 + Ctrl+F + 命中片段高亮 + 结果定位命中消息；纯内存零后端改动 ✅ 含 GUI 验收）、B-18（2026-12-22，消息编辑重发：仅最后一条真实用户消息，确认后截断本轮 + 检查点删除，composer 回填含附件元数据，首条编辑标题重置；复用 session_rewind 零后端改动 ✅ 含 GUI 验收）；阶段 3 全部完成（阶段 4 进展见下行） |
-| 4 | 平台化（按需） | B-21/B-22 → B-24 → 其余 P3 | B-21（2026-12-22 托盘 + 关闭三态（每次询问 / 隐藏 / 退出）✅ 含 GUI 验收）；B-22（2026-12-22 系统通知：Rust `tauri-plugin-notification` + 前端文案 / 偏好，轮次终态 / 审批等待 / 队列出队轮次触发，点击唤起并定位会话 ✅ 含 GUI 验收）；B-24（2026-12-22 实现 + 可视化修订：前端单源调度 + Rust 20s `automation-tick`、kv v2 可视化频率 / 锚点间隔 / 仅一次 / 高级 cron（v1 自动迁移）、5 分钟错过跳过、一次性派发即终结与手动运行消耗、20 条任务 / 200 条历史、后台会话复用 `runAgentFlow` + 无人值守审批、可视化编辑器 / 推理强度 / 立即运行确认 / 运行历史 ✅ 含 GUI 验收）；下一项 B-06；其余按需 |
+| 4 | 平台化（按需） | B-21/B-22 → B-24 → B-06 → 其余 P3 | B-21（2026-12-22 托盘 + 关闭三态（每次询问 / 隐藏 / 退出）✅ 含 GUI 验收）；B-22（2026-12-22 系统通知：Rust `tauri-plugin-notification` + 前端文案 / 偏好，轮次终态 / 审批等待 / 队列出队轮次触发，点击唤起并定位会话 ✅ 含 GUI 验收）；B-24（2026-12-22 实现 + 可视化修订：前端单源调度 + Rust 20s `automation-tick`、kv v2 可视化频率 / 锚点间隔 / 仅一次 / 高级 cron（v1 自动迁移）、5 分钟错过跳过、一次性派发即终结与手动运行消耗、20 条任务 / 200 条历史、后台会话复用 `runAgentFlow` + 无人值守审批、可视化编辑器 / 推理强度 / 立即运行确认 / 运行历史 ✅ 含 GUI 验收）；B-06（2026-12-22 实现：显式 `run_in_background` + 内存注册表 / 256 KiB 环形缓冲、`task_output`（block 等待）/ `task_stop` 进程树、终态通知下一轮注入、每会话 4 / 全局 8 上限、Unix 进程组 ✅ 含 GUI 验收）；其余按需 |
 
 优先级标记：`P1` 尽快做 · `P2` 排期做 · `P3` 有需要再做。
 
@@ -498,18 +498,22 @@
 **验收**：
 - [x] 模型改文件 → 回退该轮 → 文件恢复原内容且历史截断；fork 后两会话互不影响（2026-12-21 用户实测通过）
 
-#### B-06 后台命令 + 后台任务 `P2`·阶段 3/4
+#### B-06 后台命令 + 后台任务 `P2`·阶段 3/4 ✅ 2026-12-22（含 GUI 验收）
 
 **现状**：`run_command` 同步阻塞（默认 120s 超时），跑不了 dev server / watch / 长构建。
-**ZCode 依据**：Bash `run_in_background` + `TaskOutput` / `TaskStop` 工具 + 终态通知排队；`BackgroundTaskTracker` 生命周期钩子收敛为一张 provider 表。
+**ZCode 依据**：Bash `run_in_background` + `TaskOutput` / `TaskStop` 工具 + 终态通知排队；`BackgroundTaskTracker` 生命周期钩子收敛为一张 provider 表。ZCode 当前 HEAD 主会话已不注册 `TaskOutput`（改用输出文件 + 完成通知）；方寸阁按 todo 口径保留 `task_output`（支持 block 等待），沿用其 block/timeout、状态、claim、通知包装语义。
+**用户口径**：后台仅显式 `run_in_background=true`，不做前台超时自动转后台；输出只保留尾部环形缓冲；任务不跨应用重启。
 
 **动作**：
-- [ ] run_command 增加 `run_in_background` 参数：后台进程注册表 + 输出环形缓冲
-- [ ] `task_output`（读输出，支持等待）/ `task_stop` 工具入注册表
-- [ ] 终态通知：后台任务结束时在下一轮注入通知
+- [x] `run_command` 增加 `run_in_background` 参数：新 `agent/background.rs` 内存注册表（任务 ID `bg-<pid>-<seq>`、状态 running/completed/failed/cancelled、每会话 4 / 全局 8 运行上限、终态任务每会话 10 / 全局 50 条裁剪）+ 每任务 256 KiB 输出环形缓冲（字符边界裁剪，记录累计 / 丢弃字节）；后台进程无超时、跨轮存活，`task_output` 读取尾部、`task_stop` 结束进程树；会话删除 / 应用退出（`RunEvent::Exit` + `Drop` 兜底）同步清理（2026-12-22）
+- [x] `task_output`（`block` 默认 true、`timeout_ms` 默认 30s / 上限 600s、100ms 轮询，等待期间用户停止本轮可立即中断）/ `task_stop` 工具入注册表：仅 `has_workspace` 时暴露，会话归属校验（不能读别的会话），`task_output` 读到终态 / `task_stop` 主动停止会 claim，避免与完成通知重复；步骤 kind 新增 `background`（2026-12-22）
+- [x] 终态通知：任务结束生成 `<task-notification>`（状态 / 退出码 / 摘要 / 输出提示），下一轮首个模型步前以 model-only user 消息注入（外包 `[SYSTEM NOTIFICATION - NOT USER INPUT]`，明确不是用户授权）；系统提示词轮首列出本会话运行中任务（ID / 命令 / 已运行时长），模型跨轮可 `task_output` / `task_stop`（2026-12-22）
+- [x] `command.rs` 复用拆分：`spawn_streaming`（同步返回 pid，启动失败即工具错误）+ `drive_streaming`（UTF-8 / ANSI / 取消 / 进程树终止不变）+ `ChunkHandler` 回调（后台直接写环形缓冲，避免无界 channel 积压）；Unix 后台进程独立进程组按组 SIGKILL，Windows 继续 `taskkill /T /F`；前台 `run_command` / 终端行为与超时语义不变（2026-12-22）
+- [x] 前端：`StepKind` 新增 `background` + `StepPayload` 任务字段；时间线新增后台任务卡（任务 ID / 状态 / 输出尾部 / 退出码 / 输出字节），命令卡在后台启动时显示「后台」徽标（2026-12-22）
 
 **验收**：
-- [ ] 后台启动 `npm run dev` → 继续对话 → `task_output` 读到日志 → `task_stop` 停止
+- [x] 自动化：`cargo test --lib` **313 passed / 4 ignored**（新增 12 项：环形缓冲 ×2 / 通知包装 / 输出截断 / 时长格式 / 命令预览 / 真实进程 echo 读取 + claim / 通知只取一次 / stop 取消 / 会话隔离 / 运行中列表 / 提示词后台段）；`cargo check` 0 警告；`rustfmt --check src/agent/background.rs` 通过；`npm test` 11 files / 125 passed；`npm run typecheck` / `npm run lint`（0/0）/ `npm run build` 通过（2026-12-22）
+- [x] GUI 实测（2026-12-22 用户实测通过）：后台启动 `npm run dev`（或 `python -m http.server`）→ 本轮立即结束且进程存活 → 下一轮继续对话 / `task_output(block=false)` 读到日志 → `task_stop` 停止且端口释放；快速后台命令下一轮收到完成通知；前台命令 / 审批 / 计划模式 / 无项目 scratch / 定时任务回归；退出应用 / 删除会话结束进程树
 
 #### B-07 子代理（subagent）`P2`·阶段 4
 

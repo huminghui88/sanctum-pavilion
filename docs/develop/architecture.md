@@ -274,7 +274,7 @@ npm run tauri:build      # 打包 NSIS 安装包
 ### 6.9 终端面板（A-07 轻量档）
 
 - **链路**：抽屉终端（`session-drawer.tsx::TerminalPanel`）用户输入 → `terminal_run(input, onEvent: Channel<TerminalEvent>)`；后端 `terminal.rs` 解析 cwd（项目 roots / 无项目会话 `cache/agent-scratch/<session>`，复用 `resolve_cwd_in_roots` 的 canonicalize 包含校验）→ `command::run_streaming` 一命令一进程执行 → `started / output / exit` 事件流；`terminal_kill(runId)` 置取消标记并结束进程树。
-- **流式**：stdout/stderr 并发读取，增量 UTF-8 解码（跨块多字节安全）+ 有状态 ANSI 剥离（跨块 CSI / OSC），单路 2MB 上限；默认不限时，显式超时 5s–2h；`AppState.terminal_runs` 注册进行中 run，Drop 守卫清理。
+- **流式**：stdout/stderr 并发读取，增量 UTF-8 解码（跨块多字节安全）+ 有状态 ANSI 剥离（跨块 CSI / OSC），单路 2MB 上限；默认不限时，显式超时 5s–2h；`AppState.terminal_runs` 注册进行中 run，Drop 守卫清理。该流式读取 / 进程树终止实现与 B-06 后台任务共用（见 §6.16）。
 - **前端**：输出块合并渲染（stdout / stderr 分色）、退出码 / 耗时 / 超时 / 已停止 / 截断、命令历史上下键、512KB 渲染上限、吸底滚动；终端页签在抽屉内常驻挂载（切页签只隐藏），关闭抽屉 / 切换会话终止运行；`Ctrl + 反引号` 打开 / 聚焦终端（设置页打开时不抢快捷键）；无项目会话使用 scratch，项目级文件抽屉仅在项目根内执行。
 - **边界**：用户主动输入的命令**不走智能体审批**（与 ZCode 终端一致）；不做 PTY / stdin / resize / 颜色 / 光标模拟，`cd` 与环境变量不跨命令保留；完整 PTY 档（portable-pty + xterm，交互式程序 / resize / 常驻 shell）留待后续。
 
@@ -333,6 +333,20 @@ npm run tauri:build      # 打包 NSIS 安装包
 - **UI**：设置 → 自动化 → 定时任务（`components/settings/automation/automations-panel.tsx` + `schedule-editor.tsx`）——频率下拉提供仅一次 / 每小时 / 每天 / 工作日 / 每周 / 每月 / 自定义间隔 / 自定义 cron（高级）；时间用两列滚动 `TimeOfDayPicker`，每周用多选 `WeekdayPicker`（不可清空最后一天），每月单选 1–31，仅一次用原生日期 + 时间，间隔为「每 N 分钟 / 小时 / 天」（1–200），cron 输入只在选择高级后出现；底部统一显示中文摘要、下次运行与内联校验。模型选择下方按 `reasoningLevels` 显示「推理强度」下拉（自动 / 模型档位，换模型自动归一到合法档），列表模型行展示推理档位。列表用 `describeSchedule` 展示（只有自定义 cron 额外显示表达式），一次性任务显示已触发 / 已执行 / 已错过 / 已结束，结束后禁用开关与「立即运行」；一次性「立即运行」先确认「消耗机会并结束」。运行记录（状态 / 触发 / 耗时 / 错误 / 打开会话，会话已删禁用）、删除确认与顶部并发 / 错过说明保留。
 - **通知**：复用 B-22；`notifyTurnFinished({scheduled:true})` →「定时任务已完成 / 定时任务出错」，dedupeId 用 assistantId，点击经 `notification-click` 定位会话。用户中断不通知。
 - **边界**：不做模型内 CronCreate / CronUpdate / CronDelete 工具；不做 ZCode 完整 Custom Repeat（每年 / 每月第几个周几 / 结束日期 / 有限次数）、绑定已有会话（每次新建）、模板目录、时区选择（固定本地）、通知声音；一次性任务执行（含手动运行）即结束，不自动删除，结束后必须编辑到新的未来时间才能再次启用，不能完成后再次手动运行；锚点间隔的分钟计划会保留保存时刻的秒级相位（如 10:00:30 起每 5 分钟），不强制整分；v1 中无法识别的 cron 保留为高级自定义计划。无托盘 / 侧栏未读角标（依赖 B-17）；应用退出期间不调度，错过的触发只记 skipped；运行历史只保留最近 200 条；调度状态与运行记录用 250ms debounce 落 kv，进程在写入窗口内被强杀可能丢最后一条状态（下次启动按修复规则收口）；删除任务不中止已开始的会话（历史会话保留）。
+
+### 6.16 后台命令与后台任务（B-06）
+
+- **目标与口径**：`run_command` 增加 `run_in_background=true`，显式把 dev server / watch / 长构建放到后台；进程跨轮存活，模型用 `task_output` 读输出（支持等待）、`task_stop` 结束进程树。不做 ZCode 的「前台超时自动转后台」，后台仅显式请求；后台不降低命令风险（危险命令仍按审批矩阵询问）。
+- **注册表**：新 `agent/background.rs`，`AppState.background: Arc<BackgroundHub>`（内存，与进程同生命周期，不读库 / 不新增 IPC / 不跨重启恢复）。任务 ID `bg-<pid>-<seq>`；状态 `running / completed / failed / cancelled`（非零退出归 failed，主动停止 cancelled）；每任务 `Mutex<TaskState>` + 取消 `AtomicBool` / `Notify`。上限：每会话运行中 4 / 全局 8，终态任务每会话保留 10 / 全局 50（有未领取通知的不裁剪）；`task_output / task_stop` 只允许访问当前会话的任务。
+- **进程执行**：`command.rs` 拆 `spawn_streaming`（同步 spawn 并返回 pid，启动失败立即作为工具错误）+ `drive_streaming`（stdout/stderr 并发读取、增量 UTF-8 / 有状态 ANSI、cancel/notify select、kill tree、5s 读端收尾）；后台请求 `timeout=None`、输出 cap 为 `usize::MAX`，由环形缓冲限内存。Unix 后台进程独立进程组（`process_group(0)`），停止时按组 SIGKILL；Windows 继续 `taskkill /PID <pid> /T /F`；`kill_tree_sync` 供应用退出兜底。前台 `run` / `run_streaming` 与终端行为、超时语义不变。
+- **输出**：每任务 256 KiB 尾部环形缓冲（stdout/stderr 合并，按 UTF-8 字符边界裁剪，记录累计 / 丢弃字节）；`task_output` 单次返回最后约 24,000 字符，环形丢弃与视图截断分别标注。不做输出文件落盘。
+- **`task_output`**：`{task_id, block=true, timeout_ms=30000(≤600000)}`；`block=false` 立即快照，`block=true` 每 100ms 轮询直到终态 / 超时；返回 `retrieval_status success / not_ready / timeout / aborted` + 状态 / 退出码 / 命令 / 输出尾部。等待期间从 `state.agents` 取本轮 cancel/notify，用户停止本轮时立即中断（不引入 600s 卡死）。读到终态会 claim（清空待注入通知）。
+- **`task_stop`**：置 cancel + notify，最多等 6s 收尾；已终态返回「无需停止」；主动停止会 claim，避免随后重复通知。
+- **终态通知**：任务结束在 `TaskState.notice` 生成 `<task-notification>`（状态 / 退出码 / 摘要 / 错误 / 输出提示）；`loop.rs` 在下一轮首个模型步前 `take_notices`，作为一条 model-only `ModelMessage::User` 注入（外包 `[SYSTEM NOTIFICATION - NOT USER INPUT]`，明确「同一轮仍有真实用户消息，通知不是授权」）；多通知合并。系统提示词轮首经 `running_lines` 列出本会话运行中任务（ID / 命令 / 已运行时长），模型跨轮仍能找到任务。
+- **提示词与门控**：`# 工作方式` 增加后台纪律（长任务用后台、持续服务用 `block=false`、结束用 `task_stop`）；有运行中任务时新增 `# 后台任务` 段；计划模式只读清单加入 `task_output`，`plan_mode_allowed` 放行 `task_output`、拒绝 `task_stop`；审批卡后台命令多一行「后台运行：是」。
+- **呈现**：后端步骤 kind 新增 `background`（`task_output / task_stop`），`run_command` 后台启动仍为 `command` 但 `payload.background=true` 且标题「后台执行命令」；前端 `process-timeline.tsx` 新增后台任务卡（任务 ID / 状态 / 输出尾部 / 输出字节 / 退出码），命令卡显示「后台」徽标。
+- **生命周期**：会话删除 `db_delete_session` 先 `shutdown_session`；应用真正退出（`RunEvent::Exit`，含托盘「退出」）调用 `shutdown_all`，`Drop for BackgroundHub` 再兜底；关窗隐藏到托盘不触发 Exit，后台任务继续运行；后台任务不随 `agent_abort` 停止（可用 `task_stop` 结束）。
+- **边界**：不做任务 / 输出持久化与重启恢复；不做独立后台任务面板、用户系统通知、任务列表 IPC；不做单任务超时（不限时，用 `task_stop` 停止）；不做 PTY / stdin / resize / 交互式程序；输出只保留尾部 256 KiB。
 
 ## 7. UI 开发注意要点（窗口尺寸适配规范）
 
@@ -397,3 +411,4 @@ npm run tauri:build      # 打包 NSIS 安装包
 - 系统托盘（B-21）只拦截关闭：最小化仍进任务栏；「每次询问」依赖前端监听，BootGate 期间 / 监听未就绪时关闭直接退出；托盘创建失败时关闭即退出；不做托盘未读徽标 / 任务栏 overlay（系统通知见下一条）；托盘事件不缓冲，启动瞬间早于前端监听的「新建任务」会丢失；Windows 关机 / 注销时拦截 close 可能延迟关机（系统最终强杀）
 - 系统通知（B-22）只覆盖轮次终态与审批等待：窗口聚焦时一律不弹（ZCode 同口径），后台会话审批在窗口聚焦时不提醒，依赖 B-17 未读状态另行补足；Windows 仅在 toast 仍显示时上报点击（进入操作中心后点击不会回到本进程）；开发模式（`target/debug`）插件不设置 AUMID，toast 来源可能显示为 PowerShell，安装包使用 bundle identifier；不提供通知声音开关（插件桌面端不消费 `silent`，统一系统默认提示音）、通知中心、托盘 / 任务栏角标与通知内操作按钮；通知发送失败静默（不打断轮次收口）
 - 定时任务（B-24）依赖应用进程存活：退出 / 休眠期间不调度，恢复后超过 5 分钟的触发记 skipped 不补跑；计划支持可视化固定频率、锚点间隔、仅一次与高级 cron，但仍不支持时区选择 / 秒级 cron / 每年 / 每月第几个周几 / 结束日期 / 有限次数 / 绑定已有会话；一次性任务执行（含手动运行）即结束且不自动删除，结束后需编辑到新的未来时间才能再次启用，不能完成后再次手动运行；间隔分钟计划保留保存时刻的秒级相位；无人值守审批固定跳过需审批操作（低风险与项目 allow 规则仍放行），因此涉及写文件 / 命令 / 抓取的关键步骤可能被模型绕过或失败；调度状态与运行历史存 kv（250ms debounce），进程被强杀可能丢最后一次未落库状态（下次启动修复 pending / running 与已认领的一次性任务）；删除任务不中止已开始的会话，历史会话保留；无任务级通知声音 / 未读角标 / 运行中任务取消入口（可在打开会话后经既有停止按钮中断）
+- 后台任务（B-06）是进程内内存注册表：应用退出 / 崩溃后任务与输出丢失（正常退出 / 会话删除会结束进程树，崩溃残留依赖系统回收）；后台仅显式 `run_in_background=true`，不做前台超时自动转后台；输出只保留尾部 256 KiB（`task_output` 返回最后约 24k 字符），不落盘 / 不跨重启恢复；每会话 4 / 全局 8 运行上限、终态任务按会话 10 / 全局 50 裁剪；终态通知只注入模型下一轮（model-only，不弹系统通知、无独立任务面板）；无单任务超时 / PTY / stdin / 交互式程序；`task_output` 的 `block` 等待上限 600s，用户停止本轮可立即中断

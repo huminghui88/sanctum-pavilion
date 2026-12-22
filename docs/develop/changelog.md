@@ -2,6 +2,58 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-22 · 第五十轮：后台命令 + 后台任务（B-06，2026-12-22 含 GUI 验收）
+
+**目标**：`run_command` 不再只能同步阻塞（默认 120s / 上限 600s）——支持显式后台启动 dev server / watch / 长构建，进程跨轮存活；模型可用 `task_output` 读输出（支持等待）、`task_stop` 结束进程树；任务结束时在下一轮注入终态通知。
+
+### ZCode 依据
+
+- `Bash run_in_background`：显式后台请求变无超时，进程跨 turn 存活，返回任务 ID / 状态；方寸阁不做「前台超时自动转后台」。
+- `TaskOutput`：`{task_id, block=true, timeout=30000(≤600000)}`，返回 `success / not_ready / timeout` + 状态 + 输出；终态读取 claim，抑制随后的完成通知。
+- `TaskStop`：按任务 ID 停止，local Bash 真正结束进程树（Windows `taskkill /T /F`；POSIX 进程组）。
+- `BackgroundTaskTracker` / `RuntimeTaskRegistry`：内存注册表、状态归一、终态通知入队；通知以 model-only synthetic user 消息注入，外包 `[SYSTEM NOTIFICATION - NOT USER INPUT]`。
+- **适配**：ZCode 当前 HEAD 主会话已不注册 `TaskOutput`（改用输出文件 + 完成通知）；方寸阁按 todo 口径保留 `task_output`（block 等待），沿用其 block/timeout、状态、claim 与通知包装语义；输出不做文件持久化，改为每任务 256 KiB 环形缓冲。
+
+### 架构裁决
+
+- 后台任务注册表挂在 `AppState`（`Arc<BackgroundHub>`），与进程同生命周期；不读库、不新增 IPC、不跨重启恢复（ZCode 同为内存表）。
+- 任务 / 输出只在应用进程内有效；应用退出（`RunEvent::Exit` + `Drop` 兜底）与会话删除时同步结束进程树；关窗隐藏到托盘不触发 Exit，后台任务继续运行。
+- 终态通知是 model-only user 消息，仅在下一轮首个模型步前注入一次；系统提示词轮首列出本会话运行中任务（ID / 命令 / 已运行时长），保证跨轮仍能找到任务。
+- 安全边界：后台不降低命令风险（危险命令仍按审批矩阵逐次询问）；`task_output` / `task_stop` 只能访问当前会话的任务；`task_output` 是只读（计划模式放行），`task_stop` 终止进程属副作用（计划模式拒绝）。
+
+### 变更
+
+1. **新 `src-tauri/src/agent/background.rs`**：`BackgroundHub` 内存注册表（任务 ID `bg-<pid>-<seq>`，状态 running / completed / failed / cancelled）；每任务 `Mutex<TaskState>` + 取消 `AtomicBool` / `Notify`；`OutputRing` 256 KiB 尾部环形缓冲（按 UTF-8 字符边界裁剪，记录累计 / 丢弃字节）；`start` 同步 spawn（启动失败即工具错误）、`read`（block/timeout + 用户中断感知）、`stop`（最多等 6s 收尾）、`take_notices`、`running_lines`、`shutdown_session / shutdown_all`；上限：每会话运行中 4 / 全局 8，终态每会话 10 / 全局 50（有未领取通知的不裁剪）；会话归属校验。
+2. **`command.rs` 拆分复用**：`spawn_streaming`（同步返回 pid，Unix 后台可独立进程组）+ `drive_streaming`（保留 stdout/stderr 并发读取、增量 UTF-8、有状态 ANSI、取消 / 超时 select、kill tree、5s 读端收尾）+ `ChunkHandler` 回调；`run_streaming` 保持原 API（mpsc 包装），终端与现有测试零改动；新增 `kill_tree_sync` 供应用退出兜底；前台 `run` / `run_streaming` 超时语义不变。
+3. **工具面**：`run_command` schema 增加 `run_in_background`（后台时 `timeout_ms` 不生效），描述补充 dev server / watch 用法；新增 `task_output { task_id, block=true, timeout_ms=30000(≤600000) }` 与 `task_stop { task_id }`（仅 `has_workspace` 时暴露）；`describe` 后台命令标题「后台执行命令」+ `background:true`（风险不变、Serial），`task_output / task_stop` 新 kind `background`、低风险、Parallel；`execute` 后台分支返回任务 ID / cwd / 使用提示，`task_output` 等待期间从 `state.agents` 取本轮 cancel/notify，用户停止时立即中断。
+4. **终态通知**：任务结束生成 `<task-notification>`（状态 / 退出码 / 摘要 / 错误 / 输出提示）；`task_output` 读到终态或 `task_stop` 主动停止会 claim；`loop.rs` 在下一轮首个模型步前 drain 并压入一条 `ModelMessage::User`，前缀 `[SYSTEM NOTIFICATION - NOT USER INPUT]` + 「同一轮仍有真实用户消息」声明；多通知合并。
+5. **提示词**：`PromptContext.background_tasks`（运行中任务预格式化行）；`# 后台任务` 段；`# 工作方式` 增加后台命令纪律（长任务用后台、持续服务用 `block=false`、结束用 `task_stop`）；计划模式只读清单加入 `task_output`；`plan_mode_allowed` 同步（`task_stop` 拒绝）。
+6. **审批卡**：后台命令的审批详情增加「后台运行：是（进程不随本轮结束停止；任务结束后会在下一轮通知，可用 task_stop 停止）」。
+7. **前端**：`StepKind` 新增 `background` + `STEP_KIND_LABEL` / `KIND_ICON`；`StepPayload` 增加 `background / taskId / taskStatus / outputBytes / droppedBytes / retrieval`；`process-timeline.tsx` 新增后台任务卡（状态徽标 / 输出尾部 / 输出字节 / 退出码），命令卡后台启动显示「后台」徽标。
+8. **生命周期**：`AppState` 新增 `background: Arc<BackgroundHub>`；`lib.rs` 改为 `build` + `App::run`，`RunEvent::Exit` 调用 `shutdown_all`；`db_delete_session` 先 `shutdown_session`；`Drop for BackgroundHub` 兜底。
+9. **文档**：todo B-06 动作 / 自动化验收勾选与 GUI 待实测；§0 阶段 4 更新；architecture 新增 §6.16、§6.9 交叉引用与 §8 限制。
+
+### 验证
+
+- `cargo test --lib`：**313 passed / 4 ignored**（新增 12 项：环形缓冲尾部 / UTF-8 边界 / 通知包装 / 输出截断标注 / 时长格式 / 命令预览 / 真实进程 echo 读取 + claim / 通知只取一次 / stop 取消 / 会话隔离 / 运行中列表 / 提示词后台段）。
+- `cargo check --lib`：0 警告；`rustfmt --edition 2021 --check src/agent/background.rs` 通过。
+- `npm test`：**11 files / 125 passed**（无前端纯函数改动，既有全绿）。
+- `npm run typecheck` / `npm run lint`（0/0）/ `npm run build` ✅。
+
+### GUI 验收（2026-12-22 用户实测通过）
+
+- [x] 后台启动 `npm run dev`（或 `python -m http.server 8123`）：本轮立即结束；时间线出现「后台执行命令」+ 任务 ID；下一轮进程仍存活。
+- [x] 继续对话 / 新开一轮：系统提示词列出运行中任务；`task_output(block=false)` 读到真实日志；`task_output(block=true)` 等待 / 超时行为正确。
+- [x] `task_stop`：进程树结束、端口释放；`task_output` 显示已停止。
+- [x] 快速后台命令（如 `echo`）：下一轮收到 `<task-notification>`；如果本轮读过输出则不重复通知。
+- [x] 回归：前台 `run_command` / 审批卡 / 危险命令 / 计划模式（`task_output` 可用、`task_stop` 被拒）/ 无项目 scratch / 定时任务会话。
+- [x] 退出应用或删除会话时后台进程树被结束；应用重启后不显示旧后台任务。
+
+### 待办（下轮）
+
+- B-06 已收口（2026-12-22）。
+- 下一项：按需（其余 P3：B-07 / B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-25 / B-26 / B-27、A-14 / A-15 等）。
+
 ## 2026-12-22 · 第四十九轮：定时任务（B-24，含可视化排程修订，2026-12-22 含 GUI 验收）
 
 **目标**：个人工作台支持「每天 09:00 自动总结项目进展」类场景——设置页用可视化频率创建任务（支持仅一次），到点自动开新会话执行；运行历史可回查并跳转会话；错过的触发明确跳过不补跑；停用即时生效。普通用户不需要手写 cron。
