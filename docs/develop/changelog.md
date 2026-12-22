@@ -2,6 +2,38 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-22 · 第四十四轮：任务搜索（B-16，2026-12-22 含 GUI 验收）
+
+**目标**：把早期移除的侧栏搜索补回来——按任务标题与消息内容在内存中即时过滤，结果显示命中片段并高亮；结果点击打开会话并定位到命中消息块。零后端 / DB / IPC 改动。
+
+### ZCode 依据（本轮核实）
+
+- 当前 HEAD 的 `packages/ui/src/TaskSearchDialog.tsx` 已无任何 import / 挂载 / 全局快捷键；实际全局会话搜索由 `packages/ui/src/command-center/CommandCenterDialog.tsx`（Cmd/Ctrl+K）承担——空查询展示最近任务，结果行为标题 + 片段两行，`HighlightedMatchText` 高亮。
+- 搜索语义 `packages/services/src/session/taskIndexRepo.ts:1331-1441`：标题（用户改名优先）与 `searchable_text` 整段 `LIKE '%query%'`（大小写不敏感、不拆词、不模糊），按 `updated DESC` 排序 + `LIMIT`，无相关度重排。
+- 片段 `taskIndexRepo.ts:106-111、233-294`：命中点前 20 / 后 72 字符、单条 ≤140，每任务最多 4 条；标题命中但正文未命中时回退首段正文前 140 字。
+- 可搜索正文 `zcodeTaskIndexSyncer.ts:1947-1988`：只取用户可见消息正文，跳过思考 / 工具调用 / compaction 摘要，每任务上限 200,000 字符。
+- 高亮 `packages/ui/src/quickpick/HighlightedMatchText.tsx`：查询按空白拆词、大小写不敏感 `indexOf`、合并重叠区间。
+- 有意偏差：ZCode 全局入口是 Cmd/Ctrl+K 命令中心；方寸阁按 todo 既定口径用 `Ctrl+F`，不新增命令中心；结果上限 30（介于 TaskSearchDialog 9 与 CommandCenter 80）；本轮只定位到命中消息块，不移植 CommandCenter 的 3 秒 CSS Custom Highlight / 回答内字符级定位。
+
+### 变更
+
+1. **新 `apps/desktop/src/lib/session-search.ts`**：纯函数搜索层——`messageSearchText`（compaction / 空正文不参与；用户消息 token 还原为可见名称）、`searchRanges`（按空白拆词、大小写不敏感 `indexOf`、合并重叠 / 相邻区间）、`buildSnippet`（整段查询词定位、前 20 / 后 72、≤140、省略号后重算高亮）、`searchSessions`（标题或正文整段命中、`updated` 降序、每会话 200K 字符上限、最多 30 条、命中消息 id 供定位、标题命中正文未命中回退首段）、`recentSessions`（空查询最近 8 条）；不使用动态正则，查询词只经 `toLowerCase + indexOf`。
+2. **新 `components/workbench/session-search-dialog.tsx`**：Radix Dialog + Input；`useDeferredValue` 让输入即时、列表延迟；打开与每次输入快照 `sessions`，避免流式 token 期间全量重扫；↑↓ 循环 / Enter 打开 / Esc 关闭，输入法组字（`isComposing` / keyCode 229）整体避让；鼠标悬停同步当前项并自动滚入可视区；标题与片段高亮用中性字重 + 下划线（不占朱砂强调色）；空查询显示最近任务，无结果 / 无任务给明确空态；关闭即卸载，天然重置。
+3. **侧栏与工作台**：`sidebar.tsx` 顶部「新建任务」下新增「搜索任务」入口（`Search` 图标 + `Ctrl F` kbd）；`workbench.tsx` 新增 `searchOpen` / `searchJump` 状态、Ctrl+F 全局监听（设置页打开时不抢键、排除 Alt / Meta / Shift）与条件挂载弹窗；结果选择走 `handleSearchSelect`（有命中消息则写一次性定位目标、`selectSession`、关闭弹窗），`onSearchTargetHandled` 按 seq 清除目标，避免返回主页再进入时重复定位。
+4. **ChatView 结果定位**：新增 `searchTarget{messageId,seq}` props；在 `if (!session)` 早退前新增 effect——产出页签先 `queueMicrotask` 切回会话并退出批量管理，随后 `requestAnimationFrame` 在 `scrollRef` 内按 `[data-message-id]` 计算容器内偏移平滑滚动到消息块；滚动前置 `userScrolledRef=true` / `stickToBottomRef=false` 防吸底逻辑拉回；`MessageRow` 的 user / assistant 根节点补 `data-message-id`。定位粒度为消息块（不做回答内部字符级定位）。
+5. **文档**：todo B-16 动作 / 自动化验收勾选（GUI 保留待实测）、§0 阶段 3 行登记；architecture 新增 §6.11 与顶部摘要 / §8 限制；README 测试口径更新为 7 文件 / 66 项。
+
+### 验证
+
+- `npm test`：7 files / **66 passed**（新增 `session-search.test.ts` 14 项：token 显示名、大小写、片段截窗与高亮区间、整段查询、标题回退、compaction 跳过、updated 排序 / limit、200K 上限、中英混合、最近任务、重叠区间合并）。
+- `npm run typecheck` / `npm run lint`（0/0）/ `npm run build` ✅。
+- `cargo test --lib`：**293 passed / 4 ignored**（本轮无 Rust 改动，回归确认）。
+- GUI 验收（2026-12-22 用户实测通过）：侧栏「搜索任务」/ Ctrl+F 打开；中英文与多词查询即时出结果并高亮；点击 / Enter 打开会话并定位命中消息（当前会话、跨会话、从产出页签切换三种场景）；空查询显示最近任务；Esc / 遮罩关闭；设置页打开时 Ctrl+F 不抢键；900×600 无溢出；>500 条消息的会话输入不卡顿。
+
+### 待办（下轮）
+
+- A-18 多会话并行生成仍待 GUI 实测；后续候选 B-18 消息编辑重发。
+
 ## 2026-12-22 · 第四十三轮：前端测试从 0 到 1 + React ErrorBoundary（A-11 / A-12，2026-12-22 含 GUI 验收）
 
 **目标**：给前端高价值纯函数补上可回归的单测并接入 CI；把渲染异常从「整窗白屏」收敛为可恢复的根 / 局部兜底，同时让启动与渲染错误有本地可查的面包屑。

@@ -13,10 +13,12 @@ import {
 import { Composer, type ComposerHandle } from "./composer"
 import { Greeting } from "./greeting"
 import { ProjectDialog, type ProjectDialogState } from "./project-dialog"
+import { SessionSearchDialog } from "./session-search-dialog"
 import { Sidebar } from "./sidebar"
 import { SettingsPage } from "@/components/settings/settings-page"
 import { useToast } from "@/components/toast"
 import { loadComposerPrefs, NARROW_QUERY, useWorkbench } from "@/lib/store"
+import type { SessionSearchHit } from "@/lib/session-search"
 import { fsPreviewFile } from "@/lib/tauri"
 import type { Project } from "@/lib/types"
 
@@ -56,6 +58,15 @@ export function Workbench() {
   const [filesActiveTabId, setFilesActiveTabId] = useState<string | null>(null)
   const [filesFull, setFilesFull] = useState(false)
   const composerRef = useRef<ComposerHandle>(null)
+  /** 任务搜索（B-16）：Ctrl+F / 侧栏入口打开 */
+  const [searchOpen, setSearchOpen] = useState(false)
+  /** 搜索结果定位：带命中消息的结果选中后交给 ChatView 滚动一次 */
+  const [searchJump, setSearchJump] = useState<{
+    sessionId: string
+    messageId: string
+    seq: number
+  } | null>(null)
+  const searchJumpSeq = useRef(0)
 
   const selectedSession = sessions.find((item) => item.id === selectedSessionId) ?? null
 
@@ -171,6 +182,53 @@ export function Workbench() {
     // startDraft 读取的都是 ref / context 稳定引用，仅随请求信号变化触发
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [newTaskRequest])
+
+  /** ChatView 完成一次搜索定位（含目标消息缺失）后清除一次性目标 */
+  const handleSearchTargetHandled = useCallback((seq: number) => {
+    setSearchJump((current) =>
+      current && current.seq === seq ? null : current
+    )
+  }, [])
+
+  /** 任务搜索结果：有命中消息时携带定位目标，再选中会话并关闭弹窗 */
+  const handleSearchSelect = useCallback(
+    (hit: SessionSearchHit) => {
+      if (hit.messageId) {
+        searchJumpSeq.current += 1
+        setSearchJump({
+          sessionId: hit.sessionId,
+          messageId: hit.messageId,
+          seq: searchJumpSeq.current,
+        })
+      } else {
+        setSearchJump(null)
+      }
+      selectSession(hit.sessionId)
+      setSearchOpen(false)
+    },
+    [selectSession]
+  )
+
+  /** Ctrl+F 打开任务搜索（设置页打开时不抢快捷键） */
+  useEffect(() => {
+    if (settingsOpen) {
+      return undefined
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) {
+        return
+      }
+      if (event.key.toLowerCase() !== "f") {
+        return
+      }
+      event.preventDefault()
+      setSearchOpen(true)
+    }
+
+    window.addEventListener("keydown", handleKeyDown)
+    return () => window.removeEventListener("keydown", handleKeyDown)
+  }, [settingsOpen])
 
   /** Ctrl+B 切换侧边栏（设置页打开时不响应） */
   useEffect(() => {
@@ -389,6 +447,7 @@ export function Workbench() {
     onEditProject: (projectId: string) =>
       setProjectDialog({ type: "edit", projectId }),
     onCreateProject: () => setProjectDialog({ type: "create" }),
+    onOpenSearch: () => setSearchOpen(true),
     onOpenSettings: () => openSettings("general"),
     onShowProjectFiles: showProjectFiles,
   }
@@ -436,6 +495,12 @@ export function Workbench() {
             <ChatView
               sessionId={selectedSession.id}
               onCreateProject={() => setProjectDialog({ type: "create" })}
+              searchTarget={
+                searchJump?.sessionId === selectedSession.id
+                  ? { messageId: searchJump.messageId, seq: searchJump.seq }
+                  : null
+              }
+              onSearchTargetHandled={handleSearchTargetHandled}
             />
           </ErrorBoundary>
         ) : (
@@ -554,6 +619,14 @@ export function Workbench() {
         state={projectDialog}
         onClose={() => setProjectDialog(null)}
       />
+
+      {/* 任务搜索弹窗（B-16）：条件挂载，关闭即重置关键词与当前项 */}
+      {searchOpen ? (
+        <SessionSearchDialog
+          onClose={() => setSearchOpen(false)}
+          onSelect={handleSearchSelect}
+        />
+      ) : null}
     </div>
   )
 }

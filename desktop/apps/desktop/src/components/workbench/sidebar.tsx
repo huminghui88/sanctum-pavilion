@@ -7,6 +7,7 @@ import {
   MessageSquarePlus,
   Pencil,
   Plus,
+  Search,
   Settings,
   Trash2,
 } from "lucide-react"
@@ -311,6 +312,7 @@ export function Sidebar({
   onNewSession,
   onEditProject,
   onCreateProject,
+  onOpenSearch,
   onOpenSettings,
   onShowProjectFiles,
 }: {
@@ -321,6 +323,8 @@ export function Sidebar({
   onNewSession: (projectId: string) => void
   onEditProject: (projectId: string) => void
   onCreateProject: () => void
+  /** 打开任务搜索（B-16：标题 + 消息内容内存过滤） */
+  onOpenSearch: () => void
   onOpenSettings: () => void
   /** 查看源文件夹：右侧边栏打开文件树（多根先选根；预览走页签） */
   onShowProjectFiles: (project: Project) => void
@@ -380,6 +384,19 @@ export function Sidebar({
             新建任务
           </span>
           <kbd className="kbd">Ctrl N</kbd>
+        </button>
+        <button
+          type="button"
+          onClick={onOpenSearch}
+          aria-label="搜索任务"
+          aria-keyshortcuts="Control+F"
+          className="group/nav flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover focus-visible:bg-surface-hover"
+        >
+          <Search className="size-4 shrink-0 text-text-2 transition-colors duration-(--duration-instant) ease-glass group-hover/nav:text-text-1" />
+          <span className="flex-1 text-body-sm font-medium text-text-2 group-hover/nav:text-text-1">
+            搜索任务
+          </span>
+          <kbd className="kbd">Ctrl F</kbd>
         </button>
       </div>
 

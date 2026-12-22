@@ -45,7 +45,7 @@ npm run icons          # 清洗 resource/icons → apps/web/src/assets/brand-ico
 | `npm run tauri:dev`（desktop/） | 桌面端开发运行（vite HMR + Rust 增量编译） |
 | `npm run typecheck`（desktop/） | 前端类型检查（ui + desktop 两包，与 CI 同命令） |
 | `npm run lint`（desktop/） | 前端 ESLint（ui + desktop 两包，与 CI 同命令） |
-| `npm test`（desktop/） | 前端纯函数单测（Vitest Node 环境，6 文件 / 52 项，与 CI 同命令） |
+| `npm test`（desktop/） | 前端纯函数单测（Vitest Node 环境，7 文件 / 66 项，与 CI 同命令） |
 | `npm run build`（desktop/） | 前端构建（含类型检查） |
 | `cargo test`（desktop/apps/desktop/src-tauri/） | 后端单元测试（分词 / 索引 / 切片） |
 | `npm run dev`（prototype/） | 原型 web 版（turbo 编排，端口 5173） |

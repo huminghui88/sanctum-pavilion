@@ -642,7 +642,10 @@ function MessageRow({
 
   if (message.role === "user") {
     return (
-      <div className="flex flex-col items-end gap-0.5">
+      <div
+        className="flex flex-col items-end gap-0.5"
+        data-message-id={message.id}
+      >
         <div className="max-w-[82%] rounded-xl rounded-br-md border border-border-strong bg-surface-2 px-4 py-2.5 text-body leading-relaxed break-words whitespace-pre-wrap text-text-1">
           {/* 原文含内联上下文 token（文件链接 / 指令 / 附件），渲染为 pill；
               附件 pill 可点击预览附件库原件（A-05） */}
@@ -661,7 +664,7 @@ function MessageRow({
   }
 
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col gap-1" data-message-id={message.id}>
       <div className="flex items-center gap-1.5">
         <span className="font-heading text-label font-semibold text-text-2">
           {message.modelLabel ?? "助手"}
@@ -1599,9 +1602,15 @@ function useCopyArtifact(): {
 export function ChatView({
   sessionId,
   onCreateProject,
+  searchTarget,
+  onSearchTargetHandled,
 }: {
   sessionId: string
   onCreateProject: () => void
+  /** 任务搜索结果定位（B-16）：打开会话后滚动到命中消息块 */
+  searchTarget?: { messageId: string; seq: number } | null
+  /** 定位处理完毕（含目标消息缺席）：父组件据此清除一次性目标 */
+  onSearchTargetHandled?: (seq: number) => void
 }) {
   const {
     sessions,
@@ -2119,6 +2128,61 @@ export function ChatView({
       el.scrollTop = stickToBottomRef.current ? el.scrollHeight : scrollTopRef.current
     }
   }, [activeView, drawerFull])
+
+  /**
+   * 任务搜索结果定位（B-16）：打开会话后滚动到命中消息块。
+   * 在产出页签时先切回会话，等下一次提交把消息流挂载后再定位；
+   * 滚动前解除吸底，避免 ResizeObserver / 生成中的新内容把视图拉回底部。
+   */
+  const handledSearchSeqRef = React.useRef(0)
+  // 只依赖 seq / messageId 原始值：父组件每次渲染都会新建 searchTarget 对象，
+  // 依赖对象身份会在 rAF 前触发 cleanup，把尚未执行的定位取消掉。
+  const searchTargetSeq = searchTarget?.seq ?? null
+  const searchTargetMessageId = searchTarget?.messageId ?? null
+  React.useEffect(() => {
+    if (
+      searchTargetSeq === null ||
+      searchTargetMessageId === null ||
+      handledSearchSeqRef.current === searchTargetSeq
+    ) {
+      return undefined
+    }
+    if (activeView !== "chat") {
+      queueMicrotask(() => {
+        setActiveView("chat")
+        setManageMode(false)
+        setSelectedRounds(new Set())
+      })
+      return undefined
+    }
+    handledSearchSeqRef.current = searchTargetSeq
+    userScrolledRef.current = true
+    stickToBottomRef.current = false
+    const frame = requestAnimationFrame(() => {
+      const container = scrollRef.current
+      const node = container?.querySelector<HTMLElement>(
+        `[data-message-id="${searchTargetMessageId}"]`
+      )
+      if (container && node) {
+        const nodeRect = node.getBoundingClientRect()
+        const containerRect = container.getBoundingClientRect()
+        const desired =
+          nodeRect.top -
+          containerRect.top +
+          container.scrollTop +
+          Math.min(nodeRect.height, container.clientHeight) / 2 -
+          container.clientHeight / 2
+        container.scrollTo({ top: Math.max(0, desired), behavior: "smooth" })
+      }
+      onSearchTargetHandled?.(searchTargetSeq)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [
+    activeView,
+    onSearchTargetHandled,
+    searchTargetMessageId,
+    searchTargetSeq,
+  ])
 
   const stop = React.useCallback(() => {
     abortControllers.get(sessionId)?.abort()
