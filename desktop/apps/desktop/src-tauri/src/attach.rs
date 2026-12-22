@@ -391,8 +391,16 @@ fn document_block(name: &str, size: u64, rel: &str, label: &str) -> String {
 
 fn image_block(name: &str, size: u64, rel: &str) -> String {
     format!(
-        "{}\n- 图片内容未内联。\n- 附件库相对路径：{rel}\n- 需要查看图片内容时用 read_file 读取该路径，会调用视觉模型转写为文本（需在 设置 → 知识库 → 文档模型 配置 VLM / OCR；未配置会返回明确提示）。",
+        "{}\n- 图片内容未内联。\n- 附件库相对路径：{rel}\n- 需要查看图片内容时用 read_file 读取该路径，会用当前会话模型做视觉转写（要求会话模型支持图片输入）。",
         header(name, Some(format!("图片 · {}", format_size(size))))
+    )
+}
+
+/// 文本模型下的图片 / PDF 附件：无法处理，明确让模型转告用户（不要尝试 read_file）
+fn vision_blocked_block(name: &str, size: u64, label: &str) -> String {
+    format!(
+        "{}\n- 当前会话模型是文本模型（不支持图片输入），无法处理该{label}；不要用 read_file 读取它。\n- 请明确告知用户：如需处理图片 / PDF，请在聊天中切换到支持视觉的模型后重新发送。",
+        header(name, Some(format!("{label} · {}", format_size(size))))
     )
 }
 
@@ -426,8 +434,11 @@ fn doc_label(kind: ingest::DocKind) -> &'static str {
 ///
 /// 口径对齐 ZCode：仅 ≤64 KiB 纯文本内联；大文本 / PDF / Office / 图片只给
 /// 附件库路径，由模型用 read_file 按需读取（文档提取正文、图片触发视觉转写）。
+/// `vision` = 当前会话模型是否支持图片输入：文本模型下图片 / PDF 附件改为
+/// 「无法处理」说明块（前端已在添加 / 发送时拦截，这里是队列 / 编辑重发等
+/// 绕过前端校验时的兜底）。
 /// 同步函数：轮首不再做视觉网络调用，避免图片附件把首帧拖到数分钟。
-pub fn resolve_for_turn(refs: &[Value]) -> HashMap<String, String> {
+pub fn resolve_for_turn(refs: &[Value], vision: bool) -> HashMap<String, String> {
     let mut blocks: HashMap<String, String> = HashMap::new();
 
     for item in refs {
@@ -455,17 +466,19 @@ pub fn resolve_for_turn(refs: &[Value]) -> HashMap<String, String> {
         // 文档 / 图片：不内联，read_file 按需提取或视觉转写
         match doc_kind {
             ingest::DocKind::Image => {
-                blocks.insert(id.to_string(), image_block(&located.name, located.size, &rel));
+                blocks.insert(id.to_string(), if vision {
+                    image_block(&located.name, located.size, &rel)
+                } else {
+                    vision_blocked_block(&located.name, located.size, "图片")
+                });
                 continue;
             }
-            ingest::DocKind::Pdf
-            | ingest::DocKind::Docx
-            | ingest::DocKind::Xlsx
-            | ingest::DocKind::Pptx => {
-                blocks.insert(
-                    id.to_string(),
-                    document_block(&located.name, located.size, &rel, doc_label(doc_kind)),
-                );
+            ingest::DocKind::Pdf => {
+                blocks.insert(id.to_string(), if vision {
+                    document_block(&located.name, located.size, &rel, doc_label(doc_kind))
+                } else {
+                    vision_blocked_block(&located.name, located.size, "PDF 文档")
+                });
                 continue;
             }
             ingest::DocKind::DocLegacy => {
@@ -593,9 +606,17 @@ mod tests {
         assert!(bin.contains("att-1-1/archive.zip"), "{bin}");
 
         let image = image_block("shot.png", 1024, "att-1-1/shot.png");
-        assert!(image.contains("视觉模型转写"), "{image}");
+        assert!(image.contains("视觉转写"), "{image}");
+        assert!(image.contains("当前会话模型"), "{image}");
         assert!(image.contains("read_file"), "{image}");
         assert!(image.contains("att-1-1/shot.png"), "{image}");
+
+        // 文本模型下的图片 / PDF：明确「无法处理」且不让模型去 read_file
+        let blocked = vision_blocked_block("shot.png", 1024, "图片");
+        assert!(blocked.contains("【附件：shot.png（图片 · 1 KB）】"), "{blocked}");
+        assert!(blocked.contains("文本模型"), "{blocked}");
+        assert!(blocked.contains("不要用 read_file"), "{blocked}");
+        assert!(blocked.contains("切换到支持视觉的模型"), "{blocked}");
 
         let doc = document_block(
             "report.docx",
@@ -606,6 +627,14 @@ mod tests {
         assert!(doc.contains("Word 文档"), "{doc}");
         assert!(doc.contains("read_file"), "{doc}");
         assert!(doc.contains("att-1-1/report.docx"), "{doc}");
+
+        let pdf = document_block(
+            "report.pdf",
+            1234,
+            "att-1-1/report.pdf",
+            doc_label(ingest::DocKind::Pdf),
+        );
+        assert!(pdf.contains("PDF 文档"), "{pdf}");
 
         assert!(missing_block("gone.ts").contains("附件已不存在"));
     }

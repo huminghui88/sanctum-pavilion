@@ -265,6 +265,29 @@ export type ModelCapability = "structured-output" | "web-search" | "system-messa
 /** 模型类别：决定模型的参数结构（生成类 / OCR / 向量检索类的参数互不相同） */
 export type ModelCategory = "llm" | "vlm" | "ocr" | "embedding" | "reranker"
 
+/** 输入类型的类别默认值 / 旧数据归一：VLM 必含图片，OCR 至少含图片，其余默认文本。
+ *  同步模型只返回 id + category，旧数据归一不能一律给 ["text"]（会把 VLM 标成纯文本）。 */
+export function defaultInputTypes(
+  category: ModelCategory,
+  existing?: ModelInputType[]
+): ModelInputType[] {
+  if (category === "vlm") {
+    // 显式标注：条件表达式里的数组字面量会被拓宽成 string[]，`tsc -b` 下无法赋给 ModelInputType[]
+    const base: ModelInputType[] = existing && existing.length > 0 ? existing : ["text"]
+    const withImage: ModelInputType[] = base.includes("image")
+      ? base
+      : [...base, "image"]
+    return withImage.includes("text") ? withImage : ["text", ...withImage]
+  }
+  if (category === "ocr") {
+    if (existing?.some((type) => type === "image" || type === "pdf")) {
+      return existing
+    }
+    return ["image", "pdf"]
+  }
+  return existing && existing.length > 0 ? existing : ["text"]
+}
+
 /** Embedding 向量化模态：纯文本，或文本 + 视觉（跨模态检索） */
 export type EmbeddingModality = "text" | "text-image"
 
@@ -274,6 +297,20 @@ export type OcrLanguage = "中文" | "英文" | "日文" | "韩文" | "手写体
 /** 聊天可用的生成类模型（Embedding/Reranker 等仅用于知识检索增强等场景，不出现在聊天模型选择中） */
 export function isGenerativeModel(model: Pick<ModelConfig, "category">): boolean {
   return model.category === "llm" || model.category === "vlm"
+}
+
+/** 模型是否支持图片输入（与 Rust net::vision_capable 同口径）：VLM 类别，或 inputTypes 含 image。
+ *  聊天侧的视觉能力（截图识别 / 读图 / 图片附件）只看会话模型，不回退知识库文档模型。 */
+export function supportsImageInput(
+  model: Pick<ModelConfig, "category" | "inputTypes"> | null | undefined
+): boolean {
+  if (!model) {
+    return false
+  }
+  if (model.category === "vlm") {
+    return true
+  }
+  return model.inputTypes?.includes("image") ?? false
 }
 
 /** 模型配置（供应商下的一个模型；不同类别拥有不同参数组） */

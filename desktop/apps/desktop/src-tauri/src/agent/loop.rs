@@ -398,9 +398,9 @@ fn plan_mode_allowed(name: &str, risk: tools::Risk) -> bool {
             | "todo_write" | "todo_read" | "load_skill"
             // 后台任务（B-06）：读取输出是只读操作；task_stop 终止进程属副作用，不在此列
             | "task_output"
-            // 联网（A-29）：只读外发探索，计划模式可用；抓取仍受审批矩阵约束
-            // （中风险 → confirm 档逐次询问），搜索为低风险（总开关即授权）
-            | "web_fetch" | "web_search"
+            // 联网（A-29 / B-26）：只读外发探索，计划模式可用；抓取 / 浏览器
+            // 截图仍受审批矩阵约束（中风险 → confirm 档逐次询问），搜索为低风险
+            | "web_fetch" | "web_search" | "browser_snapshot"
     ) || (name == "run_command" && risk == tools::Risk::Low)
         // 外部 MCP 工具：服务器声明 readOnlyHint 的按只读放行（A-01）
         || (name.starts_with("mcp__") && risk == tools::Risk::Low)
@@ -1789,7 +1789,13 @@ pub async fn run_agent_turn(
                 .cloned()
                 .unwrap_or_default();
             if refs.iter().any(|r| r.get("kind").and_then(Value::as_str) == Some("attach")) {
-                crate::attach::resolve_for_turn(&refs)
+                // 文本模型处理不了图片 / PDF 附件：块里直接说明，不让模型去读
+                let vision = input
+                    .model
+                    .as_ref()
+                    .map(crate::net::vision_capable)
+                    .unwrap_or(false);
+                crate::attach::resolve_for_turn(&refs, vision)
             } else {
                 std::collections::HashMap::new()
             }
@@ -2371,6 +2377,8 @@ mod tests {
         // 两者都是只读外发探索，计划模式放行
         assert!(plan_mode_allowed("web_fetch", tools::Risk::Medium));
         assert!(plan_mode_allowed("web_search", tools::Risk::Low));
+        // B-26：浏览器截图只读（导航 + 截图），计划模式放行
+        assert!(plan_mode_allowed("browser_snapshot", tools::Risk::Medium));
         // MCP 外部工具：readOnlyHint（低风险）放行，其余按改动拒绝（A-01）
         assert!(plan_mode_allowed("mcp__fs__read", tools::Risk::Low));
         assert!(!plan_mode_allowed("mcp__fs__write", tools::Risk::Medium));

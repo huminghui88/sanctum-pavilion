@@ -45,15 +45,21 @@ import {
 import { DEFAULT_COMPACT_THRESHOLD } from "@/lib/context-usage"
 import { formatTokensCompact } from "@/lib/format"
 import { readStored } from "@/lib/local-store"
-import { useWorkbench } from "@/lib/store"
+import {
+  needsVisionAttachment,
+  splitAttachmentsByVision,
+  visionAttachmentReason,
+} from "@/lib/attach-policy"
+import { useSelectedModel, useWorkbench } from "@/lib/store"
 import { attachImport, pickAttachments } from "@/lib/tauri"
 import { useKnowledgeBases } from "@/lib/use-knowledge"
-import type {
-  AttachmentMeta,
-  ContextUsageInfo,
-  Expert,
-  MessageContextRef,
-  Skill,
+import {
+  supportsImageInput,
+  type AttachmentMeta,
+  type ContextUsageInfo,
+  type Expert,
+  type MessageContextRef,
+  type Skill,
 } from "@/lib/types"
 import { ComposerEditor, type ComposerEditorHandle } from "./composer-editor"
 import { ProjectPickerTrigger } from "./project-picker"
@@ -626,6 +632,7 @@ export const Composer = React.forwardRef<ComposerHandle, {
   ref
 ) {
   const { composer, projects, createSession, selectSession, openSettings } = useWorkbench()
+  const { model: selectedModel } = useSelectedModel()
   const { toast } = useToast()
   const [value, setValue] = React.useState("")
   /** 附件导入元数据（id → 名称 / 大小 / 类别；token 只带 id，发送时补 size） */
@@ -715,13 +722,29 @@ export const Composer = React.forwardRef<ComposerHandle, {
   }
 
   /** 附件导入（A-05）：材料化到附件库 → 记录元数据 → 光标处插入 token。
-   *  逐条失败给 toast（同批成功的照常插入）。 */
+   *  逐条失败给 toast（同批成功的照常插入）。
+   *  会话模型是文本模型时图片 / PDF 直接拒收（这些附件只能靠视觉转写），不发往后端。 */
   const addAttachments = async (paths: string[]) => {
     if (paths.length === 0) {
       return
     }
+    const gate = splitAttachmentsByVision(
+      paths,
+      supportsImageInput(selectedModel),
+      selectedModel?.modelId ?? ""
+    )
+    if (gate.rejected.length > 0) {
+      toast(
+        "warning",
+        "部分附件未添加",
+        gate.rejected.map((item) => `${item.name}：${item.reason}`).join("；")
+      )
+    }
+    if (gate.allowed.length === 0) {
+      return
+    }
     try {
-      const result = await attachImport(paths)
+      const result = await attachImport(gate.allowed)
       if (result.errors.length > 0) {
         toast(
           "warning",
@@ -756,9 +779,9 @@ export const Composer = React.forwardRef<ComposerHandle, {
     addAttachmentsRef.current = addAttachments
   })
 
-  /** 附件入口：原生对话框多选 → 导入 */
+  /** 附件入口：原生对话框多选 → 导入（文本模型下对话框不提供图片过滤器） */
   const pickAttachmentFiles = () => {
-    void pickAttachments()
+    void pickAttachments(supportsImageInput(selectedModel))
       .then((paths) => {
         if (paths && paths.length > 0) {
           void addAttachments(paths)
@@ -981,6 +1004,21 @@ export const Composer = React.forwardRef<ComposerHandle, {
       .map((r) => r.id)
       .filter((id): id is string => Boolean(id))
     const knowledgeBaseIds = Array.from(new Set(explicitKbIds))
+    // 发送前再拦一次：附件添加后用户可能把模型切成了文本模型
+    // （队列 / 历史回填的附件也经过这里）；同步返回，输入内容原样保留
+    if (!supportsImageInput(selectedModel)) {
+      const blocked = refsOut.filter(
+        (ref) => ref.kind === "attach" && needsVisionAttachment(ref.name)
+      )
+      if (blocked.length > 0) {
+        toast(
+          "warning",
+          "附件需要视觉模型",
+          `${blocked.map((ref) => `「${ref.name}」`).join("、")}无法随本轮发送：${visionAttachmentReason(selectedModel?.modelId ?? "")}`
+        )
+        return
+      }
+    }
     if (onSend) {
       // 会话页模式：空闲 = 立即开新轮；生成中 = 排队 / 追加强调（ChatView 落库）
       onSend(trimmed, {

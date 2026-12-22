@@ -58,6 +58,11 @@ grep-searcher = "0.1.17"
 grep-printer = "0.3.1"
 grep-matcher = "0.1.9"
 
+# B-26：主 WebView2 截图（CDP Page.captureScreenshot + 面板几何回传）
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = "0.62"
+
 [profile.release]
 codegen-units = 1
 lto = true

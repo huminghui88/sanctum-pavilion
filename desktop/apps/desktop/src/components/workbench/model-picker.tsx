@@ -22,7 +22,7 @@ import {
 import { thinkingLabel } from "@/lib/format"
 import { THINKING_AUTO } from "@/lib/model-thinking"
 import { useSelectedModel, useWorkbench } from "@/lib/store"
-import { isGenerativeModel } from "@/lib/types"
+import { isGenerativeModel, supportsImageInput } from "@/lib/types"
 
 /** Composer 底行的模型选择 chip（两级面板：供应商 → 模型 + 思考强度） */
 export function ModelPicker() {
@@ -264,6 +264,10 @@ function ModelList({
                 {model.modelId}
               </span>
               {model.tag ? <Badge variant="brand">{model.tag}</Badge> : null}
+              {/* 视觉标记：图片附件 / 截图识别只认会话模型，用户据此挑选 */}
+              {supportsImageInput(model) ? (
+                <Badge title="支持图片输入（可读图 / 识别浏览器截图）">视觉</Badge>
+              ) : null}
               {active ? <CheckIcon /> : null}
             </PopoverItem>
           )

@@ -7,6 +7,7 @@
 mod agent;
 mod attach;
 mod automation_tick;
+mod browser;
 mod checkpoints;
 mod commands;
 mod db;
@@ -48,6 +49,8 @@ pub struct AppState {
     pub terminal_runs: Mutex<HashMap<String, terminal::TerminalHandle>>,
     /// 跨轮存活的后台命令注册表（run_in_background / task_output / task_stop；B-06）
     pub background: Arc<agent::background::BackgroundHub>,
+    /// 浏览器面板桥（B-26：前端几何回传 + 主 WebView2 截图）
+    pub browser: Arc<browser::BrowserBridge>,
     /// MCP 服务器连接池（serverId → 常驻连接；A-01）
     pub mcp: mcp::McpPool,
 }
@@ -104,6 +107,7 @@ fn bootstrap_state() -> (AppState, std::path::PathBuf) {
         agents: Mutex::new(HashMap::new()),
         terminal_runs: Mutex::new(HashMap::new()),
         background: Arc::new(agent::background::BackgroundHub::new()),
+        browser: Arc::new(browser::BrowserBridge::new()),
         mcp: mcp::McpPool::new(),
     };
     (state, webview_dir)
@@ -178,6 +182,7 @@ pub fn run() {
             shell::shell_frontend_ready,
             shell::resolve_close_request,
             notifications::show_task_notification,
+            browser::browser_panel_ready,
         ])
         // B-21：按三态策略放行 / 隐藏 / 通知前端弹确认框
         .on_window_event(|window, event| {
@@ -194,6 +199,8 @@ pub fn run() {
                 let conn = state.db.lock();
                 shell::load_close_behavior(&conn)
             };
+            // B-26：浏览器桥需要主窗口句柄（截图 / 导航事件都经主 WebView）
+            state.browser.attach(app.handle().clone());
             app.manage(state);
             app.manage(shell::ShellState::new(close_behavior));
             // B-22：通知去重状态 + 点击回调；注册失败只记录日志（通知仍可展示，仅点击不导航）

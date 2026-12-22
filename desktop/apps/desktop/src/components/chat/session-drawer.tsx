@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   Compass,
+  Download,
   Ellipsis,
   ExternalLink,
   Eye,
@@ -57,7 +58,7 @@ import {
 import { WorkspaceFileBrowser } from "@/components/workbench/workspace-tree"
 import { useResponsiveMode } from "./panel-header"
 import { useToast } from "@/components/toast"
-import { fsRevealFile, terminalKill, terminalRun } from "@/lib/tauri"
+import { browserPanelReady, fsRevealFile, terminalKill, terminalRun } from "@/lib/tauri"
 import type { Project } from "@/lib/types"
 
 /**
@@ -96,6 +97,15 @@ export type DrawerTab = {
   file?: FilePreviewRef
   /** files 页签绑定的工作区根（跨项目浏览时覆盖会话默认 roots） */
   roots?: string[]
+}
+
+/** B-26：模型请求打开 / 导航浏览器页签；seq 变化使 BrowserPanel 重新初始化。
+ *  外链点击 / 文本模型降级路线不带 requestId：只导航，不回传几何、不截图。 */
+export type BrowserNavRequest = {
+  url: string
+  /** 后端等待的 requestId，面板就绪后原样回传（缺省 = 仅导航） */
+  requestId?: string
+  seq: number
 }
 
 let drawerTabSeed = 0
@@ -808,15 +818,84 @@ function TerminalPanel({
   )
 }
 
-/** 浏览器面板：地址栏（前进/后退/刷新/外链）+ 内嵌预览 */
-function BrowserPanel() {
-  const [draft, setDraft] = React.useState("")
-  const [history, setHistory] = React.useState<{ items: string[]; index: number }>({
-    items: [],
-    index: -1,
-  })
+/** 浏览器面板：地址栏（前进/后退/刷新/外链）+ 内嵌预览。
+ *  B-26：模型请求导航时用 initialUrl 初始化，iframe 加载后把几何回传给后端截图。 */
+function BrowserPanel({
+  initialUrl,
+  requestId,
+}: {
+  initialUrl?: string
+  requestId?: string
+}) {
+  const initial = initialUrl?.trim() ?? ""
+  const [draft, setDraft] = React.useState(initial)
+  const [history, setHistory] = React.useState<{ items: string[]; index: number }>(() =>
+    initial ? { items: [initial], index: 0 } : { items: [], index: -1 }
+  )
   const [reloadSeed, setReloadSeed] = React.useState(0)
+  const [loaded, setLoaded] = React.useState(false)
+  const iframeRef = React.useRef<HTMLIFrameElement>(null)
+  const readySentRef = React.useRef(false)
   const current = history.index >= 0 ? history.items[history.index] : ""
+
+  // B-26：模型导航就绪回传。onLoad 后留 500ms 给首屏绘制；onLoad 不触发
+  // （部分被 X-Frame-Options 拦截的站点）时 6s 兜底量一次几何，让后端能截到
+  // 空白 / 错误页并交给 VLM 判断。仅在地址未被用户手动改过时回传。
+  React.useEffect(() => {
+    if (!requestId || !initial || readySentRef.current || current !== initial) {
+      return
+    }
+    let disposed = false
+    let attempts = 0
+    let timer = 0
+    const send = () => {
+      if (disposed || readySentRef.current) {
+        return
+      }
+      const frame = iframeRef.current
+      const rect = frame?.getBoundingClientRect()
+      if (!rect || rect.width < 80 || rect.height < 80) {
+        attempts += 1
+        if (attempts <= 5) {
+          timer = window.setTimeout(send, 400)
+        }
+        return
+      }
+      // 面板可能被设置页 / 弹层遮住：此时截图会截到遮挡物，继续等而不是误报就绪
+      const hit = document.elementFromPoint(
+        rect.x + rect.width / 2,
+        rect.y + rect.height / 2
+      )
+      if (hit !== frame && !frame?.contains(hit)) {
+        attempts += 1
+        if (attempts <= 5) {
+          timer = window.setTimeout(send, 400)
+        }
+        return
+      }
+      readySentRef.current = true
+      void browserPanelReady({
+        requestId,
+        url: current,
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+        scrollX: window.scrollX,
+        scrollY: window.scrollY,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        devicePixelRatio: window.devicePixelRatio,
+      }).catch(() => {
+        // 后端已超时 / 非 Tauri 环境：面板保持可用，不打扰用户
+      })
+    }
+    timer = window.setTimeout(send, loaded ? 500 : 6000)
+    return () => {
+      disposed = true
+      window.clearTimeout(timer)
+    }
+  }, [current, initial, loaded, requestId])
 
   const normalize = (raw: string) => {
     const trimmed = raw.trim()
@@ -911,10 +990,12 @@ function BrowserPanel() {
         {current ? (
           <>
             <iframe
+              ref={iframeRef}
               key={`${current}-${reloadSeed}`}
               title="浏览器预览"
               src={current}
               sandbox="allow-scripts allow-same-origin allow-forms"
+              onLoad={() => setLoaded(true)}
               className="min-h-0 w-full flex-1 border-none bg-white"
             />
             <p className="shrink-0 px-3 py-1.5 text-center text-caption text-text-3">
@@ -1218,6 +1299,8 @@ function FilePanel({
   const kindLabel = FILE_KIND_LABEL[kind]
   // 文档模式的复制 / 下载正文：markdown 投影（code 为空时的兜底来源）
   const textBody = file.code || (doc ? docToMarkdown(doc) : "")
+  // 图片：正文为空，复制 / 「下载正文」没有意义——改为直接保存原图
+  const imageDoc = doc && doc.kind === "image" && doc.dataUrl ? doc : null
 
   let content: React.ReactNode
   if (file.pending) {
@@ -1290,8 +1373,22 @@ function FilePanel({
         {/* 头部操作统一纯图标（含义走悬浮提示），窄宽下由文件名 truncate 让位 */}
         {toggleable ? <PreviewToggle view={view} onChange={setView} previewLabel={previewLabel} /> : null}
         <span className="h-4 w-px shrink-0 bg-border" aria-hidden="true" />
-        <CopyAction code={textBody} iconOnly />
-        <DownloadAction code={textBody} title={file.name} iconOnly />
+        {imageDoc ? (
+          <a
+            href={imageDoc.dataUrl}
+            download={file.name}
+            aria-label="保存图片"
+            title="保存图片"
+            className="grid size-6 shrink-0 place-items-center rounded-md text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <Download className="size-3.5" />
+          </a>
+        ) : (
+          <>
+            <CopyAction code={textBody} iconOnly />
+            <DownloadAction code={textBody} title={file.name} iconOnly />
+          </>
+        )}
         {/* 真实工作区文件：单级 reveal 按钮（替代 ZCode 的多级「打开」菜单） */}
         {revealable && roots && file.path ? (
           <RevealAction roots={roots} path={file.path} />
@@ -1323,6 +1420,7 @@ export function SessionDrawer({
   project,
   tabs,
   activeTabId,
+  browserNav,
   full = false,
   className,
   workspaceRoots,
@@ -1340,6 +1438,8 @@ export function SessionDrawer({
   project: Project | null
   tabs: DrawerTab[]
   activeTabId: string | null
+  /** B-26：最近一次模型导航请求（初始化浏览器页签并回传几何） */
+  browserNav?: BrowserNavRequest | null
   /** 抽屉全屏态（占掉会话页） */
   full?: boolean
   /** 外层容器控制宽度（常规 w-full / 全屏 h-full w-full） */
@@ -1675,7 +1775,11 @@ export function SessionDrawer({
               roots={workspaceRoots}
             />
           ) : activeTab.tool === "browser" ? (
-            <BrowserPanel />
+            <BrowserPanel
+              key={browserNav?.seq ?? 0}
+              initialUrl={browserNav?.url}
+              requestId={browserNav?.requestId}
+            />
           ) : null}
         </>
       )}

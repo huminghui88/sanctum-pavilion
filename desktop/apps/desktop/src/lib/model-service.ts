@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core"
 
-import type { ModelCategory, ModelConfig, Provider } from "./types"
+import { defaultInputTypes, type ModelCategory, type ModelConfig, type Provider } from "./types"
 
 /**
  * 模型服务层：真实调用供应商接口（请求由 Rust 后端代发，不存在 CORS 限制）。
@@ -33,6 +33,8 @@ export async function fetchRemoteModels(provider: Provider): Promise<RemoteModel
   return models.map((model) => ({
     modelId: model.modelId,
     category: model.category,
+    // 同步接口不返回模态；按类别补默认输入类型，避免 VLM 被落成 ["text"]
+    inputTypes: defaultInputTypes(model.category),
   }))
 }
 

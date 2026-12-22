@@ -89,7 +89,7 @@ pub fn build_system_prompt(ctx: &PromptContext<'_>) -> String {
             "；当前没有可用的搜索引擎，只能直接抓取已知 URL".to_string()
         };
         Some(format!(
-            "- 联网：web_fetch 可抓取公开网页正文（转 Markdown）{search_note}引用网络内容时必须以 Markdown 链接标注来源 URL；需要登录或内网的地址不可抓取。"
+            "- 联网：web_fetch 可抓取公开网页正文（转 Markdown）{search_note}引用网络内容时必须以 Markdown 链接标注来源 URL；需要登录或内网的地址不可抓取。需要查看页面实际渲染效果 / 截图内容时用 browser_snapshot（在应用内浏览器面板打开并截图识别，只用当前会话模型；会话模型是文本模型时面板仍会打开，但工具自动改为网页抓取正文并标注「非视觉模式」，此时要把这一点明确告知用户；禁止内嵌的站点会失败，改用 web_fetch）。"
         ))
     } else {
         None
@@ -219,7 +219,7 @@ pub fn build_system_prompt(ctx: &PromptContext<'_>) -> String {
             readonly.push_str(" / web_search");
         }
         if ctx.web_fetch_enabled {
-            readonly.push_str(" / web_fetch");
+            readonly.push_str(" / web_fetch / browser_snapshot");
         }
         sections.push(format!(
             "# 计划模式\n- 当前处于计划模式：只允许只读操作（{readonly}），写文件、改文件与非只读命令会被拒绝。\n- 先完成只读探索，再用 exit_plan_mode 提交一份实施计划征求用户批准；批准前不得做任何改动。\n- 计划要具体：列出要创建 / 修改哪些文件、每一步做什么。"
@@ -477,6 +477,7 @@ mod tests {
         let bare = build_system_prompt(&ctx(&roots, &[], &skills, false, false));
         assert!(!bare.contains("web_fetch"), "{bare}");
         assert!(!bare.contains("web_search"), "{bare}");
+        assert!(!bare.contains("browser_snapshot"), "{bare}");
         assert!(bare.contains("不要因为缺少专用网页工具而拒绝执行技能流程"), "{bare}");
 
         // 仅抓取：说明没有可用搜索引擎，但 web_fetch 可用
@@ -486,6 +487,13 @@ mod tests {
         assert!(prompt.contains("web_fetch 可抓取公开网页正文"), "{prompt}");
         assert!(prompt.contains("当前没有可用的搜索引擎"), "{prompt}");
         assert!(prompt.contains("必须以 Markdown 链接标注来源 URL"), "{prompt}");
+        assert!(
+            prompt.contains("browser_snapshot（在应用内浏览器面板打开并截图识别"),
+            "{prompt}"
+        );
+        // 文本模型下 browser_snapshot 自动降级为网页抓取，提示词要求明确告知用户
+        assert!(prompt.contains("非视觉模式"), "{prompt}");
+        assert!(prompt.contains("只用当前会话模型"), "{prompt}");
         assert!(prompt.contains("技能需要联网查询时，按技能说明用 web_fetch"), "{prompt}");
         assert!(prompt.contains("技能包自带的脚本 / references 已随技能目录落盘"), "{prompt}");
         assert!(!prompt.contains("web_search"), "{prompt}");
@@ -512,7 +520,9 @@ mod tests {
         plan_web.web_search_enabled = true;
         let prompt = build_system_prompt(&plan_web);
         assert!(
-            prompt.contains("todo_write / load_skill / task_output / web_search / web_fetch），"),
+            prompt.contains(
+                "todo_write / load_skill / task_output / web_search / web_fetch / browser_snapshot），"
+            ),
             "{prompt}"
         );
         let prompt = build_system_prompt(&ctx(&roots, &[], &skills, true, false));

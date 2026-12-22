@@ -1590,6 +1590,43 @@ pub async fn rerank_documents(
 /// 单张图转写的响应时限（大图 + 深度模型，比 chat 步更宽）
 const VISION_TIMEOUT: Duration = Duration::from_secs(180);
 
+/// 模型是否声明了图片输入能力：category=vlm 视为视觉模型；其余看 inputTypes
+/// 是否包含 image（兼容把 GPT-4o / Gemini 一类多模态模型归类为 llm 的配置）。
+pub fn vision_capable(model: &Value) -> bool {
+    if model.get("category").and_then(Value::as_str) == Some("vlm") {
+        return true;
+    }
+    model
+        .get("inputTypes")
+        .and_then(Value::as_array)
+        .map(|types| types.iter().any(|item| item.as_str() == Some("image")))
+        .unwrap_or(false)
+}
+
+/// 供应商明确拒绝图片输入时的错误特征：命中后应换下一个视觉模型重试，
+/// 而不是把同一张图重复发给纯文本模型。
+pub fn is_unsupported_vision_error(message: &str) -> bool {
+    let text = message.to_lowercase();
+    [
+        "only supports text input",
+        "text-only model",
+        "unsupported content type 'image_url'",
+        "unsupported content type \"image_url\"",
+        "unsupported content type image_url",
+        "does not support image",
+        "does not support vision",
+        "not a multimodal",
+        "image input is not supported",
+        "image_url is not supported",
+        "image_url is only supported",
+        "不支持图片输入",
+        "不支持图片",
+        "不支持图像",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
+}
+
 /// 视觉转写请求体（纯函数便于单测；images 为 (mime, base64)）。
 /// - chat-completions：OpenAI 兼容 `image_url` dataURL 块
 /// - anthropic-messages：Anthropic `image.source.base64` 块
@@ -1702,15 +1739,31 @@ pub async fn vision_transcribe(
     let status = response.status();
     if !status.is_success() {
         let detail = error_detail(response).await;
-        return Err(AppError::msg(format!(
-            "视觉转写失败（HTTP {}）{}",
+        let unsupported = is_unsupported_vision_error(&detail);
+        let provider_name = provider
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("未知供应商");
+        let target = if model_id.is_empty() {
+            provider_name.to_string()
+        } else {
+            format!("{provider_name} · {model_id}")
+        };
+        let mut message = format!(
+            "视觉转写失败（HTTP {}）{}（模型：{target}）",
             status.as_u16(),
             if detail.is_empty() {
                 String::new()
             } else {
                 format!("：{}", detail.chars().take(200).collect::<String>())
             }
-        )));
+        );
+        if unsupported {
+            message.push_str(
+                "。该模型在供应商侧不支持图片输入，请改选支持视觉的模型（VLM），或联系供应商开启该模型的图片输入能力",
+            );
+        }
+        return Err(AppError::msg(message));
     }
     let payload: Value = response.json().await.map_err(|error| {
         AppError::msg(format!("视觉转写响应不是合法 JSON：{error}"))
@@ -1829,6 +1882,23 @@ mod tests {
         assert_eq!(content[1]["source"]["type"], "base64");
         assert_eq!(content[1]["source"]["media_type"], "image/png");
         assert_eq!(content[1]["source"]["data"], "QUJD");
+    }
+
+    #[test]
+    fn vision_capability_and_unsupported_markers() {
+        assert!(vision_capable(&json!({ "category": "vlm" })));
+        assert!(vision_capable(
+            &json!({ "category": "llm", "inputTypes": ["text", "image"] })
+        ));
+        assert!(!vision_capable(
+            &json!({ "category": "llm", "inputTypes": ["text"] })
+        ));
+        // 供应商原话（litellm / 网关常见 400）
+        assert!(is_unsupported_vision_error(
+            "Model only supports text input; received unsupported content type 'image_url'"
+        ));
+        assert!(is_unsupported_vision_error("does not support image input"));
+        assert!(!is_unsupported_vision_error("HTTP 429 rate limit"));
     }
 
     #[test]

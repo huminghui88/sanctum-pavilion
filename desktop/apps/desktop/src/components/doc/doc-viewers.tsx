@@ -248,11 +248,46 @@ export function BlocksView({ blocks }: { blocks: Block[] }) {
   )
 }
 
-/** 图片预览（后端 base64 dataURL 内联；与 svg 同渲染方式） */
+/** 图片预览（后端 base64 dataURL 内联）：默认适应面板；点击图片或右上按钮切换
+ *  实际大小（1:1，溢出可滚动），便于看截图 / 图表细节 */
 export function ImagePanel({ src, name }: { src: string; name: string }) {
+  const [actual, setActual] = React.useState(false)
+  const toggle = () => setActual((current) => !current)
   return (
-    <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-surface-sunken p-4">
-      <img src={src} alt={name} className="max-h-full max-w-full" />
+    <div className="relative flex min-h-0 flex-1 flex-col bg-surface-sunken">
+      <button
+        type="button"
+        aria-pressed={actual}
+        aria-label={actual ? "适应窗口" : "实际大小"}
+        title={actual ? "适应窗口" : "实际大小（1:1）"}
+        onClick={toggle}
+        className="absolute top-2 right-2 z-10 grid size-6 cursor-pointer place-items-center rounded-md border border-border bg-surface-1 text-text-2 transition-colors duration-(--duration-instant) ease-glass outline-none hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {actual ? <span className="text-caption font-semibold">适应</span> : <span className="text-caption font-semibold">1:1</span>}
+      </button>
+      <div
+        role="button"
+        tabIndex={0}
+        aria-label={`${name}（点击切换适应窗口 / 实际大小）`}
+        onClick={toggle}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault()
+            toggle()
+          }
+        }}
+        className={cn(
+          "min-h-0 flex-1 cursor-zoom-in overflow-auto p-4 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+          actual ? "flex items-start justify-start" : "flex items-center justify-center"
+        )}
+      >
+        <img
+          src={src}
+          alt={name}
+          draggable={false}
+          className={cn(actual ? "max-w-none" : "max-h-full max-w-full", "select-none rounded-md")}
+        />
+      </div>
     </div>
   )
 }

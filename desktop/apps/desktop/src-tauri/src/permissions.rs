@@ -33,6 +33,8 @@ pub const RULES_VERSION: u64 = 1;
 pub const TOOL_COMMAND: &str = "run_command";
 pub const TOOL_FILE_WRITE: &str = "file_write";
 pub const TOOL_WEB_FETCH: &str = "web_fetch";
+/// 浏览器面板截图（B-26）：域名规则独立于 web_fetch（两种能力分别授权）
+pub const TOOL_BROWSER: &str = "browser_snapshot";
 
 /// 一条项目级 allow 规则（与前端 lib/types.ts PermissionRule 对齐）
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -106,7 +108,7 @@ pub fn rule_id(project_id: &str, tool: &str, rule_content: Option<&str>) -> Stri
 /// 从工具名与入参生成候选规则：
 /// - run_command：危险命令 → None；否则稳定前缀 / 整条精确（见 `command_rule_content`）
 /// - write_file / edit_file：目录前缀 `dir/*`，根目录文件精确
-/// - web_fetch：`domain:<host>`
+/// - web_fetch / browser_snapshot：`domain:<host>`（tool 名各自独立）
 /// - MCP 工具：整个工具（ruleContent 缺省）
 pub fn candidate_for(name: &str, args: &Value) -> Option<RuleCandidate> {
     match name {
@@ -146,7 +148,7 @@ pub fn candidate_for(name: &str, args: &Value) -> Option<RuleCandidate> {
                 label,
             })
         }
-        "web_fetch" => {
+        "web_fetch" | "browser_snapshot" => {
             let url = args.get("url").and_then(Value::as_str)?.trim();
             let host = reqwest::Url::parse(url)
                 .ok()?
@@ -156,11 +158,16 @@ pub fn candidate_for(name: &str, args: &Value) -> Option<RuleCandidate> {
             if host.is_empty() {
                 return None;
             }
+            let (tool, label) = if name == TOOL_BROWSER {
+                (TOOL_BROWSER, format!("浏览「{host}」"))
+            } else {
+                (TOOL_WEB_FETCH, format!("抓取「{host}」"))
+            };
             Some(RuleCandidate {
-                tool: TOOL_WEB_FETCH.to_string(),
+                tool: tool.to_string(),
                 subject: Some(format!("domain:{host}")),
                 rule_content: Some(format!("domain:{host}")),
-                label: format!("抓取「{host}」"),
+                label,
             })
         }
         // 外部 MCP 工具：整个工具授权（入参形态不可控，不做字段级主体提取）
@@ -580,6 +587,15 @@ mod tests {
             rule_content("web_fetch", json!({ "url": "https://Example.com/docs/x?q=1" })),
             "domain:example.com"
         );
+        // B-26：浏览器截图按域名授权，但 tool 名独立于 web_fetch
+        let browser = candidate(
+            "browser_snapshot",
+            json!({ "url": "https://Example.com/a", "question": "讲了什么" }),
+        )
+        .expect("浏览器候选");
+        assert_eq!(browser.tool, TOOL_BROWSER);
+        assert_eq!(browser.rule_content.as_deref(), Some("domain:example.com"));
+        assert_eq!(browser.label, "浏览「example.com」");
         let mcp = candidate("mcp__fs__write", json!({ "path": "x" })).expect("MCP 候选");
         assert_eq!(mcp.tool, "mcp__fs__write");
         assert!(mcp.rule_content.is_none());

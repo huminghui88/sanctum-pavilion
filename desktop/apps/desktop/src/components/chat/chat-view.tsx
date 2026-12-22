@@ -1,4 +1,5 @@
 import * as React from "react"
+import { listen } from "@tauri-apps/api/event"
 import {
   AlertTriangle,
   Archive,
@@ -64,6 +65,7 @@ import {
   FILE_KIND_LABEL,
   detectFileViewer,
   nextDrawerTabId,
+  type BrowserNavRequest,
   type DrawerTab,
   type DrawerTool,
   type FilePreviewRef,
@@ -78,9 +80,14 @@ import {
 } from "@/lib/format"
 import {
   extractFileRefs,
+  fileRefPath,
   hasFileClaim,
   normalizeFileRef,
 } from "@/lib/file-ref"
+import {
+  attachmentIdFromPath,
+  attachmentIdFromToken,
+} from "@/lib/attach-policy"
 import type { DocContent } from "@/lib/doc-view"
 import {
   createLocalMessage,
@@ -606,6 +613,8 @@ function MessageRow({
   onOpenFile,
   onOpenChunkSource,
   onAttachClick,
+  onOpenLink,
+  resolveImage,
 }: {
   message: ChatMessage
   busy: boolean
@@ -630,6 +639,10 @@ function MessageRow({
   onAttachClick?: (id: string, name: string) => void
   /** 证据来源点击：以 Markdown 渲染该分段原文预览 */
   onOpenChunkSource?: (hit: RetrievalHit) => void
+  /** 正文外链点击 → 应用内浏览器面板 */
+  onOpenLink?: (url: string) => void
+  /** 正文本地行内图片源 → data URL（工作区文件 / 附件） */
+  resolveImage?: (src: string) => Promise<string | null>
 }) {
   // A-27：最终回答声称生成了文件、但本轮 write_file 没有对应路径时给出事实提示。
   // 只对已完成且带过程快照的助手消息生效；纯提及（无「已生成」等声明词）不打扰。
@@ -667,6 +680,11 @@ function MessageRow({
     message.role,
     message.status,
   ])
+  // 正文跳转入口（外链 / 附件 / 本地图片）：宿主回调经 context 下发到 MdLite
+  const linkHost = React.useMemo(
+    () => ({ openUrl: onOpenLink, openAttachment: onAttachClick, resolveImage }),
+    [onOpenLink, onAttachClick, resolveImage]
+  )
 
   if (message.role === "user") {
     return (
@@ -749,6 +767,7 @@ function MessageRow({
           onPreviewHtml={onPreviewHtml}
           onPreviewMermaid={onPreviewMermaid}
           onOpenFile={onOpenFile}
+          linkHost={linkHost}
         />
       )}
 
@@ -1781,6 +1800,9 @@ export function ChatView({
   const [drawerOpen, setDrawerOpen] = React.useState(false)
   const [drawerTabs, setDrawerTabs] = React.useState<DrawerTab[]>([])
   const [activeDrawerTabId, setActiveDrawerTabId] = React.useState<string | null>(null)
+  /** B-26：模型请求的浏览器导航（seq 递增触发 BrowserPanel 重挂载） */
+  const [browserNav, setBrowserNav] = React.useState<BrowserNavRequest | null>(null)
+  const browserNavSeqRef = React.useRef(0)
   // 抽屉页签的同步镜像：openFilePreview 被 openWorkspaceFile 的 useCallback 缓存，
   // 若直接读渲染闭包里的 drawerTabs 会拿到陈旧快照——「先开 pending 页签、解析完成
   // 再原位刷新」的第二笔更新查不到刚开的页签，结果开出第二个页签（一个卡加载中）。
@@ -3336,12 +3358,60 @@ export function ChatView({
   }
 
   /**
+   * 附件 pill 点击预览（A-05）：附件库按 id 定位，复用 FilePanel 三态渲染；
+   * 附件不在工作区内，无 path（不显示「在资源管理器查看」）。
+   * 过程步骤 / 正文里出现附件库相对路径时也由 openWorkspaceFile 转到这里。
+   */
+  const openAttachmentPreview = React.useCallback(
+    (attachId: string, name: string) => {
+      const id = `attach:${attachId}`
+      const language = name.includes(".") ? name.split(".").pop() ?? "" : ""
+      const fileBase = { id, name, language, code: "", lines: 0 }
+      openFilePreview({ ...fileBase, pending: true })
+      void attachmentPreview(attachId)
+        .then((payload) => {
+          if (payload.mode === "text") {
+            const content = payload.content
+            openFilePreview({
+              ...fileBase,
+              name: content.name || name,
+              code:
+                content.content +
+                (content.truncated ? "\n\n…（内容超过 256KB，已截断预览）" : ""),
+              lines: content.content.split("\n").length,
+            })
+          } else if (payload.mode === "doc") {
+            openFilePreview({ ...fileBase, doc: payload.doc })
+          } else {
+            openFilePreview({ ...fileBase, unsupportedReason: payload.reason })
+          }
+        })
+        .catch((error: unknown) => {
+          openFilePreview({
+            ...fileBase,
+            unsupportedReason:
+              error instanceof Error ? error.message : "无法读取该附件",
+          })
+        })
+    },
+    // openFilePreview 是渲染体内函数（经 openFilePreview 的同步镜像去重），无稳定依赖
+    []
+  )
+
+  /**
    * 过程文件 / 工作区文件点击预览：后端 doc 解析核心分发（docx/xlsx/pptx/pdf/图片
    * 返回结构化载荷，其余按文本读取，不可预览给原因）；页签先开、解析中占位，
    * 完成后原位刷新内容。
    */
   const openWorkspaceFile = React.useCallback(
     (relPath: string) => {
+      // 附件库相对路径（过程步骤里 read_file 读图的路径、模型正文里的附件引用）
+      // 不在工作区内：改走附件预览，侧边栏照常显示图片 / 文档
+      const attachId = attachmentIdFromPath(relPath)
+      if (attachId) {
+        openAttachmentPreview(attachId, relPath.replace(/\\/g, "/").split("/").pop() ?? relPath)
+        return
+      }
       const normalized = relPath.replace(/\\/g, "/")
       const id = `fs:${normalized}`
       const name = normalized.split("/").pop() ?? normalized
@@ -3399,46 +3469,6 @@ export function ChatView({
     [rootsKey, sessionId]
   )
 
-  /**
-   * 附件 pill 点击预览（A-05）：附件库按 id 定位，复用 FilePanel 三态渲染；
-   * 附件不在工作区内，无 path（不显示「在资源管理器查看」）。
-   */
-  const openAttachmentPreview = React.useCallback(
-    (attachId: string, name: string) => {
-      const id = `attach:${attachId}`
-      const language = name.includes(".") ? name.split(".").pop() ?? "" : ""
-      const fileBase = { id, name, language, code: "", lines: 0 }
-      openFilePreview({ ...fileBase, pending: true })
-      void attachmentPreview(attachId)
-        .then((payload) => {
-          if (payload.mode === "text") {
-            const content = payload.content
-            openFilePreview({
-              ...fileBase,
-              name: content.name || name,
-              code:
-                content.content +
-                (content.truncated ? "\n\n…（内容超过 256KB，已截断预览）" : ""),
-              lines: content.content.split("\n").length,
-            })
-          } else if (payload.mode === "doc") {
-            openFilePreview({ ...fileBase, doc: payload.doc })
-          } else {
-            openFilePreview({ ...fileBase, unsupportedReason: payload.reason })
-          }
-        })
-        .catch((error: unknown) => {
-          openFilePreview({
-            ...fileBase,
-            unsupportedReason:
-              error instanceof Error ? error.message : "无法读取该附件",
-          })
-        })
-    },
-    // openFilePreview 是渲染体内函数（经 openFilePreview 的同步镜像去重），无稳定依赖
-    []
-  )
-
   /** 抽屉「工作区文件」页签的真实条目（有项目根时用扫描结果，空则显示空态） */  const drawerWorkspaceEntries = React.useMemo(
     () =>
       workspaceRoots.length === 0
@@ -3474,7 +3504,7 @@ export function ChatView({
     []
   )
 
-  // Ctrl+` 打开 / 聚焦终端页签；设置页打开时不抢快捷键。
+  // Ctrl+` 打开 / 聚焦终端页签，Ctrl+T 打开浏览器页签；设置页打开时不抢快捷键。
   // 用 ref 持有最新 openDrawerTool，避免每次渲染重绑 window 监听。
   const openDrawerToolRef = React.useRef(openDrawerTool)
   React.useEffect(() => {
@@ -3485,18 +3515,102 @@ export function ChatView({
       if (!event.ctrlKey || event.altKey || event.metaKey) {
         return
       }
-      if (event.key !== "`" && event.code !== "Backquote") {
+      const terminal = event.key === "`" || event.code === "Backquote"
+      const browser = !terminal && event.key.toLowerCase() === "t"
+      if (!terminal && !browser) {
         return
       }
       if (settingsSection !== null) {
         return
       }
       event.preventDefault()
-      openDrawerToolRef.current("terminal")
+      openDrawerToolRef.current(terminal ? "terminal" : "browser")
     }
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [settingsSection])
+
+  /** 导航应用内浏览器面板：模型工具调用（带 requestId 回传几何供截图）与
+   *  会话内外链点击共用；seq 递增强制 BrowserPanel 重新初始化历史 */
+  const navigateBrowser = React.useCallback((url: string, requestId?: string) => {
+    openDrawerToolRef.current("browser")
+    browserNavSeqRef.current += 1
+    setBrowserNav({ url, requestId, seq: browserNavSeqRef.current })
+  }, [])
+
+  /** 会话正文外链点击：在应用内浏览器面板打开（仅 http(s) 链接会路由到这里） */
+  const openLinkInBrowser = React.useCallback(
+    (url: string) => navigateBrowser(url),
+    [navigateBrowser]
+  )
+
+  /**
+   * 正文本地行内图片源 → 可内联的 data URL：工作区相对路径走文件预览，
+   * `attach:<id>` / 附件库相对路径走附件预览；非图片 / 超限 / 不存在返回 null
+   * （渲染端显示占位，点击仍可走侧边栏预览看到原因）。
+   */
+  const resolveInlineImage = React.useCallback(
+    async (src: string): Promise<string | null> => {
+      const dataUrlOf = (payload: { mode: string; doc?: DocContent }) =>
+        payload.mode === "doc" && payload.doc?.kind === "image"
+          ? (payload.doc.dataUrl ?? null)
+          : null
+      const attachId = attachmentIdFromToken(src) ?? attachmentIdFromPath(src)
+      if (attachId) {
+        try {
+          return dataUrlOf(await attachmentPreview(attachId))
+        } catch {
+          return null
+        }
+      }
+      const path = fileRefPath(src)
+      if (!path) {
+        return null
+      }
+      try {
+        const payload =
+          workspaceRoots.length > 0
+            ? await fsPreviewFile(workspaceRoots, path)
+            : await scratchPreviewFile(sessionId, path)
+        return dataUrlOf(payload)
+      } catch {
+        return null
+      }
+    },
+    // 与 openWorkspaceFile 同口径：依赖 roots / 会话变化
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rootsKey, sessionId]
+  )
+
+  // B-26：模型调用 browser_snapshot 时，后端发事件请求打开 / 导航浏览器页签。
+  // 只处理当前会话；文本模型降级路线不带 requestId（只打开不截图）。
+  React.useEffect(() => {
+    let disposed = false
+    let unlisten: (() => void) | undefined
+    void listen<{ sessionId: string; requestId?: string; url: string }>(
+      "browser-navigate",
+      (event) => {
+        if (event.payload.sessionId !== sessionId) {
+          return
+        }
+        navigateBrowser(event.payload.url, event.payload.requestId)
+      }
+    )
+      .then((stop) => {
+        if (disposed) {
+          stop()
+        } else {
+          unlisten = stop
+        }
+      })
+      .catch(() => {
+        // 非 Tauri 环境 / 事件通道不可用时忽略；手动打开浏览器页签仍可用
+      })
+    return () => {
+      disposed = true
+      unlisten?.()
+    }
+  }, [sessionId, navigateBrowser])
 
   // 侧栏「查看源文件夹」请求（会话内）：开 / 聚焦本会话抽屉的文件页签；
   // 请求项目 ≠ 会话项目时把该项目 roots 写入页签（跨项目浏览，预览/reveal 随 tab roots）
@@ -4248,6 +4362,8 @@ export function ChatView({
             onOpenFile={openWorkspaceFile}
             onOpenChunkSource={openChunkSource}
             onAttachClick={openAttachmentPreview}
+            onOpenLink={openLinkInBrowser}
+            resolveImage={resolveInlineImage}
           />
         ))}
       </div>
@@ -4564,6 +4680,7 @@ export function ChatView({
               project={project}
               tabs={drawerTabs}
               activeTabId={activeDrawerTabId}
+              browserNav={browserNav}
               full
               workspaceRoots={workspaceRoots}
               workspaceEntries={drawerWorkspaceEntries}
@@ -4584,6 +4701,7 @@ export function ChatView({
               project={project}
               tabs={drawerTabs}
               activeTabId={activeDrawerTabId}
+              browserNav={browserNav}
               workspaceRoots={workspaceRoots}
               workspaceEntries={drawerWorkspaceEntries}
               onOpenWorkspaceFile={openWorkspaceFile}

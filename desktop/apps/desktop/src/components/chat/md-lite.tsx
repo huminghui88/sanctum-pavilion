@@ -23,6 +23,7 @@ import {
   PopoverTrigger,
 } from "@workspace/ui/components/popover"
 import { useToast } from "@/components/toast"
+import { attachmentIdFromToken } from "@/lib/attach-policy"
 import { fileRefPath } from "@/lib/file-ref"
 import { useCopyToClipboard } from "@/lib/use-clipboard"
 
@@ -72,6 +73,24 @@ const INLINE_PATTERN = new RegExp(
  */
 const FileRefContext = React.createContext<((path: string) => void) | null>(null)
 
+/**
+ * 宿主提供的会话内跳转入口（会话消息注入；知识库文档预览等场景不传，
+ * 链接保持新窗口、图片保持原样）：
+ * - `openUrl`：外部 http(s) 链接 → 应用内浏览器面板；
+ * - `openAttachment`：`attach:<id>` 引用 → 侧边栏附件预览；
+ * - `resolveImage`：本地图片源（工作区相对路径 / `attach:<id>`）→ 可内联的
+ *   data URL，解析不了返回 null（WebView 不能直接读工作区文件）。
+ */
+export type MdLinkHost = {
+  openUrl?: (url: string) => void
+  openAttachment?: (id: string, name: string) => void
+  resolveImage?: (src: string) => Promise<string | null>
+}
+const LinkHostContext = React.createContext<MdLinkHost | null>(null)
+
+const EXTERNAL_URL_RE = /^https?:\/\//i
+const INLINE_DATA_URL_RE = /^(data|blob):/i
+
 /** 行内代码：命中文件引用且宿主提供回调时渲染为可点击的文件 chip */
 function InlineCodeToken({ code }: { code: string }) {
   const onOpenFile = React.useContext(FileRefContext)
@@ -102,10 +121,16 @@ function InlineCodeToken({ code }: { code: string }) {
   )
 }
 
-/** Markdown 链接：本地文件引用走预览，外部链接保持新窗口打开 */
+/** 外部链接的统一样式 */
+const LINK_CLASS_NAME =
+  "text-accent underline decoration-accent/45 underline-offset-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:decoration-accent focus-visible:ring-2 focus-visible:ring-ring"
+
+/** Markdown 链接：本地文件引用走预览，附件引用走侧边栏，外部链接走宿主提供的浏览器（缺省新窗口） */
 function InlineLink({ text, url }: { text: string; url: string }) {
   const onOpenFile = React.useContext(FileRefContext)
+  const host = React.useContext(LinkHostContext)
   const path = onOpenFile ? fileRefPath(url) : null
+  const attachmentId = host?.openAttachment ? attachmentIdFromToken(url) : null
   if (onOpenFile && path) {
     return (
       <a
@@ -115,19 +140,44 @@ function InlineLink({ text, url }: { text: string; url: string }) {
           event.preventDefault()
           onOpenFile(path)
         }}
-        className="text-accent underline decoration-accent/45 underline-offset-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:decoration-accent focus-visible:ring-2 focus-visible:ring-ring"
+        className={LINK_CLASS_NAME}
+      >
+        {text}
+      </a>
+    )
+  }
+  if (host?.openAttachment && attachmentId) {
+    return (
+      <a
+        href={url}
+        title="点击预览附件"
+        onClick={(event) => {
+          event.preventDefault()
+          host.openAttachment?.(attachmentId, text)
+        }}
+        className={LINK_CLASS_NAME}
+      >
+        {text}
+      </a>
+    )
+  }
+  if (host?.openUrl && EXTERNAL_URL_RE.test(url)) {
+    return (
+      <a
+        href={url}
+        title={`在应用内浏览器打开：${url}`}
+        onClick={(event) => {
+          event.preventDefault()
+          host.openUrl?.(url)
+        }}
+        className={LINK_CLASS_NAME}
       >
         {text}
       </a>
     )
   }
   return (
-    <a
-      href={url}
-      target="_blank"
-      rel="noreferrer"
-      className="text-accent underline decoration-accent/45 underline-offset-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:decoration-accent focus-visible:ring-2 focus-visible:ring-ring"
-    >
+    <a href={url} target="_blank" rel="noreferrer" className={LINK_CLASS_NAME}>
       {text}
     </a>
   )
@@ -157,32 +207,101 @@ function InlineMath({ tex }: { tex: string }) {
   return <span className="whitespace-nowrap" dangerouslySetInnerHTML={{ __html: html }} />
 }
 
-/** 行内图片：懒加载，加载失败显示占位；点击在新窗口打开 */
+/**
+ * 行内图片：远程 / data URL 直接加载；本地图片源（工作区相对路径 / `attach:id`）
+ * 经宿主解析成 data URL 内联（WebView 不能直接读工作区文件）；加载失败显示占位。
+ * 点击按来源打开：本地 → 侧边栏图片预览，外链 → 宿主浏览器（无宿主时保持新窗口）。
+ */
 function InlineImage({ src, alt }: { src: string; alt: string }) {
-  const [failed, setFailed] = React.useState(false)
+  const onOpenFile = React.useContext(FileRefContext)
+  const host = React.useContext(LinkHostContext)
+  const remote = EXTERNAL_URL_RE.test(src) || INLINE_DATA_URL_RE.test(src)
+  const attachId = host?.resolveImage ? attachmentIdFromToken(src) : null
+  const localPath = !remote && !attachId ? fileRefPath(src) : null
+  const resolvable = !remote && Boolean(host?.resolveImage) && Boolean(attachId || localPath)
+  // 解析结果按 src 键控：流式输出中 src 截断变化时自然失效，effect 内不做同步 setState
+  const [state, setState] = React.useState<{ src: string; dataUrl: string | null; failed: boolean }>(
+    { src, dataUrl: null, failed: false }
+  )
+  const fresh = state.src === src
+  const failed = fresh && state.failed
+  const dataUrl = fresh ? state.dataUrl : null
+  React.useEffect(() => {
+    const resolve = host?.resolveImage
+    if (!resolvable || !resolve) {
+      return
+    }
+    let disposed = false
+    void resolve(src).then(
+      (url) => {
+        if (!disposed) {
+          setState({ src, dataUrl: url, failed: url === null })
+        }
+      },
+      () => {
+        if (!disposed) {
+          setState({ src, dataUrl: null, failed: true })
+        }
+      }
+    )
+    return () => {
+      disposed = true
+    }
+  }, [src, resolvable, host])
   if (failed) {
     return (
       <span className="inline-flex items-center gap-1 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 text-label text-text-3">
         <ImageOff className="size-3" />
-        {alt || "图片加载失败"}
+        {alt || (localPath ? "图片无法预览" : "图片加载失败")}
       </span>
     )
   }
+  const interactive =
+    Boolean(attachId && host?.openAttachment) ||
+    Boolean(localPath && onOpenFile) ||
+    Boolean(remote && host?.openUrl && EXTERNAL_URL_RE.test(src))
+  const title = attachId
+    ? "点击预览附件"
+    : localPath
+      ? `点击在侧边栏预览：${localPath}`
+      : host?.openUrl && remote
+        ? `在应用内浏览器打开：${src}`
+        : `${alt || "查看图片"}（点击在新窗口打开）`
   return (
     <a
       href={src}
-      target="_blank"
-      rel="noreferrer"
+      {...(interactive
+        ? {
+            onClick: (event: React.MouseEvent<HTMLAnchorElement>) => {
+              event.preventDefault()
+              if (attachId) {
+                host?.openAttachment?.(attachId, alt || "附件图片")
+              } else if (localPath && onOpenFile) {
+                onOpenFile(localPath)
+              } else if (remote) {
+                host?.openUrl?.(src)
+              }
+            },
+          }
+        : { target: "_blank", rel: "noreferrer" })}
       className="inline-block align-middle outline-none"
-      title={`${alt || "查看图片"}（点击在新窗口打开）`}
+      title={title}
     >
-      <img
-        src={src}
-        alt={alt}
-        loading="lazy"
-        onError={() => setFailed(true)}
-        className="inline-block max-h-72 max-w-full rounded-lg border border-border"
-      />
+      {!remote && !dataUrl ? (
+        // 本地图片源在解析完成前 / 无法解析（流式截断、非图片扩展名、超限）时
+        // WebView 加载不了相对路径，直接给占位而不是破图
+        <span className="inline-flex items-center gap-1 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 text-label text-text-3">
+          {alt || (resolvable ? "图片加载中…" : "图片")}
+        </span>
+      ) : (
+        <img
+          src={dataUrl ?? src}
+          alt={alt}
+          loading="lazy"
+          onError={() => setState({ src, dataUrl: null, failed: true })}
+          className="inline-block max-h-72 max-w-full rounded-lg border border-border"
+        />
+      )}
     </a>
   )
 }
@@ -1838,6 +1957,7 @@ export function MdLite({
   onPreviewHtml,
   onPreviewMermaid,
   onOpenFile,
+  linkHost,
 }: {
   text: string
   /** 整条消息已生成结束（中断的未闭合 HTML 围栏也按完成处理） */
@@ -1848,6 +1968,8 @@ export function MdLite({
   onPreviewMermaid?: (mermaid: MermaidBlockRef) => void
   /** 宿主提供的「打开工作区文件」入口（A-27）：行内代码 / 本地链接中的文件引用可点击预览 */
   onOpenFile?: (path: string) => void
+  /** 会话内跳转入口：外链 → 内置浏览器、附件引用 → 侧边栏预览、本地图片 → 内联预览；缺省保持新窗口 */
+  linkHost?: MdLinkHost
 }) {
   const segments = React.useMemo(() => {
     const parts = text.split("```")
@@ -1916,9 +2038,11 @@ export function MdLite({
 
   return (
     <FileRefContext.Provider value={onOpenFile ?? null}>
-      <div className="flex flex-col gap-2 text-body leading-relaxed text-text-2">
-        {segments}
-      </div>
+      <LinkHostContext.Provider value={linkHost ?? null}>
+        <div className="flex flex-col gap-2 text-body leading-relaxed text-text-2">
+          {segments}
+        </div>
+      </LinkHostContext.Provider>
     </FileRefContext.Provider>
   )
 }

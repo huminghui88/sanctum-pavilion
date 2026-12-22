@@ -222,9 +222,10 @@ export function pickDirectory(): Promise<string | null> {
 
 /* ============ 会话附件（A-05） ============ */
 
-/** 附件选择（多选；文本与代码 / 图片 / 所有文件）——返回绝对路径，随后调 attachImport */
-export function pickAttachments(): Promise<string[] | null> {
-  return invoke<string[] | null>("pick_attachments")
+/** 附件选择（多选；文本与代码 / Office 文档 / 图片 / 所有文件）——返回绝对路径，随后调 attachImport。
+ *  vision=false（会话模型不支持图片输入）时对话框不提供图片过滤器。 */
+export function pickAttachments(vision: boolean): Promise<string[] | null> {
+  return invoke<string[] | null>("pick_attachments", { vision })
 }
 
 /** 附件材料化：复制到附件库（data/attachments/<id>/<name>），返回元信息（逐条失败不整体失败） */
@@ -546,6 +547,25 @@ export function docPreviewDoc(docId: string): Promise<PreviewPayload> {
  *  后端 raw 响应 → ArrayBuffer，超上限报错引导外部打开） */
 export function docPreviewRaw(docId: string): Promise<ArrayBuffer> {
   return invoke<ArrayBuffer>("doc_preview_raw", { docId })
+}
+
+/** 浏览器面板就绪回传（B-26）：iframe 加载并量好几何后交给后端截图 */
+export type BrowserPanelReadyPayload = {
+  requestId: string
+  url: string
+  x: number
+  y: number
+  width: number
+  height: number
+  scrollX: number
+  scrollY: number
+  viewportWidth: number
+  viewportHeight: number
+  devicePixelRatio: number
+}
+
+export function browserPanelReady(ready: BrowserPanelReadyPayload): Promise<void> {
+  return invoke("browser_panel_ready", { ready })
 }
 
 /** MCP 工具同步（A-01 真实握手）：后端 initialize → tools/list；

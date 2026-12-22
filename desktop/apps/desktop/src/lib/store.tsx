@@ -16,6 +16,7 @@ import {
 } from "./tauri"
 
 import {
+  defaultInputTypes,
   isGenerativeModel,
   type ChatMessage,
   type ComposerState,
@@ -133,7 +134,7 @@ function normalizeProvider(raw: Provider): Provider {
       return {
         ...clean,
         category: partial.category ?? "llm",
-        inputTypes: partial.inputTypes ?? ["text"],
+        inputTypes: defaultInputTypes(partial.category ?? "llm", partial.inputTypes),
         capabilities: partial.capabilities ?? [],
         reasoningLevels: partial.reasoningLevels ?? [],
       } as ModelConfig

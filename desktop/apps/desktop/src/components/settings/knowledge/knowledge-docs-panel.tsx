@@ -1240,7 +1240,8 @@ function DocModelsDialog({
         <DialogBody className="gap-4">
           <p className="text-body-sm leading-relaxed text-text-2">
             选择用于文档处理的模型。导入后的文档依次经过：解析（含图片 / 扫描页视觉转写）→
-            内容整理与清洗（可选）→ 父子切片。
+            内容整理与清洗（可选）→ 父子切片。这里的图片理解模型 / OCR 只服务知识库文档；
+            聊天中读取图片 / 浏览器截图识别只使用当前会话模型（需支持视觉，模型列表带「视觉」徽章）。
           </p>
 
           <Field

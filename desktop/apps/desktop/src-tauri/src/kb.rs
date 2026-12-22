@@ -1583,6 +1583,40 @@ pub struct VisionPlan {
     pub kind: &'static str,
 }
 
+impl VisionPlan {
+    pub fn provider_name(&self) -> &str {
+        self.provider
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("未知供应商")
+    }
+
+    pub fn model_id(&self) -> &str {
+        self.model.get("modelId").and_then(Value::as_str).unwrap_or("")
+    }
+
+    /// 错误 / 步骤展示用：「供应商 · 模型」
+    pub fn label(&self) -> String {
+        let provider = self.provider_name();
+        let model = self.model_id();
+        if model.is_empty() {
+            provider.to_string()
+        } else {
+            format!("{provider} · {model}")
+        }
+    }
+}
+
+/// 视觉调用失败文案：HTTP 错误已自带「模型：…」时不重复前缀；
+/// 网络 / 配置类错误补上实际目标，便于用户判断换的是哪个模型。
+pub fn vision_failure(plan: &VisionPlan, message: &str) -> String {
+    if message.contains("（模型：") {
+        message.to_string()
+    } else {
+        format!("{}：{message}", plan.label())
+    }
+}
+
 /// 从「文档模型」配置解析可用的视觉模型：VLM 优先，OCR 兜底。
 /// 未配置 / 所配模型已删除或停用时给出可直接展示的中文原因。
 pub fn resolve_vision_model(conn: &Connection) -> Result<VisionPlan, String> {
@@ -1612,6 +1646,31 @@ pub fn resolve_vision_model(conn: &Connection) -> Result<VisionPlan, String> {
         ));
     }
     Err("图片与扫描 PDF 需要视觉转写：请先在知识库「文档模型」设置 VLM 或 OCR 模型".to_string())
+}
+
+/// 聊天侧视觉（浏览器截图识别 / read_file 读图）只认当前会话模型，不回退
+/// 「文档模型」：会话里选什么模型就用什么模型，用户换模型即生效。
+/// 会话模型缺失 / 不支持图片输入时返回可直接展示的原因，由调用方决定
+/// 降级方式（browser_snapshot 改走网页抓取；read_file 直接报错）。
+pub fn session_vision_plan(
+    provider: Option<&Value>,
+    model: Option<&Value>,
+) -> Result<VisionPlan, String> {
+    let (Some(provider), Some(model)) = (provider, model) else {
+        return Err("当前会话未选择模型，无法识别图片".to_string());
+    };
+    let model_id = model.get("modelId").and_then(Value::as_str).unwrap_or("");
+    if !net::vision_capable(model) {
+        return Err(format!(
+            "当前会话模型「{}」是文本模型，不支持图片输入",
+            if model_id.is_empty() { "未命名" } else { model_id }
+        ));
+    }
+    Ok(VisionPlan {
+        provider: provider.clone(),
+        model: model.clone(),
+        kind: "vlm",
+    })
 }
 
 /// 常规提取失败后是否值得走视觉转写（图片必走；PDF 提取失败一律尝试——
@@ -2155,6 +2214,39 @@ mod tests {
         .unwrap();
         let err = resolve_vision_model(&conn).unwrap_err();
         assert!(err.contains("已删除或停用"), "{err}");
+    }
+
+    #[test]
+    fn session_vision_plan_only_accepts_vision_chat_model() {
+        let provider = json!({
+            "id": "p1", "name": "P", "enabled": true, "baseUrl": "https://api.example.com/v1",
+            "apiFormat": "chat-completions", "apiKey": "k"
+        });
+        // 会话模型是 VLM → 直接用会话模型
+        let vlm = json!({ "id": "m-vlm", "modelId": "qwen-vl", "category": "vlm" });
+        let plan = session_vision_plan(Some(&provider), Some(&vlm)).unwrap();
+        assert_eq!(plan.kind, "vlm");
+        assert_eq!(plan.model_id(), "qwen-vl");
+        assert_eq!(plan.provider_name(), "P");
+
+        // 多模态 LLM（category=llm 但声明 image 输入）同样可用
+        let multimodal = json!({
+            "id": "m-mm", "modelId": "gpt-4o", "category": "llm", "inputTypes": ["text", "image"]
+        });
+        assert!(session_vision_plan(Some(&provider), Some(&multimodal)).is_ok());
+
+        // 纯文本模型 → 明确指出是哪个模型不支持，不回退文档模型
+        let text_only = json!({
+            "id": "m-text", "modelId": "deepseek", "category": "llm", "inputTypes": ["text"]
+        });
+        let err = session_vision_plan(Some(&provider), Some(&text_only)).unwrap_err();
+        assert!(err.contains("「deepseek」"), "{err}");
+        assert!(err.contains("不支持图片输入"), "{err}");
+        assert!(!err.contains("文档模型"), "{err}");
+
+        // 未选模型 / 缺供应商 → 明确原因
+        assert!(session_vision_plan(None, Some(&vlm)).is_err());
+        assert!(session_vision_plan(Some(&provider), None).is_err());
     }
 
     /// 插入 file 节点（白名单 JOIN / 删除级联依赖 doc_nodes）

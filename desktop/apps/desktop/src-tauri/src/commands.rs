@@ -844,10 +844,16 @@ pub async fn pick_directory(app: tauri::AppHandle) -> AppResult<Option<String>> 
 
 /* ============ 会话附件（A-05） ============ */
 
-/// 附件选择（多选；文本与代码 / 图片 / 所有文件）——返回绝对路径，
-/// 由前端随后调 attach_import 材料化（拖拽路径同入口）
+/// 附件选择（多选；文本与代码 / Office 文档 / 图片 / 所有文件）——返回绝对路径，
+/// 由前端随后调 attach_import 材料化（拖拽路径同入口）。
+/// `vision=false`（当前会话模型不支持图片输入）时不提供图片过滤器，
+/// 与前端「文本模型只能添加 Office / 纯文本附件」的拦截同一口径。
 #[tauri::command]
-pub async fn pick_attachments(app: tauri::AppHandle) -> AppResult<Option<Vec<String>>> {
+pub async fn pick_attachments(
+    app: tauri::AppHandle,
+    vision: Option<bool>,
+) -> AppResult<Option<Vec<String>>> {
+    let vision = vision.unwrap_or(true);
     tokio::task::spawn_blocking(move || {
         let dialog = app
             .dialog()
@@ -861,9 +867,15 @@ pub async fn pick_attachments(app: tauri::AppHandle) -> AppResult<Option<Vec<Str
                     "rb", "php", "swift", "lua", "vue", "svelte",
                 ],
             )
-            .add_filter("图片（视觉转写）", &["png", "jpg", "jpeg", "gif", "webp", "bmp"])
-            .add_filter("所有文件", &["*"]);
-        let picked = dialog.blocking_pick_files();
+            .add_filter("Office 文档", &["docx", "xlsx", "pptx"]);
+        let dialog = if vision {
+            dialog.add_filter("图片（视觉转写）", &["png", "jpg", "jpeg", "gif", "webp", "bmp"])
+        } else {
+            dialog
+        };
+        let picked = dialog
+            .add_filter("所有文件", &["*"])
+            .blocking_pick_files();
         Ok(picked.map(|files| files.into_iter().map(|f| f.to_string()).collect()))
     })
     .await
