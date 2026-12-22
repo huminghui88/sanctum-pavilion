@@ -2,7 +2,7 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
-## 2026-12-22 · 第四十七轮：关闭三态 + 确认弹窗（B-21 交互修订，2026-12-22 实现，待 GUI 复测）
+## 2026-12-22 · 第四十七轮：关闭三态 + 确认弹窗（B-21 交互修订，2026-12-22 含 GUI 验收）
 
 **目标**：关闭窗口不再只有「隐藏 / 退出」二态——默认每次询问，弹窗选择隐藏到托盘或退出应用，可勾选记住；设置 → 常规 → 窗口改为三选一。
 
@@ -24,11 +24,11 @@
 - `cargo test --lib`：**298 passed / 4 ignored**（shell 5 项改为三态解析迁移 / 决策矩阵 / 旧键优先 / 序列化 / 菜单 id）。
 - `npm test`：8 files / **74 passed**（前端无新增纯函数）。
 - `npm run typecheck` / `npm run lint`（0/0）/ `npm run build` ✅。
-- GUI 复测（待用户实测）：默认每次询问下 X / Alt+F4 弹窗；取消保留窗口；不记住仅本次生效；记住隐藏 / 退出后设置同步且下次不再询问；设置三选一即时生效；旧 bool 迁移；托盘不可用 / 启动早期回退退出。
+- GUI 复测（2026-12-22 用户实测通过）：默认每次询问下 X / Alt+F4 弹窗；取消保留窗口；不记住仅本次生效；记住隐藏 / 退出后设置同步且下次不再询问；设置三选一即时生效；旧 bool 迁移；托盘不可用 / 启动早期回退退出。
 
 ### 待办（下轮）
 
-- B-21 修订 GUI 复测；通过后 B-22 系统通知（依赖 B-21）。
+- B-22 系统通知（依赖 B-21）。
 
 ## 2026-12-22 · 第四十六轮：系统托盘 + 关闭最小化（B-21，2026-12-22 含 GUI 验收）
 
@@ -46,7 +46,7 @@
 2. **新 `src-tauri/src/shell.rs`**：`ShellState`（`close_to_tray / tray_ready / force_quit` AtomicBool + 持有 `TrayIcon`）；`parse_close_to_tray`（只接受 JSON bool，缺键 / 坏值默认 true）、`load_close_to_tray`、`should_minimize_to_tray`（托盘未就绪 / 强制退出必须放行关闭）、`TrayAction`、`reveal_main_window`；`build_tray` 建常驻托盘（默认窗口图标 + 显示窗口 / 新建任务 / 退出菜单，左键恢复窗口，新建任务先显示窗口再 `emit("tray-new-task")`，退出置 `force_quit` 后 `app.exit(0)`）；`close_to_tray_state` / `set_close_to_tray` IPC（先写 kv 再更新原子量）；5 项单测。
 3. **`src-tauri/src/lib.rs`**：注册 `shell` 模块与命令；单实例回调复用 `shell::reveal_main_window`；setup 中从 kv 初始化 `ShellState`、创建窗口后建托盘（失败只记日志，`tray_ready=false` 时关窗走退出）；`on_window_event` 拦截 `CloseRequested`，`should_hide_on_close()` 为真时 `prevent_close + hide()`。
 4. **前端**：`lib/tauri.ts` 增 `closeToTrayState` / `setCloseToTray`；新 `lib/shell-events.ts` 约定 `tray-new-task`；设置 → 常规新增「窗口」组开关（Rust 权威值、`trayReady=false` 置灰、失败回滚 + toast）；`workbench.tsx` 监听托盘事件后 `closeSettings() + requestNewTask()`，复用顶栏「+」链路。
-5. **文档**：todo B-21 勾选自动化验收（GUI 待实测）；architecture §6.13 / 顶部摘要 / §8 限制。
+5. **文档**：todo B-21 勾选自动化 + GUI 验收；architecture §6.13 / 顶部摘要 / §8 限制。
 
 ### 验证
 
