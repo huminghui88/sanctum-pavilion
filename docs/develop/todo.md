@@ -653,7 +653,7 @@
 **口径修订（2026-12-22 用户决策）**：仅最后一条真实用户消息可编辑（对齐 ZCode HEAD）；确认后立即截断本轮；工作区文件保留、不提供文件恢复。原验收「编辑第 2 轮」改为「编辑最后一轮」。
 
 **动作**：
-- [x] 用户消息 hover「编辑」（仅最后一条真实用户消息）→ 确认弹窗 → `session_rewind(restoreFiles:false)` 同事务截断本轮提问 / 回答并删除 `file_checkpoints` → 内容 + 附件元数据回填 composer → 修改后重发（2026-12-22）
+- [x] 用户消息「编辑」（仅最后一条真实用户消息，按钮与其他 footer 动作一致常显）→ 确认弹窗 → `session_rewind(restoreFiles:false)` 同事务截断本轮提问 / 回答并删除 `file_checkpoints` → 内容 + 附件元数据回填 composer → 修改后重发（2026-12-22）
 - [x] 运行中禁止编辑（前端 `busy` / 同步生成态守卫 + 后端 `session_rewind` 拒绝）；编辑后检查点 / 产出页签随 messages 重算失效；首条（唯一）提问编辑重置 `titleSource` 为 first_input（custom 保留），下一轮 B-12 重新生成标题；更早轮次、工作区文件不受影响（2026-12-22）
 
 **验收**：

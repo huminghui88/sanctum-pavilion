@@ -298,7 +298,7 @@ npm run tauri:build      # 打包 NSIS 安装包
 
 ### 6.12 消息编辑重发（B-18）
 
-- **入口**：仅最后一条真实用户消息的 footer「编辑」铅笔（hover / focus 显示；`manageMode` 隐藏；`busy` 禁用，后端 `session_rewind` 兜底拒绝）。todo 原「任意历史用户消息」口径已按 ZCode HEAD `latestQueryEditOnly` 修订为「仅最后一条」（2026-12-22 用户决策）。
+- **入口**：仅最后一条真实用户消息的 footer「编辑」铅笔（与其他 footer 动作一致常显；`manageMode` 隐藏；`busy` 禁用，后端 `session_rewind` 兜底拒绝）。todo 原「任意历史用户消息」口径已按 ZCode HEAD `latestQueryEditOnly` 修订为「仅最后一条」（2026-12-22 用户决策）。
 - **计划**：纯函数 `lib/session-edit.ts::buildLastRoundEditPlan`——从后向前定位最后一条真实 user；`removed` = 该消息及其后回答 + `compaction.at >= 目标 createdAt` 的未来压缩摘要；`kept` = 其余；返回轮次号 / 是否首条。`lib/session-edit.test.ts` 守护。
 - **确认与截断**：新 `components/chat/edit-message-dialog.tsx` 展示原提问（token pill）、移除消息数、附件保留 / 排队清空 / 检查点与产出失效 / 首条标题重置；确认调用 `session_rewind({restoreFiles:false})`（事务内删本轮消息 + `file_checkpoints`，工作区文件保留），成功后 `rewindSession(kept)` + `startProcess` + `clearSessionConfirm` + `exitManage` + `forceStickToBottom`，产出页签随 messages 重算。
 - **回填**：`ComposerHandle.setDraft(text, attachments?)` 合并 `AttachmentMeta`（size 取原消息 `contextRefs.size`；kind 按扩展名补全、当前无消费方），重发后 attach refs 保留 size；不调用 `attachDelete`——最后一条提问是本轮唯一 user 消息，其附件随草稿继续使用，未重发时由启动 `sweep_stale` 兜底。

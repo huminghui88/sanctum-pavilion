@@ -308,7 +308,7 @@ function MessageFooter({
           title={busy ? "生成中无法编辑" : "编辑并重新发送"}
           disabled={busy}
           onClick={onEditUserMessage}
-          className="text-text-3 opacity-0 transition-opacity duration-(--duration-instant) ease-glass group-hover/user-row:opacity-100 focus-visible:opacity-100"
+          className="text-text-3"
         >
           <Pencil className="size-3.5" />
         </Button>
@@ -669,7 +669,7 @@ function MessageRow({
   if (message.role === "user") {
     return (
       <div
-        className="group/user-row flex flex-col items-end gap-0.5"
+        className="flex flex-col items-end gap-0.5"
         data-message-id={message.id}
       >
         <div className="max-w-[82%] rounded-xl rounded-br-md border border-border-strong bg-surface-2 px-4 py-2.5 text-body leading-relaxed break-words whitespace-pre-wrap text-text-1">

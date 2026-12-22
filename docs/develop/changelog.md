@@ -18,7 +18,7 @@
 2. **`store.tsx`**：新增 `resetSessionTitleForEdit`——编辑首条（唯一）提问后标题回到 `first_input` 并写入新临时标题，下一轮 B-12 按实时首条 user id CAS 重新生成；custom 永久保留。
 3. **`composer.tsx`**：`ComposerHandle.setDraft(text, attachments?)` 扩展为同时合并 `AttachmentMeta`，回填后 attach refs 保留 size（上下文估算 / 大附件提示不失真）；队列编辑旧调用不受影响。
 4. **新 `components/chat/edit-message-dialog.tsx`**：确认弹窗展示原提问（token pill）、移除消息数、附件保留 / 排队清空 / 检查点与产出失效 / 首条标题重置提示；确认调用 `session_rewind({restoreFiles:false})`，loading / error；成功后交回 ChatView。
-5. **`chat-view.tsx`**：最后一条 user 消息 footer 增加 hover / focus 铅笔（`busy` 禁用、`manageMode` 隐藏）；`beginEdit` 定位并快照编辑计划；`handleEditApplied` 执行 `rewindSession` + `startProcess` + `clearSessionConfirm` + `exitManage` + `forceStickToBottom`，按需重置标题，`setDraft` 回填（含附件元数据）；不调用 `attachDelete`（最后一条提问的附件随草稿继续使用，未重发时由启动 sweep 兜底）。
+5. **`chat-view.tsx`**：最后一条 user 消息 footer 增加常显铅笔（与其他 footer 动作一致，`busy` 禁用、`manageMode` 隐藏）；`beginEdit` 定位并快照编辑计划；`handleEditApplied` 执行 `rewindSession` + `startProcess` + `clearSessionConfirm` + `exitManage` + `forceStickToBottom`，按需重置标题，`setDraft` 回填（含附件元数据）；不调用 `attachDelete`（最后一条提问的附件随草稿继续使用，未重发时由启动 sweep 兜底）。
 6. **文档**：todo B-18 按新口径重写并勾选自动化验收；architecture §6.12 / 顶部摘要 / §8 限制；README 测试口径。
 
 ### 验证
