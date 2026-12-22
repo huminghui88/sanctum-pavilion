@@ -2,6 +2,73 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-22 · 第四十九轮：定时任务（B-24，含可视化排程修订，2026-12-22 含 GUI 验收）
+
+**目标**：个人工作台支持「每天 09:00 自动总结项目进展」类场景——设置页用可视化频率创建任务（支持仅一次），到点自动开新会话执行；运行历史可回查并跳转会话；错过的触发明确跳过不补跑；停用即时生效。普通用户不需要手写 cron。
+
+### ZCode 依据
+
+- `packages/desktop/src/scheduler/index.ts`：main 常驻 scheduler 每 20s 轮询，5 分钟 misfire 宽限（超时记 skipped，不补跑），single-flight 认领。
+- `packages/desktop/src/automationService/*`：任务定义（cronExpr / prompt / 模型）+ 运行台账（独立 `automation_runs` 存 sessionId）；全局 20 条上限；croner 5 段本地时区。
+- `packages/desktop/src/host/index.ts`：scheduler 不直接跑模型，而是走正常会话创建 + sendPrompt；因此运行结果天然是普通会话。
+
+### 架构裁决
+
+方寸阁的会话 / 消息唯一权威是前端 store（`db_save_sessions` 差异镜像，缺失消息会被删除）；Rust 后台造会话会与镜像、审批、通知链路冲突。因此：**调度与执行在渲染层**，Rust 只新增 `automation_tick.rs` 每 20s 发 `automation-tick`，作为 WebView 隐藏 / 最小化时 timer 被节流的保险（不读库、不加锁、不持状态）。定义与历史存 kv `fangcun-automations` v1，模块级单源 store 让设置页与调度器共享同一份真值（避免双副本导致停用不生效）。
+
+### 变更
+
+1. **依赖**：`apps/desktop` 新增 `croner ^11.2.0`（5 段本地时区解析）。
+2. **新 `src/lib/automation.ts`**（纯函数）：`Automation` / `AutomationRun` / 状态与触发枚举；kv v1 容错解析（单条坏数据跳过、孤儿运行丢弃）；`AUTOMATION_MAX=20` / `RUN_HISTORY_MAX=200` / `MISSED_GRACE_MS=5min` / `RUN_WAIT_MAX_MS=10min`；`validateCronExpr`（严格 5 段 + croner 校验）、`nextRunAt`（严格下一次，整点不重复）、`classifyDue`（未来 none / 宽限内 fire / 超时 missed）、`hasActiveRun`（single-flight）、`pruneRuns`；`resolveAutomationModel`（只认启用供应商下的启用生成模型，不静默回退）、`automationSessionTitle`（名称 ≤9 字 + 本地时间，保住 createSession 24 字截断内的时间戳）。
+3. **新 `src/lib/automation-store.ts`**：`useSyncExternalStore` 单源；幂等 hydrate，kv 读取 / JSON 失败标记 `loadFailed` 并禁止回写（A-25 空覆盖纪律）；启动把上次进程遗留的 pending / running 修复为 skipped「应用退出中断，未执行」；`create/update/delete/setEnabled/addRun/updateRun/setAutomationNextRunAt`，250ms debounce 写 kv；停用时把尚未开始的定时运行记 skipped「已停用，本次运行取消」。
+4. **新 `src-tauri/src/automation_tick.rs`**：`tauri::async_runtime::spawn` + `tokio::time::interval(20s)`（`MissedTickBehavior::Skip`）发 `automation-tick`；`lib.rs` 在 setup 启动。无 DB / capability 改动。
+5. **新 `src/lib/session-abort.ts`**：把 `chat-view.tsx` 的模块级 `abortControllers` 迁出并导出，ChatView 改为 import——定时任务会话在侧栏点开后可经既有停止按钮中断。
+6. **新 `src/components/workbench/automation-runner.tsx`**（AppShell 挂载）：监听 Rust tick + 60s 兜底；hydrate 后与每次 tick 同步评估到期任务——错过 >5min 记 skipped 并推进下次时间；同任务已有 pending / running 记 skipped；到期先生成 pending 运行并**先推进 nextRunAt** 再入队；串行队列执行，全局生成数 ≥3 时每 5s 重试、超 10min 记 skipped（不绕过 A-18）。执行链路：解析模型 / 项目（缺失即失败并写明原因，不建空会话）→ `createSession({select:false,titleSource:"custom",config:{modelId,thinking:"",mode:"confirm",plan:false}})` → 追加 user + assistant 消息 → 共享 abort 表 + `startGeneratingSession` + `startProcess` → `runAgentFlow`（`buildTurns([], prompt, [])`、项目知识库 auto 检索、已启用技能、`requestConfirm` 一律 skipped、流式正文 / 思考 / 过程事件）→ 轮末 `snapshot` 持久化过程 + stats + `session.end` → `stopGeneratingSession` + 运行记录 completed/failed/interrupted/skipped → 通知。
+7. **无人值守审批**（用户未选，取推荐默认）：固定 confirm 档，`requestConfirm` 一律 skipped——低风险工具与 B-13 项目「始终允许」规则由后端正常放行；写文件 / 命令 / 抓取等需审批操作本轮被拒绝并告知模型，绝不阻塞等待；允许无项目任务（A-26 scratch）。
+8. **手动运行**：设置页「立即运行」不受 enabled 限制（ZCode 同口径），周期任务不推进 nextRunAt；同任务已有活动运行时返回 duplicate，面板提示等待。
+9. **新 `src/components/settings/automation/automations-panel.tsx`**（初版，随后由「验收前修订」替换为可视化排程）+ 设置页分组「自动化 → 定时任务」：列表卡片（计划预设 / cron / 下次运行 / 项目 / 模型 / 最近运行 / 启停）；新建编辑 Dialog（名称、提示词、预设 + 5 段 cron + 下次运行预览与校验、项目含「无项目」、ModelSelect LLM/VLM、启用）；运行记录 Dialog（状态 / 触发 / 时间 / 耗时 / 错误 / 打开会话，会话已删则禁用）；删除 ConfirmDialog；顶部说明应用需保持运行 + 5 分钟错过跳过 + 3 并发排队。
+10. **`src/lib/store.tsx`**：`SettingsSectionId` 增 `automations`；`createSession` 增 `select?: boolean` / `titleSource?: "first_input"|"custom"` / `config?: {modelId,thinking,mode,plan}`（缺省保持 composer 快照与原行为）。
+11. **通知**：`notification-copy.ts` / `notifications.ts` 的轮次终态增 `scheduled?: boolean` →「定时任务已完成 / 定时任务出错」，dedupeId 仍用 assistantId，点击仍走 B-22 `notification-click` 定位会话。
+12. **文档**：todo B-24 动作 / 自动化验收勾选、§0 阶段 4 更新；architecture 新增 §6.15、顶部摘要与 §8 限制同步。
+
+### 验收前修订（可视化排程 / 仅一次 / 间隔）
+
+**背景**：初版把 5 段 cron 直接暴露给普通用户，不符合 ZCode 的定时任务 UX；同时缺少「到指定日期时间只执行一次」。用户决策（2026-12-22）：① 一次性任务点「立即运行」消耗唯一机会并关闭（点击前确认）；② 保留「自定义 cron」但默认隐藏；③ 增加可视化「每 N 分钟 / 小时 / 天」间隔，按锚点计算避免整点对齐漂移。
+
+1. **新 `src/lib/automation-schedule.ts`**（纯函数）：`AutomationSchedule` 判别联合 `once / visual / cron`；`AutomationVisualRule` 覆盖 hourly / daily / weekdays / weekly（0=周日多选）/ monthly（1–31 单日）/ everyMinutes / everyHours / everyDays；`nextScheduleRunAt`（once 未来、固定频率编译 croner、间隔从 `anchorAt` 真步进而非 `*/N`、严格晚于当前）；`scheduleToCron` / `scheduleFromCron`（v1 常见 cron 迁移，复杂表达式保留高级 cron）；`describeSchedule` 中文摘要；`validateSchedule` / `validateScheduleForForm`；`scheduleKey` / `sameIntervalConfig` / `normalizeScheduleAnchor`（新建或改间隔配置重置锚点，只改提示词 / 模型保留节奏）。19 项单测。
+2. **`src/lib/automation.ts`**：`Automation.cron` 替换为 `schedule`，新增一次性 `finishedAt?`；kv 版本升到 2，装载接受 v1（`{cron}` 经 `scheduleFromCron` 迁移并保留 `nextRunAt` / runs）与 v2（坏 schedule 单条跳过）；一次性任务带 `finishedAt` 时强制停用；默认计划每天 09:00。
+3. **`src/lib/automation-store.ts`**：CRUD 改为 `schedule`，用 `scheduleKey` 判断变化、`nextScheduleRunAt` 重算下次；新 `finishOneTimeAutomation`（`enabled=false` / `nextRunAt=null` / `finishedAt=now`，不自动删除、不改 `updatedAt`）；启用守卫拒绝已完成或时间已过的一次性任务；hydrate 修复「已认领但进程在开跑前退出」的一次性任务。
+4. **`src/components/workbench/automation-runner.tsx`**：到期评估改用 `nextScheduleRunAt`；一次性 fire 先置 `nextRunAt=null` 入队，拿到并发槽、进入执行前终结（派发成功即结束，后续预检失败也不重触发）；missed / 同任务重叠 / 等待槽位超时记 skipped 并终结；`runNow` 对未结束的一次性任务先终结再入队手动运行（严格消耗），新增 `"finished"` 结果。
+5. **新 `src/components/settings/automation/schedule-editor.tsx`**：频率下拉（仅一次 / 每小时 / 每天 / 工作日 / 每周 / 每月 / 自定义间隔 / 自定义 cron 高级）；参考 ZCode 两列滚动 `TimeOfDayPicker`、多选 `WeekdayPicker`（不可清空最后一天）、每月 1–31 单选；仅一次用原生日期 + 时间（默认明天 09:00，启用时必须未来）；间隔 `每 [1–200] [分钟/小时/天]`，小时选第 M 分、天选时间；cron 输入只在选择高级后出现；底部统一摘要 + 下次运行 + 内联校验。
+6. **`src/components/settings/automation/automations-panel.tsx`**：列表改用 `describeSchedule`，可视化计划不再显示原始 cron（仅自定义计划附表达式）；一次性状态显示已触发 / 已执行 / 已错过 / 已结束，结束后禁用开关与「立即运行」；一次性「立即运行」增加消耗确认；编辑已完成任务改到未来时间可清除 `finishedAt` 并重新启用；新建默认计划每天 09:00。
+7. **测试 / 文档**：`automation.test.ts` 更新 v1→v2 迁移、v2 坏 schedule、版本 3 回默认、finishedAt 强制停用；新增 `automation-schedule.test.ts` 19 项（once / 固定频率 / 周日 / 短月 / 间隔锚点 / cron 编译反解析 / describe / validate / key / 锚点归一化）；同步 todo / changelog / architecture。
+8. **弹层 / 弹窗高度修复**（验收反馈）：`PopoverSelect` 统一限制 `max-height: min(20rem, var(--radix-popover-content-available-height, 70dvh))` 并保留内滚，选项较多时不再顶出窗口；`DialogContent` 全局最大高度从 `100dvh-48px` 收紧为 `100dvh-6rem`，上下各留 3rem 以避开 2.25rem 自绘标题栏，高弹窗（定时任务编辑）不再被标题栏裁切，内容仍由 `DialogBody` 内滚。
+9. **推理强度选择**（验收反馈）：`Automation` 新增 `thinking`（v2 字段向后兼容，旧数据缺省空串）；模型配置有 `reasoningLevels` 时，编辑弹窗在模型下方显示「推理强度」下拉（自动 + 各档位，默认自动，换模型自动归一到合法档）；执行前 `resolveAutomationThinking` 归一化——合法档位原样使用，`auto` / 空串 / 换模型后的失效值按任务提示词复杂度自动选档，并同时写入后台会话 `config.thinking` 与 `runAgentFlow`，修复部分需要 `reasoning_effort` / `thinking` 参数的模型因空档位返回 400；列表模型行显示「推理 自动 / 高」等档位。
+
+### 验证
+
+- `cargo check` ✅ 0 警告；`cargo test --lib`：**301 passed / 4 ignored**（tick 为纯事件循环，无新增 Rust 单测）；`rustfmt --edition 2021 --check src/automation_tick.rs` 通过。
+- `npm test`：**11 files / 125 passed**（新增 `automation-schedule.test.ts` 19 项；`automation.test.ts` 20 项，覆盖 v1→v2 迁移 / v2 坏计划 / finishedAt 强制停用 / 推理档位归一化；其余既有测试全绿）。
+- `npm run typecheck` / `npm run lint`（0 / 0）/ `npm run build`（真实 `tsc -b`）✅。
+
+### GUI 验收（2026-12-22 用户实测通过）
+
+- [x] 可视化排程：新建「每天 09:00」「工作日 17:30」「每周一、三 09:00」「每月 15 日」→ 列表中文摘要与下次运行正确，界面无 cron 输入；每周多选不可清空最后一天。
+- [x] 高级 cron：默认不可见，选择后才出现输入框；v1 的每日 / 工作日任务迁移为可视化，特殊表达式保持自定义。
+- [x] 推理强度：选择带 `reasoningLevels` 的模型后出现「推理强度」下拉（自动 + 档位），默认自动；选择具体档位执行不再报 400；换模型后失效档位回到自动；旧任务缺字段时按提示词自动解析。
+- [x] 弹层 / 弹窗：频率下拉选项过多时在窗口内滚动；定时任务编辑弹窗顶部不被标题栏裁切，内容区滚动、底部按钮固定。
+- [x] 仅一次：新建明天 09:00 → 到点只执行一次，任务显示已执行 / 已结束且开关关闭，次日不再触发；错过 >5 分钟 → 历史 skipped、任务已结束；≤5 分钟重启仍执行一次。
+- [x] 仅一次「立即运行」：确认后消耗并关闭，原定时间不再触发；已完成任务不能再次立即运行；编辑到未来时间后可重新启用。
+- [x] 自定义间隔：每 1 分钟快速验证；每 2 小时第 30 分、每 2 天 09:00 的下次运行正确；只改提示词不改变节奏，改间隔后锚点重置。
+- [x] 周期任务回归：每日 09:00「立即运行」→ 侧栏出现新会话、不切当前视图；流式完成后正文 / 过程 / 统计正常；运行记录 completed 且「打开会话」可跳转；托盘隐藏时弹「定时任务已完成」并可点击定位。
+- [x] 触发边界回归：停用后不再触发；运行中再次到期记 skipped「上一次运行尚未结束」；退出应用 >6 分钟重启 → 该次触发记 skipped「已错过」，≤5 分钟仍执行一次。
+- [x] 无人值守审批回归：提示词要求执行命令 / 写文件 → 需审批操作被跳过并告知模型；给项目加「始终允许」规则后可执行；无项目任务走 scratch；模型 / 项目被停用、删除 → 历史给明确失败原因；3 个会话生成中触发 → 等待槽位后执行；托盘退出 / 新建任务回归。
+
+### 待办（下轮）
+
+- B-24 已收口（2026-12-22）。
+- 下一项：B-06 后台命令 + 后台任务。
+
 ## 2026-12-22 · 第四十八轮：系统通知（B-22，2026-12-22 含 GUI 验收）
 
 **目标**：托盘化后长任务在后台继续运行，用户需要在不盯着窗口时知道「任务完成 / 出错 / 有审批在等」；通知点击回到归属会话，设置页可整体关闭。
