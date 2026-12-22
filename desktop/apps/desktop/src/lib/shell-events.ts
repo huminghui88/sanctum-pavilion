@@ -7,3 +7,5 @@ export const TRAY_NEW_TASK_EVENT = "tray-new-task"
 export const CLOSE_REQUESTED_EVENT = "close-requested"
 /** 弹窗「记住我的选择」后通知设置页刷新 */
 export const CLOSE_BEHAVIOR_CHANGED_EVENT = "close-behavior-changed"
+/** 点击系统通知（B-22）：载荷为归属会话 id，前端切到该会话 */
+export const NOTIFICATION_CLICK_EVENT = "notification-click"

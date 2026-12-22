@@ -16,6 +16,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-dialog = "2"
+# 系统通知（B-22）：桌面端点击上报自 2.6.0 起，故锁 2.6 起
+tauri-plugin-notification = "2.6"
 # MCP 官方 Rust SDK（A-01）：仅客户端 + stdio / Streamable HTTP 传输
 rmcp = { version = "3.15", default-features = false, features = [
     "client",

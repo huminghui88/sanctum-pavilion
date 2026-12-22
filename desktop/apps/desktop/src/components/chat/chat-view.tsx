@@ -105,6 +105,7 @@ import {
   editTitleText,
   type EditPlan,
 } from "@/lib/session-edit"
+import { notifyTurnFinished } from "@/lib/notifications"
 import {
   attachmentTokens,
   buildTurns,
@@ -2398,7 +2399,9 @@ export function ChatView({
     turns: ChatTurn[],
     plan: RetrievalPlan,
     /** 队列提升时提前创建的控制器（压缩预检期间用户即可停止） */
-    presetController?: AbortController
+    presetController?: AbortController,
+    /** 轮次来源（B-22）：队列出队轮次用「排队任务…」通知文案 */
+    origin: "direct" | "queue" = "direct"
   ) => {
     // 目标会话与运行配置显式化（B-04）：runTurn 不再读「当前选中会话」的渲染闭包，
     // 队列泵可在后台会话上发起新一轮。下方沿用既有变量名，避免大面积改写。
@@ -2452,6 +2455,8 @@ export function ChatView({
     let reasoningAcc = ""
     /** 本轮是否异常结束（出错 / 空回复 / 计划被拒）：决定轮末是否自动出队（B-04） */
     let failed = false
+    /** 计划被用户拒绝：属用户主动终止，轮末不发系统通知（B-22） */
+    let planRejectedThisRun = false
     /** 本轮已注入的 guide id（轮末降级判定用：store 提交可能晚于 finally） */
     const drainedGuideIds = new Set<string>()
     /** 本轮已注入的追加要求原文（随消息持久化，供下一轮历史回放） */
@@ -2766,6 +2771,7 @@ export function ChatView({
       if (turn.planRejected) {
         // 计划被拒属于用户主动终止：队列保留，不自动续跑（B-04）
         failed = true
+        planRejectedThisRun = true
         const content =
           "已按你的要求停止：计划未获批准，未执行任何改动。可调整指令后重新发送。"
         updateMessage(sessionId, assistantId, {
@@ -2862,6 +2868,16 @@ export function ChatView({
       stopGeneratingSession(sessionId)
       // B-04：轮末队列收口（未注入的 guide 降级排队；仅正常完成自动出队）
       settleQueueAfterTurn(sessionId, interrupted || failed, drainedGuideIds)
+      // B-22：轮次终态系统通知（窗口在前台时 Rust 侧抑制）；用户中断 / 计划被拒不通知
+      if (!interrupted && !planRejectedThisRun) {
+        notifyTurnFinished({
+          taskId: sessionId,
+          turnId: assistantId,
+          sessionTitle: getSession(sessionId)?.title,
+          failed,
+          queued: origin === "queue",
+        })
+      }
       // B-12：首轮正常完成后异步生成标题（不阻塞队列出队；失败保留首条消息标题）
       if (!interrupted && !failed) {
         void maybeGenerateSessionTitle(sessionId, turns, provider, model)
@@ -2995,7 +3011,7 @@ export function ChatView({
     }
     appendMessage(targetSessionId, userMsg)
     appendMessage(targetSessionId, assistantMsg)
-    void runTurn(target, assistantMsg.id, turns, plan, controller)
+    void runTurn(target, assistantMsg.id, turns, plan, controller, "queue")
     return true
   }
 

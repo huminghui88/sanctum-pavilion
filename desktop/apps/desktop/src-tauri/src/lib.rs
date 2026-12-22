@@ -18,6 +18,7 @@ mod ingest;
 mod kb;
 mod mcp;
 mod net;
+mod notifications;
 mod paths;
 mod permissions;
 mod reasoning;
@@ -112,6 +113,8 @@ pub fn run() {
             shell::reveal_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
+        // B-22：系统通知（桌面端点击上报要求 on_action handler 先于通知展示注册）
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             commands::db_load_all,
             commands::db_save_projects,
@@ -169,6 +172,7 @@ pub fn run() {
             shell::set_close_behavior,
             shell::shell_frontend_ready,
             shell::resolve_close_request,
+            notifications::show_task_notification,
         ])
         // B-21：按三态策略放行 / 隐藏 / 通知前端弹确认框
         .on_window_event(|window, event| {
@@ -187,6 +191,11 @@ pub fn run() {
             };
             app.manage(state);
             app.manage(shell::ShellState::new(close_behavior));
+            // B-22：通知去重状态 + 点击回调；注册失败只记录日志（通知仍可展示，仅点击不导航）
+            app.manage(notifications::NotificationState::default());
+            if let Err(error) = notifications::install(app.handle()) {
+                eprintln!("系统通知点击回调注册失败：{error}");
+            }
 
             // 主窗口代码创建：webview 数据目录（localStorage 等）指向存储根下的 cache/webview
             let mut builder =

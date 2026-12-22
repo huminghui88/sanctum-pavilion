@@ -1,5 +1,6 @@
 import * as React from "react"
 import { applyEvent, createRafDispatcher } from "./reducer"
+import { notifyConfirmWaiting } from "@/lib/notifications"
 import {
   createProcessState,
   type ConfirmAnswers,
@@ -119,6 +120,8 @@ export function ProcessFlowProvider({ children }: { children: React.ReactNode })
       return new Promise<ConfirmResolution>((resolve) => {
         confirmResolvers.current.set(sessionId, resolve)
         setPendingConfirms((current) => ({ ...current, [sessionId]: { sessionId, req } }))
+        // B-22：审批等待系统通知（窗口在前台时 Rust 侧抑制）
+        notifyConfirmWaiting({ taskId: sessionId, req })
       })
     },
     []

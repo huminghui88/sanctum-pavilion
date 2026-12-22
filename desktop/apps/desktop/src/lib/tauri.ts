@@ -102,6 +102,30 @@ export function resolveCloseRequest(
   return invoke("resolve_close_request", { choice, remember })
 }
 
+/* ============ 系统通知（B-22） ============ */
+
+/** 与 Rust `notifications::NotificationStatus` 对齐（snake_case 线上值） */
+export type TaskNotificationStatus =
+  | "completed"
+  | "failed"
+  | "permission_request"
+  | "elicitation_request"
+
+export type TaskNotificationPayload = {
+  /** 归属会话 id（点击通知后前端据此切换会话） */
+  taskId: string
+  status: TaskNotificationStatus
+  /** 去重判别：审批为 stepId、轮次为 assistantId；缺省由后端回退 taskId */
+  dedupeId?: string
+  title: string
+  body: string
+}
+
+/** 展示一条系统通知；返回是否真正弹出（窗口聚焦 / 去重命中时 false） */
+export function showTaskNotification(payload: TaskNotificationPayload): Promise<boolean> {
+  return invoke<boolean>("show_task_notification", { payload })
+}
+
 /** 项目级权限规则清单（B-13）：设置页读取；按项目分组由前端完成 */
 export function permissionRules(): Promise<PermissionRule[]> {
   return invoke<PermissionRule[]>("permission_rules")

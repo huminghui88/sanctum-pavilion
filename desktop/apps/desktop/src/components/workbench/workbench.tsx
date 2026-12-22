@@ -22,6 +22,7 @@ import { useToast } from "@/components/toast"
 import { loadComposerPrefs, NARROW_QUERY, useWorkbench } from "@/lib/store"
 import {
   CLOSE_REQUESTED_EVENT,
+  NOTIFICATION_CLICK_EVENT,
   TRAY_NEW_TASK_EVENT,
 } from "@/lib/shell-events"
 import type { SessionSearchHit } from "@/lib/session-search"
@@ -216,6 +217,36 @@ export function Workbench() {
       unlisten?.()
     }
   }, [closeSettings, requestNewTask])
+
+  /** 点击系统通知（B-22）：Rust 已唤起窗口，这里关闭设置覆盖层并切到归属会话 */
+  useEffect(() => {
+    let disposed = false
+    let unlisten: (() => void) | undefined
+    void listen<string>(NOTIFICATION_CLICK_EVENT, (event) => {
+      const sessionId =
+        typeof event.payload === "string" ? event.payload.trim() : ""
+      if (!sessionId) {
+        return
+      }
+      setClosePromptOpen(false)
+      closeSettings()
+      selectSession(sessionId)
+    })
+      .then((stop) => {
+        if (disposed) {
+          stop()
+        } else {
+          unlisten = stop
+        }
+      })
+      .catch(() => {
+        // 非 Tauri 环境 / 事件通道不可用时忽略；通知点击仅在桌面壳内生效
+      })
+    return () => {
+      disposed = true
+      unlisten?.()
+    }
+  }, [closeSettings, selectSession])
 
   /**
    * 关闭确认（B-21 修订）：Rust 在「每次询问」时拦截 close 并发事件。

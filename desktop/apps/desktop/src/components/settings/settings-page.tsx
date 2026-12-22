@@ -81,6 +81,12 @@ import {
   type StorageInfo,
 } from "@/lib/tauri"
 import { CLOSE_BEHAVIOR_CHANGED_EVENT } from "@/lib/shell-events"
+import { useLocalStateWith } from "@/lib/local-store"
+import {
+  loadNotificationSettings,
+  NOTIFICATION_SETTINGS_KEY,
+  type NotificationSettings,
+} from "@/lib/notification-copy"
 import { isGenerativeModel } from "@/lib/types"
 import type {
   EmbeddingModality,
@@ -326,6 +332,12 @@ function GeneralPanel() {
   const [closeBehavior, setCloseBehaviorValue] = useState<CloseBehavior>("ask")
   const [trayReady, setTrayReady] = useState(true)
   const [savingClose, setSavingClose] = useState(false)
+  /** B-22：任务通知偏好（kv fangcun-notifications；默认开启） */
+  const [notificationSettings, setNotificationSettings] =
+    useLocalStateWith<NotificationSettings>(
+      NOTIFICATION_SETTINGS_KEY,
+      loadNotificationSettings
+    )
 
   // 挂载时读取真实存储根；读取成功后同步草稿为当前路径
   React.useEffect(() => {
@@ -435,6 +447,22 @@ function GeneralPanel() {
             value="zh-CN"
             options={[...LANGUAGE_OPTIONS]}
             onChange={() => {}}
+          />
+        </SettingRow>
+      </GroupCard>
+
+      <GroupTitle title="通知" />
+      <GroupCard>
+        <SettingRow
+          label="任务通知"
+          desc="任务完成、失败或等待确认时发送系统通知；窗口在前台时不打扰，点击通知回到对应任务。"
+        >
+          <Switch
+            checked={notificationSettings.enabled}
+            onCheckedChange={(enabled) =>
+              setNotificationSettings((prev) => ({ ...prev, enabled }))
+            }
+            aria-label="任务通知"
           />
         </SettingRow>
       </GroupCard>
