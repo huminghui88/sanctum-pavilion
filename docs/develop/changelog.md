@@ -2,6 +2,149 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-23 · 第五十五轮：子代理 UI 缺陷修复（时长 / 叙述归位 / 过程步骤补全）（2026-12-23 含 GUI 验收）
+
+**目标**：按用户实测反馈修复三件事——① 子代理使用时页面 UI 明显很脏；② 工作时长严重错误（过程块标题出现「工作完成 29966543分43秒」量级）；③ 子代理的内容处理叙述被放在正文输出而非工作过程。
+
+### 根因与变更
+
+1. **时长（根因：起点为 0）**：过程流起点 `startedAt` 只在收到 `session.start` 时写入（`reducer.ts`），而**子代理流**与「子代理完成后的**汇总续轮**」都不发该边界事件（`agent/protocol.rs:29-30` 注释确认边界事件由前端发出）→ `createProcessState` 的 `startedAt: 0` 一直保留到持久化 → 渲染层 `endedAt - startedAt` 变成 `Date.now() - 0`（约 57 年）→ `formatDuration` 输出亿级分钟。修复：
+   - `lib/process-flow/types.ts`：`createProcessState` 默认 `startedAt: Date.now()`（父轮仍由 `session.start` 覆盖为事件时刻，语义不变）；`toMessageProcess` 对缺失起点回退到最早步骤起点，避免把 0 固化进消息。
+   - `components/chat/process-timeline.tsx`：elapsed 计算加起点兜底——`startedAt=0` 的升级前历史数据回退到最早步骤起点、仍无则按 0 秒，不再显示天文数字。
+   - `lib/format.ts::formatDuration`：修复 `119.6s →「1分60秒」` 的进位边界（先取整总秒数再拆分钟）。
+   - `components/workbench/subagent-runner.tsx`：续接（resumed）轮重置 `live.startedAt`，写进 `MessageProcess.startedAt` 的本轮起点不再跨轮累计。
+   - `components/chat/subagent-message.tsx`：摘要行 / 详情头部耗时统一 `elapsedOf`（起点缺失 → 0；`endedAt` 早于 `startedAt` 时回退）。
+   - 新增 `lib/process-flow/types.test.ts`（4 项）与 `lib/format.test.ts`（2 项）。
+2. **内容处理归位工作过程**：后端只在「同一模型步内既有正文又有工具调用」时发 `answer.retract`；**跨步的中间叙述**（length 续写、steer 注入后下一步才调工具等）没有 retract，前端 `live.acc` 持续累积进 `message.content`，运行中被详情当「报告」流式展示。修复：
+   - `subagent-runner.tsx` 抽出 `foldNarration`（与 retract 同口径：已流出正文折进「说明」条目 + 清空正文），在 `answer.retract` 与**非 thinking 的 `step.created`**（工具步开始 = 上一叙述阶段结束）两处触发。父轮语义不变（父轮消息正文即回答，跨步叙述保留合法）。
+   - `NarrationText` 增加「说明」小标 + 左侧细线（父轮同步受益），修掉「工作过程里的叙述与正文肉眼难辨」。
+3. **子代理过程步骤补全（同源缺陷）**：`handleEvent` 对 `answer.*` / `steer.drained` 消费后直接 return，未推进 reducer 的 `lastSeq`；子代理信封与后端共用同一 seq 空间 → 后续 `step.*` 全部因缺口进缓冲、2s 后被丢弃（时间线几乎只剩前端合成的思考/说明条目）。修复：这些分支也 `getDispatcher(agentId).push(envelope)`（reducer `default` 只推进 `lastSeq`、不改变状态）。
+4. **UI 收口**：
+   - 抽屉详情过程块默认收起（`useState(false)`），首屏不再被长思考列表撑满；去掉 `label="子代理工作"`（详情语境已属子代理，标题回到「工作完成 X」）。
+   - `SubagentHeader` 移除耗时（过程块标题与起止时间行已承载，消除同一个数字显示三次），不再走秒。
+   - 抽屉列表行去掉「工具 N 次」（详情头部用量行已有）；模型名 `min-w-0 truncate` + title、轮次 / 相对时间 `whitespace-nowrap`，不再被挤成竖排。
+   - 会话内摘要行「详情 ›」改为常驻占位 + hover / 键盘聚焦淡入，消除 hover 时整行左移抖动。
+
+### 验证
+
+- 前端：`npm test` **18 files / 159 passed**（新增 types 4 / format 2）；`npm run typecheck`（tsc -b）0 错误；`npm run lint` 0/0；`npm run build` 通过。
+- 后端：`cargo test --lib` **332 passed / 4 ignored**（本轮无 Rust 改动，回归确认）。
+
+### GUI 验收（2026-12-23 用户实测通过）
+
+- [x] 发起子代理与它的汇总续轮：会话内过程块 / 抽屉详情耗时均为真实时长（分钟级，不再出现「29966543分43秒」）。
+- [x] 子代理运行中：处理叙述出现在「说明」条目下（带小标 + 左侧细线），报告区只显示最终阶段文本；完成后详情报告为完整最终回答。
+- [x] 抽屉首屏：过程块默认收起，无「状态 + 耗时」重复；列表行模型名截断、轮次 / 相对时间不竖排换行；摘要行 hover 不抖动。
+- [x] 升级前的旧会话打开：不再显示巨大时长。
+- [x] 覆盖第五十四轮未见问题项：子代理单行摘要 + 活动条 + 抽屉选中联动；并行两个子代理只出现两行摘要；失败行下原因与审批卡正常。
+
+### 待办
+
+- B-07 已收口（2026-12-23）。
+- 下一项：按需（其余 P3：B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 / A-15 等）。
+
+## 2026-12-23 · 第五十四轮：子代理 UI 重构（会话内单行摘要 + 抽屉详情 + 活动条）+ 专家移除残留收口
+
+**目标**：按用户反馈「子代理 UI 开始、过程、输出全是乱的」重构前端呈现。经 ZCode 桌面端源码核实，其产品边界是：**父会话里 Agent 只保留一行身份摘要（`canToggle=false`、不可展开、不内联过程与报告），完整子代理时间线在右侧只读面板查看**（`packages/ui/src/ToolCallBlocks/renderers/agent.tsx:375-402` 注释原文「Agent/Task 在父对话中只保留单行摘要；完整 child timeline 统一从右侧 tab 查看，因此这里既不自动展开，也不提供手动展开入口」）；composer 上方另有 Activity 胶囊汇总运行中子代理。方寸阁此前把过程时间线 / 逐轮报告 / 续接输入全塞进会话流的一个大块——即「乱」的根源。
+
+### 变更
+
+1. **会话内收敛为单行摘要**（`components/chat/subagent-message.tsx::SubagentMessageBlock` 重写）：Bot 图标 + 类型徽标 + 描述（truncate）+ 状态图标/文案（running 旋转 / parked 计时器 / completed 对勾 / failed·cancelled 八角）+ 耗时（运行中走秒）；hover 出现「详情 ›」；点击整行打开右侧「子代理」抽屉并选中该子代理。失败 / 停止在行下补一行原因；审批卡仍按 origin 匹配挂在行下方。**移除**：内联过程时间线、逐轮报告 `MdLite`、续接输入、复制按钮、时间戳底栏、头部徽标堆叠（全部进抽屉）。
+2. **抽屉联动**：`chat-view.tsx` 新增 `subagentFocus: {agentId, seq}`（seq 递增保证重复点击也重新聚焦）；`SessionDrawer` 透传；`SubagentDrawerPanel` 渲染期按 seq 消费（A-09 口径，无 setState-in-effect）。
+3. **活动条**（`chat-view.tsx` footer，QueueBar 之上）：运行中 / parked 子代理 N>0 时显示「N 个子代理运行中 · 完成后自动汇总到本会话 · 查看详情 ›」，点击打开抽屉——对齐 ZCode Activity 胶囊，跨轮 / 上滚时也可感知后台任务。
+4. **抽屉增强**（对齐 ZCode 子智能体目录）：列表按「进行中 · N / 已结束 · N」分区（进行中在前、粘性小标）；列表行补结束/开始相对时间（`formatRelativeTime`）与状态图标；详情补起止时间行（`formatMessageTime`）。
+5. **呈现数据修复**：新 `lib/subagent-view.ts` 纯函数统一「历史过程快照 / 逐轮报告 / 当前轮流式正文」三源派生（5 项单测）——修复续接轮「历史 reports 非空把当前轮流式正文挤掉」与「续接轮过程历史丢失」；「追加指令」错位修复（报告 i 对应第 i-1 条追加指令，`turns[index-1]`）。`groupRounds`（`lib/context-usage.ts`）把子代理消息按 `parentMessageId` 挂回发起委派轮（跨轮运行不漂移到会话末尾；父消息缺失回退末尾轮），2 项单测。
+6. **通知与提示词收口**：`loop.rs::emit_subagent_notice_card` 只输出报告首行 + 「完整报告见右侧子代理面板」（不再把全文重复贴进父轮时间线）；prompt.rs / tools 描述同步「报告展示在右侧子代理面板，转述结论不要整段复述」（同时修正此前「报告不会展示给用户」与实况矛盾）。
+7. **专家移除残留收口**（承接第五十三轮）：`composer-context.ts` 把旧 `[名称](expert:id)` token 按纯文本保留（不再落入文件分支生成伪文件引用）+ 1 项单测；README.en 移除 experts 宣传；todo A-06 段序描述（「专家段后」→「身份段后」）与 B-07 现状前提更新。
+
+### 验证
+
+- 前端：`npm test` **16 files / 153 passed**（新增 expert legacy token 1 项）；`npm run typecheck`（tsc -b）0 错误；`npm run lint` 0/0；`npm run build` 通过。
+- 后端：`cargo test --lib` **332 passed / 4 ignored**；`cargo check --lib` 0 警告。（`rustfmt --check src/agent/loop.rs` 仍有 62 处既有格式差异，历史遗留、本次未整体格式化。）
+
+### 待办（下轮）
+
+- GUI 验收（todo B-07）：并行两个子代理只出现两行摘要 + 活动条；点摘要行 → 抽屉选中并显示完整过程/报告；完成后行变「已完成 + 耗时」仍可回看；失败行下显示原因；审批卡仍在行下可见；续接后抽屉内逐轮累积正确。（2026-12-23 随第五十五轮 GUI 验收通过，B-07 已收口。）
+- 下一项：按需（B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 / A-15 等）。
+
+## 2026-12-23 · 第五十三轮：移除专家（领域 Agent）功能（全部前后端清理）
+
+**目标**：按用户决策整体下线「专家」功能——不再保留设置页专家面板、会话内 `/` 与「+」菜单专家入口、`[name](expert:id)` token 协议，以及后端专家 persona 注入与子代理专家映射（含「翻译专家」示例路径）。专家能力由「技能 + 子代理（general-purpose / explore）」覆盖，避免两条并行的"人格注入"路径。
+
+### 变更
+
+1. **删除后端模块**：`src-tauri/src/experts.rs`（kv `fangcun-experts` 读取 / `ExpertConfig`）+ `lib.rs` 的 `mod experts;`。
+2. **`agent/protocol.rs`**：`AgentRunInput.expert_id`（IPC `expertId`）字段移除；协议测试同步。
+3. **`agent/prompt.rs`**：`PromptContext.expert` 字段与「# 当前专家」段（含段尾优先级纪律）移除；子代理变体「# 领域约束」段移除；`prompt_injects_expert_persona` / `prompt_expert_tolerates_empty_fields` 测试删除。
+4. **`agent/loop.rs`**：轮首按 `expert_id` 读 kv 装配 persona 的逻辑删除。
+5. **`agent/subagent.rs`**：`SubagentProfile.expert_id` 移除；`resolve_profile` 不再接受专家名 / 专家 id（只剩 general-purpose / explore，签名去掉 conn）；`available_profiles()` 只返回内建两种（签名去掉 conn）；`model_labels_by_name` 不再遍历专家；`build_child_input` 去掉 `profile` 参数；相关测试（`seed_expert` / `resolve_profile_builtin_expert_and_unknown` / 专家 profile 断言 / `ex-1` 专属模型用例）删除或改写。
+6. **`net.rs`**：`ref_label` 与 `turn_text` 的 refs 类别清单去掉 `expert`；`turn_text_labels_expert_ref` 测试删除。**`permissions.rs`**：注释中 `fangcun-experts` 提及清理。
+7. **删除前端面板**：`components/settings/extension/experts-panel.tsx`；`settings-page.tsx` 移除 ExpertsPanel 导入 / 导航项 / 渲染分支，`SettingsSectionId` 去掉 `"experts"`。
+8. **前端协议层**：`lib/types.ts` 删除 `Expert` 类型、`ContextRefKind` 去掉 `"expert"`；`lib/composer-context.ts` 删除专家 meta / `[name](expert:id)` 构建与 tokenize / parse 分支（`ContextSegment` 同步）；`lib/chat-service.ts` `REF_LABELS` 去 expert。
+9. **前端 UI**：`workbench/composer.tsx` 删除 `useComposerExperts` / `AddMenu` 专家二级视图 / `/` 面板专家候选 / `toggleExpert` 单选替换逻辑；`composer-inline.tsx` 删除专家 pill；`chat-view.tsx` 删除 `expertId` 提取与传参；`subagent-runner.tsx` / `automation-runner.tsx` 去掉 `expertId: null`；`process-flow/types.ts` 与 `agent-ipc.ts` 删除 `expertId` 字段。
+10. **子代理设置面板**：`subagents-panel.tsx` 类型清单只剩 general-purpose / explore（不再合并 `fangcun-experts`），说明文案同步。
+11. **原型目录**：`prototype/apps/web` 删除 `experts-panel.tsx`、设置导航 / 类型 / store 分区 / 文档与文案中的专家提及。
+12. **文档**：README 核心特性、architecture 架构图与能力清单、homepage 设计稿的专家描述移除；todo A-03 标注「已移除，仅存历史」、B-07 专属模型 typeKey 注明不再含专家 id。
+
+### 验证
+
+- `cargo test`：**332 passed / 4 ignored**（较上轮少 6 项均为被移除的专家相关用例）；`cargo check --tests` 0 警告。
+- 前端：`tsc -b` 通过；`vitest run` **16 files / 152 passed**（`composer-context.test.ts` 去掉专家 token 断言）。
+- `grep -rn "专家|expert|Expert"` 对 `desktop/`、`prototype/`、README、architecture、homepage 零命中（仅 `.mimosa` 缓存基线与本变更记录 / todo 历史条目保留字样）。
+
+### 待办
+
+- GUI 回归：会话内 `/` 面板与「+」菜单不再出现专家视图；设置页扩展管理只剩技能 / 联网 / 权限 / 子代理；子代理设置类型清单只有两种内建类型。
+
+## 2026-12-22 · 第五十二轮：子代理（B-07，含类型专属模型；GUI 验收待做）
+
+**目标**：主智能体可以把可并行的调研、检索、实现工作委派给**后台子代理**——独立上下文与工具面、审批透传本会话、完成自动汇总；子代理类型可配置专属模型（默认跟随会话）；主会话等待子代理期间依旧显示「工作中」。
+
+### ZCode 依据
+
+- 每个 subagent = 完整子 runtime（独立历史 / 工具池 / 权限收敛）；方寸阁按用户决策**总在后台**（ZCode ALWAYS_BACKGROUND_AGENT_HANDLER），父轮几秒内结束，报告以 `<task-notification>` 注入父会话下一轮（model-only），前端防抖发起汇总续轮。
+- **防递归**：`subagent/tool-policy.ts`——`agent` / `send_to_subagent` 永不进子代理工具面；计划工具一并剔除（子代理没有计划审批恢复面）。
+- **权限收敛**：`resolveSubagentPermissionMode` 省略即继承父会话；审批经 `deriveChildClientPorts` 路由回父会话 UI，请求带来源标注。
+- **SendMessage 三态**（`runner.ts:1353-1400`）：Running → steer 进当前轮（不是拒绝）；Parked → 排下一轮；terminal → 带历史后台恢复（不是拒绝）。
+- **parked**（`waitForChildRunEnd`）：首轮结束后仍有自己的后台工作 → parked（中间报告 + 中间通知，不终态）；后台任务完成经通知驱动自动 resume；「parked 仍算 running、可停止」。
+- **类型专属模型**（`AgentProfile.modelSelection` + `resolveSubagentSelection`）：模型 + 推理档位绑在同一个 selection；**在设置 / profile 层统一决定，不进 Agent 工具入参**（`contracts/tools/agent.ts:27` 注释：调用级 model 会让历史 tool call 持续生成旧 override 覆盖当前配置）；省略 = 跟随父会话；**解析失败不静默回退**（`subagent-selection.ts:100`「解析失败不能落回父模型」）。
+- **通知 claim-once**：`task.notified`，同一 task-id 可多轮通知（续接 / parked→resume）。
+
+### 架构裁决
+
+- 子代理没有独立会话：一次运行以「子代理运行消息」（assistant + `message.subagent` 元数据）挂在父会话里，随会话持久化；重启后运行态归为已停止（内存注册表不跨重启，与 B-06 同口径）。
+- 子循环事件不经父轮 Channel（父轮早已结束）：`SubagentHub` 经全局事件 `subagent-event` 广播，前端 AppShell 级 `SubagentRunner` 按 sessionId 路由——`started`（建消息 / 续轮重置过程流）、`envelope`（子代理过程流信封，stepId / seq 按轮偏移防撞号）、`settled`（收口 + 防抖汇总续轮）。
+- 审批串行化：前端审批槽位每会话单条，并发子代理的审批在 Rust 侧按会话闸门（`confirm_gate`）逐个进入；回包 `agent_confirm(target=agentId)` 路由到当前子循环。
+- 续接语义为 ZCode 冷恢复：终态保留完整对话历史（去 System、含工具往返），续接 = 历史 + 新指令重进子循环；执行上下文（权限 / 工作区 / **模型**）取「启动时收敛」的首轮快照，不随父会话漂移。
+- 汇总续轮是前端 model-only 轮（`autoContinue: true`）：父轮在跑时后端返回 `ran:false` 不空跑；并发槽位与父轮占用等待同 A-18 口径。
+- 专属模型解析在后端轮内现读 kv + providers 表（与 MCP / 联网开关同构），配置改动即时生效；思考档位与模型绑在一条规则里（对齐 ZCode modelSelection），档位失效归一而非报错。
+- **主会话「工作中」口径**（用户特殊要求，ZCode 后台子代理派发后父会话回 idle，此处按用户口径偏离）：`deriveSessionStatus` 把 running / parked 子代理消息也算运行中，侧栏呼吸点在子代理运行期间持续。
+
+### 变更
+
+1. **新 `src-tauri/src/agent/subagent.rs`（约 2100 行）**：`SubagentConfig`（kv `fangcun-subagents` v2：开关 + 类型专属模型规则；v1 兼容）；`SubagentProfile`（general-purpose / explore 内建 + 专家按名 / id 映射，未知类型报错列可用清单）；`filter_child_tools`（递归 / 续接 / 计划工具强制剔除 + explore 只读白名单 13 项）；`SubagentHub` 内存注册表（任务 ID `sub-<pid>-<seq>`；每会话运行 4 / 全局 8 上限，终态保留 10/30；claim-once 通知、会话隔离、会话删除 / 退出清理）；`spawn_tool`（参数校验 → profile → 专属模型解析 → 容量 → 后台子循环 + 启动回执「内部元数据 / 防预测声明」）；`send_to_subagent_tool` 三态回执；`suspend_parked` / `resume_from_background`（后台任务终态注入子代理续轮）；`running_lines` / `list` / `stop`；`format_notice`（`<task-notification>` XML：task-id / tool-use-id / status / summary / result / usage，与 B-06 同构）。
+2. **`agent/loop.rs`**：`ChildContext`（子代理轮上下文）+ `EventSink::for_subagent`（镜像出口：事件经 hub 全局广播，seq / stepId 按轮偏移 `round*100_000 / round*1_000`）；子代理轮口径收敛（工具面裁剪 / 提示词变体 / 更小步数上限 / 不消费会话通知 / 轮末 parked 判定 / 审批闸门透传 + origin 标注）；`emit_subagent_notice_card`（父时间线结果卡）；通知 drain 与 B-06 后台通知合并注入。
+3. **`agent/background.rs`**：任务归属加 `owner_agent_id`（子代理启动的后台命令归子代理所有）+ 每任务 `on_finished` 回调（parked 唤醒）；`task_stop` / abort 获取优先子代理通道。
+4. **`agent/prompt.rs`**：父会话 `# 子代理` 段（类型清单带「专属模型 X」标注 + 委派纪律 + 运行中清单）；子代理变体系统提示词（身份段替换 + 启动方消息纪律 + explore 只读纪律，段序对标 ZCode context-builder）。
+5. **类型专属模型**：`SubagentConfig.models[typeKey] = {modelId, thinking}`（typeKey：内建类型名 / 专家 id）；`resolve_profile_model`（providers 表解析，供应商 / 模型都需启用且生成类；失败返回工具错误不静默回退；`normalize_thinking` 档位归一）；`build_child_input` 覆盖 provider / model / thinking / 推理映射 / 上下文窗口（None = 跟随会话）；`model_labels_by_name` 供提示词标注。
+6. **IPC（`commands.rs` / `lib.rs`）**：`agent_confirm` 增 `target`（子代理路由）；新 `agent_send_to_subagent` / `agent_stop_subagent` / `subagent_list`；`SUBAGENT_EVENT` 全局事件。
+7. **前端基础设施**：`lib/subagent-events.ts`（事件解析 + 形状守卫）、`lib/subagent-continuation.ts`（续轮目标解析 / 检索计划 / 槽位判定，供应商停用过滤）+ 两份 Vitest。
+8. **`components/workbench/subagent-runner.tsx`（AppShell 级常驻）**：事件路由 → 消息写入 / 过程流（独立于父会话 store）/ 思考条目 / 审批透传（「本轮不再询问」同口径）/ steer 去重 / settled 收口（逐轮报告 + 用量 + 通知 + 防抖汇总续轮 + 等待父轮与槽位）。
+9. **消息卡与抽屉**：`components/chat/subagent-message.tsx`（头部徽标：类型 / **模型** / 后台 / 状态 / 耗时 / 用量；过程时间线；逐轮报告 + 追加指令回显；续接输入 + 停止）；`components/chat/subagent-drawer-panel.tsx`（会话级子代理列表 + 详情大视图）；session-drawer 新「子代理」页签。
+10. **设置面板**：`components/settings/extension/subagents-panel.tsx` 重做——能力开关 + **类型专属模型**（每个类型：模型下拉「跟随会话 / 各生成模型」+ 思考档位「跟随会话 / 各档位」，换模型失效档位自动归一，v1 数据兼容）+ 运行约定说明。
+11. **「工作中」口径**：`lib/store.tsx::deriveSessionStatus` 把 `subagent.status === "running" | "parked"` 也算运行中（侧栏呼吸点持续）。
+12. **附带修复**：`resolveTurnTarget`（chat-view）与 `resolveContinuationTarget` 补 `provider.enabled` 过滤（停用供应商整体不可选，两处同口径）；`subagent-continuation.test.ts` 的 `Project.icon` 类型错误（`"folder"` → `"project"`）。
+
+### 验证
+
+- `cargo test --lib`：**338 passed / 4 ignored**（子代理模块 15 项：配置 v1 兼容 / profile 三态解析 / 工具面裁剪 / child input 派生 / 通知格式 / settle claim-once 排序 / parked / steer 三态 / **专属模型 4 项**——无规则跟随会话、解析与档位归一、规则档位合法与父档位回退、override 覆盖字段）；`cargo check` 0 警告；`rustfmt` 通过。
+- `npm test`：**15 files / 145 passed**（subagent-events 7 项含 modelLabel、subagent-continuation 6 项含供应商停用过滤）；`npm run typecheck`（tsc -b）/ `npm run lint`（0/0）/ `npm run build` 通过。
+
+### 待办（下轮）
+
+- GUI 验收（见 todo B-07）：并行调研 A/B 两库 → 两个子代理并发、父会话收到两份汇总；停止 / 续接 / parked / 审批透传 / 专属模型生效 / 等待期间侧栏呼吸点持续。
+- 下一项：按需（B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 / A-15 等）。
+
 ## 2026-12-22 · 第五十一轮：浏览器面板真实化（B-26，2026-12-22 含 GUI 验收）
 
 **目标**：浏览器面板不再只是「用户能看的 iframe」——模型可调用 `browser_snapshot` 打开指定网页，读取面板载入后的真实截图内容并回答 / 总结；满足「打开 example.com 并总结页面内容」。
