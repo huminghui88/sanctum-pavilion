@@ -6,7 +6,9 @@
 
 mod agent;
 mod attach;
+mod audit;
 mod automation_tick;
+mod backup;
 mod browser;
 mod checkpoints;
 mod commands;
@@ -59,9 +61,51 @@ fn bootstrap_state() -> (AppState, std::path::PathBuf) {
     paths::fold_legacy_layout(&root); // 老单 cache 布局一次性折叠到 data / cache 分层
     // 消费迁移标记：Some(旧根) 表示本次启动紧跟在一次存储迁移之后
     let migrated_from = paths::take_just_migrated();
+    // 数据备份恢复（A-25）：待恢复标记必须在打开任何 SQLite 句柄之前消费——
+    // 上一进程已校验快照并写标记，这里替换主库并清空 FTS / 向量索引缓存；
+    // 失败保留当前库继续启动，由下方审计记录原因
+    let pending_restore = paths::backups_dir()
+        .ok()
+        .and_then(|dir| backup::take_pending_restore(&dir));
+    let restored = pending_restore.as_ref().map(|pending| {
+        let result = backup::apply_pending_restore(
+            &paths::data_root(),
+            &paths::cache_root(),
+            pending,
+        );
+        if let Err(error) = &result {
+            eprintln!("从备份恢复失败，继续使用当前数据库：{error}");
+        }
+        result
+    });
+    let restore_applied = matches!(restored, Some(Ok(_)));
 
     let conn =
         db::open(&paths::db_path().expect("无法定位数据库目录")).expect("数据库初始化失败");
+    // 恢复结果留痕（失败也不影响启动；成功时审计落在恢复后的库里）
+    match &restored {
+        Some(Ok(applied)) => {
+            let detail = if applied.pre_restore.is_empty() {
+                format!("已从快照 {} 恢复数据库", applied.source)
+            } else {
+                format!(
+                    "已从快照 {} 恢复数据库；恢复前状态已留档 {}",
+                    applied.source, applied.pre_restore
+                )
+            };
+            let _ = audit::record(&conn, "backup", "restore", &applied.source, &detail);
+        }
+        Some(Err(error)) => {
+            let _ = audit::record(
+                &conn,
+                "backup",
+                "restore_failed",
+                "待恢复快照",
+                &format!("恢复未完成，继续使用当前数据库：{error}"),
+            );
+        }
+        None => {}
+    }
     // 数据守护：每次启动先留一份启动前快照（保留最近 12 份）。
     // 全量镜像保存在空状态下会清空项目 / 删改会话——启动快照让任何误清都能
     // 回溯到丢失前的完整库（data/backups/startup-*.db），不可移除。
@@ -76,10 +120,11 @@ fn bootstrap_state() -> (AppState, std::path::PathBuf) {
     checkpoints::sweep_orphans(&conn);
     let fts_dir = paths::fts_dir().expect("无法创建全文索引目录");
     let mut fts = fts::FtsIndex::open(&fts_dir).expect("全文索引初始化失败");
-    if migrated_from.is_some() {
-        // 新位置 cache 为空、库里版本标记却仍是最新：强制按库重建全文索引，
-        // 否则会对着空索引检索返回空结果（monavec 会在首次检索时自愈，无需干预）
-        kb::rebuild_index_now(&conn, &mut fts).expect("迁移后全文索引重建失败");
+    if migrated_from.is_some() || restore_applied {
+        // 新位置 / 恢复后的 cache 为空（或索引与库不一致），库里版本标记却可能仍是
+        // 最新：强制按库重建全文索引，否则会对着空索引检索返回空结果
+        // （monavec 缓存已在恢复时删除，首次检索按库自愈重建）
+        kb::rebuild_index_now(&conn, &mut fts).expect("迁移 / 恢复后全文索引重建失败");
     } else {
         // FTS 索引口径升级（分词 / 字段语义变化）后自动按库里切片重建一次
         kb::ensure_index_version(&conn, &mut fts).expect("全文索引版本校验失败");
@@ -163,6 +208,13 @@ pub fn run() {
             commands::app_cache_dir,
             commands::storage_info,
             commands::storage_migrate,
+            backup::backup_overview,
+            backup::backup_create,
+            backup::backup_export,
+            backup::backup_delete,
+            backup::backup_restore,
+            commands::config_audit_list,
+            commands::config_audit_clear,
             commands::fs_list_files,
             commands::fs_read_file,
             commands::fs_write_file,

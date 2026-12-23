@@ -1106,6 +1106,16 @@ impl SubagentHub {
         })
     }
 
+    /// 全局是否有运行中 / parked 的子代理（A-25 恢复备份前置守卫：
+    /// 恢复会替换库并重启，先拒绝仍在后台运行的子代理）
+    pub fn has_any_active(&self) -> bool {
+        let tasks = self.tasks.lock();
+        tasks.values().any(|task| {
+            let status = task.state.lock().status;
+            status == SubagentStatus::Running || status == SubagentStatus::Parked
+        })
+    }
+
     /// 本会话全部子代理（抽屉面板；started_at 降序）
     pub fn list(&self, session_id: &str, max: usize) -> Vec<SubagentListItem> {
         let tasks = self.tasks.lock();

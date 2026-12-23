@@ -2,6 +2,43 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-23 · 第五十六轮：A-25 收口——数据备份入口 + 供应商 / 模型配置审计
+
+**目标**：补完 A-25 剩余两项——① 设置 → 常规「数据备份」入口（列出 `data/backups/` 快照 + 一键导出 / 恢复）；② 供应商 / 模型配置变更审计留痕，用于定位「配置被重置」类问题。
+
+### 变更
+
+1. **备份与恢复（新 `src-tauri/src/backup.rs`）**
+   - `backup_overview` 扫描 `data/backups/*.db`（kind 按前缀 `startup / manual / pre-restore / projects-empty / providers-empty / other`，mtime 倒序，附大小）；`backup_create` 生成 `manual-*`（保留 20 份）；`backup_export` 用原生另存为导出；`backup_delete` 删除单份；`backup_restore` 拒绝生成中轮次 / 活跃子代理。
+   - 恢复走「重启切换」两段式（与 `storage_migrate` 同模式）：校验快照（只读 `quick_check` + 必备表）→ `wal_checkpoint(TRUNCATE)` → 建 `pre-restore-*` 安全留档（失败即取消）→ 原子写 `data/backups/.restore-pending.json` → `app.restart()`；下次启动在 `db::open` **之前** `apply_pending_restore`：复制快照到临时文件 → 删 WAL 边车 → 主库让位 / 临时文件落位（失败回滚）→ 清理 `cache/tantivy` 与 `cache/monavec`。启动时若恢复成功则强制 `kb::rebuild_index_now`（否则索引与恢复后的库不一致）；失败保留原库继续启动并留痕。
+   - 顺带修复 `storage_migrate` 只复制 db/docs/attachments 的缺口：补上 `data/backups` 与 `data/skills`（此前迁盘后备份列表为空、技能包丢失）。
+2. **配置变更审计（新 `src-tauri/src/audit.rs` + `config_audit` 表）**
+   - 保留最近 1000 条；`db_save_providers` 落库前读旧行做字段级 diff，审计与镜像同一事务提交：供应商增删改（名称 / 启停 / Base URL / 接口格式 / API Key）、模型增删改（启停 / 模型 ID / 类别 / 上下文窗口 / 最大输出 / 推理参数等，标量显示「旧 → 新」）；API Key 永不落明文（只记末四位）；忽略 `normalizeProvider` 补齐的默认字段与已废弃的 `reasoningLevelMappings`，避免升级首启噪声。
+   - `guard_empty_overwrite` 记录 `guard/blocked`（拦截）与 `guard/snapshot`（自动留档）；启动装载 `first_run` 加固为「`bootstrapped` 缺失 **且** 供应商为空」，标记缺失但已有供应商时不再播种出厂预设，并记 `guard/protect`——这正是「配置被重置」最常见的根因；恢复成功 / 失败写 `backup/restore` / `restore_failed`。
+   - 新 IPC `config_audit_list` / `config_audit_clear`。
+3. **前端**
+   - 新 `lib/backup-format.ts`（字节格式化 / 快照类型与审计分类徽标 / 时间格式化，6 项单测）；`types.ts` 增 `BackupEntry` / `BackupOverview` / `ConfigAuditEntry`；`tauri.ts` 增 7 个 IPC 封装。
+   - 新 `components/settings/data-backup.tsx`：常规页「数据备份」分组两行入口；快照弹窗（列表 + 立即创建 / 导出 / 恢复 / 删除，单弹窗内联确认避免 Dialog 嵌套，恢复中全屏遮罩）；配置变更记录弹窗（分类徽标 + 目标 + 详情 + 时间，刷新 / 清空）；恢复确认明确「只覆盖数据库、不动 docs / attachments / skills 文件、自动 pre-restore 留档、应用重启、运行中任务终止」。
+   - `settings-page.tsx` 导出 `SettingRow` / `GroupCard` 供子组件复用，常规页挂载 `DataBackupSection`。
+
+### 验证
+
+- 后端：`cargo test --lib` **347 passed / 4 ignored**（新增 15 项：audit 8 / backup 6 / first_run 1）；`cargo check` 0 警告；`rustfmt --check` 通过。
+- 前端：`npm test` **19 files / 165 passed**（新增 backup-format 6）；`npm run typecheck`、`npm run lint`（0/0）、`npm run build` 通过。
+
+### GUI 验收（待用户实测）
+
+- [ ] 常规 → 数据备份：列表含启动快照；立即创建出现手动快照；导出生成本地 `.db`；删除后列表刷新。
+- [ ] 恢复较早快照：应用自动重启，会话 / 项目 / 供应商回到快照时刻；恢复前状态多出 `pre-restore-*`；知识库检索仍可用。
+- [ ] 生成中发起恢复被拒绝并提示先停止。
+- [ ] 修改供应商名称 / 启停模型 / 改上下文窗口 / 改 API Key / 删除供应商：配置变更记录出现字段级条目，Key 仅末四位；重启后仍在。
+- [ ] 删除 kv `bootstrapped` 后重启：不再被出厂预设覆盖，记录出现「跳过出厂预设」。
+- [ ] 迁移存储根后：新位置备份列表与技能包均存在。
+
+### 待办
+
+- A-25 剩余 GUI 验收；其余按需（P3：B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 / A-15 等）。
+
 ## 2026-12-23 · 第五十五轮：子代理 UI 缺陷修复（时长 / 叙述归位 / 过程步骤补全）（2026-12-23 含 GUI 验收）
 
 **目标**：按用户实测反馈修复三件事——① 子代理使用时页面 UI 明显很脏；② 工作时长严重错误（过程块标题出现「工作完成 29966543分43秒」量级）；③ 子代理的内容处理叙述被放在正文输出而非工作过程。

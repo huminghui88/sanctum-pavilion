@@ -36,6 +36,7 @@ import {
 } from "lucide-react"
 
 import { AutomationsPanel } from "@/components/settings/automation/automations-panel"
+import { DataBackupSection } from "@/components/settings/data-backup"
 import { PermissionsPanel } from "@/components/settings/extension/permissions-panel"
 import { SkillsPanel } from "@/components/settings/extension/skills-panel"
 import { SubagentsPanel } from "@/components/settings/extension/subagents-panel"
@@ -296,7 +297,7 @@ export function GroupTitle({ title, desc }: { title: string; desc?: string }) {
   )
 }
 
-function SettingRow({
+export function SettingRow({
   label,
   desc,
   children,
@@ -323,7 +324,7 @@ function SettingRow({
   )
 }
 
-function GroupCard({ children }: { children: React.ReactNode }) {
+export function GroupCard({ children }: { children: React.ReactNode }) {
   return (
     <div className="lite overflow-hidden rounded-xl">{children}</div>
   )
@@ -558,6 +559,8 @@ function GeneralPanel() {
           </div>
         </div>
       </GroupCard>
+
+      <DataBackupSection />
 
       {migrating && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-black/45">

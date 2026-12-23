@@ -788,3 +788,58 @@ export type DocModelSettings = {
   /** 图片文字识别（OCR） */
   ocrModelId: string | null
 }
+
+/* ============ 数据备份与配置审计（A-25） ============ */
+
+/** 备份快照来源：启动 / 手动 / 恢复前留档 / 空覆盖留档（项目 / 供应商）/ 其它 */
+export type BackupKind =
+  | "startup"
+  | "manual"
+  | "pre-restore"
+  | "projects-empty"
+  | "providers-empty"
+  | "other"
+
+/** data/backups 下的一份数据库快照（仅 SQLite 数据库，不含 docs / attachments / skills 文件） */
+export type BackupEntry = {
+  name: string
+  kind: BackupKind
+  /** 文件修改时间（毫秒时间戳） */
+  createdAt: number
+  /** 字节数 */
+  size: number
+}
+
+export type BackupOverview = {
+  /** 备份目录绝对路径 */
+  dir: string
+  /** 时间倒序 */
+  entries: BackupEntry[]
+}
+
+/** 配置变更审计分类：供应商 / 模型 / 数据守护 / 备份操作 */
+export type ConfigAuditCategory = "provider" | "model" | "guard" | "backup"
+
+/** 配置变更审计动作（恢复失败用 restore_failed） */
+export type ConfigAuditAction =
+  | "create"
+  | "delete"
+  | "update"
+  | "blocked"
+  | "protect"
+  | "snapshot"
+  | "restore"
+  | "restore_failed"
+
+/** 一条配置变更记录（供应商 / 模型改动、空覆盖拦截、备份恢复） */
+export type ConfigAuditEntry = {
+  id: number
+  /** 毫秒时间戳 */
+  at: number
+  category: ConfigAuditCategory
+  action: ConfigAuditAction
+  /** 供应商名或「供应商 / 模型」展示名 */
+  target: string
+  /** 中文说明（字段级变更摘要，API Key 只含末四位） */
+  detail: string
+}

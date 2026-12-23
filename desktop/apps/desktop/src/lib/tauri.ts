@@ -3,6 +3,8 @@ import { Channel } from "@tauri-apps/api/core"
 import type { PreviewPayload } from "./doc-view"
 import type {
   AttachmentImportResult,
+  BackupOverview,
+  ConfigAuditEntry,
   DocFile,
   DocProcessEvent,
   DocProcessRun,
@@ -286,6 +288,46 @@ export function storageInfo(): Promise<StorageInfo> {
  */
 export function storageMigrate(newRoot: string): Promise<void> {
   return invoke<void>("storage_migrate", { newRoot })
+}
+
+/* ============ 数据备份与配置审计（A-25） ============ */
+
+/** 备份概览：data/backups 目录 + 快照列表（时间倒序） */
+export function backupOverview(): Promise<BackupOverview> {
+  return invoke<BackupOverview>("backup_overview")
+}
+
+/** 立即创建一份手动快照（manual-*，保留最近 20 份），返回最新列表 */
+export function backupCreate(): Promise<BackupOverview> {
+  return invoke<BackupOverview>("backup_create")
+}
+
+/** 导出快照到用户选择的位置；取消另存为返回 null */
+export function backupExport(name: string): Promise<string | null> {
+  return invoke<string | null>("backup_export", { name })
+}
+
+/** 删除一份快照，返回最新列表 */
+export function backupDelete(name: string): Promise<BackupOverview> {
+  return invoke<BackupOverview>("backup_delete", { name })
+}
+
+/**
+ * 恢复快照：后端校验 → 建 pre-restore 留档 → 写待恢复标记 → 重启应用。
+ * 成功后进程重启，Promise 通常不会 resolve；生成中 / 子代理运行中 / 快照无效才抛错。
+ */
+export function backupRestore(name: string): Promise<void> {
+  return invoke<void>("backup_restore", { name })
+}
+
+/** 配置变更审计（时间倒序；默认后端取最近 200 条） */
+export function configAuditList(limit?: number): Promise<ConfigAuditEntry[]> {
+  return invoke<ConfigAuditEntry[]>("config_audit_list", { limit })
+}
+
+/** 清空配置变更记录（不可恢复；不影响配置本身） */
+export function configAuditClear(): Promise<void> {
+  return invoke<void>("config_audit_clear")
 }
 
 /* ============ 供应商网络 ============ */

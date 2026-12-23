@@ -17,11 +17,13 @@ use crate::{agent, db, kb, net, permissions, AppState};
 /// 留档失败则拒绝本次清空——宁可不保存，也不能让灾难性写入落库。
 /// 背景：前端在空状态下镜像保存时，`DELETE FROM projects` 后无可插入，整表会被清空；
 /// 此后任何清空都会留下 `data/backups/` 快照。
+/// 拦截 / 留档均写配置审计（A-25，`label` 为「项目 / 供应商」）。
 fn guard_empty_overwrite(
     conn: &rusqlite::Connection,
     count_sql: &str,
     prefix: &str,
     incoming_len: usize,
+    label: &str,
 ) -> AppResult<()> {
     if incoming_len > 0 {
         return Ok(());
@@ -30,11 +32,36 @@ fn guard_empty_overwrite(
     if existing == 0 {
         return Ok(());
     }
-    let dir = crate::paths::backups_dir()
-        .map_err(|error| AppError::msg(format!("无法创建备份目录：{error}")))?;
-    db::backup_snapshot(conn, &dir, prefix, 12)
-        .ok_or_else(|| AppError::msg("清空前的自动备份失败，已阻止本次写入（避免数据丢失）"))?;
+    let dir = match crate::paths::backups_dir() {
+        Ok(dir) => dir,
+        Err(error) => {
+            let detail = format!(
+                "「{label}」全量镜像从 {existing} 条覆盖为空，且备份目录不可用，已阻止写入：{error}"
+            );
+            let _ = crate::audit::record(conn, "guard", "blocked", label, &detail);
+            return Err(AppError::msg(format!("无法创建备份目录：{error}")));
+        }
+    };
+    let Some(snapshot) = db::backup_snapshot(conn, &dir, prefix, 12) else {
+        let detail =
+            format!("「{label}」全量镜像从 {existing} 条覆盖为空，自动备份失败，已阻止写入");
+        let _ = crate::audit::record(conn, "guard", "blocked", label, &detail);
+        return Err(AppError::msg("清空前的自动备份失败，已阻止本次写入（避免数据丢失）"));
+    };
+    let name = snapshot
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let detail = format!("「{label}」全量镜像从 {existing} 条覆盖为空，已自动留档 {name}");
+    let _ = crate::audit::record(conn, "guard", "snapshot", label, &detail);
     Ok(())
+}
+
+/// 首次启动判定（A-25 加固）：`bootstrapped` 标记缺失 **且** 供应商表为空。
+/// 标记缺失但已有供应商（旧库 / 手工清理 kv / 外部替换库）时不得再播种出厂预设，
+/// 否则用户配置会被重置——这正是「配置被重置」最常见的根因。
+fn derive_first_run(bootstrapped_missing: bool, provider_count: i64) -> bool {
+    bootstrapped_missing && provider_count == 0
 }
 
 #[derive(Debug, Serialize)]
@@ -52,7 +79,19 @@ pub struct BootPayload {
 #[tauri::command]
 pub fn db_load_all(state: State<'_, AppState>) -> AppResult<BootPayload> {
     let conn = state.db.lock();
-    let first_run = db::kv_get(&conn, "bootstrapped")?.is_none();
+    let bootstrapped_missing = db::kv_get(&conn, "bootstrapped")?.is_none();
+    let provider_count: i64 =
+        conn.query_row("SELECT COUNT(*) FROM providers", [], |row| row.get(0))?;
+    let first_run = derive_first_run(bootstrapped_missing, provider_count);
+    // A-25：标记缺失但已有供应商——跳过出厂预设覆盖并留痕（配置被重置的根因）
+    if bootstrapped_missing && provider_count > 0 {
+        let detail = format!(
+            "bootstrapped 标记缺失但已有 {provider_count} 个供应商，已跳过出厂预设，保留现有配置"
+        );
+        let _ = crate::audit::record(&conn, "guard", "protect", "启动装载", &detail);
+        // 自愈补写标记：现有配置已视为完成引导，避免每次启动重复判定与留痕
+        let _ = db::kv_set(&conn, "bootstrapped", Some("1"));
+    }
     let projects =
         db::read_json_list(&conn, "SELECT data FROM projects ORDER BY position", [])?;
     let mut sessions: Vec<Value> = db::read_json_list(
@@ -99,6 +138,7 @@ pub fn db_save_projects(state: State<'_, AppState>, projects: Vec<Value>) -> App
         "SELECT COUNT(*) FROM projects",
         "projects-empty",
         projects.len(),
+        "项目",
     )?;
     let tx = conn.transaction()?;
     tx.execute("DELETE FROM projects", [])?;
@@ -226,7 +266,9 @@ pub fn db_delete_session(state: State<'_, AppState>, id: String) -> AppResult<()
     Ok(())
 }
 
-/// 供应商全量镜像（含模型配置；API Key 一并入库）
+/// 供应商全量镜像（含模型配置；API Key 一并入库）。
+/// A-25：落库前按旧行做字段级 diff，审计与镜像同一事务提交——空覆盖被拦截时
+/// 不会留下「已删除」的假记录。
 #[tauri::command]
 pub fn db_save_providers(state: State<'_, AppState>, providers: Vec<Value>) -> AppResult<()> {
     let mut conn = state.db.lock();
@@ -235,7 +277,11 @@ pub fn db_save_providers(state: State<'_, AppState>, providers: Vec<Value>) -> A
         "SELECT COUNT(*) FROM providers",
         "providers-empty",
         providers.len(),
+        "供应商",
     )?;
+    let previous: Vec<Value> =
+        db::read_json_list(&conn, "SELECT data FROM providers ORDER BY position", [])?;
+    let drafts = crate::audit::diff_providers(&previous, &providers);
     let tx = conn.transaction()?;
     tx.execute("DELETE FROM providers", [])?;
     for (position, provider) in providers.iter().enumerate() {
@@ -249,6 +295,7 @@ pub fn db_save_providers(state: State<'_, AppState>, providers: Vec<Value>) -> A
             [id, name, &(position as i64).to_string(), &serde_json::to_string(provider)?],
         )?;
     }
+    crate::audit::record_many(&tx, &drafts)?;
     tx.commit()?;
     Ok(())
 }
@@ -286,6 +333,23 @@ pub fn permission_rule_delete(
 ) -> AppResult<Vec<permissions::PermissionRule>> {
     let conn = state.db.lock();
     permissions::remove_rule(&conn, &id)
+}
+
+/// 配置变更审计（A-25）：按时间倒序读取（设置 → 常规 → 配置变更记录）。
+#[tauri::command]
+pub fn config_audit_list(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> AppResult<Vec<crate::audit::AuditEntry>> {
+    let conn = state.db.lock();
+    crate::audit::list(&conn, limit.unwrap_or(crate::audit::LIST_LIMIT))
+}
+
+/// 清空配置变更审计（不可恢复；仅清记录，不影响配置本身）。
+#[tauri::command]
+pub fn config_audit_clear(state: State<'_, AppState>) -> AppResult<()> {
+    let conn = state.db.lock();
+    crate::audit::clear(&conn)
 }
 
 /// 联网搜索引擎目录（A-29）：设置页按此渲染分组清单与默认开关。
@@ -1258,7 +1322,8 @@ pub async fn storage_migrate(
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
     }
 
-    // 复制 data/（sanctum.db + docs/ + attachments/）到新位置；cache/ 有意不复制
+    // 复制 data/（sanctum.db + docs/ + attachments/ + skills/ + backups/）到新位置；
+    // cache/ 有意不复制
     let old_for_copy = old_root.clone();
     let new_for_copy = new_path.clone();
     tokio::task::spawn_blocking(move || -> AppResult<()> {
@@ -1278,6 +1343,16 @@ pub async fn storage_migrate(
         let old_attachments = old_for_copy.join("data").join("attachments");
         if old_attachments.exists() {
             crate::paths::copy_dir_all(&old_attachments, &new_data.join("attachments"))?;
+        }
+        // 技能包附件（A-28）：scripts / references 与技能目录同址，属稳定数据
+        let old_skills = old_for_copy.join("data").join("skills");
+        if old_skills.exists() {
+            crate::paths::copy_dir_all(&old_skills, &new_data.join("skills"))?;
+        }
+        // 数据守护快照（A-25）：迁移后备份入口仍需可回溯，随 data 一起搬走
+        let old_backups = old_for_copy.join("data").join("backups");
+        if old_backups.exists() {
+            crate::paths::copy_dir_all(&old_backups, &new_data.join("backups"))?;
         }
         Ok(())
     })
@@ -2091,6 +2166,17 @@ fn _unused(_: AppError) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_run_requires_missing_marker_and_empty_providers() {
+        // 全新库：标记缺失 + 无供应商 → 首次启动（播种出厂预设）
+        assert!(derive_first_run(true, 0));
+        // 标记存在：无论有无供应商都不是首次启动
+        assert!(!derive_first_run(false, 0));
+        assert!(!derive_first_run(false, 5));
+        // A-25 加固：标记缺失但已有供应商（旧库 / kv 被清）不得再播种覆盖
+        assert!(!derive_first_run(true, 5));
+    }
 
     #[test]
     fn preview_payload_wire_shape() {

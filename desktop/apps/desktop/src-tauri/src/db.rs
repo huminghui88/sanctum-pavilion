@@ -93,6 +93,17 @@ pub(crate) fn init_schema(conn: &Connection) -> AppResult<()> {
           data     TEXT NOT NULL
         );
 
+        -- 配置变更审计（A-25）：供应商 / 模型配置的增删改、空覆盖拦截与备份
+        -- 恢复操作留痕，用于定位「配置被重置」类问题；保留条数见 audit::AUDIT_KEPT
+        CREATE TABLE IF NOT EXISTS config_audit (
+          id       INTEGER PRIMARY KEY AUTOINCREMENT,
+          at       INTEGER NOT NULL,
+          category TEXT NOT NULL,
+          action   TEXT NOT NULL,
+          target   TEXT NOT NULL,
+          detail   TEXT NOT NULL
+        );
+
         -- ============ 知识大脑 ============
 
         CREATE TABLE IF NOT EXISTS kb_bases (
