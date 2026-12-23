@@ -2,6 +2,29 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-23 · 第六十二轮：B-08 system prompt 稳定段缓存锚点（双 system 段 + 后置 user 附件，含 GUI 验收）
+
+**目标**：让供应商 prompt 缓存真正命中——此前每轮把日期 / 运行中后台任务 / 子代理运行时长 / 知识库范围 / 计划模式全量拼进同一条 system，任何一处变化都会改写前缀，成本与 TTFT 白付。口径对照 ZCode `context/builder.ts`（稳定段打 ephemeral、环境 / 日期走 meta_user）、`runtime/helpers/provider-request-messages.ts`（最后一条非 system 消息挂滚动缓存断点）与 `system-reminder/source.ts`（`<system-reminder>` 包裹的后置 user 附件）。
+
+### 变更
+
+1. **提示词分段（`agent/prompt.rs`）**：`build_system_prompt` 返回 `SystemPrompt { stable, dynamic, attachment }`。稳定段 = 身份 / 环境（日期已移除）/ 工作方式 / 交付文件契约 / 技能清单 / MCP 服务器 / 子代理类型与委派纪律 / 完成工作——同一会话内跨轮字节一致；动态段 = 知识库范围与作答纪律 / 「`/`」执行指令 / 计划模式——逐轮可变；后置附件 = 今日日期 / 任务清单 / 运行中后台任务（含 ID 与已运行时长）/ 运行中子代理。`PromptContext` 新增 `todos`；子代理变体走同一结构（全部内容进稳定段，日期进附件）。新增 `wrap_system_reminder`（`<system-reminder>` 包裹，嵌套标签中和为 `&lt;`）。
+2. **历史与投影（`ModelMessage` / `agent/history.rs`）**：枚举拆 `StableSystem` / `DynamicSystem` / `System`（中途压缩摘要）三变体；`split_system` 返回 `SystemProjection { stable, dynamic, mid }`。Anthropic 投影：`system` 改为 text 块数组——稳定段 / 动态段各带 `cache_control: {"type":"ephemeral"}`，动态块自带 `\n\n` 左边界，摘要块在后不带断点（单请求 3 个断点，留出额度）；消息部分新增 `apply_rolling_cache_breakpoint`，最后一条非 system 消息的末尾块打 ephemeral（字符串 content 提升为 text 块数组，tool_result 折叠消息落在末尾块）。OpenAI 兼容：不写缓存字段，`openai_text()` 按「稳定 → 动态 → 摘要」拼成单条 system 字符串，稳定段是字节前缀。
+3. **轮次拼接（`agent/loop.rs`）**：轮首压入稳定 / 动态两条 system；前端 turns 投影完之后再追加后置附件（`<system-reminder>` user 消息）——附件位于本轮请求末尾，下一轮历史在此截断，不会破坏更早的稳定前缀。reactive 超窗恢复的「保留 system 前缀」、消息 token 估算、`compact` 的 token / 摘要渲染同步覆盖三变体；`ModelStepRequest.system` 字段删除（system 只随历史首部携带）。
+4. **用量缓存明细**：`ModelStep` 新增 `cache_read_tokens` / `cache_write_tokens`；Anthropic `message_start.usage` 读取 `cache_read_input_tokens` / `cache_creation_input_tokens`，并把总量归一化为 `input_tokens + 读 + 写`（ZCode `ModelUsage.inputTokens` 口径，上下文压力 / 压缩阈值继续按总量）；OpenAI 兼容读取 `prompt_tokens_details.cached_tokens`（兼容 DeepSeek `prompt_cache_hit_tokens`）。`TurnUsage` / 前端 `TurnUsage` / `MessageStats` 新增 `cacheReadTokens` / `cacheWriteTokens`（跟随最后一步），消息「用量」弹层新增「缓存命中（占请求上下文百分比）/ 缓存写入」两行。
+5. **文档与测试**：新增/改写 Rust 单测 8 项——提示词稳定/动态/附件三分与跨轮稳定、`<system-reminder>` 标签中和、子代理无动态段、后台/子代理运行清单进附件、system 投影三分与断点位置、滚动断点提升 / 折叠 / 空历史、Anthropic wire（system 双块 + 断点 + usage 归一化）、OpenAI wire（稳定前缀 + cached_tokens）。
+6. **验收反馈修复（2026-12-23，Anthropic 格式 404）**：用户把魔搭 `Qwen/Qwen3.8-27B` 改为 Anthropic 格式后会话发起报 404。实测魔搭 `POST https://api-inference.modelscope.cn/v1/messages` 存在（401 鉴权），而 `POST .../messages` 为 404；根因是端点拼接自相矛盾——消息 / 视觉请求用 `{base}/messages`（Anthropic 官方 SDK 的 `base_url` 是根地址，正确路径应是 `/v1/messages`），模型列表却用 `{base}/v1/models`（Base URL 带 `/v1` 时变成 `/v1/v1/models`）。新增 `anthropic_endpoint(base, path)`：Base URL 以 `/v1` 结尾时直接追加、否则补 `/v1`，消息 / 视觉 / 模型列表三处统一走它（根地址与带 `/v1` 两种写法都可用）；HTTP 失败信息补实际 `POST {url}`（视觉转写同步），404 可直接定位是端点还是配置问题；设置 → 模型 → 供应商详情在 Anthropic 格式下补 Base URL 提示；新增端点归一化单测 1 项。
+
+### 验证
+
+- 后端：`cargo check --lib` 0 警告；`cargo test --lib` **371 passed / 4 ignored**（新增 9 项，含两条 mock HTTP wire 断言与端点归一化）。
+- 前端：`npm run typecheck` 0 错误；`npm run lint` 0/0；`npm test` **24 files / 194 passed**；`npm run build` 通过。
+- **GUI 验收（2026-12-23 用户实测通过）**：魔搭 Anthropic 格式（`Qwen/Qwen3.8-27B`，Base URL 填根地址或带 `/v1`）会话恢复正常；B-08 缓存锚点验收收口（Anthropic 第二轮缓存命中与 TTFT、OpenAI 兼容缓存命中、历史轮 / 压缩摘要 / 计划模式切换 / 后台任务与子代理运行期间缓存不异常失效均按实测通过）。
+
+### 待办
+
+- 已收口；附件内联（A-05）目前只对最后一条 user 轮内联正文，带附件会话的下一轮会在该 user 消息处出现一次前缀分叉（system 前缀仍命中），如需完全 append-only 另立任务。
+
 ## 2026-12-23 · 第六十一轮：A-07 完整 PTY 档（portable-pty 常驻 shell + xterm，含 GUI 验收）
 
 **目标**：把 A-07 从「一命令一进程」轻量档升级为完整 PTY：常驻 shell、stdin、resize、交互式程序与真实 ANSI。实现口径对照 ZCode `packages/services/src/terminal/terminalService.ts` 与 `packages/ui/src/terminal/TerminalSession.tsx`；按用户决策采用「关闭抽屉保活、显式关终端页签才杀进程」的生命周期。

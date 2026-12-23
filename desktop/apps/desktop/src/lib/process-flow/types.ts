@@ -435,6 +435,11 @@ export type TurnUsage = {
   inputTokens: number
   /** 全轮各模型步之和 */
   outputTokens: number
+  /** 最后一步的缓存命中输入 tokens（B-08：Anthropic cache_read_input_tokens /
+   *  OpenAI prompt_tokens_details.cached_tokens；未上报为 0） */
+  cacheReadTokens: number
+  /** 最后一步写入缓存的输入 tokens（Anthropic cache_creation_input_tokens；其它协议为 0） */
+  cacheWriteTokens: number
   approx: boolean
   /** 首 token 延迟（毫秒） */
   latencyMs: number

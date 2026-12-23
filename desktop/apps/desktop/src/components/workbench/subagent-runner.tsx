@@ -597,6 +597,8 @@ export function SubagentRunner({ children }: { children: React.ReactNode }) {
           : {
               inputTokens: turn.usage.inputTokens,
               outputTokens: turn.usage.outputTokens,
+              cacheReadTokens: turn.usage.cacheReadTokens || undefined,
+              cacheWriteTokens: turn.usage.cacheWriteTokens || undefined,
               roundInputTokens: 0,
               latencyMs: turn.usage.latencyMs,
               durationMs: turn.durationMs,

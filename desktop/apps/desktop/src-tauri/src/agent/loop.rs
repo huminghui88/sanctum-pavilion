@@ -188,6 +188,9 @@ struct TurnCtx<'a> {
     // 用量
     last_prompt_tokens: i64,
     total_output_tokens: i64,
+    /// 最后一步的缓存命中 / 写入输入 tokens（B-08：随 TurnUsage 上报呈现）
+    last_cache_read_tokens: i64,
+    last_cache_write_tokens: i64,
     approx_usage: bool,
     latency_ms: i64,
     // 产出
@@ -1713,12 +1716,19 @@ async fn reactive_summarize_history(
     })?;
 
     let before: i64 = ctx.history.iter().map(compact::history_message_tokens).sum();
-    // 开头连续 System 前缀原位保留（投影时合并进 system 字段）；上限钳到 keep_start
-    // 防「System 前缀长于保留区间」时 drain 重复带回
+    // 开头连续 system 前缀（稳定段 / 动态段 / 压缩摘要）原位保留；上限钳到
+    // keep_start 防「system 前缀长于保留区间」时 drain 重复带回
     let system_prefix = ctx
         .history
         .iter()
-        .take_while(|message| matches!(message, ModelMessage::System { .. }))
+        .take_while(|message| {
+            matches!(
+                message,
+                ModelMessage::StableSystem { .. }
+                    | ModelMessage::DynamicSystem { .. }
+                    | ModelMessage::System { .. }
+            )
+        })
         .count()
         .min(keep_start);
     let mut new_history: Vec<ModelMessage> = ctx.history[..system_prefix].to_vec();
@@ -1892,6 +1902,7 @@ pub(crate) async fn run_turn_with_sink(
         background_tasks: &background_tasks,
         subagent_types: &subagent_types,
         running_subagents: &running_subagents,
+        todos: &input.todos,
         subagent: subagent_prompt,
     });
 
@@ -1928,6 +1939,8 @@ pub(crate) async fn run_turn_with_sink(
         plan_step_id: None,
         last_prompt_tokens: 0,
         total_output_tokens: 0,
+        last_cache_read_tokens: 0,
+        last_cache_write_tokens: 0,
         approx_usage: true,
         latency_ms: 0,
         retrieval_records: Vec::new(),
@@ -1938,11 +1951,14 @@ pub(crate) async fn run_turn_with_sink(
         mcp_index,
     };
 
-    // 历史：轮首 system 提示词 + 前端 turns（压缩摘要 system 轮 / 历史 assistant /
-    // 本轮 user；投影时 system 消息统一合并进 system 字段）。
+    // 历史：轮首 system 提示词（B-08：稳定段 + 动态段两条消息，投影时按协议打
+    // 缓存断点）+ 前端 turns（压缩摘要 system 轮 / 历史 assistant / 本轮 user）。
     // 子代理续接轮（B-07）：最新 system + 上轮保存的完整历史（含工具往返）+
     // 新指令（单条 user，不经附件投影）。
-    ctx.history.push(ModelMessage::System { content: system });
+    ctx.history.push(ModelMessage::StableSystem { content: system.stable.clone() });
+    if !system.dynamic.trim().is_empty() {
+        ctx.history.push(ModelMessage::DynamicSystem { content: system.dynamic.clone() });
+    }
     if let Some(resume_history) = input.resume_history.as_ref() {
         ctx.history.extend(resume_history.iter().cloned());
         for turn in &input.turns {
@@ -2008,6 +2024,14 @@ pub(crate) async fn run_turn_with_sink(
                 }
             }
         }
+    }
+    // 后置 user 附件（B-08）：日期 / 任务清单 / 运行中后台任务 / 运行中子代理
+    // 作为 `<system-reminder>` 追加在本轮 user 消息之后——不进 system，避免逐轮
+    // 改写稳定前缀；下一轮回放时历史在这里截断，不会破坏更早的前缀。
+    if let Some(attachment) = system.attachment.as_deref().filter(|text| !text.trim().is_empty()) {
+        ctx.history.push(ModelMessage::User {
+            content: prompt::wrap_system_reminder(attachment),
+        });
     }
 
     let mut content = String::new();
@@ -2119,7 +2143,7 @@ pub(crate) async fn run_turn_with_sink(
         let request = ModelStepRequest {
             provider: input.provider.clone().unwrap_or_else(|| json!({})),
             model: input.model.clone().unwrap_or_else(|| json!({})),
-            system: String::new(), // system 提示词作为历史首条 System，投影时合并
+            // system 提示词在历史首部（稳定段 / 动态段），投影时按协议打缓存断点
             messages: ctx.history.clone(),
             tools: specs,
             thinking: input.thinking.clone(),
@@ -2225,6 +2249,9 @@ pub(crate) async fn run_turn_with_sink(
             }
             None => ctx.approx_usage = true,
         }
+        // 缓存命中 / 写入明细（B-08）：随 TurnUsage 上报，UI 用量明细可见
+        ctx.last_cache_read_tokens = step.cache_read_tokens.unwrap_or(0);
+        ctx.last_cache_write_tokens = step.cache_write_tokens.unwrap_or(0);
         if step.interrupted {
             interrupted = true;
             break;
@@ -2320,6 +2347,9 @@ pub(crate) async fn run_turn_with_sink(
             estimate_history_tokens(&ctx.history)
         },
         output_tokens: ctx.total_output_tokens,
+        // 缓存明细跟随最后一步（与 input_tokens 同口径锚点）
+        cache_read_tokens: ctx.last_cache_read_tokens,
+        cache_write_tokens: ctx.last_cache_write_tokens,
         approx: ctx.approx_usage,
         latency_ms: ctx.latency_ms,
     };
@@ -2441,7 +2471,10 @@ fn estimate_history_tokens(history: &[ModelMessage]) -> i64 {
 
 fn message_text(message: &ModelMessage) -> String {
     match message {
-        ModelMessage::System { content } | ModelMessage::User { content } => content.clone(),
+        ModelMessage::StableSystem { content }
+        | ModelMessage::DynamicSystem { content }
+        | ModelMessage::System { content }
+        | ModelMessage::User { content } => content.clone(),
         ModelMessage::Assistant { text, tool_calls, .. } => {
             let mut out = text.clone().unwrap_or_default();
             for call in tool_calls {

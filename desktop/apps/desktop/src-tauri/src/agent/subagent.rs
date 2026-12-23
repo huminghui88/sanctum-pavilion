@@ -835,7 +835,14 @@ impl SubagentHub {
             // 保存历史供续接（剥离首部连续 System——续接轮重建最新提示词）
             state.history = history
                 .iter()
-                .skip_while(|message| matches!(message, crate::net::ModelMessage::System { .. }))
+                .skip_while(|message| {
+                    matches!(
+                        message,
+                        crate::net::ModelMessage::StableSystem { .. }
+                            | crate::net::ModelMessage::DynamicSystem { .. }
+                            | crate::net::ModelMessage::System { .. }
+                    )
+                })
                 .cloned()
                 .collect();
             let mut notice = task.view_locked(&state);
@@ -881,7 +888,14 @@ impl SubagentHub {
             state.round += 1;
             state.history = history
                 .iter()
-                .skip_while(|message| matches!(message, crate::net::ModelMessage::System { .. }))
+                .skip_while(|message| {
+                    matches!(
+                        message,
+                        crate::net::ModelMessage::StableSystem { .. }
+                            | crate::net::ModelMessage::DynamicSystem { .. }
+                            | crate::net::ModelMessage::System { .. }
+                    )
+                })
                 .cloned()
                 .collect();
             let mut notice = task.view_locked(&state);
@@ -2136,6 +2150,8 @@ mod tests {
         let usage = TurnUsage {
             input_tokens: 10,
             output_tokens: 5,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
             approx: false,
             latency_ms: 1,
         };
@@ -2193,6 +2209,8 @@ mod tests {
         let usage = TurnUsage {
             input_tokens: 0,
             output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
             approx: true,
             latency_ms: 0,
         };

@@ -100,12 +100,23 @@ fn headers_map(headers: &[(String, String)]) -> reqwest::header::HeaderMap {
 
 /* ============ 模型列表与连通性 ============ */
 
+/// Anthropic 协议端点：兼容「根地址」与「带 /v1 的地址」两种 Base URL 写法。
+/// Anthropic 官方 SDK 的 `base_url` 默认是根地址（如 `https://api.anthropic.com`），
+/// 请求路径固定 `/v1/messages`；不少兼容网关（魔搭 / 智谱 Anthropic 入口等）的
+/// Base URL 则已含 `/v1`。已以 `/v1` 结尾时直接追加，否则补 `/v1`——否则
+/// 根地址会打到 `/messages`（404），带 `/v1` 的地址在模型列表会打到
+/// `/v1/v1/models`（同样 404）。
+fn anthropic_endpoint(base: &str, path: &str) -> String {
+    let root = base.strip_suffix("/v1").unwrap_or(base);
+    format!("{root}/v1/{path}")
+}
+
 fn models_endpoint(provider: &Value) -> AppResult<String> {
     let base = resolve_base_url(provider).ok_or_else(|| {
         AppError::msg("该供应商未配置接入端点（Base URL），且不在预设官方端点之列")
     })?;
     let url = if api_format(provider) == "anthropic-messages" {
-        format!("{base}/v1/models")
+        anthropic_endpoint(&base, "models")
     } else {
         format!("{base}/models")
     };
@@ -500,6 +511,13 @@ pub struct ThinkingBlock {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "role")]
 pub enum ModelMessage {
+    /// 稳定 system 段（B-08）：轮首第一条，同一会话内跨轮字节稳定——
+    /// Anthropic 打 `ephemeral` 缓存断点，OpenAI 兼容端点靠前缀稳定性自然命中
+    StableSystem { content: String },
+    /// 动态 system 段（B-08）：紧随稳定段，逐轮可变的配置（知识库范围 /
+    /// 执行指令 / 计划模式）；Anthropic 同样打缓存断点（轮内各步可复用）
+    DynamicSystem { content: String },
+    /// 中途 system（压缩摘要等）：并入 system 尾部，不单独打缓存断点
     System { content: String },
     User { content: String },
     Assistant {
@@ -522,11 +540,11 @@ pub struct ToolSpec {
     pub input_schema: Value,
 }
 
-/// 一次模型步请求
+/// 一次模型步请求（system 段随历史首部的 StableSystem / DynamicSystem 消息携带，
+/// 由 `history::split_system` 在投影时提取）
 pub struct ModelStepRequest {
     pub provider: Value,
     pub model: Value,
-    pub system: String,
     pub messages: Vec<ModelMessage>,
     pub tools: Vec<ToolSpec>,
     /// 思考档位（reasoningLevels 原文档位）
@@ -547,8 +565,16 @@ pub struct ModelStep {
     /// Anthropic 思考块签名（历史回放必需）
     pub reasoning_signature: Option<String>,
     pub tool_calls: Vec<ToolCall>,
-    /// (prompt_tokens, completion_tokens)
+    /// (prompt_tokens, completion_tokens)。
+    /// prompt 为「归一化总量」（对标 ZCode `ModelUsage.inputTokens`）：Anthropic
+    /// 已把 cache read / cache write 加回 `input_tokens`，OpenAI 的 `prompt_tokens`
+    /// 本身含缓存命中，上下文压力与压缩阈值按这个总量计算
     pub usage: Option<(i64, i64)>,
+    /// 缓存命中输入 tokens（Anthropic `cache_read_input_tokens` /
+    /// OpenAI `prompt_tokens_details.cached_tokens`；未上报为 None）
+    pub cache_read_tokens: Option<i64>,
+    /// 缓存写入输入 tokens（Anthropic `cache_creation_input_tokens`；其它协议不报）
+    pub cache_write_tokens: Option<i64>,
     /// 归一化终止原因："stop" | "tool_calls" | "length"
     pub finish_reason: Option<String>,
     pub interrupted: bool,
@@ -821,9 +847,8 @@ pub async fn aux_model_request(
     let request = ModelStepRequest {
         provider: provider.clone(),
         model: model_value,
-        system: String::new(),
         messages: vec![
-            ModelMessage::System { content: system.to_string() },
+            ModelMessage::StableSystem { content: system.to_string() },
             ModelMessage::User { content: text.to_string() },
         ],
         tools: Vec::new(),
@@ -917,24 +942,20 @@ async fn stream_attempt(
     let url;
     let mut body = serde_json::Map::new();
     body.insert("model".to_string(), json!(model_id));
-    // system 合并：请求前置 system + 历史中途中途插入的 system 消息（压缩摘要）
-    let (mid_system, messages) = crate::agent::history::split_system(messages);
-    let system = if mid_system.is_empty() {
-        request.system.clone()
-    } else if request.system.is_empty() {
-        mid_system
-    } else {
-        format!("{}\n\n{}", request.system, mid_system)
-    };
+    // system 投影（B-08）：稳定段 + 动态段 + 中途 system（压缩摘要）由
+    // `split_system` 提取；Anthropic 按块发送并给稳定 / 动态段打 ephemeral
+    // 缓存断点，OpenAI 兼容拼成单条 system 字符串（稳定段是字节前缀）
+    let (system, messages) = crate::agent::history::split_system(messages);
     if format == "anthropic-messages" {
         body.insert("max_tokens".to_string(), json!(max_tokens));
-        if !system.trim().is_empty() {
-            body.insert("system".to_string(), json!(system));
+        if !system.is_empty() {
+            body.insert("system".to_string(), Value::Array(system.anthropic_blocks()));
         }
-        body.insert(
-            "messages".to_string(),
-            Value::Array(crate::agent::history::project_messages_anthropic(&messages)),
-        );
+        let mut projected = crate::agent::history::project_messages_anthropic(&messages);
+        // 滚动缓存断点（对标 ZCode `finalizeLatestNonSystemMessageCacheControl`）：
+        // 断点挂在最后一条非 system 消息的末尾块，下一轮 / 下一步复用整段前缀
+        crate::agent::history::apply_rolling_cache_breakpoint(&mut projected);
+        body.insert("messages".to_string(), Value::Array(projected));
         if !request.tools.is_empty() {
             body.insert(
                 "tools".to_string(),
@@ -942,13 +963,14 @@ async fn stream_attempt(
             );
         }
         body.insert("stream".to_string(), json!(true));
-        url = format!("{base_url}/messages");
+        url = anthropic_endpoint(&base_url, "messages");
     } else {
         let mut message_values = Vec::new();
-        if !system.trim().is_empty() {
+        let system_text = system.openai_text();
+        if !system_text.trim().is_empty() {
             message_values.push(json!({
                 "role": "system",
-                "content": system,
+                "content": system_text,
             }));
         }
         message_values.extend(crate::agent::history::project_messages_openai(&messages));
@@ -1026,7 +1048,9 @@ async fn stream_attempt(
             format!("：{}", detail.chars().take(200).collect::<String>())
         };
         let mut failure = retry::classify_http_failure(code, &detail, retry_after);
-        failure.message = format!("请求失败（HTTP {code}）{suffix}{auth_hint}");
+        // 带上实际请求 URL：Base URL / 协议格式配错时（如 Anthropic 根地址少 /v1）
+        // 404 能一眼定位，而不是只看到供应商返回的模糊报文
+        failure.message = format!("请求失败（HTTP {code} · POST {url}）{suffix}{auth_hint}");
         return Err(retryable_or_final(failure));
     }
 
@@ -1098,6 +1122,8 @@ async fn parse_sse_stream(
     let mut anthropic_signature: Option<String> = None;
     let mut anthropic_input_tokens: Option<i64> = None;
     let mut anthropic_output_tokens: Option<i64> = None;
+    let mut anthropic_cache_read_tokens: Option<i64> = None;
+    let mut anthropic_cache_write_tokens: Option<i64> = None;
     let mut anthropic_stop_reason: Option<String> = None;
     let mut anthropic_ended = false;
 
@@ -1225,8 +1251,16 @@ async fn parse_sse_stream(
                         return Err(retryable_or_final(failure));
                     }
                     "message_start" => {
-                        anthropic_input_tokens = value
-                            .pointer("/message/usage/input_tokens")
+                        let usage = value.pointer("/message/usage");
+                        anthropic_input_tokens =
+                            usage.and_then(|u| u.get("input_tokens")).and_then(|v| v.as_i64());
+                        // B-08：缓存命中 / 写入是 input 的明细（Anthropic 只把
+                        // 未命中部分计入 input_tokens，总量在收尾时归一化）
+                        anthropic_cache_read_tokens = usage
+                            .and_then(|u| u.get("cache_read_input_tokens"))
+                            .and_then(|v| v.as_i64());
+                        anthropic_cache_write_tokens = usage
+                            .and_then(|u| u.get("cache_creation_input_tokens"))
                             .and_then(|v| v.as_i64());
                     }
                     "content_block_start" => {
@@ -1354,6 +1388,15 @@ async fn parse_sse_stream(
                 if input.is_some() || output.is_some() {
                     step.usage = Some((input.unwrap_or(0), output.unwrap_or(0)));
                 }
+                // B-08：缓存命中明细（OpenAI 规范 `prompt_tokens_details.cached_tokens`；
+                // DeepSeek 等兼容实现报 `prompt_cache_hit_tokens`）
+                let cached = usage_value
+                    .pointer("/prompt_tokens_details/cached_tokens")
+                    .and_then(|v| v.as_i64())
+                    .or_else(|| usage_value.get("prompt_cache_hit_tokens").and_then(|v| v.as_i64()));
+                if let Some(cached) = cached {
+                    step.cache_read_tokens = Some(cached);
+                }
             }
         }
     }
@@ -1394,10 +1437,16 @@ async fn parse_sse_stream(
             step.tool_calls.push(ToolCall { id: acc.id, name: acc.name, arguments });
         }
         step.reasoning_signature = anthropic_signature.filter(|s| !s.is_empty());
-        if let (Some(input), Some(output)) = (anthropic_input_tokens, anthropic_output_tokens) {
-            step.usage = Some((input, output));
-        } else if let Some(input) = anthropic_input_tokens {
-            step.usage = Some((input, anthropic_output_tokens.unwrap_or(0)));
+        step.cache_read_tokens = anthropic_cache_read_tokens;
+        step.cache_write_tokens = anthropic_cache_write_tokens;
+        // Anthropic 的 input_tokens 只含未命中部分：归一化总量 = 普通输入 +
+        // 缓存读取 + 缓存写入（对标 ZCode `ModelUsage.inputTokens` 口径，
+        // 上下文压力 / 压缩阈值直接用总量）
+        if let Some(input) = anthropic_input_tokens {
+            let total_input = input
+                .saturating_add(anthropic_cache_read_tokens.unwrap_or(0))
+                .saturating_add(anthropic_cache_write_tokens.unwrap_or(0));
+            step.usage = Some((total_input, anthropic_output_tokens.unwrap_or(0)));
         }
         step.finish_reason = anthropic_stop_reason.map(|reason| match reason.as_str() {
             "tool_use" => "tool_calls".to_string(),
@@ -1722,7 +1771,7 @@ pub async fn vision_transcribe(
         .ok_or_else(|| AppError::msg("视觉模型的供应商未配置接入端点（Base URL）"))?;
     let format = api_format(provider);
     let url = if format == "anthropic-messages" {
-        format!("{base}/messages")
+        anthropic_endpoint(&base, "messages")
     } else {
         format!("{base}/chat/completions")
     };
@@ -1751,7 +1800,7 @@ pub async fn vision_transcribe(
             format!("{provider_name} · {model_id}")
         };
         let mut message = format!(
-            "视觉转写失败（HTTP {}）{}（模型：{target}）",
+            "视觉转写失败（HTTP {} · POST {url}）{}（模型：{target}）",
             status.as_u16(),
             if detail.is_empty() {
                 String::new()
@@ -1847,6 +1896,44 @@ mod tests {
     fn estimate_tokens_cjk_heavy() {
         assert_eq!(estimate_tokens(""), 0);
         assert!(estimate_tokens("你好世界") >= 2);
+    }
+
+    /// Anthropic 端点拼接：根地址与带 /v1 的地址都归一到同一路径。
+    /// 回归背景：此前消息请求用 `{base}/messages`（根地址 → 404），模型列表
+    /// 用 `{base}/v1/models`（带 /v1 的地址 → /v1/v1/models 404），二者矛盾；
+    /// 实测魔搭 `https://api-inference.modelscope.cn/v1/messages` 存在。
+    #[test]
+    fn anthropic_endpoint_accepts_root_and_v1_base() {
+        assert_eq!(
+            anthropic_endpoint("https://api.anthropic.com", "messages"),
+            "https://api.anthropic.com/v1/messages"
+        );
+        assert_eq!(
+            anthropic_endpoint("https://api.anthropic.com/v1", "messages"),
+            "https://api.anthropic.com/v1/messages"
+        );
+        assert_eq!(
+            anthropic_endpoint("https://api-inference.modelscope.cn", "messages"),
+            "https://api-inference.modelscope.cn/v1/messages"
+        );
+        assert_eq!(
+            anthropic_endpoint("https://api-inference.modelscope.cn/v1", "messages"),
+            "https://api-inference.modelscope.cn/v1/messages"
+        );
+        // 带多级路径的兼容网关（智谱 Anthropic 入口形态）
+        assert_eq!(
+            anthropic_endpoint("https://open.bigmodel.cn/api/anthropic", "messages"),
+            "https://open.bigmodel.cn/api/anthropic/v1/messages"
+        );
+        assert_eq!(
+            anthropic_endpoint("https://open.bigmodel.cn/api/anthropic/v1", "models"),
+            "https://open.bigmodel.cn/api/anthropic/v1/models"
+        );
+        // 只剥一层 /v1（`/v1/v1` 属配置错误，不做无限归一）
+        assert_eq!(
+            anthropic_endpoint("https://example.com/v1/v1", "messages"),
+            "https://example.com/v1/v1/messages"
+        );
     }
 
     #[test]
@@ -1969,6 +2056,8 @@ mod tests {
     struct MockServer {
         base_url: String,
         requests: Arc<AtomicUsize>,
+        /// 每个连接的请求体（B-08 wire 断言：system 分块与缓存断点）
+        bodies: Arc<Mutex<Vec<String>>>,
         handle: Option<thread::JoinHandle<()>>,
     }
 
@@ -1980,7 +2069,9 @@ mod tests {
                 .set_nonblocking(true)
                 .expect("mock server nonblocking");
             let requests = Arc::new(AtomicUsize::new(0));
+            let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
             let counter = requests.clone();
+            let bodies_writer = bodies.clone();
             let handle = thread::spawn(move || {
                 let deadline = Instant::now() + Duration::from_secs(5);
                 let mut index = 0;
@@ -1989,7 +2080,10 @@ mod tests {
                         Ok((mut socket, _)) => {
                             // Windows 上 accept 出来的 socket 会继承 listener 的非阻塞模式
                             let _ = socket.set_nonblocking(false);
-                            read_http_request(&mut socket);
+                            let body = read_http_request(&mut socket);
+                            if let Ok(mut captured) = bodies_writer.lock() {
+                                captured.push(body);
+                            }
                             counter.fetch_add(1, Ordering::SeqCst);
                             let _ = socket.write_all(responses[index].as_bytes());
                             let _ = socket.flush();
@@ -2007,6 +2101,7 @@ mod tests {
             Self {
                 base_url: format!("http://{address}"),
                 requests,
+                bodies,
                 handle: Some(handle),
             }
         }
@@ -2020,13 +2115,14 @@ mod tests {
         }
     }
 
-    fn read_http_request(socket: &mut TcpStream) {
+    /// 读取一个 HTTP 请求，返回请求体（缺失时为空串）
+    fn read_http_request(socket: &mut TcpStream) -> String {
         let _ = socket.set_read_timeout(Some(Duration::from_secs(2)));
         let mut buffer = Vec::new();
         let mut temp = [0u8; 2048];
         loop {
             match socket.read(&mut temp) {
-                Ok(0) => return,
+                Ok(0) => return String::new(),
                 Ok(read) => {
                     buffer.extend_from_slice(&temp[..read]);
                     if let Some(position) = buffer
@@ -2045,15 +2141,16 @@ mod tests {
                         let mut remaining = length.saturating_sub(received);
                         while remaining > 0 {
                             match socket.read(&mut temp) {
-                                Ok(0) => return,
+                                Ok(0) => break,
                                 Ok(read) => remaining = remaining.saturating_sub(read),
-                                Err(_) => return,
+                                Err(_) => break,
                             }
                         }
-                        return;
+                        let body = &buffer[position + 4..];
+                        return String::from_utf8_lossy(body).into_owned();
                     }
                 }
-                Err(_) => return,
+                Err(_) => return String::new(),
             }
         }
     }
@@ -2077,7 +2174,6 @@ mod tests {
         ModelStepRequest {
             provider: provider.clone(),
             model: json!({ "modelId": "mock-model" }),
-            system: String::new(),
             messages: vec![ModelMessage::User {
                 content: "hi".to_string(),
             }],
@@ -2256,5 +2352,101 @@ mod tests {
             "退避应被 Notify 立即打断，实际 {:?}",
             started.elapsed()
         );
+    }
+
+    /* ============ B-08：system 缓存锚点 wire 断言 ============ */
+
+    /// Anthropic：system 拆稳定 / 动态两块并打 ephemeral 断点；最后一条消息
+    /// 末尾块带滚动断点；usage 归一化（cache read / write 计入 input 总量）。
+    #[tokio::test]
+    async fn anthropic_wire_marks_stable_system_and_rolling_breakpoint() {
+        let server = MockServer::new(vec![sse_response(&[
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":120,\"cache_read_input_tokens\":2048,\"cache_creation_input_tokens\":64}}}\n\n",
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":7}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        ])]);
+        let provider = json!({
+            "id": "mock",
+            "baseUrl": server.base_url,
+            "apiFormat": "anthropic-messages",
+        });
+        let mut request = mock_request(&provider);
+        request.messages = vec![
+            ModelMessage::StableSystem { content: "稳定段".into() },
+            ModelMessage::DynamicSystem { content: "动态段".into() },
+            ModelMessage::User { content: "你好".into() },
+        ];
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let step = stream_model_step(
+            &reqwest::Client::new(),
+            &request,
+            &|_event| {},
+            &cancelled,
+            None,
+        )
+        .await
+        .expect("mock 流应成功");
+        assert_eq!(step.text, "ok");
+        // 归一化总量 = input_tokens + cache_read + cache_creation（ZCode 口径）
+        assert_eq!(step.usage, Some((120 + 2048 + 64, 7)));
+        assert_eq!(step.cache_read_tokens, Some(2048));
+        assert_eq!(step.cache_write_tokens, Some(64));
+
+        let bodies = server.bodies.lock().unwrap();
+        let body: Value = serde_json::from_str(&bodies[0]).expect("请求体应可解析");
+        // system：稳定段 / 动态段各一块，均带 ephemeral 断点；动态块自带左边界
+        assert_eq!(body["system"][0]["text"], "稳定段");
+        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(body["system"][1]["text"], "\n\n动态段");
+        assert_eq!(body["system"][1]["cache_control"]["type"], "ephemeral");
+        // 消息历史不含 system；最后一条 user 末尾块带滚动断点
+        assert_eq!(body["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(body["messages"][0]["role"], "user");
+        assert_eq!(body["messages"][0]["content"][0]["text"], "你好");
+        assert_eq!(
+            body["messages"][0]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+    }
+
+    /// OpenAI 兼容：system 拼成单条字符串（稳定段在最前，自然前缀命中）；
+    /// `prompt_tokens_details.cached_tokens` 作为缓存命中明细上报。
+    #[tokio::test]
+    async fn openai_wire_keeps_stable_prefix_and_reads_cached_tokens() {
+        let server = MockServer::new(vec![sse_response(&[
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":5,\"prompt_tokens_details\":{\"cached_tokens\":64}}}\n\n",
+            "data: [DONE]\n\n",
+        ])]);
+        let provider = mock_provider(&server);
+        let mut request = mock_request(&provider);
+        request.messages = vec![
+            ModelMessage::StableSystem { content: "稳定段".into() },
+            ModelMessage::DynamicSystem { content: "动态段".into() },
+            ModelMessage::User { content: "你好".into() },
+        ];
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let step = stream_model_step(
+            &reqwest::Client::new(),
+            &request,
+            &|_event| {},
+            &cancelled,
+            None,
+        )
+        .await
+        .expect("mock 流应成功");
+        assert_eq!(step.text, "ok");
+        // prompt_tokens 本身含缓存命中：总量按原文，命中只作明细
+        assert_eq!(step.usage, Some((100, 5)));
+        assert_eq!(step.cache_read_tokens, Some(64));
+        assert_eq!(step.cache_write_tokens, None);
+
+        let bodies = server.bodies.lock().unwrap();
+        let body: Value = serde_json::from_str(&bodies[0]).expect("请求体应可解析");
+        assert_eq!(body["messages"][0]["role"], "system");
+        assert_eq!(body["messages"][0]["content"], "稳定段\n\n动态段");
+        // OpenAI 兼容不做缓存标记（靠前缀自然命中）
+        assert!(body["messages"][1].get("cache_control").is_none());
     }
 }

@@ -29,7 +29,14 @@ export async function runAgentFlow(input: AgentFlowInput): Promise<TurnResult> {
       todos: [],
       durationMs: 0,
       content: "",
-      usage: { inputTokens: 0, outputTokens: 0, approx: true, latencyMs: 0 },
+      usage: {
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        approx: true,
+        latencyMs: 0,
+      },
       written: [],
       toolsUnsupported: false,
     }

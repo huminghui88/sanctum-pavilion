@@ -1334,6 +1334,11 @@ function ProviderDetail({
             onChange={(event) => updateProvider(provider.id, { baseUrl: event.target.value })}
             placeholder="https://api.example.com/v1（托管 / 本地服务可留空）"
           />
+          {provider.apiFormat === "anthropic-messages" ? (
+            <span className="text-label leading-relaxed text-text-3">
+              Anthropic 协议可填根地址或带 /v1 的地址（请求自动补 /v1/messages、/v1/models）
+            </span>
+          ) : null}
         </div>
         <div className="flex min-w-0 flex-col gap-1.5">
           <span className="text-body-sm font-semibold text-text-2">API 格式</span>

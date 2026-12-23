@@ -41,6 +41,11 @@ export type MessageStats = {
   durationMs?: number
   /** 输出吞吐量（tokens/s） */
   throughput?: number
+  /** 缓存命中输入 tokens（B-08：Anthropic cache_read_input_tokens /
+   *  OpenAI prompt_tokens_details.cached_tokens；未上报时缺省） */
+  cacheReadTokens?: number
+  /** 写入缓存的输入 tokens（Anthropic cache_creation_input_tokens；其它协议缺省） */
+  cacheWriteTokens?: number
   /** tokens 为估算值（API 未返回 usage） */
   approx: boolean
   /** 生成被用户中断 */

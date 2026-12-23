@@ -211,6 +211,10 @@ function UsageChip({ message }: { message: ChatMessage }) {
   const output = Number.isFinite(stats.outputTokens) ? stats.outputTokens : 0
   const context = Number.isFinite(stats.inputTokens) ? stats.inputTokens : 0
   const total = input + output
+  // 缓存明细（B-08）：命中 / 写入是请求上下文（inputTokens 归一化总量）的拆分
+  const cacheRead = Number.isFinite(stats.cacheReadTokens) ? (stats.cacheReadTokens ?? 0) : 0
+  const cacheWrite = Number.isFinite(stats.cacheWriteTokens) ? (stats.cacheWriteTokens ?? 0) : 0
+  const cacheHitRate = context > 0 && cacheRead > 0 ? Math.round((cacheRead / context) * 100) : 0
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -246,6 +250,17 @@ function UsageChip({ message }: { message: ChatMessage }) {
           <UsageRow label="本轮输出" value={`${formatTokensCompact(output)} tok`} />
           {stats.roundInputTokens !== undefined && context > 0 ? (
             <UsageRow label="请求上下文" value={`${formatTokensCompact(context)} tok`} />
+          ) : null}
+          {cacheRead > 0 ? (
+            <UsageRow
+              label="缓存命中"
+              value={`${formatTokensCompact(cacheRead)} tok${
+                cacheHitRate > 0 ? `（${cacheHitRate}%）` : ""
+              }`}
+            />
+          ) : null}
+          {cacheWrite > 0 ? (
+            <UsageRow label="缓存写入" value={`${formatTokensCompact(cacheWrite)} tok`} />
           ) : null}
           {stats.throughput ? (
             <UsageRow label="输出速度（TPS）" value={`${stats.throughput} tok/s`} />
@@ -2892,6 +2907,9 @@ export function ChatView({
           : {
               inputTokens: turn.usage.inputTokens,
               outputTokens: turn.usage.outputTokens,
+              // 缓存命中 / 写入明细（B-08）：0 视为未上报，不落字段
+              cacheReadTokens: turn.usage.cacheReadTokens || undefined,
+              cacheWriteTokens: turn.usage.cacheWriteTokens || undefined,
               roundInputTokens,
               latencyMs: turn.usage.latencyMs,
               durationMs: turn.durationMs,

@@ -203,9 +203,10 @@ fn summarize_call_args(arguments: &Value) -> String {
 /// 单条消息的近似 tokens（microcompact 前后对比口径）
 pub fn history_message_tokens(message: &ModelMessage) -> i64 {
     match message {
-        ModelMessage::System { content } | ModelMessage::User { content } => {
-            estimate_tokens(content)
-        }
+        ModelMessage::StableSystem { content }
+        | ModelMessage::DynamicSystem { content }
+        | ModelMessage::System { content }
+        | ModelMessage::User { content } => estimate_tokens(content),
         ModelMessage::Assistant { text, tool_calls, .. } => {
             let text_tokens = text.as_deref().map_or(0, estimate_tokens);
             let calls_tokens: i64 = tool_calls
@@ -248,7 +249,9 @@ pub fn render_history_for_summary(history: &[ModelMessage]) -> String {
     let mut sections: Vec<String> = Vec::new();
     for message in history {
         match message {
-            ModelMessage::System { content } => {
+            ModelMessage::StableSystem { content }
+            | ModelMessage::DynamicSystem { content }
+            | ModelMessage::System { content } => {
                 sections.push(format!("[系统]\n{}", clip_for_summary(content)));
             }
             ModelMessage::User { content } => {
