@@ -237,6 +237,20 @@ function reduceOne(
 }
 
 /**
+ * 前端自造事件的聚合入口（B-07 子代理）：不经 seq 去重 / 乱序缓冲，直接按同一
+ * reducer 聚合——子代理的思考条目、追加指令条目由 SubagentRunner 在本地合成
+ * （后端 answer.* 信封之外没有对应 seq），lastSeq 保持不变。
+ */
+export function applyLocal(
+  state: ProcessState,
+  type: ProcessEnvelope["type"],
+  data: unknown,
+  t: number = Date.now()
+): ProcessState {
+  return reduceOne(state, { v: 1, sid: state.sessionId, seq: state.lastSeq, t, type, data }, t)
+}
+
+/**
  * rAF 合帧：把短时间内的多个 delta 合并为一次 state 更新。
  * rAF 在页面不可见或后台时会暂停，因此叠加一个 32ms 的 setTimeout 兜底，
  * 保证事件在任意前台状态下都会被消费（不丢帧、不卡死）。

@@ -99,7 +99,7 @@ export function ToolsPanel() {
     <>
       <PanelTitle
         title="工具"
-        desc="以下为系统内置工具（只读预览），可查看入参出参并试用；会话与专家可直接调用。"
+        desc="以下为系统内置工具（只读预览），可查看入参出参并试用；会话可直接调用。"
       />
 
       <div className="mb-3 flex items-center justify-end">

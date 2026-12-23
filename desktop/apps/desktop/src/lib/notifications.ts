@@ -47,6 +47,8 @@ export function notifyTurnFinished(params: {
   failed: boolean
   queued?: boolean
   scheduled?: boolean
+  /** 子代理终态（B-07） */
+  subagent?: { description: string; status: "completed" | "failed" | "cancelled" }
 }): void {
   void dispatch(turnNotificationPayload(params))
 }

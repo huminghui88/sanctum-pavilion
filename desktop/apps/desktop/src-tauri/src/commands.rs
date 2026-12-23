@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use tauri::State;
 use tauri_plugin_dialog::DialogExt;
 
+use crate::agent::TurnRuntime;
 use crate::error::{AppError, AppResult};
 use crate::{agent, db, kb, net, permissions, AppState};
 
@@ -212,6 +213,8 @@ pub fn db_save_sessions(state: State<'_, AppState>, sessions: Vec<Value>) -> App
 pub fn db_delete_session(state: State<'_, AppState>, id: String) -> AppResult<()> {
     // 后台任务随会话删除结束（B-06）：进程树同步终止，注册表条目与待注入通知清理
     state.background.shutdown_session(&id);
+    // 子代理随会话删除终止并清空（B-07）：活动子循环在下个检查点退出
+    state.subagents.shutdown_session(&id);
     {
         let conn = state.db.lock();
         conn.execute("DELETE FROM messages WHERE session_id = ?1", [&id])?;
@@ -328,7 +331,7 @@ pub async fn kb_search(
 
 /// 检索五阶段编排的可复用实现（agent 工作流进程内直调，绕开 IPC 与快照搬运）
 pub(crate) async fn run_search(
-    state: &AppState,
+    state: &TurnRuntime,
     input: &kb::SearchInput,
 ) -> AppResult<kb::SearchOutcome> {
     let client = state.client.clone();
@@ -1604,6 +1607,10 @@ pub fn session_rewind(
     if state.agents.lock().contains_key(&input.session_id) {
         return Err(AppError::msg("会话正在生成，无法回退；请先停止本轮"));
     }
+    // 子代理运行中 / parked 时拒绝（B-07）：子代理可能还在写同一批工作区文件
+    if state.subagents.has_running(&input.session_id) {
+        return Err(AppError::msg("会话仍有运行中的子代理，无法回退；请先在子代理卡片或抽屉面板中停止它们"));
+    }
     let scratch = crate::paths::agent_scratch_dir(&input.session_id).ok();
     let mut conn = state.db.lock();
     crate::checkpoints::rewind(&mut conn, &input, scratch.as_deref())
@@ -1627,6 +1634,11 @@ pub fn session_fork(
     }
     if state.agents.lock().contains_key(source_id) {
         return Err(AppError::msg("会话正在生成，无法创建分支；请先停止本轮"));
+    }
+    // 子代理运行中 / parked 时拒绝（B-07）：fork 的 scratch 复制可能读到
+    // 子代理正在写的文件
+    if state.subagents.has_running(source_id) {
+        return Err(AppError::msg("会话仍有运行中的子代理，无法创建分支；请先停止它们"));
     }
     {
         let conn = state.db.lock();
@@ -1889,19 +1901,66 @@ pub fn agent_steer(
 }
 
 /// 落定一轮工作流挂起的 HITL 审批（允许 / 跳过 / 拒绝）；
-/// ask_user_question 的问答请求经 answers 携带答案（`{ 题目: [选项...] }`）
+/// ask_user_question 的问答请求经 answers 携带答案（`{ 题目: [选项...] }`）。
+/// `target`（B-07 子代理透传）：Some(agentId) 时路由到该子代理的当前循环。
 #[tauri::command]
 pub fn agent_confirm(
     state: State<'_, AppState>,
     session_id: String,
     verdict: agent::protocol::ConfirmVerdict,
     answers: Option<serde_json::Value>,
+    target: Option<String>,
 ) -> AppResult<()> {
+    let response = agent::protocol::ConfirmResponse { verdict, answers };
+    if let Some(agent_id) = target {
+        // 子代理审批：校验归属后投递（不存在 / 跨会话静默忽略——循环可能已收口）
+        let _ = state.subagents.confirm(&session_id, &agent_id, response);
+        return Ok(());
+    }
     let entry = state.agents.lock().get(&session_id).cloned();
     if let Some(entry) = entry {
-        let _ = entry.confirm_tx.send(agent::protocol::ConfirmResponse { verdict, answers });
+        let _ = entry.confirm_tx.send(response);
     }
     Ok(())
+}
+
+/// 停止一个子代理（B-07）：活动循环在检查点收敛；parked 直接终态化
+#[tauri::command]
+pub fn agent_stop_subagent(
+    state: State<'_, AppState>,
+    session_id: String,
+    agent_id: String,
+) -> AppResult<()> {
+    state
+        .subagents
+        .stop(&session_id, &agent_id)
+        .map_err(AppError::msg)?;
+    Ok(())
+}
+
+/// 向子代理发送续接指令（B-07：抽屉面板 / 子代理消息卡的输入入口；与
+/// `send_to_subagent` 工具同一实现）。返回投递方式（steered / new_turn / resumed），
+/// 前端据此决定追加到当前轮还是开新轮。
+#[tauri::command]
+pub fn agent_send_to_subagent(
+    state: State<'_, AppState>,
+    session_id: String,
+    agent_id: String,
+    message: String,
+) -> AppResult<agent::subagent::SendDelivery> {
+    let hub = state.subagents.clone();
+    let runtime = state.turn_runtime();
+    hub.send_message(&hub, &runtime, &session_id, &agent_id, &message)
+        .map_err(AppError::msg)
+}
+
+/// 列出本会话的子代理（B-07 抽屉「子代理」页签：运行中 / parked / 终态）
+#[tauri::command]
+pub fn subagent_list(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> AppResult<Vec<agent::subagent::SubagentListItem>> {
+    Ok(state.subagents.list(&session_id, 50))
 }
 
 /// 中断进行中的工作流：置取消标记并唤醒挂在节奏 / 审批等待上的循环

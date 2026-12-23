@@ -75,6 +75,78 @@ export type ChatMessage = {
    * （`process` 里的 steer 步骤）；这里保留原文供下一轮历史回放使用。
    */
   steers?: string[]
+  /**
+   * 子代理运行消息（B-07）：存在即为「父会话里的一次子代理运行」——
+   * role 固定 assistant、content 为子代理最终报告。它只属于展示层：子代理结果
+   * 由后端以任务通知注入父轮，父 assistant 回放时已含结论，所以本消息不进
+   * 请求上下文（buildTurns / 上下文估算 / 压缩均跳过）。
+   */
+  subagent?: SubagentRunMeta
+}
+
+/* ============ 子代理（B-07：父智能体经 agent 工具委派的后台子任务） ============ */
+
+/** 子代理状态（与 Rust subagent::SubagentStatus::as_str 对齐） */
+export type SubagentRunStatus =
+  | "running"
+  /** 首轮结束但自己的后台任务仍在跑：后台任务结束后自动续轮（ZCode parked） */
+  | "parked"
+  | "completed"
+  | "failed"
+  | "cancelled"
+
+/** 子代理运行消息的元数据（ChatMessage.subagent） */
+export type SubagentRunMeta = {
+  agentId: string
+  agentType: string
+  description: string
+  /** 运行模型展示名（modelId；跟随会话时即会话模型） */
+  modelLabel?: string
+  /** 委派提示词（首轮；续接消息在 subagentTurns） */
+  prompt: string
+  /** 发起委派的父 assistant 消息 id */
+  parentMessageId: string
+  status: SubagentRunStatus
+  startedAt: number
+  endedAt?: number
+  /** 续接轮次（首轮为 1；send_to_subagent / 后台唤醒各 +1） */
+  round: number
+  toolUses?: number
+  /** 累计 tokens（后端 settled 载荷） */
+  totalTokens?: number
+  /** 失败原因（status === "failed"） */
+  error?: string
+  /** 被停止 / 失败前的中间报告 */
+  report?: string
+  /** 逐轮报告（首轮在 index 0；续接 / 后台唤醒每轮追加，消息卡按轮展示） */
+  reports?: string[]
+  /** 续接对话（父模型经 send_to_subagent 追加的消息；随消息持久化） */
+  subagentTurns?: SubagentTurn[]
+}
+
+/** 一次子代理续接（send_to_subagent） */
+export type SubagentTurn = {
+  message: string
+  at: number
+}
+
+/** 子代理类型的专属模型规则（B-07，对标 ZCode AgentProfile.modelSelection） */
+export type SubagentModelRule = {
+  /** 模型配置 id（ModelConfig.id） */
+  modelId: string
+  /** 思考档位（空 = 跟随会话档位） */
+  thinking: string
+}
+
+/**
+ * 子代理设置（kv 键 fangcun-subagents；与 Rust SubagentConfig 对齐，默认开启）。
+ * models 按类型键（内建 general-purpose / explore）配置专属模型；
+ * 缺省 = 跟随会话模型。模型在设置层统一决定，不进 agent 工具入参（ZCode 同口径）。
+ */
+export type SubagentSettings = {
+  version: 2
+  enabled: boolean
+  models: Record<string, SubagentModelRule>
 }
 
 /**
@@ -86,7 +158,7 @@ export type QueuedInput = {
   id: string
   /** 原文（含上下文 token，出队时重新解析为 refs） */
   text: string
-  /** 发送时解析的上下文引用（附件 / 文件 / 技能 / 专家 / 知识库） */
+  /** 发送时解析的上下文引用（附件 / 文件 / 技能 / 知识库） */
   refs: MessageContextRef[]
   createdAt: number
   /** queue = 下一轮执行；guide = 已请求注入当前轮，等待模型步边界 */
@@ -161,14 +233,14 @@ export type RetrievalHit = {
 /* ============ Composer 上下文引用（附件 / 项目文件 / 技能 / 知识库 / 执行指令） ============ */
 
 /** 上下文引用类别 */
-export type ContextRefKind = "attach" | "file" | "skill" | "expert" | "kb" | "command"
+export type ContextRefKind = "attach" | "file" | "skill" | "kb" | "command"
 
 /** 用户随消息携带的一条上下文引用：气泡内展示为 chip，请求时注入上下文说明 */
 export type MessageContextRef = {
   kind: ContextRefKind
   /** 展示名（附件 / 文件为路径，技能 / 知识库为名称，指令为中文名） */
   name: string
-  /** 数据标识（技能 / 知识库 / 专家 / 附件 id；用于去重与检索合并） */
+  /** 数据标识（技能 / 知识库 / 附件 id；用于去重与检索合并） */
   id?: string
   /** 辅助说明（指令描述 / 技能简介），tooltip 用 */
   desc?: string
@@ -398,17 +470,7 @@ export type ContextUsageInfo = {
   messageTokens: number
 }
 
-/* ============ 扩展（设置页：专家 / 技能 / 工具） ============ */
-
-/** 专家：专注于某一领域的 Agent 配置（会话中可选用） */
-export type Expert = {
-  id: string
-  name: string
-  desc: string
-  /** 系统提示词（注入会话的人格与领域约束） */
-  prompt: string
-  createdAt: number
-}
+/* ============ 扩展（设置页：技能 / 工具） ============ */
 
 /** 技能来源：本地上传 SKILL.md / 本地上传 zip 包（技能广场已下线；存量 "hub" 数据在 UI 兜底为「导入技能」） */
 export type SkillSource = "local-md" | "local-zip"

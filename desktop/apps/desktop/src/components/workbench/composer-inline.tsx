@@ -1,6 +1,6 @@
 import * as React from "react"
 import { cn } from "cn"
-import { BookOpen, Bot, Paperclip, Sparkles, type LucideIcon } from "lucide-react"
+import { BookOpen, Paperclip, Sparkles, type LucideIcon } from "lucide-react"
 
 import {
   entryIcon,
@@ -80,14 +80,6 @@ export function pillMeta(segment: PillSegment): PillMeta {
         label: segment.name,
         title: `技能 · ${segment.name}`,
         color: "text-skill",
-        tint: PILL_TINT,
-      }
-    case "expert":
-      return {
-        Icon: Bot,
-        label: segment.name,
-        title: `专家 · ${segment.name}`,
-        color: "text-[#d97757]",
         tint: PILL_TINT,
       }
     case "kb":

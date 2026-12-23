@@ -13,8 +13,8 @@
 //!   按钮，也不会被任何规则命中（loop 侧另有 `Risk::High` 二次拦截）。
 //!
 //! 方寸阁增量：规则带确定性 id（ZCode 没有规则管理入口）；设置页据此查看 / 删除。
-//! 存储为 kv 单键 JSON（`fangcun-permission-rules`），与 `fangcun-experts` /
-//! `fangcun-mcp-servers` 同构——后端为权威读写方，前端经 IPC 查看 / 删除。
+//! 存储为 kv 单键 JSON（`fangcun-permission-rules`），与 `fangcun-mcp-servers`
+//! 同构——后端为权威读写方，前端经 IPC 查看 / 删除。
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -391,7 +391,7 @@ pub fn load_rules(conn: &Connection) -> Vec<PermissionRule> {
     let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
         return Vec::new();
     };
-    // 未知版本不猜语义（当前只有 v1）；缺 version 视为 v1（与 experts 的容错口径一致）
+    // 未知版本不猜语义（当前只有 v1）；缺 version 视为 v1（kv 存储的容错口径）
     let version = parsed
         .get("version")
         .and_then(Value::as_u64)

@@ -2,6 +2,7 @@ import * as React from "react"
 import { cn } from "cn"
 import {
   Activity,
+  Bot,
   Brain,
   Check,
   ChevronDown,
@@ -48,6 +49,29 @@ const KIND_ICON: Record<StepKind, LucideIcon> = {
   retry: RotateCw,
   background: Activity,
   steer: CornerDownRight,
+  subagent: Bot,
+}
+
+/** 子代理终态徽标（B-07）：agent 启动回执 / send_to_subagent 投递 / 完成通知结果卡 */
+const SUBAGENT_STATUS_CLASS: Record<string, string> = {
+  completed: "text-status-success",
+  failed: "text-status-danger",
+  cancelled: "text-text-3",
+  parked: "text-status-warning",
+}
+
+const SUBAGENT_STATUS_LABEL: Record<string, string> = {
+  completed: "已完成",
+  failed: "失败",
+  cancelled: "已停止",
+  parked: "等待后台任务",
+}
+
+/** send_to_subagent 投递方式 → 结果卡文案 */
+const DELIVERY_LABEL: Record<string, string> = {
+  steered: "已追加到当前轮",
+  new_turn: "已排入下一轮",
+  resumed: "已恢复运行",
 }
 
 /** 后台任务状态（B-06）：task_output / task_stop 步骤的 header 徽标 */
@@ -437,6 +461,58 @@ function StepBody({
         </div>
       )
 
+    case "subagent": {
+      // B-07：启动回执 / 续接投递 / 完成通知三类结果卡——类型 + 状态徽标，
+      // 正文为回执说明或子代理报告（限高内滚，完整报告在子代理消息卡）
+      const status = step.payload.subagentStatus
+      const text = cleanStepText(step.text, false).trim()
+      return (
+        <div className="mt-2 overflow-hidden rounded-md border border-border bg-surface-sunken">
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-border px-2.5 py-1.5 text-caption text-text-2">
+            {step.payload.agentType ? (
+              <span className="shrink-0 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 font-mono">
+                {step.payload.agentType}
+              </span>
+            ) : null}
+            {step.payload.background ? (
+              <span className="shrink-0 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 text-text-3">
+                后台
+              </span>
+            ) : null}
+            {step.payload.delivery ? (
+              <span className="shrink-0 font-medium text-status-info">
+                {DELIVERY_LABEL[step.payload.delivery] ?? step.payload.delivery}
+              </span>
+            ) : null}
+            {status ? (
+              <span
+                className={cn(
+                  "shrink-0 font-medium",
+                  SUBAGENT_STATUS_CLASS[status] ?? "text-text-3"
+                )}
+              >
+                {SUBAGENT_STATUS_LABEL[status] ?? status}
+              </span>
+            ) : null}
+            <span className="min-w-0 flex-1 truncate font-mono text-text-3" title={step.payload.agentId}>
+              {step.payload.agentId}
+            </span>
+          </div>
+          {typeof step.payload.toolUses === "number" ? (
+            <div className="border-b border-border px-2.5 py-1 text-caption text-text-3">
+              工具调用 {step.payload.toolUses} 次
+              {step.payload.hasBackground ? " · 仍在等待自己的后台任务" : ""}
+            </div>
+          ) : null}
+          {text ? (
+            <pre className="max-h-[220px] overflow-auto p-2.5 font-mono text-caption leading-relaxed whitespace-pre-wrap text-text-1">
+              {text}
+            </pre>
+          ) : null}
+        </div>
+      )
+    }
+
     default:
       return null
   }
@@ -613,8 +689,9 @@ function StepCardInner({
 
 /**
  * 说明条目（工具循环里模型步折回的中间叙述）：与思考不同，这是给用户读的
- * 连续文本——直接以正文平铺在工作过程里，不做折叠、不挂圆点，
- * 保证「我接下来要做什么」这类叙述的阅读连贯。
+ * 连续文本——不以折叠展示，也不挂圆点，保证「我接下来要做什么」这类叙述的
+ * 阅读连贯。左侧细线 + 「说明」小标把它与回复正文区分开（B-07 反馈收口：
+ * 没有标题时与正文肉眼难辨，用户误以为处理叙述混进了正文输出）。
  */
 function NarrationText({ step }: { step: ProcessStep }) {
   const running = step.status === "streaming" || step.status === "created"
@@ -625,8 +702,9 @@ function NarrationText({ step }: { step: ProcessStep }) {
     ) : null
   }
   return (
-    <div className="flex animate-in min-w-0 flex-col px-1 text-body-sm leading-relaxed whitespace-pre-wrap text-text-1 duration-(--duration-fast) ease-glass fade-in slide-in-from-bottom-1">
-      <span>
+    <div className="flex animate-in min-w-0 flex-col gap-0.5 border-l-2 border-border-strong/50 py-0.5 pl-2.5 text-body-sm leading-relaxed text-text-2 duration-(--duration-fast) ease-glass fade-in slide-in-from-bottom-1">
+      <span className="text-caption font-medium text-text-3">说明</span>
+      <span className="whitespace-pre-wrap">
         {text}
         {running ? <StreamCursor /> : null}
       </span>
@@ -1073,18 +1151,21 @@ function BlockHeader({
   elapsedMs,
   expanded,
   onToggle,
+  label = "工作",
 }: {
   running: boolean
   elapsedMs: number
   expanded: boolean
   onToggle: () => void
+  /** 标题前缀（默认「工作」=父轮；子代理传「子代理工作」以示层级） */
+  label?: string
 }) {
   return (
     <button
       type="button"
       onClick={onToggle}
       aria-expanded={expanded}
-      aria-label={expanded ? "收起工作过程" : "展开工作过程"}
+      aria-label={expanded ? `收起${label}过程` : `展开${label}过程`}
       className="flex w-fit cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left text-body-sm transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
     >
       {running ? (
@@ -1096,7 +1177,7 @@ function BlockHeader({
       <span
         className={cn("font-medium", running ? "text-text-1" : "text-text-2")}
       >
-        {running ? "工作中" : "工作完成"} {formatDuration(elapsedMs)}
+        {running ? `${label}中` : `${label}完成`} {formatDuration(elapsedMs)}
       </span>
       <ChevronDown
         className={cn(
@@ -1125,6 +1206,7 @@ export function ProcessTimeline({
   startedAt,
   endedAt,
   onOpenFile,
+  label,
 }: {
   steps: ProcessStep[]
   expanded: boolean
@@ -1136,12 +1218,25 @@ export function ProcessTimeline({
   endedAt: number | null
   /** 过程文件点击预览（读 / 写步骤的路径 chip 变为按钮） */
   onOpenFile?: (path: string) => void
+  /** 标题前缀（子代理过程传「子代理工作」与父轮区分） */
+  label?: string
 }) {
   // 本轮仍在流式（活工作流且未落终态）即持续走秒：思考间隙、正文输出阶段
   // 计时都不冻结，替代原先「有步骤在流式才计时」造成的数值跳变
   const running = !!live && endedAt === null
   // 运行中走秒计时（useNow 每秒刷新；渲染期不允许直接读 Date.now()）
   const now = useNow(running)
+  // 起点兜底：升级前的历史数据可能没有 startedAt（0）——回退到最早步骤的起点；
+  // 仍无法确定时按 0 计，避免把「1970 年至今」算成本轮时长
+  const origin =
+    startedAt > 0
+      ? startedAt
+      : steps.reduce((min, step) => {
+          if (step.startedAt <= 0) {
+            return min
+          }
+          return min === 0 || step.startedAt < min ? step.startedAt : min
+        }, 0)
   if (steps.length === 0) {
     // 尚无任何后端步骤（大附件 / 长思考时首帧等待可达数分钟）：先给出运行中
     // 状态与计时，避免「发送后界面毫无反馈」的假死观感（步骤到达后自动切换）
@@ -1151,15 +1246,19 @@ export function ProcessTimeline({
     return (
       <BlockHeader
         running
-        elapsedMs={Math.max(0, now - startedAt)}
+        elapsedMs={origin > 0 ? Math.max(0, now - origin) : 0}
         expanded={false}
         onToggle={onExpand}
+        label={label}
       />
     )
   }
-  const elapsedMs = running
-    ? Math.max(0, now - startedAt)
-    : Math.max(0, (endedAt ?? startedAt) - startedAt)
+  const elapsedMs =
+    origin <= 0
+      ? 0
+      : running
+        ? Math.max(0, now - origin)
+        : Math.max(0, (endedAt ?? origin) - origin)
 
   if (!expanded) {
     return (
@@ -1168,6 +1267,7 @@ export function ProcessTimeline({
         elapsedMs={elapsedMs}
         expanded={false}
         onToggle={onExpand}
+        label={label}
       />
     )
   }
@@ -1180,6 +1280,7 @@ export function ProcessTimeline({
         elapsedMs={elapsedMs}
         expanded
         onToggle={onCollapse}
+        label={label}
       />
       <div className="flex flex-col gap-2.5">
         {entries.map((entry, i) =>

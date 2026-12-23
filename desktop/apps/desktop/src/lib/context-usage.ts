@@ -86,9 +86,16 @@ function stripRoundTokens(text: string): string {
 
 export function groupRounds(messages: ChatMessage[]): MessageRound[] {
   const rounds: MessageRound[] = []
+  // 子代理运行消息（B-07）不参与建轮：先收集，第二遍按 parentMessageId 挂到
+  // 发起委派的那条父消息所在轮（跨轮运行也回到原位），找不到父消息时退回末尾轮
+  const subagents: ChatMessage[] = []
   for (const message of messages) {
     // 压缩摘要不是一轮对话，按压缩时刻在轮次序列中定位渲染（不参与导航/删除）
     if (message.compaction) {
+      continue
+    }
+    if (message.subagent) {
+      subagents.push(message)
       continue
     }
     const last = rounds[rounds.length - 1]
@@ -105,6 +112,33 @@ export function groupRounds(messages: ChatMessage[]): MessageRound[] {
     } else {
       last.messages.push(message)
     }
+  }
+  // 第二遍：子代理运行消息挂回发起委派的那条父消息之后（并行子代理按开始时间
+  // 排序）；父消息已删除 / 缺失（旧数据）时追加到末尾轮
+  for (const subagent of subagents) {
+    const parentId = subagent.subagent?.parentMessageId
+    const owner = parentId
+      ? rounds.find((round) => round.messages.some((message) => message.id === parentId))
+      : undefined
+    if (!owner) {
+      const last = rounds[rounds.length - 1]
+      if (last) {
+        last.messages.push(subagent)
+      } else {
+        rounds.push({ key: subagent.id, messages: [subagent], title: "对话" })
+      }
+      continue
+    }
+    // 插到父消息之后、同父并列的子代理之后
+    let index = owner.messages.findIndex((message) => message.id === parentId) + 1
+    while (
+      index < owner.messages.length &&
+      owner.messages[index].subagent &&
+      owner.messages[index].subagent?.parentMessageId === parentId
+    ) {
+      index += 1
+    }
+    owner.messages.splice(index, 0, subagent)
   }
   return rounds
 }
@@ -130,6 +164,10 @@ export function attachmentTokens(refs: MessageContextRef[]): number {
 
 /** 单条消息计入上下文的 tokens（user 消息含「本轮上下文」说明行与附件正文估算） */
 export function messageTokens(message: ChatMessage): number {
+  // 子代理运行消息（B-07）不进请求上下文：报告已由父 assistant 回放携带
+  if (message.subagent) {
+    return 0
+  }
   if (message.role === "user" && message.contextRefs && message.contextRefs.length > 0) {
     return (
       estimateTokens(
@@ -160,6 +198,11 @@ export function buildTurns(
   for (const message of history) {
     if (message.compaction) {
       turns.push({ role: "system", content: message.content })
+      continue
+    }
+    // 子代理运行消息只属于展示层（B-07）：子代理结果已由后端以任务通知注入
+    // 父轮，父 assistant 回放时已含结论；再入史会重复且把子代理的话冒充成父模型
+    if (message.subagent) {
       continue
     }
     if (message.role === "user") {
@@ -207,6 +250,10 @@ export function buildTurns(
  * 即成为下一轮请求历史的一部分，统计口径与「下一刻的真实请求」一致）。
  */
 function countsTowardContext(message: ChatMessage): boolean {
+  // 子代理运行消息（B-07）不进请求上下文，也不计入估算
+  if (message.subagent) {
+    return false
+  }
   if (message.role === "user") {
     return true
   }

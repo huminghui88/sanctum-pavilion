@@ -25,6 +25,7 @@ use tokio::sync::{oneshot, Notify};
 
 use crate::agent::protocol::AgentRunInput;
 use crate::agent::tools::ToolOutcome;
+use crate::agent::TurnRuntime;
 use crate::AppState;
 
 /// Rust → 前端：请求打开 / 导航浏览器面板
@@ -147,7 +148,7 @@ pub struct VisionAnswer {
 /// - 会话模型支持图片输入 → 打开面板、截图、交给该模型识别；
 /// - 会话模型是文本模型 → 面板照常打开该页面，正文改走 `web_fetch`
 ///   （同一 SSRF 守卫），结果里明确写出「当前模型非视觉」，由模型转述给用户。
-pub async fn snapshot_tool(state: &AppState, input: &AgentRunInput, args: &Value) -> ToolOutcome {
+pub async fn snapshot_tool(state: &TurnRuntime, input: &AgentRunInput, args: &Value) -> ToolOutcome {
     let raw_url = args
         .get("url")
         .and_then(Value::as_str)
@@ -190,7 +191,7 @@ pub async fn snapshot_tool(state: &AppState, input: &AgentRunInput, args: &Value
 /// 文本模型的降级路线：只通知面板打开页面（不等待就绪、不截图），
 /// 正文经 web_fetch 抓取；结果首行明确「当前会话模型非视觉」。
 async fn fetch_fallback(
-    state: &AppState,
+    state: &TurnRuntime,
     input: &AgentRunInput,
     url: &str,
     question: &str,
@@ -238,7 +239,7 @@ async fn fetch_fallback(
 /// `plan` 已由调用方按会话模型解析；供应商明确报「不支持图片输入」时直接
 /// 返回可操作提示（没有第二个候选可换）。
 pub async fn snapshot(
-    state: &AppState,
+    state: &TurnRuntime,
     input: &AgentRunInput,
     url: &str,
     question: &str,
@@ -329,7 +330,7 @@ pub async fn snapshot(
 }
 
 /// 轮内取消通道：等待前端 / 截图期间用户点停止可立即返回（同 B-06）。
-fn current_abort(state: &AppState, session_id: &str) -> Option<(Arc<AtomicBool>, Arc<Notify>)> {
+fn current_abort(state: &TurnRuntime, session_id: &str) -> Option<(Arc<AtomicBool>, Arc<Notify>)> {
     let entry = state.agents.lock().get(session_id).cloned();
     entry.map(|entry| (entry.cancel, entry.notify))
 }

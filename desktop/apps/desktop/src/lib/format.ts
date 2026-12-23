@@ -81,8 +81,10 @@ export function formatDuration(ms: number): string {
   if (totalSeconds < 60) {
     return `${Math.round(totalSeconds * 10) / 10}秒`
   }
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = Math.round(totalSeconds % 60)
+  // 先取整总秒数再拆分钟数：避免 119.6s 这类边界被拆成「1分60秒」
+  const whole = Math.round(totalSeconds)
+  const minutes = Math.floor(whole / 60)
+  const seconds = whole % 60
   return `${minutes}分${seconds > 0 ? `${seconds}秒` : ""}`
 }
 

@@ -7,7 +7,8 @@ use std::collections::HashSet;
 use serde_json::{json, Value};
 
 use crate::kb;
-use crate::{commands, AppState};
+use crate::agent::TurnRuntime;
+use crate::commands;
 
 use crate::agent::protocol::{RetrievalHit, RetrievalRecord};
 
@@ -133,7 +134,7 @@ fn ready_docs(nodes: &[Value], base: &Value) -> Vec<String> {
 }
 
 /// kb_list：可用知识库清单（名称 + 文档数 + 描述）
-pub fn kb_list(state: &AppState, roots_unused: &[String]) -> ToolOutcome {
+pub fn kb_list(state: &TurnRuntime, roots_unused: &[String]) -> ToolOutcome {
     let _ = roots_unused;
     let snapshot = {
         let conn = state.db.lock();
@@ -163,7 +164,7 @@ pub fn kb_list(state: &AppState, roots_unused: &[String]) -> ToolOutcome {
 
 /// kb_search：执行检索（受上下文余量约束），命中装配分段全文并附作答纪律
 pub async fn kb_search(
-    state: &AppState,
+    state: &TurnRuntime,
     plan_base_ids: &[String],
     used_tokens: usize,
     context_window: Option<usize>,

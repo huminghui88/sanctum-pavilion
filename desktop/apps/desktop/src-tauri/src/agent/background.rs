@@ -26,7 +26,7 @@ use tokio::sync::Notify;
 use super::protocol::AgentRunInput;
 use super::tools::command::{self, ChunkHandler, StreamChunk};
 use super::tools::ToolOutcome;
-use crate::AppState;
+use crate::agent::TurnRuntime;
 
 /// 每任务输出环形缓冲上限（只保留尾部，避免长驻 dev server 吃内存）
 pub const RING_CAP_BYTES: usize = 256 * 1024;
@@ -216,6 +216,9 @@ struct TaskState {
 struct BackgroundTask {
     id: String,
     session_id: String,
+    /// 归属子代理（B-07）：子代理轮启动的后台命令按它做 parked 判定与
+    /// 完成回调路由；父会话轮启动的为 None
+    owner_agent_id: Option<String>,
     command: String,
     cancel: Arc<AtomicBool>,
     notify: Arc<Notify>,
@@ -261,8 +264,13 @@ impl BackgroundTask {
         self.state.lock().output.push(&text);
     }
 
-    /// 进程结束：归一状态；未 claim 时生成下轮通知（对标 ZCode claim 位）
-    fn finish(&self, outcome: command::StreamOutcome) {
+    /// 进程结束：归一状态；未 claim 时生成下轮通知（对标 ZCode claim 位）。
+    /// 归属子代理的任务结束后经 `on_finished` 回调（parked 唤醒路由，B-07）。
+    fn finish(
+        &self,
+        on_finished: Option<&FinishedCallback>,
+        outcome: command::StreamOutcome,
+    ) {
         let (status, error) = if outcome.cancelled {
             (TaskStatus::Cancelled, None)
         } else if outcome.timed_out {
@@ -278,29 +286,44 @@ impl BackgroundTask {
             }
         };
 
-        let mut state = self.state.lock();
-        if state.status != TaskStatus::Running {
-            return;
-        }
-        state.status = status;
-        state.exit_code = outcome.exit_code;
-        state.error = error.clone();
-        let finished_at = Instant::now();
-        state.finished_at = Some(finished_at);
-        let elapsed_ms = finished_at
-            .saturating_duration_since(state.started_at)
-            .as_millis()
-            .min(u64::MAX as u128) as u64;
-        if !state.notified {
-            state.notice = Some(format_notice(
-                &self.id,
-                &self.command,
-                status,
-                outcome.exit_code,
-                error.as_deref(),
-                elapsed_ms,
-            ));
-            state.notified = true;
+        let finished_info = {
+            let mut state = self.state.lock();
+            if state.status != TaskStatus::Running {
+                return;
+            }
+            let owner = self.owner_agent_id.clone();
+            state.status = status;
+            state.exit_code = outcome.exit_code;
+            state.error = error.clone();
+            let finished_at = Instant::now();
+            state.finished_at = Some(finished_at);
+            let elapsed_ms = finished_at
+                .saturating_duration_since(state.started_at)
+                .as_millis()
+                .min(u64::MAX as u128) as u64;
+            if !state.notified {
+                state.notice = Some(format_notice(
+                    &self.id,
+                    &self.command,
+                    status,
+                    outcome.exit_code,
+                    error.as_deref(),
+                    elapsed_ms,
+                ));
+                state.notified = true;
+            }
+            owner.map(|agent_id| super::subagent::BackgroundFinishedInfo {
+                task_id: self.id.clone(),
+                session_id: self.session_id.clone(),
+                owner_agent_id: Some(agent_id),
+                status: status.as_str(),
+                exit_code: outcome.exit_code,
+                error: error.clone(),
+                output_tail: tail_chars(state.output.text(), 2000),
+            })
+        };
+        if let (Some(info), Some(callback)) = (finished_info, on_finished) {
+            callback(&info);
         }
     }
 
@@ -323,9 +346,14 @@ impl BackgroundTask {
     }
 }
 
+/// 后台任务完成回调（B-07：归属子代理的任务结束后唤醒 parked 子代理）
+type FinishedCallback = Arc<dyn Fn(&super::subagent::BackgroundFinishedInfo) + Send + Sync>;
+
 /// 应用级后台任务注册表：与 `AppState` 同生命周期（内存，不跨重启）。
 pub struct BackgroundHub {
     tasks: Mutex<HashMap<String, Arc<BackgroundTask>>>,
+    /// 任务完成回调（lib.rs setup 注入：parked 子代理唤醒）
+    on_finished: Mutex<Option<FinishedCallback>>,
 }
 
 impl Default for BackgroundHub {
@@ -338,13 +366,22 @@ impl BackgroundHub {
     pub fn new() -> Self {
         Self {
             tasks: Mutex::new(HashMap::new()),
+            on_finished: Mutex::new(None),
         }
     }
 
+    /// 注入任务完成回调（setup 阶段一次；闭包持 TurnRuntime，经它路由到
+    /// SubagentHub::resume_from_background）
+    pub fn set_on_finished(&self, callback: FinishedCallback) {
+        *self.on_finished.lock() = Some(callback);
+    }
+
     /// 启动后台命令：同步 spawn（启动失败立即报错），随后异步采集输出与等待退出。
+    /// `owner_agent_id` 为 Some 时任务归属该子代理（B-07 parked 唤醒路由）。
     pub fn start(
         &self,
         session_id: &str,
+        owner_agent_id: Option<&str>,
         command: &str,
         cwd: &Path,
     ) -> Result<StartedTask, String> {
@@ -380,6 +417,7 @@ impl BackgroundHub {
         let task = Arc::new(BackgroundTask {
             id: id.clone(),
             session_id: session_id.to_string(),
+            owner_agent_id: owner_agent_id.map(str::to_string),
             command: command.to_string(),
             cancel: Arc::new(AtomicBool::new(false)),
             notify: Arc::new(Notify::new()),
@@ -403,6 +441,7 @@ impl BackgroundHub {
         let output_task = task.clone();
         let on_chunk: ChunkHandler = Arc::new(move |chunk| output_task.append(chunk));
         let finish_task = task.clone();
+        let on_finished = self.on_finished.lock().clone();
         handle.spawn(async move {
             let outcome = command::drive_streaming(
                 child,
@@ -413,13 +452,23 @@ impl BackgroundHub {
                 on_chunk,
             )
             .await;
-            finish_task.finish(outcome);
+            finish_task.finish(on_finished.as_ref(), outcome);
         });
 
         Ok(StartedTask {
             id,
             command: command.to_string(),
             cwd: cwd.to_string_lossy().into_owned(),
+        })
+    }
+
+    /// 本会话中该子代理拥有的运行中任务（B-07 parked 判定）
+    pub fn has_running_owned_by(&self, session_id: &str, agent_id: &str) -> bool {
+        let tasks = self.tasks.lock();
+        tasks.values().any(|task| {
+            task.session_id == session_id
+                && task.owner_agent_id.as_deref() == Some(agent_id)
+                && task.is_running()
         })
     }
 
@@ -655,14 +704,15 @@ impl Drop for BackgroundHub {
 
 /* ============ 工具入口 ============ */
 
-/// `run_command(run_in_background=true)` 的执行出口
+/// `run_command(run_in_background=true)` 的执行出口。
+/// 子代理轮启动的任务归属该子代理（`input.ownerAgentId`，B-07 parked 路由）。
 pub fn start_background_tool(
-    state: &AppState,
+    state: &TurnRuntime,
     input: &AgentRunInput,
     command: &str,
     cwd: &Path,
 ) -> ToolOutcome {
-    match state.background.start(&input.session_id, command, cwd) {
+    match state.background.start(&input.session_id, input.owner_agent_id.as_deref(), command, cwd) {
         Ok(started) => {
             let text = format!(
                 "后台任务已启动。\n- 任务 ID：{}\n- 命令：{}\n- 工作目录：{}\n\n用 task_output 读取输出（持续运行的服务用 block=false，不要反复阻塞等待）；用 task_stop 停止。任务结束时会通知你。",
@@ -687,7 +737,7 @@ pub fn start_background_tool(
 
 /// `task_output` 工具：读输出 / 等待终态
 pub async fn task_output_tool(
-    state: &AppState,
+    state: &TurnRuntime,
     input: &AgentRunInput,
     args: &Value,
 ) -> ToolOutcome {
@@ -705,11 +755,20 @@ pub async fn task_output_tool(
         .and_then(Value::as_u64)
         .unwrap_or(DEFAULT_READ_TIMEOUT_MS)
         .min(MAX_READ_TIMEOUT_MS);
-    // 本轮取消通道：block 等待期间用户点停止可立即返回（不引入 600s 卡死）
-    let abort = {
+    // 本轮取消通道：block 等待期间用户点停止可立即返回（不引入 600s 卡死）。
+    // 子代理轮优先取子代理自身的取消通道（B-07：父轮早已结束，agents 表无条目）
+    let abort = if let Some(owner) = input.owner_agent_id.as_deref() {
+        state
+            .subagents
+            .cancel_of(owner)
+            .map(|cancel| (cancel, state.subagents.notify_of(owner).unwrap_or_else(|| Arc::new(Notify::new()))))
+    } else {
+        None
+    }
+    .or_else(|| {
         let entry = state.agents.lock().get(&input.session_id).cloned();
         entry.map(|entry| (entry.cancel, entry.notify))
-    };
+    });
     let read = match state
         .background
         .read(
@@ -743,7 +802,7 @@ pub async fn task_output_tool(
 }
 
 /// `task_stop` 工具：停止后台任务（结束进程树）
-pub async fn task_stop_tool(state: &AppState, input: &AgentRunInput, args: &Value) -> ToolOutcome {
+pub async fn task_stop_tool(state: &TurnRuntime, input: &AgentRunInput, args: &Value) -> ToolOutcome {
     let task_id = args
         .get("task_id")
         .and_then(Value::as_str)
@@ -806,6 +865,21 @@ fn command_preview(command: &str, max_chars: usize) -> String {
     }
     let head: String = flat.chars().take(max.saturating_sub(1)).collect();
     format!("{head}…")
+}
+
+/// 跨模块共用的时长中文格式（B-07 子代理通知 / 提示词引用）
+pub fn format_duration_cn_pub(ms: u64) -> String {
+    format_duration_cn(ms)
+}
+
+/// 输出尾部截断（按字符取尾，UTF-8 安全；B-07 后台任务完成注入子代理用）
+fn tail_chars(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    let head: String = text.chars().skip(count - max_chars).collect();
+    format!("…{head}")
 }
 
 fn format_duration_cn(ms: u64) -> String {
@@ -1110,7 +1184,7 @@ mod tests {
     async fn background_echo_read_completes_and_claims_notice() {
         let hub = BackgroundHub::new();
         let started = hub
-            .start("s1", "echo sanctum-bg", &temp_cwd())
+            .start("s1", None, "echo sanctum-bg", &temp_cwd())
             .expect("后台启动应成功");
         let read = hub
             .read("s1", &started.id, true, Duration::from_secs(20), None)
@@ -1132,7 +1206,7 @@ mod tests {
     async fn background_notice_is_taken_once() {
         let hub = BackgroundHub::new();
         let started = hub
-            .start("s1", "echo sanctum-notice", &temp_cwd())
+            .start("s1", None, "echo sanctum-notice", &temp_cwd())
             .expect("后台启动应成功");
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
@@ -1162,7 +1236,7 @@ mod tests {
     async fn background_stop_cancels_task() {
         let hub = BackgroundHub::new();
         let started = hub
-            .start("s1", sleep_command(), &temp_cwd())
+            .start("s1", None, sleep_command(), &temp_cwd())
             .expect("后台启动应成功");
         tokio::time::sleep(Duration::from_millis(200)).await;
         let view = hub.stop("s1", &started.id).await.expect("停止应成功");
@@ -1179,7 +1253,7 @@ mod tests {
     async fn background_tasks_are_isolated_by_session() {
         let hub = BackgroundHub::new();
         let started = hub
-            .start("s1", "echo isolated", &temp_cwd())
+            .start("s1", None, "echo isolated", &temp_cwd())
             .expect("后台启动应成功");
         let error = hub
             .read("s2", &started.id, false, Duration::ZERO, None)
@@ -1194,7 +1268,7 @@ mod tests {
     async fn running_lines_list_only_running_tasks() {
         let hub = BackgroundHub::new();
         let started = hub
-            .start("s1", sleep_command(), &temp_cwd())
+            .start("s1", None, sleep_command(), &temp_cwd())
             .expect("后台启动应成功");
         let lines = hub.running_lines("s1", 8);
         assert_eq!(lines.len(), 1, "{lines:?}");

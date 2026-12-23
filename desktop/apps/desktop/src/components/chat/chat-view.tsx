@@ -5,9 +5,11 @@ import {
   Archive,
   ArrowDown,
   BookMarked,
+  Bot,
   Brain,
   Check,
   ChevronDown,
+  ChevronRight,
   Copy,
   Database,
   FileCode2,
@@ -20,6 +22,7 @@ import {
   Image,
   Lightbulb,
   ListChecks,
+  Loader2,
   MessagesSquare,
   Package,
   PanelRight,
@@ -129,7 +132,7 @@ import {
   THINKING_AUTO,
 } from "@/lib/model-thinking"
 import { runAgentFlow } from "@/lib/process-flow/agent-ipc"
-import { useProcessFlow } from "@/lib/process-flow/store"
+import { turnAllowAll, useProcessFlow } from "@/lib/process-flow/store"
 import type {
   ConfirmAnswers,
   ConfirmRequest,
@@ -143,6 +146,7 @@ import type {
 } from "@/lib/process-flow/types"
 import { toMessageProcess } from "@/lib/process-flow/types"
 import { ProcessTimeline } from "./process-timeline"
+import { SubagentMessageBlock } from "./subagent-message"
 import { QueueBar } from "./queue-bar"
 import { RewindDialog } from "./rewind-dialog"
 import { EditMessageDialog } from "./edit-message-dialog"
@@ -273,6 +277,7 @@ function MessageFooter({
   message,
   roundSize,
   busy,
+  locked,
   onEditUserMessage,
   onRewindRound,
   onForkRound,
@@ -281,6 +286,8 @@ function MessageFooter({
   message: ChatMessage
   roundSize: number
   busy: boolean
+  /** 轮次结构锁定（B-07：本轮有运行中 / parked 的子代理，编辑 / 回退 / 分支 / 删除一律禁用） */
+  locked?: boolean
   /** B-18：编辑最后一轮提问（仅最新 user 消息传入） */
   onEditUserMessage?: () => void
   onRewindRound: () => void
@@ -290,6 +297,7 @@ function MessageFooter({
   const { copied, copy } = useCopyToClipboard()
   const [confirmOpen, setConfirmOpen] = React.useState(false)
   const isUser = message.role === "user"
+  const lockedTitle = locked ? "本轮有子代理在后台运行，结束后再操作" : undefined
   return (
     <div
       className={cn(
@@ -314,8 +322,8 @@ function MessageFooter({
           variant="ghost"
           size="icon-xs"
           aria-label="编辑最后一轮提问"
-          title={busy ? "生成中无法编辑" : "编辑并重新发送"}
-          disabled={busy}
+          title={lockedTitle ?? (busy ? "生成中无法编辑" : "编辑并重新发送")}
+          disabled={busy || locked}
           onClick={onEditUserMessage}
           className="text-text-3"
         >
@@ -326,8 +334,8 @@ function MessageFooter({
         variant="ghost"
         size="icon-xs"
         aria-label="回退到本轮之前（可选恢复文件）"
-        title="回退到本轮之前"
-        disabled={busy}
+        title={lockedTitle ?? "回退到本轮之前"}
+        disabled={busy || locked}
         onClick={onRewindRound}
         className="text-text-3"
       >
@@ -337,8 +345,8 @@ function MessageFooter({
         variant="ghost"
         size="icon-xs"
         aria-label="从本轮创建分支会话"
-        title="从本轮创建分支"
-        disabled={busy}
+        title={lockedTitle ?? "从本轮创建分支"}
+        disabled={busy || locked}
         onClick={onForkRound}
         className="text-text-3"
       >
@@ -350,6 +358,8 @@ function MessageFooter({
             variant="ghost"
             size="icon-xs"
             aria-label={`删除消息 ${message.id} 所在轮次`}
+            title={lockedTitle}
+            disabled={locked}
             className="text-text-3 transition-colors hover:text-status-danger"
           >
             <Trash2 className="size-3.5" />
@@ -600,6 +610,7 @@ function RetrievalSources({
 function MessageRow({
   message,
   busy,
+  locked,
   roundSize,
   onRetry,
   onDeleteRound,
@@ -610,6 +621,8 @@ function MessageRow({
   onPreviewMermaid,
   liveProcess,
   confirmReq,
+  subagentConfirmNode,
+  onOpenSubagent,
   onOpenFile,
   onOpenChunkSource,
   onAttachClick,
@@ -618,6 +631,8 @@ function MessageRow({
 }: {
   message: ChatMessage
   busy: boolean
+  /** B-07：本轮有运行中 / parked 的子代理时锁定编辑 / 回退 / 分支 / 删除 */
+  locked?: boolean
   roundSize: number
   onRetry: (message: ChatMessage) => void
   onDeleteRound: () => void
@@ -633,6 +648,10 @@ function MessageRow({
   liveProcess?: LiveProcessBundle
   /** confirm 模式的待确认请求（渲染在活过程块下方） */
   confirmReq?: ActiveConfirm | null
+  /** B-07：来自本条子代理消息的审批卡（ChatView 按 origin 匹配后渲染） */
+  subagentConfirmNode?: React.ReactNode
+  /** B-07：点击子代理摘要行 → 打开抽屉「子代理」页签并选中该子代理 */
+  onOpenSubagent?: (agentId: string) => void
   /** 过程文件点击预览 */
   onOpenFile?: (path: string) => void
   /** 附件 pill 点击预览（A-05：附件库原件） */
@@ -701,12 +720,26 @@ function MessageRow({
           message={message}
           roundSize={roundSize}
           busy={busy}
+          locked={locked}
           onEditUserMessage={onEditMessage}
           onRewindRound={onRewindRound}
           onForkRound={onForkRound}
           onDeleteRound={onDeleteRound}
         />
       </div>
+    )
+  }
+
+  // 子代理运行消息（B-07）：单行摘要（类型 + 描述 + 状态 + 耗时），点击打开
+  // 右侧「子代理」抽屉查看完整过程与报告（对齐 ZCode Agent 行的单行摘要边界）；
+  // 审批卡按来源挂在它下方
+  if (message.subagent) {
+    return (
+      <SubagentMessageBlock
+        message={message}
+        confirmNode={subagentConfirmNode}
+        onOpenDetail={() => onOpenSubagent?.(message.subagent!.agentId)}
+      />
     )
   }
 
@@ -808,6 +841,7 @@ function MessageRow({
         message={message}
         roundSize={roundSize}
         busy={busy}
+        locked={locked}
         onRewindRound={onRewindRound}
         onForkRound={onForkRound}
         onDeleteRound={onDeleteRound}
@@ -1149,15 +1183,29 @@ function QuestionConfirmCard({ req }: { req: ActiveConfirm }) {
   )
 }
 
-/** 审批卡片分发：计划审批（info 色）、结构化问答（info 色）与变更前确认（警告色）视觉区分 */
+/** 审批卡片分发：计划审批（info 色）、结构化问答（info 色）与变更前确认（警告色）视觉区分。
+ *  来自子代理的审批（B-07 `req.origin`）顶部点明来源——它挂在发起它的子代理消息下方。 */
 function ConfirmCard({ req }: { req: ActiveConfirm }) {
-  if (req.kind === "question") {
-    return <QuestionConfirmCard req={req} />
-  }
-  return req.kind === "plan" ? (
+  const card = req.kind === "question" ? (
+    <QuestionConfirmCard req={req} />
+  ) : req.kind === "plan" ? (
     <PlanApprovalCard req={req} />
   ) : (
     <ChangeConfirmCard req={req} />
+  )
+  if (!req.origin) {
+    return card
+  }
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center gap-1.5 text-caption text-text-3">
+        <Bot className="size-3.5 text-accent" />
+        <span>
+          子代理「{req.origin.description}」（{req.origin.agentType}）请求确认——允许 / 拒绝作用于它的这次操作
+        </span>
+      </div>
+      {card}
+    </div>
   )
 }
 
@@ -1756,9 +1804,11 @@ export function ChatView({
       }
       const prefs = loadComposerPrefs()
       const wantedModelId = targetSession.modelId ?? prefs.modelId ?? null
-      const candidates = providers.flatMap((item) =>
-        item.models.map((config) => ({ provider: item, model: config }))
-      )
+      const candidates = providers
+        .filter((item) => item.enabled)
+        .flatMap((item) =>
+          item.models.map((config) => ({ provider: item, model: config }))
+        )
       const picked =
         candidates.find(
           ({ model: config }) =>
@@ -1873,8 +1923,8 @@ export function ChatView({
     return () => window.removeEventListener("resize", onResize)
   }, [drawerOpen, drawerFull, sidebarCollapsed])
   /** 「本轮不再询问」记忆（按会话索引：A-18 并行时一个会话的放行授权绝不外溢到
-   *  另一会话的审批；每轮生成开始时重置本会话） */
-  const allowAllRef = React.useRef<Record<string, boolean>>({})
+   *  另一会话的审批；每轮生成开始时重置本会话）。模块级共享：子代理续轮同读 */
+  const allowAllRef = turnAllowAll
   /** 输入框句柄（B-04：队列项「编辑」回填文本） */
   const composerRef = React.useRef<ComposerHandle>(null)
   const scrollRef = React.useRef<HTMLDivElement>(null)
@@ -2040,6 +2090,20 @@ export function ChatView({
     [messages]
   )
   const rounds = React.useMemo(() => groupRounds(messages), [messages])
+  /** 本会话的子代理运行消息（B-07 抽屉「子代理」页签数据源） */
+  const sessionSubagents = React.useMemo(
+    () => messages.filter((message) => message.subagent),
+    [messages]
+  )
+  /** B-07 活动条：本会话运行中 / parked 的子代理数（composer 上方提示 + 抽屉入口） */
+  const runningSubagentCount = React.useMemo(
+    () =>
+      sessionSubagents.filter(
+        (message) =>
+          message.subagent?.status === "running" || message.subagent?.status === "parked"
+      ).length,
+    [sessionSubagents]
+  )
   /** 最后一条真实 user 消息 id（B-18：只有它能进入编辑） */
   const latestUserId = React.useMemo(() => {
     for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -2538,9 +2602,6 @@ export function ChatView({
     const lastUserTurn = [...turns].reverse().find((turn) => turn.role === "user")
     const userText = lastUserTurn?.content ?? ""
     const userRefs = lastUserTurn?.refs ?? []
-    // 专家（A-03）：由本轮消息携带的 [name](expert:id) token 决定 persona 注入；
-    // 后端按 id 读 kv（删除专家自然回退无专家态）。取首个专家 token（前端单选约束）
-    const expertId = userRefs.find((ref) => ref.kind === "expert")?.id ?? null
     // 单轮输入口径：本轮新增内容（用户消息 + 随行引用文案 + 附件正文估算）。
     // 与 inputTokens（API 全量 prompt，上下文用量锚点）区分
     const roundInputBase = turnText({ role: "user", content: userText, refs: userRefs })
@@ -2676,7 +2737,6 @@ export function ChatView({
         reasoningLevelMappings: model.reasoningLevelMappings,
         turns,
         skills: enabledSkills,
-        expertId,
         todos: lastTodos,
         emit: liveEvent,
         signal: controller.signal,
@@ -2882,9 +2942,10 @@ export function ChatView({
           process: toMessageProcess(finalState, interrupted),
         })
       }
-      // 生成态与审批挂起清场（未决审批按「跳过」落定；只移除本会话，并行中的其它会话不受影响）
+      // 生成态与审批挂起清场（未决审批按「跳过」落定；只移除本会话，并行中的其它会话不受影响）。
+      // 子代理透传上来的审批（req.origin）不属于本轮，留给 SubagentRunner 收口（B-07）
       abortControllers.delete(sessionId)
-      clearSessionConfirm(sessionId)
+      clearSessionConfirm(sessionId, (req) => Boolean(req.origin))
       stopGeneratingSession(sessionId)
       // B-04：轮末队列收口（未注入的 guide 降级排队；仅正常完成自动出队）
       settleQueueAfterTurn(sessionId, interrupted || failed, drainedGuideIds)
@@ -3502,6 +3563,20 @@ export function ChatView({
       setDrawerOpen(true)
     },
     []
+  )
+
+  /** B-07：会话内子代理摘要行 → 打开「子代理」抽屉并选中该子代理。
+   *  seq 递增保证重复点击同一子代理也会重新聚焦（面板按 seq 消费）。 */
+  const [subagentFocus, setSubagentFocus] = React.useState<{
+    agentId: string
+    seq: number
+  } | null>(null)
+  const openSubagentDetail = React.useCallback(
+    (agentId: string) => {
+      setSubagentFocus((prev) => ({ agentId, seq: (prev?.seq ?? 0) + 1 }))
+      openDrawerTool("subagents")
+    },
+    [openDrawerTool]
   )
 
   // Ctrl+` 打开 / 聚焦终端页签，Ctrl+T 打开浏览器页签；设置页打开时不抢快捷键。
@@ -4336,6 +4411,11 @@ export function ChatView({
   /** 渲染一个对话轮次（批量管理模式带勾选框）：压缩卡片按时间位置拆前后两段共用 */
   const renderRound = (round: MessageRound) => {
     const selected = selectedRounds.has(round.key)
+    // B-07：本轮有运行中 / parked 的子代理时锁定轮次结构（它们的结果要回到这一轮）
+    const roundLocked = round.messages.some(
+      (message) =>
+        message.subagent?.status === "running" || message.subagent?.status === "parked"
+    )
     const block = (
       <div className="flex min-w-0 flex-1 flex-col gap-3">
         {round.messages.map((message) => (
@@ -4343,6 +4423,7 @@ export function ChatView({
             key={message.id}
             message={message}
             busy={busy}
+            locked={roundLocked}
             roundSize={round.messages.length}
             onRetry={handleRetry}
             onDeleteRound={() => deleteRound(round)}
@@ -4358,7 +4439,16 @@ export function ChatView({
             liveProcess={
               message.id === liveAssistantId ? liveProcessBundle : undefined
             }
-            confirmReq={message.id === liveAssistantId ? activeConfirm : null}
+            // 父轮活过程块只挂父轮自己的审批；子代理透传的挂到对应子代理消息下（B-07）
+            confirmReq={
+              message.id === liveAssistantId && !activeConfirm?.origin ? activeConfirm : null
+            }
+            subagentConfirmNode={
+              message.subagent && activeConfirm?.origin?.agentId === message.subagent.agentId ? (
+                <ConfirmCard req={activeConfirm} />
+              ) : null
+            }
+            onOpenSubagent={openSubagentDetail}
             onOpenFile={openWorkspaceFile}
             onOpenChunkSource={openChunkSource}
             onAttachClick={openAttachmentPreview}
@@ -4625,6 +4715,27 @@ export function ChatView({
             ) : (
               <footer className="shrink-0 px-6 pt-3 pb-4">
                 <div className="flex flex-col items-center gap-2">
+                  {/* B-07 活动条：后台子代理运行中时给出常驻提示与抽屉入口（对齐
+                      ZCode 的 Activity 胶囊——跨轮 / 上滚时也能感知后台任务） */}
+                  {runningSubagentCount > 0 ? (
+                    <div className="w-full max-w-[46rem]">
+                      <button
+                        type="button"
+                        onClick={() => openDrawerTool("subagents")}
+                        className="flex w-full items-center gap-2 rounded-lg border border-border bg-surface-tint px-3 py-1.5 text-left text-caption text-text-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover focus-visible:bg-surface-hover"
+                      >
+                        <Loader2 className="size-3.5 shrink-0 animate-spin text-status-info" />
+                        <span className="font-medium text-text-1">
+                          {runningSubagentCount} 个子代理运行中
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-text-3">
+                          完成后自动汇总到本会话
+                        </span>
+                        <span className="shrink-0 text-text-3">查看详情</span>
+                        <ChevronRight className="size-3 shrink-0 text-text-3" />
+                      </button>
+                    </div>
+                  ) : null}
                   {/* B-04：排队条（composer 上方）——队列项可编辑 / 删除 / 立即发送 */}
                   {session.queue && session.queue.length > 0 ? (
                     <div className="w-full max-w-[46rem]">
@@ -4684,6 +4795,8 @@ export function ChatView({
               full
               workspaceRoots={workspaceRoots}
               workspaceEntries={drawerWorkspaceEntries}
+              subagents={sessionSubagents}
+              subagentFocus={subagentFocus}
               onOpenWorkspaceFile={openWorkspaceFile}
               onNavigateFiles={navigateFilesTab}
               onOpenTool={openDrawerTool}
@@ -4704,6 +4817,8 @@ export function ChatView({
               browserNav={browserNav}
               workspaceRoots={workspaceRoots}
               workspaceEntries={drawerWorkspaceEntries}
+              subagents={sessionSubagents}
+              subagentFocus={subagentFocus}
               onOpenWorkspaceFile={openWorkspaceFile}
               onNavigateFiles={navigateFilesTab}
               onOpenTool={openDrawerTool}

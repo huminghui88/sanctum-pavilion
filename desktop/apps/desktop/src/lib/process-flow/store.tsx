@@ -16,6 +16,13 @@ const RECONNECT_BASE_MS = 800
 const RECONNECT_MAX_MS = 30_000
 const RECONNECT_MAX_TRIES = 8
 
+/**
+ * 「本轮不再询问」记忆（按会话索引；审批卡 onAllowAll 置位，每轮生成开始时重置）。
+ * 提升为模块级：ChatView 的 runTurn 与 SubagentRunner 的续轮（B-07）在同一会话上
+ * 串行，必须读写同一份——否则续轮里用户点「本轮不再询问」只放行一条。
+ */
+export const turnAllowAll: { current: Record<string, boolean> } = { current: {} }
+
 type ReconnectFn = (lastSeq: number) => Promise<void>
 
 /** 审批结论类型已上移至协议层（types.ts）；此处保留再导出以兼容既有引用 */
@@ -49,8 +56,9 @@ type ProcessFlowContextValue = {
     verdict: ConfirmVerdict,
     answers?: ConfirmAnswers
   ) => void
-  /** 清除某会话的审批请求（轮次结束兜底；未决时按「跳过」落定） */
-  clearSessionConfirm: (sessionId: string) => void
+  /** 清除某会话的审批请求（轮次结束兜底；未决时按「跳过」落定）。
+   *  `keep` 返回 true 的请求保留——父轮收场不误清子代理透传上来的审批（B-07） */
+  clearSessionConfirm: (sessionId: string, keep?: (req: ConfirmRequest) => boolean) => void
   /** 统一事件入口（去重/缓冲/聚合/流转） */
   push: (sessionId: string, envelope: ProcessEnvelope) => void
   /** 重置一段会话的过程流，等待真实事件 */
@@ -90,6 +98,8 @@ export function ProcessFlowProvider({ children }: { children: React.ReactNode })
   const confirmResolvers = React.useRef<Map<string, (resolution: ConfirmResolution) => void>>(
     new Map()
   )
+  /** 挂起审批的同步镜像（clearSessionConfirm 的 keep 守卫在事件回调里读，不等渲染提交） */
+  const pendingConfirmsRef = React.useRef<Record<string, SessionConfirmRequest>>({})
   /** 同步真值：事件先落到这里（可同步读取快照），再镜像给 React 渲染 */
   const statesRef = React.useRef<Record<string, ProcessState>>({})
   const reconnectRef = React.useRef<ReconnectFn | null>(null)
@@ -119,6 +129,7 @@ export function ProcessFlowProvider({ children }: { children: React.ReactNode })
     (sessionId: string, req: ConfirmRequest) => {
       return new Promise<ConfirmResolution>((resolve) => {
         confirmResolvers.current.set(sessionId, resolve)
+        pendingConfirmsRef.current = { ...pendingConfirmsRef.current, [sessionId]: { sessionId, req } }
         setPendingConfirms((current) => ({ ...current, [sessionId]: { sessionId, req } }))
         // B-22：审批等待系统通知（窗口在前台时 Rust 侧抑制）
         notifyConfirmWaiting({ taskId: sessionId, req })
@@ -129,6 +140,7 @@ export function ProcessFlowProvider({ children }: { children: React.ReactNode })
 
   const resolveSessionConfirm = React.useCallback(
     (sessionId: string, verdict: ConfirmVerdict, answers?: ConfirmAnswers) => {
+      delete pendingConfirmsRef.current[sessionId]
       setPendingConfirms((current) => {
         if (!(sessionId in current)) {
           return current
@@ -144,19 +156,27 @@ export function ProcessFlowProvider({ children }: { children: React.ReactNode })
     []
   )
 
-  const clearSessionConfirm = React.useCallback((sessionId: string) => {
-    setPendingConfirms((current) => {
-      if (!(sessionId in current)) {
-        return current
+  const clearSessionConfirm = React.useCallback(
+    (sessionId: string, keep?: (req: ConfirmRequest) => boolean) => {
+      // 保留的请求（子代理透传的审批）不动：resolver 与卡片都留给它的发起方
+      if (keep && pendingConfirmsRef.current[sessionId] && keep(pendingConfirmsRef.current[sessionId].req)) {
+        return
       }
-      const next = { ...current }
-      delete next[sessionId]
-      return next
-    })
-    const resolve = confirmResolvers.current.get(sessionId)
-    confirmResolvers.current.delete(sessionId)
-    resolve?.({ verdict: "skipped" })
-  }, [])
+      delete pendingConfirmsRef.current[sessionId]
+      setPendingConfirms((current) => {
+        if (!(sessionId in current)) {
+          return current
+        }
+        const next = { ...current }
+        delete next[sessionId]
+        return next
+      })
+      const resolve = confirmResolvers.current.get(sessionId)
+      confirmResolvers.current.delete(sessionId)
+      resolve?.({ verdict: "skipped" })
+    },
+    []
+  )
 
   const getDispatcher = React.useCallback(
     (sessionId: string) => {

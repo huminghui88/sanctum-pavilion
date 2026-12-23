@@ -8,7 +8,6 @@ import {
   ArrowLeft,
   Blocks,
   BookOpen,
-  Bot,
   Boxes,
   CalendarClock,
   Check,
@@ -22,6 +21,7 @@ import {
   Info,
   Loader2,
   Lock,
+  Network,
   Palette,
   Pencil,
   Plus,
@@ -35,10 +35,10 @@ import {
   Zap,
 } from "lucide-react"
 
-import { ExpertsPanel } from "@/components/settings/extension/experts-panel"
 import { AutomationsPanel } from "@/components/settings/automation/automations-panel"
 import { PermissionsPanel } from "@/components/settings/extension/permissions-panel"
 import { SkillsPanel } from "@/components/settings/extension/skills-panel"
+import { SubagentsPanel } from "@/components/settings/extension/subagents-panel"
 import { WebPanel } from "@/components/settings/extension/web-panel"
 import { KnowledgeBasesPanel } from "@/components/settings/knowledge/knowledge-bases-panel"
 import { KnowledgeDocsPanel } from "@/components/settings/knowledge/knowledge-docs-panel"
@@ -122,10 +122,10 @@ const SECTIONS: {
   {
     group: "扩展管理",
     items: [
-      { id: "experts", name: "专家", icon: Bot },
       { id: "skills", name: "技能", icon: Blocks },
       { id: "web", name: "联网", icon: Globe },
       { id: "permissions", name: "权限", icon: ShieldCheck },
+      { id: "subagents", name: "子代理", icon: Network },
     ],
   },
   {
@@ -257,10 +257,10 @@ export function SettingsPage({
             {active === "knowledge-docs" ? <KnowledgeDocsPanel /> : null}
             {active === "chunk-policies" ? <ChunkPoliciesPanel /> : null}
             {active === "recall-policies" ? <RecallPoliciesPanel /> : null}
-            {active === "experts" ? <ExpertsPanel /> : null}
             {active === "skills" ? <SkillsPanel /> : null}
             {active === "web" ? <WebPanel /> : null}
             {active === "permissions" ? <PermissionsPanel /> : null}
+            {active === "subagents" ? <SubagentsPanel /> : null}
             {active === "automations" ? <AutomationsPanel /> : null}
             {active === "about" ? <AboutPanel /> : null}
           </div>

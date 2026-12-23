@@ -51,6 +51,8 @@ export async function runAgentFlow(input: AgentFlowInput): Promise<TurnResult> {
               sessionId: input.sessionId,
               verdict: resolution.verdict,
               answers: resolution.answers ?? null,
+              // 子代理透传上来的审批（B-07）：回包需指明目标子代理的当前循环
+              target: req.origin?.agentId ?? null,
             }).catch(() => {
               // 循环可能已自然结束或被中断清理；回包尽力而为
             })
@@ -121,8 +123,8 @@ export async function runAgentFlow(input: AgentFlowInput): Promise<TurnResult> {
         reasoningLevelMappings: input.reasoningLevelMappings ?? null,
         turns: input.turns,
         skills: input.skills,
-        expertId: input.expertId ?? null,
         todos: input.todos ?? [],
+        autoContinue: input.autoContinue ?? false,
       },
       onEvent: channel,
     })

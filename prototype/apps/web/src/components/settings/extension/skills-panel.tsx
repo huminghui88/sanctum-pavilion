@@ -520,7 +520,7 @@ const TRANSPORT_LABELS: Record<McpTransport, string> = {
 const MCP_STEPS = [
   { title: "填写接入信息", desc: "外部服务提供的端点地址，或在本机启动它的命令。" },
   { title: "同步工具列表", desc: "连接后读取该服务暴露的工具及其入参。" },
-  { title: "会话中调用", desc: "已启用的服务器，其工具可被会话与专家直接调用。" },
+  { title: "会话中调用", desc: "已启用的服务器，其工具可被会话直接调用。" },
 ]
 
 function McpSection() {

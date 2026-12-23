@@ -111,6 +111,63 @@ describe("groupRounds", () => {
     expect(rounds[0].title).toBe("附件消息")
     expect(rounds[0].messages).toHaveLength(2)
   })
+
+  it("子代理消息挂回发起委派的父消息之后（跨轮运行不漂移）", () => {
+    const subagent = (id: string, parentMessageId: string) =>
+      msg({
+        role: "assistant",
+        content: "报告",
+        subagent: {
+          agentId: id,
+          agentType: "explore",
+          description: "调研",
+          prompt: "",
+          parentMessageId,
+          status: "running" as const,
+          startedAt: 1,
+          round: 1,
+        },
+      })
+    const rounds = groupRounds([
+      msg({ role: "user", content: "第一轮" }),
+      msg({ id: "a1", role: "assistant", content: "回答一" }),
+      subagent("sub-1", "a1"),
+      msg({ role: "user", content: "第二轮" }),
+      msg({ id: "a2", role: "assistant", content: "回答二" }),
+      // 子代理消息在数组里位于末尾（append 顺序），但属于第一轮
+      subagent("sub-2", "a1"),
+    ])
+
+    expect(rounds).toHaveLength(2)
+    expect(
+      rounds[0].messages.map((message) => message.subagent?.agentId ?? message.id)
+    ).toEqual([rounds[0].messages[0].id, "a1", "sub-1", "sub-2"])
+    expect(rounds[1].messages.map((message) => message.id)).toHaveLength(2)
+  })
+
+  it("父消息缺失时子代理消息追加到末尾轮", () => {
+    const rounds = groupRounds([
+      msg({ role: "user", content: "问题" }),
+      msg({
+        role: "assistant",
+        content: "报告",
+        subagent: {
+          agentId: "sub-x",
+          agentType: "explore",
+          description: "调研",
+          prompt: "",
+          parentMessageId: "deleted",
+          status: "completed" as const,
+          startedAt: 1,
+          round: 1,
+        },
+      }),
+    ])
+
+    expect(rounds).toHaveLength(1)
+    expect(rounds[0].messages).toHaveLength(2)
+    expect(rounds[0].messages[1].subagent?.agentId).toBe("sub-x")
+  })
 })
 
 describe("buildTurns", () => {

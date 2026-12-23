@@ -9,6 +9,7 @@ import { appendBootLog } from "@/lib/boot-log"
 import { ProcessFlowProvider } from "@/lib/process-flow/store"
 import { bootWorkbench, WorkbenchProvider } from "@/lib/store"
 import { AutomationRunner } from "@/components/workbench/automation-runner"
+import { SubagentRunner } from "@/components/workbench/subagent-runner"
 import { Workbench } from "@/components/workbench/workbench"
 
 /**
@@ -106,7 +107,9 @@ function AppShell() {
                 <Scene />
                 <div className="relative z-1 h-full">
                   <AutomationRunner>
-                    <Workbench />
+                    <SubagentRunner>
+                      <Workbench />
+                    </SubagentRunner>
                   </AutomationRunner>
                 </div>
               </div>

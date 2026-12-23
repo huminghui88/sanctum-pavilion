@@ -13,7 +13,6 @@ mod commands;
 mod db;
 mod doc;
 mod error;
-mod experts;
 mod fsops;
 mod fts;
 mod ingest;
@@ -34,25 +33,21 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use tauri::Manager;
 
+/// 子代理事件名（Rust → 前端 SubagentRunner；与 `lib/subagent-events.ts` 手工同步）
+pub const SUBAGENT_EVENT: &str = "subagent-event";
+
 pub struct AppState {
-    /// SQLite 元数据（项目 / 会话 / 消息 / 供应商 / 知识库配置 / kv）
-    pub db: Mutex<rusqlite::Connection>,
-    /// Tantivy 全文索引
-    pub fts: Mutex<fts::FtsIndex>,
-    /// MonaVec 向量索引（按 embedding 模型分库）
-    pub vectors: Mutex<vecs::VectorStore>,
-    /// 供应商 HTTP 客户端
-    pub client: reqwest::Client,
-    /// 进行中的智能体轮次（sessionId → 取消标记 + 审批应答通道）
-    pub agents: Mutex<HashMap<String, agent::AgentEntry>>,
-    /// 进行中的终端命令（runId → 取消句柄；A-07）
+    /// 智能体轮次 / 工具执行共用的运行时切片（子代理后台轮按值克隆，B-07）
+    runtime: agent::TurnRuntime,
+    /// 进行中的终端命令（runId → 取消句柄；A-07；终端面板专属，不进子代理切片）
     pub terminal_runs: Mutex<HashMap<String, terminal::TerminalHandle>>,
-    /// 跨轮存活的后台命令注册表（run_in_background / task_output / task_stop；B-06）
-    pub background: Arc<agent::background::BackgroundHub>,
-    /// 浏览器面板桥（B-26：前端几何回传 + 主 WebView2 截图）
-    pub browser: Arc<browser::BrowserBridge>,
-    /// MCP 服务器连接池（serverId → 常驻连接；A-01）
-    pub mcp: mcp::McpPool,
+}
+
+impl std::ops::Deref for AppState {
+    type Target = agent::TurnRuntime;
+    fn deref(&self) -> &Self::Target {
+        &self.runtime
+    }
 }
 
 /// 启动副作用装配（数据层初始化，见 run 内调用处注释）：
@@ -100,15 +95,18 @@ fn bootstrap_state() -> (AppState, std::path::PathBuf) {
     let webview_dir = paths::webview_dir().expect("无法创建 webview 数据目录");
 
     let state = AppState {
-        db: Mutex::new(conn),
-        fts: Mutex::new(fts),
-        vectors: Mutex::new(vectors),
-        client: reqwest::Client::new(),
-        agents: Mutex::new(HashMap::new()),
+        runtime: agent::TurnRuntime {
+            db: Arc::new(Mutex::new(conn)),
+            fts: Arc::new(Mutex::new(fts)),
+            vectors: Arc::new(Mutex::new(vectors)),
+            client: reqwest::Client::new(),
+            agents: Arc::new(Mutex::new(HashMap::new())),
+            background: Arc::new(agent::background::BackgroundHub::new()),
+            browser: Arc::new(browser::BrowserBridge::new()),
+            mcp: Arc::new(mcp::McpPool::new()),
+            subagents: Arc::new(agent::subagent::SubagentHub::new()),
+        },
         terminal_runs: Mutex::new(HashMap::new()),
-        background: Arc::new(agent::background::BackgroundHub::new()),
-        browser: Arc::new(browser::BrowserBridge::new()),
-        mcp: mcp::McpPool::new(),
     };
     (state, webview_dir)
 }
@@ -157,6 +155,9 @@ pub fn run() {
             commands::agent_abort,
             commands::agent_steer,
             commands::agent_aux_request,
+            commands::agent_stop_subagent,
+            commands::agent_send_to_subagent,
+            commands::subagent_list,
             terminal::terminal_run,
             terminal::terminal_kill,
             commands::app_cache_dir,
@@ -201,6 +202,16 @@ pub fn run() {
             };
             // B-26：浏览器桥需要主窗口句柄（截图 / 导航事件都经主 WebView）
             state.browser.attach(app.handle().clone());
+            // B-07：子代理事件广播需要 AppHandle；后台任务完成回调把 parked
+            // 子代理唤醒（闭包持运行时切片，独立于 AppState 借用）
+            state.subagents.attach(app.handle().clone());
+            {
+                let runtime = state.turn_runtime();
+                state.background.set_on_finished(Arc::new(move |info| {
+                    let hub = runtime.subagents.clone();
+                    hub.resume_from_background(&hub, &runtime, info);
+                }));
+            }
             app.manage(state);
             app.manage(shell::ShellState::new(close_behavior));
             // B-22：通知去重状态 + 点击回调；注册失败只记录日志（通知仍可展示，仅点击不导航）
@@ -235,9 +246,12 @@ pub fn run() {
 
     // B-06：真正退出（含托盘「退出」）时结束全部后台任务进程树；关窗隐藏到托盘
     // 不触发 Exit，后台任务按设计继续运行。`BackgroundHub::Drop` 再兜底一次。
+    // B-07：子代理注册表同步清空（活动子循环在下个检查点退出）。
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
-            app_handle.state::<AppState>().background.shutdown_all();
+            let state = app_handle.state::<AppState>();
+            state.background.shutdown_all();
+            state.subagents.shutdown_all();
         }
     });
 }

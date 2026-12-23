@@ -310,7 +310,6 @@ export function AutomationRunner({ children }: { children: React.ReactNode }) {
           reasoningLevelMappings: target.model.reasoningLevelMappings,
           turns: buildTurns([], automation.prompt, []),
           skills: enabledSkills,
-          expertId: null,
           todos: [],
           emit: liveEvent,
           signal: controller.signal,

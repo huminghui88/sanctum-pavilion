@@ -242,12 +242,11 @@ Mock 供应商：BigModel（个人）· 阿里云百炼（API）· 魔塔部署�
 | 外观 · 界面缩放 | **50% / 75% / 100%（默认）/ 125% / 150%** 下拉；以根 `font-size`（rem 基准）缩放全局 UI，即时生效、localStorage 记忆 |
 | 外观 · **主题预览** | 双卡片并排（宣纸 / 玄墨），各含**迷你工作台缩影**（方印、新建任务按钮、模式 chip、任务列表条、composer）—— 缩影始终以各自主题配色绘制，不受当前全局主题影响；当前主题卡片标记「当前生效」朱砂角标 + 朱砂描边，**点击卡片可快速切换主题** |
 | **模型** | 双栏管理面板：左栏「供应商」**平铺列表**（色点 + 名称 + 启用状态点，不区分内置/自定义）；右栏详情 —— 头部（色点+名称+启用 Switch+⋯ 菜单：重命名/删除）、接入配置（Base URL / API 格式下拉 / API Key 密码框，托管/本地服务可留空）、模型列表（**类别徽章** + 名称 + 角标 + 上下文/维度/TopN 徽章 + **测试连接**（Zap，**真实 GET /models 探活**：成功含往返延迟与服务端模型数、模型是否在列表中；401/403 鉴权失败、404 端点不支持、超时 10s、CORS 提示）/ 编辑 / 删除 / 启用 Switch）；操作行「**同步模型**」（**真实拉取 GET /models**，解析 `data[].id` 映射为模型草稿，类别按命名启发式推断（embedding/rerank/ocr/vision 关键词），失败弹窗内红卡显示原因 + 重试；多选批量入库，**已存在的同 modelId 模型标记「已在列表」禁选，不被覆盖**）+「+ 添加模型」；添加/编辑模型弹窗含**类别 chips（LLM/VLM/OCR/Embedding/Reranker，参数组随类别切换）**：生成类（智能配置 toggle、模型 ID、上下文窗口、最大输出 Token、高级折叠：**思考配置模板下拉（用户自选口径：不配置 / 各家族预设 / 自定义，选中预填档位与映射，可继续编辑；不再按模型 ID 自动识别或预填）**/ 输入类型/模型能力/推理等级 chips/档位参数映射/推理参数映射 JSON，VLM 锁定 text+image）、OCR（输入类型 图片/PDF + 识别语言多选）、Embedding（向量化模态 文本 / 文本+视觉、向量维度、最大输入 Token、批量条数）、Reranker（最大输入 Token、批量条数、Top N）。数据持久化 localStorage（`fangcun-providers`），与会话模型选择**实时联动**（聊天仅显示生成类 LLM/VLM） |
-| **扩展** | 面板顶部二级页签：**专家 / 技能 / 工具** —— 见下方「扩展面板」小节 |
+| **扩展** | 面板顶部二级页签：**技能 / 工具** —— 见下方「扩展面板」小节 |
 | 关于 | 应用（方寸阁 · SANCTUM PAVILION）、版本（v0.1.0） |
 
-### 5.1 扩展面板（专家 / 技能 / 工具）
+### 5.1 扩展面板（技能 / 工具）
 
-- **专家**：专注于某一领域的 Agent。卡片网格（Bot 图标 + 名称 + 描述 + 系统提示词 line-clamp 预览），行尾「编辑 / 删除（二次确认）」；「新建专家」弹窗：名称（必填）、描述、系统提示词（textarea）。持久化 localStorage（`fangcun-experts`），会话中可切换使用。
 - **技能**：面板内再分 **SKILL / MCP** 子页签。
   - **SKILL**（参考 Agent Skills 最新能力，SKILL.md 为唯一事实来源）：
     - **技能广场**：搜索框即时过滤 + 目录卡片（名称 / 描述 / 作者 / 「下载」按钮；已下载标记「已安装」），下载即把 SKILL.md 存入本地并默认启用；
@@ -412,7 +411,7 @@ Store（React Context）：`projects / sessions / providers / composer{projectId
 
 ## 8. 视觉验收清单
 
-> 扩展（专家 / 技能 / 工具）数据契约：`Expert`、`Skill`（source: hub / local-md / local-zip，SKILL.md 原文）、`McpServer`（transport + endpoint + 同步的 `McpToolMeta[]`）、`BuiltinToolMeta`（入参出参元数据）见 `lib/types.ts`；持久化键 `fangcun-experts` / `fangcun-skills` / `fangcun-mcp-servers`。
+> 扩展（技能 / 工具）数据契约：`Skill`（source: hub / local-md / local-zip，SKILL.md 原文）、`McpServer`（transport + endpoint + 同步的 `McpToolMeta[]`）、`BuiltinToolMeta`（入参出参元数据）见 `lib/types.ts`；持久化键 `fangcun-skills` / `fangcun-mcp-servers`。
 
 - [ ] 暗色「玄墨」下表面分层清晰（底 / 面板 / 卡片 / 浮层逐级变亮），颗粒与主页方格点阵可见但不干扰阅读；亮色「宣纸」同等成立
 - [ ] 主按钮/发送钮为朱砂实底，悬停提亮、按下回缩；全屏朱砂只出现在选中标记、主操作与键盘焦点环

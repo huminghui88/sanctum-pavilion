@@ -17,8 +17,8 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::agent::protocol::{AgentRunInput, RetrievalRecord};
 use crate::checkpoints::{self, CheckpointKind};
+use crate::agent::TurnRuntime;
 use crate::net::{ToolCall, ToolSpec};
-use crate::AppState;
 
 /* ============ 风险与描述 ============ */
 
@@ -189,6 +189,7 @@ pub fn registry(
     has_skills: bool,
     web_fetch_enabled: bool,
     web_search_enabled: bool,
+    subagents_enabled: bool,
     mcp_specs: &[ToolSpec],
 ) -> Vec<ToolSpec> {
     let mut specs = Vec::new();
@@ -449,6 +450,34 @@ pub fn registry(
             }),
         ));
     }
+    // 子代理（B-07）：后台委派独立子循环；完成通知自动注入下一轮
+    if subagents_enabled {
+        specs.push(tool(
+            "agent",
+            "启动一个子代理在后台处理复杂的多步任务（独立上下文与工具面），完成后你会自动收到完成通知与最终报告。适用：任务匹配某个可用子代理类型、多项独立工作可以并行（同一条消息里发多个 agent 调用即并发执行）、或答案需要通读大量文件——委派出去你只保留结论。已知文件/符号的单点查询直接自己搜。委派后不要自己重复同样的工作——等结果。\n- 可用类型见系统提示词「子代理」段；subagent_type 省略用 general-purpose。\n- 完整报告也展示在右侧子代理面板中——收到通知后转述结论与要点，不要整段复述。\n- 用 send_to_subagent + agentId 可带着上下文继续与该子代理对话；重新调用 agent 则是全新开始。\n- 子代理在后台运行：结果到达前不要预测或假设；用户问起就如实说仍在运行。\n- 子代理的工具调用同样受权限约束；写文件等需要审批的操作会在会话里弹卡（标注来源）。\n入参：description（必填，3-5 个词的任务短描述）、prompt（必填，完整任务说明——子代理看不到你们的对话历史，把背景、目标、期望产出写清楚）、subagent_type（可选）。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "description": { "type": "string", "description": "任务短描述（3-5 个词）" },
+                    "prompt": { "type": "string", "description": "交给子代理的完整任务说明（它看不到当前对话历史）" },
+                    "subagent_type": { "type": "string", "description": "子代理类型（省略用 general-purpose；可用类型见系统提示词）" }
+                },
+                "required": ["description", "prompt"]
+            }),
+        ));
+        specs.push(tool(
+            "send_to_subagent",
+            "向一个已完成（或正在等待自己的后台任务）的子代理发送新指令：它带着之前的工作上下文继续执行，完成后再次通知你。agentId 来自启动回执或完成通知。仍在运行中的子代理不能续接（等待完成通知）。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "agent_id": { "type": "string", "description": "子代理 ID（启动回执 / 完成通知中的 task-id）" },
+                    "message": { "type": "string", "description": "发给子代理的新指令" }
+                },
+                "required": ["agent_id", "message"]
+            }),
+        ));
+    }
     if plan_mode {
         specs.push(tool(
             "exit_plan_mode",
@@ -607,6 +636,42 @@ pub fn describe(
                 risk: Risk::Low,
                 control: Control::None,
                 concurrency: Concurrency::Parallel,
+            }
+        }
+        // 子代理（B-07）：低风险委派（ZCode Agent 工具 riskLevel low / concurrentSafe
+        // true 同口径——同批多个 agent 调用在并行组内并发）；后台运行，卡片即时收口
+        "agent" => {
+            let description = args
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let agent_type = args
+                .get("subagent_type")
+                .and_then(Value::as_str)
+                .unwrap_or("general-purpose");
+            Descriptor {
+                kind: crate::agent::protocol::step_kind::SUBAGENT,
+                title: format!("启动子代理 {description}"),
+                payload: json!({
+                    "agentType": agent_type,
+                    "description": description,
+                    "background": true,
+                }),
+                risk: Risk::Low,
+                control: Control::None,
+                concurrency: Concurrency::Parallel,
+            }
+        }
+        "send_to_subagent" => {
+            let agent_id = args.get("agent_id").and_then(Value::as_str).unwrap_or("");
+            Descriptor {
+                kind: crate::agent::protocol::step_kind::SUBAGENT,
+                title: format!("续接子代理 {agent_id}"),
+                payload: json!({ "agentId": agent_id, "background": true, "resumed": true }),
+                risk: Risk::Low,
+                control: Control::None,
+                // 同一子代理同时只能有一个活动循环
+                concurrency: Concurrency::Serial,
             }
         }
         "kb_list" => Descriptor {
@@ -817,7 +882,7 @@ fn checkpoint_begin(
 }
 
 /// 写盘后落库检查点。失败只损失可回退性，不改写工具结果；同步持锁、不跨 await。
-fn checkpoint_finish(state: &AppState, pending: Option<checkpoints::PendingCheckpoint>) {
+fn checkpoint_finish(state: &TurnRuntime, pending: Option<checkpoints::PendingCheckpoint>) {
     let Some(pending) = pending else {
         return;
     };
@@ -827,8 +892,9 @@ fn checkpoint_finish(state: &AppState, pending: Option<checkpoints::PendingCheck
 
 /// 执行一次工具调用（除控制类工具）。入参 JSON 解析失败（_unparsed）回
 /// InputValidationError，让模型自行修正。mcp__ 前缀的外部工具经连接池转发。
+/// `state` 是运行时切片（父轮借用 AppState 的 Deref，子代理轮持克隆体）。
 pub async fn execute(
-    state: &AppState,
+    state: &TurnRuntime,
     input: &AgentRunInput,
     call: &ToolCall,
     mcp_index: &std::collections::HashMap<String, crate::mcp::client::McpToolRef>,
@@ -895,6 +961,9 @@ pub async fn execute(
             outcome
         }
         "run_command" => run_command_tool(state, input, args).await,
+        // 子代理（B-07）：后台启动独立子循环 / 给已产出报告的子代理续接新指令
+        "agent" => crate::agent::subagent::spawn_tool(state, input, args, &call.id),
+        "send_to_subagent" => crate::agent::subagent::send_to_subagent_tool(state, input, args),
         "task_output" => crate::agent::background::task_output_tool(state, input, args).await,
         "task_stop" => crate::agent::background::task_stop_tool(state, input, args).await,
         "kb_list" => kb::kb_list(state, &input.workspace_roots),
@@ -1013,7 +1082,7 @@ fn cache_put(key: String, text: String) {
 /// - PDF / docx / xlsx / pptx：提取 Markdown 正文后分页；
 /// - 图片：用当前会话模型（需支持视觉）转写为文本。
 async fn read_file_router(
-    state: &AppState,
+    state: &TurnRuntime,
     input: &AgentRunInput,
     roots: &[String],
     args: &Value,
@@ -1074,7 +1143,7 @@ async fn read_document_as_text(path: &Path, file_name: &str, args: &Value) -> To
 /// 只用当前会话模型（不回退「文档模型」）：会话模型是文本模型时直接返回
 /// 可操作的错误，让模型转告用户切换到支持视觉的模型。
 async fn read_image_as_text(
-    state: &AppState,
+    state: &TurnRuntime,
     input: &AgentRunInput,
     path: &Path,
     file_name: &str,
@@ -1190,7 +1259,7 @@ pub(crate) fn resolve_cwd_in_roots(
 /// run_command：工作目录解析（限定工作区内，默认第一个有效根）+ 真实执行。
 /// `run_in_background=true` 时交给后台注册表（进程跨轮存活；B-06）。
 async fn run_command_tool(
-    state: &AppState,
+    state: &TurnRuntime,
     input: &AgentRunInput,
     args: &Value,
 ) -> ToolOutcome {
@@ -1305,7 +1374,7 @@ mod tests {
 
     #[test]
     fn registry_respects_capabilities() {
-        let full = registry(true, true, true, true, true, true, true, &[]);
+        let full = registry(true, true, true, true, true, true, true, false, &[]);
         let names: Vec<&str> = full.iter().map(|t| t.name.as_str()).collect();
         for expected in [
             "list_files", "glob", "grep", "read_file", "write_file", "edit_file",
@@ -1317,7 +1386,7 @@ mod tests {
             assert!(names.contains(&expected), "缺工具 {expected}：{names:?}");
         }
         // 无工作区 → 无文件 / 命令工具；联网总开关关闭 → 无 web_fetch / web_search
-        let bare = registry(false, false, false, false, false, false, false, &[]);
+        let bare = registry(false, false, false, false, false, false, false, false, &[]);
         let bare_names: Vec<&str> = bare.iter().map(|t| t.name.as_str()).collect();
         assert!(!bare_names.contains(&"run_command"));
         assert!(!bare_names.contains(&"task_output"));
@@ -1329,19 +1398,19 @@ mod tests {
         assert!(!bare_names.contains(&"web_search"));
         assert!(!bare_names.contains(&"browser_snapshot"));
         // 联网门控：仅抓取
-        let fetch_only = registry(false, false, false, false, false, true, false, &[]);
+        let fetch_only = registry(false, false, false, false, false, true, false, false, &[]);
         let fetch_names: Vec<&str> = fetch_only.iter().map(|t| t.name.as_str()).collect();
         assert!(fetch_names.contains(&"web_fetch"), "{fetch_names:?}");
         assert!(fetch_names.contains(&"browser_snapshot"), "{fetch_names:?}");
         assert!(!fetch_names.contains(&"web_search"), "{fetch_names:?}");
         // 联网门控：仅搜索（总开关开 + 至少一个引擎开，未开抓取不会出现此组合，
         // 但注册表按两个独立门控组装，单测锚定解耦）
-        let search_only = registry(false, false, false, false, false, false, true, &[]);
+        let search_only = registry(false, false, false, false, false, false, true, false, &[]);
         let search_names: Vec<&str> = search_only.iter().map(|t| t.name.as_str()).collect();
         assert!(search_names.contains(&"web_search"), "{search_names:?}");
         assert!(!search_names.contains(&"web_fetch"), "{search_names:?}");
         // 无工作区但有附件 → read_file / grep 仍可用（附件库只读附加根）
-        let attach_only = registry(false, true, false, false, false, false, false, &[]);
+        let attach_only = registry(false, true, false, false, false, false, false, false, &[]);
         let attach_names: Vec<&str> = attach_only.iter().map(|t| t.name.as_str()).collect();
         assert!(attach_names.contains(&"read_file"), "{attach_names:?}");
         assert!(attach_names.contains(&"grep"), "{attach_names:?}");
@@ -1353,7 +1422,7 @@ mod tests {
             description: "d".into(),
             input_schema: json!({ "type": "object" }),
         }];
-        let with_mcp = registry(false, false, false, false, false, false, false, &external);
+        let with_mcp = registry(false, false, false, false, false, false, false, false, &external);
         assert!(with_mcp.iter().any(|t| t.name == "mcp__fs__read"));
     }
 

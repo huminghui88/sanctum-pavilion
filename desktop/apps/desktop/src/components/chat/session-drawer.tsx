@@ -2,6 +2,7 @@ import * as React from "react"
 import {
   ArrowLeft,
   ArrowRight,
+  Bot,
   Check,
   ChevronDown,
   Compass,
@@ -56,21 +57,22 @@ import {
   TablePanel,
 } from "@/components/doc/doc-viewers"
 import { WorkspaceFileBrowser } from "@/components/workbench/workspace-tree"
+import { SubagentDrawerPanel } from "./subagent-drawer-panel"
 import { useResponsiveMode } from "./panel-header"
 import { useToast } from "@/components/toast"
 import { browserPanelReady, fsRevealFile, terminalKill, terminalRun } from "@/lib/tauri"
-import type { Project } from "@/lib/types"
+import type { ChatMessage, Project } from "@/lib/types"
 
-/**
- * 会话右侧抽屉侧边栏：工具页签容器。
- * 无页签时展示「开始」入口页（工作区文件 / 新建终端 / 浏览器）；
+/** 会话右侧抽屉侧边栏：工具页签容器。
+ * 无页签时展示「开始」入口页（工作区文件 / 新建终端 / 浏览器 / 子代理）；
  * 打开工具即变成可切换、可关闭的页签（参考桌面端会话工作区面板）。
  * 会话中的 HTML 卡片点击「预览」后以 html 页签在此渲染（源码 / 预览切换 + 复制 / 下载）；
- * 产出页签的文件卡片点击后以 file 页签预览代码内容（行号 + 复制 / 下载）。
+ * 产出页签的文件卡片点击后以 file 页签预览代码内容（行号 + 复制 / 下载）；
+ * 「子代理」页签（B-07）是本会话全部后台子代理的独立面板。
  */
 
 /** 抽屉工具类型（html / mermaid / file 为会话内容块的侧边栏预览页签） */
-export type DrawerTool = "files" | "terminal" | "browser" | "html" | "mermaid" | "file"
+export type DrawerTool = "files" | "terminal" | "browser" | "html" | "mermaid" | "file" | "subagents"
 
 /** 产出文件卡片的预览内容（key 用于页签去重与聚焦） */
 export type FilePreviewRef = {
@@ -156,9 +158,15 @@ const TOOL_META: Record<
     desc: "在侧边栏查看产出文件的代码内容",
     shortcut: "",
   },
+  subagents: {
+    label: "子代理",
+    tabLabel: "子代理",
+    desc: "查看本会话的后台子代理：过程、报告与续接",
+    shortcut: "",
+  },
 }
 
-const TOOL_ORDER: DrawerTool[] = ["files", "terminal", "browser"]
+const TOOL_ORDER: DrawerTool[] = ["files", "terminal", "browser", "subagents"]
 
 /** 工具入口 / 页签图标 */
 function ToolIcon({ tool, className }: { tool: DrawerTool; className?: string }) {
@@ -167,6 +175,9 @@ function ToolIcon({ tool, className }: { tool: DrawerTool; className?: string })
   }
   if (tool === "terminal") {
     return <SquareTerminal className={cn("size-4 text-status-info", className)} />
+  }
+  if (tool === "subagents") {
+    return <Bot className={cn("size-4 text-accent", className)} />
   }
   if (tool === "html") {
     return <FileCode className={cn("size-4 text-skill", className)} />
@@ -1425,6 +1436,8 @@ export function SessionDrawer({
   className,
   workspaceRoots,
   workspaceEntries,
+  subagents,
+  subagentFocus,
   onOpenWorkspaceFile,
   onNavigateFiles,
   onOpenTool,
@@ -1448,6 +1461,10 @@ export function SessionDrawer({
   workspaceRoots?: string[]
   /** 真实工作区条目（桌面端扫描结果；省略时 FilesPanel 回退 mock） */
   workspaceEntries?: WorkspaceEntry[]
+  /** B-07：本会话的子代理运行消息（「子代理」页签的数据源） */
+  subagents?: ChatMessage[]
+  /** B-07：会话内摘要行点击的聚焦请求（打开抽屉后选中对应子代理） */
+  subagentFocus?: { agentId: string; seq: number } | null
   /** 文件点击预览回调（消息文件卡片等独立页签通道） */
   onOpenWorkspaceFile?: (path: string) => void
   /** 文件页签树点击：原地更新该页签的预览（对标 ZCode navigateFileManagerSidePane） */
@@ -1779,6 +1796,12 @@ export function SessionDrawer({
               key={browserNav?.seq ?? 0}
               initialUrl={browserNav?.url}
               requestId={browserNav?.requestId}
+            />
+          ) : activeTab.tool === "subagents" ? (
+            <SubagentDrawerPanel
+              sessionId={sessionId ?? ""}
+              messages={subagents ?? []}
+              focusRequest={subagentFocus ?? null}
             />
           ) : null}
         </>

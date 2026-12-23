@@ -274,17 +274,7 @@ export type ContextUsageInfo = {
   messageTokens: number
 }
 
-/* ============ 扩展（设置页：专家 / 技能 / 工具） ============ */
-
-/** 专家：专注于某一领域的 Agent 配置（会话中可选用） */
-export type Expert = {
-  id: string
-  name: string
-  desc: string
-  /** 系统提示词（注入会话的人格与领域约束） */
-  prompt: string
-  createdAt: number
-}
+/* ============ 扩展（设置页：技能 / 工具） ============ */
 
 /** 技能来源：技能广场下载 / 本地上传 SKILL.md / 本地上传 zip 包 */
 export type SkillSource = "hub" | "local-md" | "local-zip"

@@ -70,6 +70,19 @@ pub mod step_kind {
     pub const RETRY: &str = "retry";
     /// 后台任务（B-06：run_command 后台启动 / task_output / task_stop）
     pub const BACKGROUND: &str = "background";
+    /// 子代理（B-07：agent 工具启动卡 / 终态结果卡）
+    pub const SUBAGENT: &str = "subagent";
+}
+
+/// 审批请求来源（B-07 子代理透传）：存在时前端把审批卡渲染到对应的子代理
+/// 消息上，回包 `agent_confirm` 携带 `target` 路由回子代理循环（对标 ZCode
+/// `interaction-origin.ts`——UI 只认识父会话，交互必须能在父界面响应并带来源）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentOrigin {
+    pub agent_id: String,
+    pub agent_type: String,
+    pub description: String,
 }
 
 /// 审批结论（与 store.tsx ConfirmVerdict 对齐）
@@ -120,6 +133,9 @@ pub struct ConfirmRequest {
     /// question 类请求的问题载荷（ask_user_question 校验后的 questions 数组）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub questions: Option<Value>,
+    /// 请求来源（B-07 子代理透传）：None = 当前会话自己的轮次
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<SubagentOrigin>,
 }
 
 /* ============ 检索记录（与 lib/types.ts Retrieval* 对齐） ============ */
@@ -239,14 +255,22 @@ pub struct AgentRunInput {
     /// 已启用技能（SKILL.md 原文随行）
     #[serde(default)]
     pub skills: Vec<SkillRef>,
-    /// 本轮携带的专家 id（A-03：由消息中 [name](expert:id) token 推导），persona 全文
-    /// 不过 IPC——后端轮首按 id 读 kv（`experts::load_expert`，kv 为权威）；专家已删除
-    /// 时取不到，自然回退无专家态
-    #[serde(default)]
-    pub expert_id: Option<String>,
     /// 上一轮任务清单快照（前端从最近一条带过程流的消息回填；todo_read 的跨轮数据源）
     #[serde(default)]
     pub todos: Vec<PlanTodo>,
+    /// 自动续轮标记（B-07 子代理汇总轮）：true 时轮首 drain 未取到任何通知
+    /// 即直接返回 `ran:false`（无内容可汇总，不空跑模型请求）
+    #[serde(default)]
+    pub auto_continue: bool,
+    /// 子代理归属（B-07）：本子代理轮启动的后台命令（run_in_background）归该
+    /// 子代理所有——轮末 parked 判定与任务完成自动 resume 都按它路由。
+    /// 前端不传；`subagent::build_child_input` 从子代理上下文填入。
+    #[serde(default)]
+    pub owner_agent_id: Option<String>,
+    /// 子代理续接历史（B-07 `send_to_subagent`）：上次子循环的完整对话历史
+    /// （去 System 段，含工具往返），续接轮在其后追加新指令继续。普通轮为 None。
+    #[serde(default)]
+    pub resume_history: Option<Vec<crate::net::ModelMessage>>,
 }
 
 /// 本轮真实写入的文件（产出页签与跨轮操作摘要的数据源）
@@ -368,6 +392,7 @@ mod tests {
             risk: Some("high"),
             rule: None,
             questions: None,
+            origin: None,
         };
         assert_eq!(
             serde_json::to_value(&req).unwrap(),
@@ -379,13 +404,14 @@ mod tests {
                 "risk": "high",
             })
         );
-        // risk / rule / questions 缺省时键不出现在 JSON 里（与 JSON.stringify 的 undefined 行为一致）
-        let req = ConfirmRequest { step_id: "x".into(), kind: "plan", title: "计划审批".into(), detail: String::new(), risk: None, rule: None, questions: None };
+        // risk / rule / questions / origin 缺省时键不出现在 JSON 里（与 JSON.stringify 的 undefined 行为一致）
+        let req = ConfirmRequest { step_id: "x".into(), kind: "plan", title: "计划审批".into(), detail: String::new(), risk: None, rule: None, questions: None, origin: None };
         let value = serde_json::to_value(&req).unwrap();
         assert!(
             value.get("risk").is_none()
                 && value.get("rule").is_none()
                 && value.get("questions").is_none()
+                && value.get("origin").is_none()
         );
         // change 类请求携带项目规则提示（B-13：前端卡片据此显示「始终允许（本项目）」）
         let req = ConfirmRequest {
@@ -400,6 +426,7 @@ mod tests {
                 label: "运行命令「npm run build」".into(),
             }),
             questions: None,
+            origin: None,
         };
         let value = serde_json::to_value(&req).unwrap();
         assert_eq!(value["rule"]["tool"], "run_command");
@@ -414,9 +441,33 @@ mod tests {
             risk: None,
             rule: None,
             questions: Some(json!([{ "question": "选哪个方案？", "header": "方案", "options": [{ "label": "A", "description": "" }], "multiSelect": false }])),
+            origin: None,
         };
         let value = serde_json::to_value(&req).unwrap();
         assert_eq!(value["questions"][0]["header"], "方案");
+    }
+
+    #[test]
+    fn confirm_request_origin_wire_shape() {
+        // B-07 子代理来源：origin 携带 agentId / agentType / description
+        let req = ConfirmRequest {
+            step_id: "command-9".into(),
+            kind: "change",
+            title: "写入文件".into(),
+            detail: "report.md".into(),
+            risk: Some("medium"),
+            rule: None,
+            questions: None,
+            origin: Some(SubagentOrigin {
+                agent_id: "sub-1-2".into(),
+                agent_type: "general-purpose".into(),
+                description: "调研 A 库".into(),
+            }),
+        };
+        let value = serde_json::to_value(&req).unwrap();
+        assert_eq!(value["origin"]["agentId"], "sub-1-2");
+        assert_eq!(value["origin"]["agentType"], "general-purpose");
+        assert_eq!(value["origin"]["description"], "调研 A 库");
     }
 
     #[test]
@@ -449,8 +500,7 @@ mod tests {
             "turns": [
                 { "role": "user", "content": "修复登录报错", "refs": [{ "kind": "skill", "name": "commit", "id": "sk-1" }] }
             ],
-            "skills": [{ "name": "commit", "content": "---\n说明" }],
-            "expertId": "ex-1"
+            "skills": [{ "name": "commit", "content": "---\n说明" }]
         }))
         .unwrap();
         assert_eq!(input.session_id, "s-1");
@@ -461,7 +511,6 @@ mod tests {
         assert_eq!(input.thinking, "high");
         assert!(input.max_output.is_none());
         assert_eq!(input.used_tokens, 1234);
-        assert_eq!(input.expert_id.as_deref(), Some("ex-1"), "expertId camelCase 直通");
         assert!(input.todos.is_empty(), "todos 缺省为空（旧输入兼容）");
     }
 

@@ -6,7 +6,6 @@ import {
   ArrowLeft,
   Blocks,
   BookOpen,
-  Bot,
   Boxes,
   Check,
   ChevronDown,
@@ -30,7 +29,6 @@ import {
   Zap,
 } from "lucide-react"
 
-import { ExpertsPanel } from "@/components/settings/extension/experts-panel"
 import { SkillsPanel } from "@/components/settings/extension/skills-panel"
 import { ToolsPanel } from "@/components/settings/extension/tools-panel"
 import { KnowledgeBasesPanel } from "@/components/settings/knowledge/knowledge-bases-panel"
@@ -97,7 +95,6 @@ const SECTIONS: {
   {
     group: "扩展管理",
     items: [
-      { id: "experts", name: "专家", icon: Bot },
       { id: "skills", name: "技能", icon: Blocks },
       { id: "tools", name: "工具", icon: Wrench },
     ],
@@ -218,7 +215,6 @@ export function SettingsPage({
           {active === "knowledge-docs" ? <KnowledgeDocsPanel /> : null}
           {active === "chunk-policies" ? <ChunkPoliciesPanel /> : null}
           {active === "recall-policies" ? <RecallPoliciesPanel /> : null}
-          {active === "experts" ? <ExpertsPanel /> : null}
           {active === "skills" ? <SkillsPanel /> : null}
           {active === "tools" ? <ToolsPanel /> : null}
           {active === "about" ? <AboutPanel /> : null}

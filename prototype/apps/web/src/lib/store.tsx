@@ -205,7 +205,6 @@ export type SettingsSectionId =
   | "knowledge-docs"
   | "chunk-policies"
   | "recall-policies"
-  | "experts"
   | "skills"
   | "tools"
   | "about"

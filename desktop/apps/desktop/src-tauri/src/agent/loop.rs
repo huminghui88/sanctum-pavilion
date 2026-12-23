@@ -31,7 +31,9 @@ use super::protocol::{
 };
 use super::prompt;
 use super::produced;
+use super::subagent::{self};
 use super::tools;
+use super::TurnRuntime;
 use crate::mcp::client::McpToolRef;
 use crate::net::{
     ModelMessage, ModelStepRequest, StepError, StepStreamEvent, ThinkingBlock, ToolCall,
@@ -47,6 +49,9 @@ const STEP_GAP_MS: u64 = 150;
 const SOFT_STEP_CAP: u32 = 64;
 /// 单轮模型步的硬上限：兜底收口（正常任务远达不到）
 const HARD_STEP_CAP: u32 = 70;
+/// 子代理单轮软 / 硬上限（B-07）：大范围调研更早收敛，防失控放大 token 消耗
+const SUBAGENT_SOFT_STEP_CAP: u32 = 26;
+const SUBAGENT_HARD_STEP_CAP: u32 = 30;
 /// 输出续写（finish_reason=length 且无工具调用）的最大次数
 const MAX_CONTINUATIONS: u32 = 3;
 /// 连续相同调用（同工具同入参）达到该次数时注入提醒
@@ -54,15 +59,46 @@ const SAME_CALL_REMIND_AT: usize = 3;
 
 /* ============ 事件出口 ============ */
 
-/// 事件出口：Channel + 单调 seq（Arc 计数器让流式回调与步骤事件共享同一序列）
+/// 事件出口的目标：父轮走 Tauri Channel（随 agent_run 建立）；子代理轮走
+/// 全局事件广播（父轮几秒内即结束，子代理事件必须独立于父 Channel 存活，B-07）
 #[derive(Clone)]
-struct EventSink {
-    channel: Channel<Envelope>,
+enum SinkTarget {
+    Channel(Channel<Envelope>),
+    Subagent { hub: Arc<super::subagent::SubagentHub>, agent_id: String },
+}
+
+/// 事件出口：目标 + 单调 seq（Arc 计数器让流式回调与步骤事件共享同一序列；
+/// 子代理的 seq 以 `round * 100_000` 为起点，跨轮互不重叠，前端按 seqBase 初始化）
+#[derive(Clone)]
+pub(crate) struct EventSink {
+    target: SinkTarget,
     sid: String,
     seq: Arc<AtomicI64>,
 }
 
 impl EventSink {
+    fn for_channel(channel: &Channel<Envelope>, sid: &str) -> Self {
+        Self {
+            target: SinkTarget::Channel(channel.clone()),
+            sid: sid.to_string(),
+            seq: Arc::new(AtomicI64::new(0)),
+        }
+    }
+
+    /// 子代理 sink（B-07）：seq 起点按轮次偏移，事件经 hub 广播为
+    /// `{sessionId, kind:"envelope", envelope}` 全局事件
+    pub(crate) fn for_subagent(
+        hub: Arc<super::subagent::SubagentHub>,
+        agent_id: &str,
+        round: u32,
+    ) -> Self {
+        Self {
+            target: SinkTarget::Subagent { hub, agent_id: agent_id.to_string() },
+            sid: agent_id.to_string(),
+            seq: Arc::new(AtomicI64::new(super::subagent::SubagentHub::round_seq_base(round))),
+        }
+    }
+
     fn send(&self, ev_type: &'static str, data: Value) {
         let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let envelope = Envelope {
@@ -73,8 +109,13 @@ impl EventSink {
             ev_type,
             data,
         };
-        // Channel 断开（webview 关闭 / 轮次被替换）时静默丢弃，循环自然收尾
-        let _ = self.channel.send(envelope);
+        match &self.target {
+            // Channel 断开（webview 关闭 / 轮次被替换）时静默丢弃，循环自然收尾
+            SinkTarget::Channel(channel) => {
+                let _ = channel.send(envelope);
+            }
+            SinkTarget::Subagent { hub, agent_id } => hub.emit_envelope(agent_id, &envelope),
+        }
     }
 }
 
@@ -92,10 +133,36 @@ struct Aborted;
 
 type FlowResult<T> = Result<T, Aborted>;
 
+/* ============ 子代理上下文（B-07） ============ */
+
+/// 子代理轮上下文：`agent` / `send_to_subagent` 启动的子循环携带，控制
+/// 工具面裁剪（防递归 / explore 只读）、提示词变体、步数上限与 parked 判定。
+#[derive(Debug, Clone)]
+pub(crate) struct ChildContext {
+    pub agent_id: String,
+    pub agent_type: String,
+    pub description: String,
+    /// explore 只读面（工具白名单 + 只读纪律段）
+    pub read_only: bool,
+    /// 子循环轮次（1 起；seq / stepId 偏移基数，跨轮唯一）
+    pub round: u32,
+}
+
+/// 轮次执行产物：`TurnResult` 供 agent_run IPC / 子代理 settle；history 供
+/// 子代理续接保存（含工具往返的完整对话）；tool_uses 供子代理通知的用量
+/// 统计；parked 表示子代理已挂起等待自己的后台命令（hub 已写中间报告，
+/// 调用方跳过 settle）
+pub(crate) struct TurnOutput {
+    pub result: TurnResult,
+    pub history: Vec<ModelMessage>,
+    pub tool_uses: u32,
+    pub parked: bool,
+}
+
 /* ============ 轮次上下文 ============ */
 
 struct TurnCtx<'a> {
-    state: &'a AppState,
+    state: &'a super::TurnRuntime,
     input: &'a AgentRunInput,
     sink: EventSink,
     confirm_rx: mpsc::UnboundedReceiver<ConfirmResponse>,
@@ -103,6 +170,12 @@ struct TurnCtx<'a> {
     steer_rx: mpsc::UnboundedReceiver<crate::agent::SteerInput>,
     cancel: Arc<AtomicBool>,
     notify: Arc<Notify>,
+    /// 会话级审批闸门（B-07：父轮与并发子代理的审批逐个进入前端单槽位）
+    confirm_gate: Arc<tokio::sync::Mutex<()>>,
+    /// 子代理上下文（Some = 本轮是子代理轮）
+    child: Option<ChildContext>,
+    /// 本轮工具执行计数（settle 时累加；子代理通知的 tool_uses）
+    tool_uses: u32,
     step_seed: i64,
     /// 并行批次 id 种子（B-02：组内并发步骤共享 batchId，前端据此呈现）
     parallel_seed: u32,
@@ -259,8 +332,19 @@ impl TurnCtx<'_> {
 
     /* ---------- HITL ---------- */
 
-    /// 审批 / 问答请求下发并挂起等待；None = 被取消唤醒
+    /// 审批 / 问答请求下发并挂起等待；None = 被取消唤醒。
+    /// B-07 会话级审批闸门：父轮与并发子代理的审批逐个进入前端单槽位
+    /// （同会话同时发卡会覆盖前一张卡的 resolver）；等待闸门期间用户停止
+    /// 本轮可立即退出。
     async fn request_confirm(&mut self, req: ConfirmRequest) -> Option<ConfirmResponse> {
+        let gate = self.confirm_gate.clone();
+        let _gate_guard = tokio::select! {
+            guard = gate.lock() => guard,
+            _ = self.notify.notified() => return None,
+        };
+        if self.cancelled() {
+            return None;
+        }
         let data = serde_json::to_value(&req).unwrap_or_else(|_| json!({}));
         self.emit(event::CONFIRM_REQUEST, data);
         tokio::select! {
@@ -372,6 +456,9 @@ async fn guard_confirm(
         risk: Some(risk_str),
         rule: rule.map(|candidate| candidate.hint()),
         questions: None,
+        origin: ctx.child.as_ref().map(|child| {
+            subagent::origin_of(&child.agent_id, &child.agent_type, &child.description)
+        }),
     };
     match ctx.request_confirm(req).await {
         Some(response) => match response.verdict {
@@ -401,6 +488,9 @@ fn plan_mode_allowed(name: &str, risk: tools::Risk) -> bool {
             // 联网（A-29 / B-26）：只读外发探索，计划模式可用；抓取 / 浏览器
             // 截图仍受审批矩阵约束（中风险 → confirm 档逐次询问），搜索为低风险
             | "web_fetch" | "web_search" | "browser_snapshot"
+            // 子代理（B-07，ZCode Plan 模式 Agent 可用同口径）：委派只读调研；
+            // 子代理自身的改动仍受其继承的权限模式与审批约束
+            | "agent" | "send_to_subagent"
     ) || (name == "run_command" && risk == tools::Risk::Low)
         // 外部 MCP 工具：服务器声明 readOnlyHint 的按只读放行（A-01）
         || (name.starts_with("mcp__") && risk == tools::Risk::Low)
@@ -1004,6 +1094,8 @@ fn settle_tool_execution(
     execution: tools::ToolOutcome,
     duration_ms: i64,
 ) -> bool {
+    // 工具执行计数（B-07：子代理通知的 tool_uses / 面板展示）
+    ctx.tool_uses += 1;
     if !execution.payload_extra.is_null() {
         ctx.update_step(step_id, execution.payload_extra.clone());
     }
@@ -1392,6 +1484,9 @@ async fn handle_ask_user(ctx: &mut TurnCtx<'_>, args: &Value) -> AskOutcome {
         risk: None,
         rule: None,
         questions: Some(Value::Array(normalized.clone())),
+        origin: ctx.child.as_ref().map(|child| {
+            subagent::origin_of(&child.agent_id, &child.agent_type, &child.description)
+        }),
     };
     let response = match ctx.request_confirm(req).await {
         Some(response) => response,
@@ -1472,6 +1567,9 @@ async fn handle_exit_plan(ctx: &mut TurnCtx<'_>, args: &Value, plan_mode: bool) 
             risk: Some("high"),
             rule: None,
             questions: None,
+            origin: ctx.child.as_ref().map(|child| {
+                subagent::origin_of(&child.agent_id, &child.agent_type, &child.description)
+            }),
         })
         .await
     {
@@ -1488,7 +1586,7 @@ async fn handle_exit_plan(ctx: &mut TurnCtx<'_>, args: &Value, plan_mode: bool) 
 /* ============ 知识库与工具辅助 ============ */
 
 /// 可用知识库名（提示词用）；读取失败按空处理（检索工具运行时再报具体错误）
-fn load_kb_names(state: &AppState) -> Vec<String> {
+fn load_kb_names(state: &TurnRuntime) -> Vec<String> {
     let conn = state.db.lock();
     match kb::load_state(&conn) {
         Ok(snapshot) => snapshot
@@ -1655,27 +1753,47 @@ fn inject_scratch_workspace(input: &mut AgentRunInput) -> Option<String> {
     Some(path)
 }
 
-/// 运行一轮智能体对话（工具调用循环）：
+/// 运行一轮智能体对话（工具调用循环，`agent_run` IPC 入口）：
 /// 流式调模型 → 无 tool call 即最终回答；有 tool call 则 assistant 入史 →
 /// 执行工具（步骤卡 + HITL 审批）→ tool result 入史 → 下一圈。
 /// 取消经 cancel/notify，随时收敛；非取消的底层失败向上传播。
 pub async fn run_agent_turn(
     state: &AppState,
-    mut input: AgentRunInput,
+    input: AgentRunInput,
     channel: &Channel<Envelope>,
     cancel: Arc<AtomicBool>,
     notify: Arc<Notify>,
     confirm_rx: mpsc::UnboundedReceiver<ConfirmResponse>,
     steer_rx: mpsc::UnboundedReceiver<crate::agent::SteerInput>,
 ) -> Result<TurnResult, crate::error::AppError> {
-    let started_at = now_ms();
-    let sink = EventSink {
-        channel: channel.clone(),
-        sid: input.session_id.clone(),
-        seq: Arc::new(AtomicI64::new(0)),
-    };
+    let sink = EventSink::for_channel(channel, &input.session_id);
+    let runtime: &TurnRuntime = state;
+    let output = run_turn_with_sink(
+        runtime, input, sink, cancel, notify, confirm_rx, steer_rx, None,
+    )
+    .await?;
+    Ok(output.result)
+}
 
-    // 无项目会话：注入会话临时工作区，文件 / 命令工具不再依赖项目关联（A-26）
+/// 轮次循环主体（父轮与子代理轮共用，B-07）：`child` 为 Some 时按子代理
+/// 口径收敛——工具面裁剪（防递归 / explore 只读）、提示词变体、更小的步数
+/// 上限、不消费会话通知、轮末 parked 判定；事件经 `sink` 出口（父轮走
+/// agent_run 的 Channel，子代理走全局广播）。
+pub(crate) async fn run_turn_with_sink(
+    state: &TurnRuntime,
+    mut input: AgentRunInput,
+    sink: EventSink,
+    cancel: Arc<AtomicBool>,
+    notify: Arc<Notify>,
+    confirm_rx: mpsc::UnboundedReceiver<ConfirmResponse>,
+    steer_rx: mpsc::UnboundedReceiver<crate::agent::SteerInput>,
+    child: Option<ChildContext>,
+) -> Result<TurnOutput, crate::error::AppError> {
+    let started_at = now_ms();
+    let is_child = child.is_some();
+
+    // 无项目会话：注入会话临时工作区，文件 / 命令工具不再依赖项目关联（A-26）。
+    // 子代理继承父轮 roots（可能已含 scratch），此处幂等。
     let scratch_workspace = inject_scratch_workspace(&mut input);
     let has_workspace = !input.workspace_roots.is_empty();
     // 附件库是只读附加根：无工作区的会话也应暴露 read_file / grep（A-05）
@@ -1712,21 +1830,52 @@ pub async fn run_agent_turn(
     } else {
         None
     };
-    // 专家 persona（A-03）：与 MCP 同口径——kv 为权威、轮首现读（编辑 / 删除即时
-    // 生效）；入参只带 id，找不到（已删除）自然回退无专家态
-    let expert = input
-        .expert_id
-        .as_deref()
-        .and_then(|id| crate::experts::load_expert(&state.db.lock(), id));
     // 执行指令（A-06）：最后一条 user 消息携带 command ref 时，把对应模板注入
     // 本轮系统提示词；`/compact` 由前端本地执行并在发送前移除，不会到这里。
-    let command_section = commands::section_for_turn(&input.turns);
+    // 子代理轮不带执行指令（prompt 由子代理变体接管）。
+    let command_section = if is_child { None } else { commands::section_for_turn(&input.turns) };
     let shell = if cfg!(windows) { prompt::SHELL_WINDOWS } else { prompt::SHELL_UNIX };
-    // 后台任务（B-06）：列出本会话运行中的任务，模型跨轮可直接 task_output / task_stop
-    let background_tasks = state
-        .background
-        .running_lines(&input.session_id, crate::agent::background::MAX_SESSION_LINES);
+    // 子代理工具面（B-07）：kv 为权威、轮首现读；子代理轮不注册 agent（防递归）
+    let subagents_enabled = if is_child {
+        false
+    } else {
+        let conn = state.db.lock();
+        subagent::load_config(&conn).enabled
+    };
+    let subagent_types = if subagents_enabled {
+        let conn = state.db.lock();
+        // 类型专属模型标注（B-07）：父模型可感知子代理将以不同模型运行
+        let labels = subagent::model_labels_by_name(&conn);
+        subagent::available_profiles()
+            .into_iter()
+            .map(|(name, desc)| match labels.get(&name) {
+                Some(model) => (name, format!("{desc}（专属模型 {model}）")),
+                None => (name, desc),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // 后台任务（B-06）与运行中子代理（B-07）：列出本会话的活动条目，模型跨轮
+    // 可直接 task_output / task_stop / send_to_subagent；子代理轮不列（它的
+    // 提示词由子代理变体接管）
+    let background_tasks = if is_child {
+        Vec::new()
+    } else {
+        state.background.running_lines(&input.session_id, crate::agent::background::MAX_SESSION_LINES)
+    };
+    let running_subagents = if is_child {
+        Vec::new()
+    } else {
+        state.subagents.running_lines(&input.session_id, subagent::MAX_SESSION_LINES)
+    };
+    let subagent_prompt = child.as_ref().map(|child| prompt::SubagentPromptCtx {
+        agent_type: child.agent_type.as_str(),
+        description: child.description.as_str(),
+        read_only: child.read_only,
+    });
     let system = prompt::build_system_prompt(&prompt::PromptContext {
+
         plan_mode: input.plan_mode,
         workspace_roots: &input.workspace_roots,
         scratch_workspace: scratch_workspace.as_deref(),
@@ -1739,10 +1888,22 @@ pub async fn run_agent_turn(
         web_fetch_enabled,
         web_search_enabled,
         web_search_note: web_search_note.as_deref(),
-        expert: expert.as_ref(),
         command_section: command_section.as_deref(),
         background_tasks: &background_tasks,
+        subagent_types: &subagent_types,
+        running_subagents: &running_subagents,
+        subagent: subagent_prompt,
     });
+
+    // 子代理步数上限（防大范围调研失控；父轮保持 64/70 不变）
+    let (soft_step_cap, hard_step_cap) = if is_child {
+        (SUBAGENT_SOFT_STEP_CAP, SUBAGENT_HARD_STEP_CAP)
+    } else {
+        (SOFT_STEP_CAP, HARD_STEP_CAP)
+    };
+    // 子代理跨轮 stepId / seq 偏移基数（续接 / parked→resume 的第 N 轮）
+    let child_round = child.as_ref().map(|child| child.round).unwrap_or(1);
+    let child_round_step_base = if is_child { child_round as i64 * 1_000 } else { 0 };
 
     let mut ctx = TurnCtx {
         state,
@@ -1752,7 +1913,13 @@ pub async fn run_agent_turn(
         steer_rx,
         cancel,
         notify,
-        step_seed: 0,
+        // B-07 会话级审批闸门：父轮与并发子代理的审批逐个进入前端单槽位
+        confirm_gate: state.subagents.confirm_gate(&input.session_id),
+        child,
+        tool_uses: 0,
+        // 子代理跨轮 stepId 偏移（round * 1000）：续接 / parked→resume 的
+        // 步骤 ID 不与上一轮撞号（前端 steps 按 stepId key）
+        step_seed: child_round_step_base,
         parallel_seed: 0,
         open: Vec::new(),
         history: Vec::new(),
@@ -1772,61 +1939,73 @@ pub async fn run_agent_turn(
     };
 
     // 历史：轮首 system 提示词 + 前端 turns（压缩摘要 system 轮 / 历史 assistant /
-    // 本轮 user；投影时 system 消息统一合并进 system 字段）
+    // 本轮 user；投影时 system 消息统一合并进 system 字段）。
+    // 子代理续接轮（B-07）：最新 system + 上轮保存的完整历史（含工具往返）+
+    // 新指令（单条 user，不经附件投影）。
     ctx.history.push(ModelMessage::System { content: system });
-    // 附件（A-05，ZCode 口径）：只给最后一条 user 消息内联 ≤64 KiB 纯文本；更大
-    // 文本 / PDF / Office / 图片只给附件库路径，由模型用 read_file 按需读取。
-    // 轮首不再做视觉转写（图片读取会作为工具步在轮内可见），避免首帧被拖慢。
-    let last_user_index = input
-        .turns
-        .iter()
-        .rposition(|turn| turn.get("role").and_then(Value::as_str).unwrap_or("user") == "user");
-    let attachment_blocks = match last_user_index {
-        Some(index) => {
-            let refs: Vec<Value> = input.turns[index]
-                .get("refs")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            if refs.iter().any(|r| r.get("kind").and_then(Value::as_str) == Some("attach")) {
-                // 文本模型处理不了图片 / PDF 附件：块里直接说明，不让模型去读
-                let vision = input
-                    .model
-                    .as_ref()
-                    .map(crate::net::vision_capable)
-                    .unwrap_or(false);
-                crate::attach::resolve_for_turn(&refs, vision)
-            } else {
-                std::collections::HashMap::new()
+    if let Some(resume_history) = input.resume_history.as_ref() {
+        ctx.history.extend(resume_history.iter().cloned());
+        for turn in &input.turns {
+            let content = turn.get("content").and_then(Value::as_str).unwrap_or("");
+            if !content.is_empty() {
+                ctx.history.push(ModelMessage::User { content: content.to_string() });
             }
         }
-        None => std::collections::HashMap::new(),
-    };
-    for (index, turn) in input.turns.iter().enumerate() {
-        let role = turn.get("role").and_then(Value::as_str).unwrap_or("user");
-        let content = turn.get("content").and_then(Value::as_str).unwrap_or("");
-        match role {
-            "system" => {
-                if !content.trim().is_empty() {
-                    ctx.history.push(ModelMessage::System { content: content.to_string() });
-                }
-            }
-            "assistant" => {
-                if !content.trim().is_empty() {
-                    ctx.history.push(ModelMessage::Assistant {
-                        text: Some(content.to_string()),
-                        thinking: None,
-                        tool_calls: Vec::new(),
-                    });
-                }
-            }
-            _ => {
-                let text = if Some(index) == last_user_index {
-                    crate::net::turn_text_with_attachments(turn, &attachment_blocks)
+    } else {
+        // 附件（A-05，ZCode 口径）：只给最后一条 user 消息内联 ≤64 KiB 纯文本；更大
+        // 文本 / PDF / Office / 图片只给附件库路径，由模型用 read_file 按需读取。
+        // 轮首不再做视觉转写（图片读取会作为工具步在轮内可见），避免首帧被拖慢。
+        let last_user_index = input
+            .turns
+            .iter()
+            .rposition(|turn| turn.get("role").and_then(Value::as_str).unwrap_or("user") == "user");
+        let attachment_blocks = match last_user_index {
+            Some(index) => {
+                let refs: Vec<Value> = input.turns[index]
+                    .get("refs")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                if refs.iter().any(|r| r.get("kind").and_then(Value::as_str) == Some("attach")) {
+                    // 文本模型处理不了图片 / PDF 附件：块里直接说明，不让模型去读
+                    let vision = input
+                        .model
+                        .as_ref()
+                        .map(crate::net::vision_capable)
+                        .unwrap_or(false);
+                    crate::attach::resolve_for_turn(&refs, vision)
                 } else {
-                    crate::net::turn_text(turn)
-                };
-                ctx.history.push(ModelMessage::User { content: text });
+                    std::collections::HashMap::new()
+                }
+            }
+            None => std::collections::HashMap::new(),
+        };
+        for (index, turn) in input.turns.iter().enumerate() {
+            let role = turn.get("role").and_then(Value::as_str).unwrap_or("user");
+            let content = turn.get("content").and_then(Value::as_str).unwrap_or("");
+            match role {
+                "system" => {
+                    if !content.trim().is_empty() {
+                        ctx.history.push(ModelMessage::System { content: content.to_string() });
+                    }
+                }
+                "assistant" => {
+                    if !content.trim().is_empty() {
+                        ctx.history.push(ModelMessage::Assistant {
+                            text: Some(content.to_string()),
+                            thinking: None,
+                            tool_calls: Vec::new(),
+                        });
+                    }
+                }
+                _ => {
+                    let text = if Some(index) == last_user_index {
+                        crate::net::turn_text_with_attachments(turn, &attachment_blocks)
+                    } else {
+                        crate::net::turn_text(turn)
+                    };
+                    ctx.history.push(ModelMessage::User { content: text });
+                }
             }
         }
     }
@@ -1855,22 +2034,51 @@ pub async fn run_agent_turn(
             interrupted = true;
             break;
         }
-        // 后台任务终态通知（B-06）：只在下一轮首个模型步前注入一次（model-only
-        // synthetic user 消息，外包 SYSTEM NOTIFICATION 声明，防止模型当作授权）。
+        // 终态通知注入（B-06 后台命令 + B-07 子代理）：只在下一轮首个模型步前
+        // 注入一次（model-only synthetic user 消息，外包 SYSTEM NOTIFICATION
+        // 声明，防止模型当作授权）。子代理轮不消费任何通知——兄弟子代理与
+        // 后台任务的通知都归父会话。子代理通知同时发「结果卡」进过程流
+        // （报告正文随卡展示，模型与用户看到同源内容）。
         if !notices_drained {
             notices_drained = true;
-            let notices = ctx.state.background.take_notices(&ctx.input.session_id);
-            if !notices.is_empty() {
-                ctx.history.push(ModelMessage::User {
-                    content: crate::agent::background::notification_message(&notices),
-                });
+            if is_child {
+                // 子代理轮：跳过通知消费
+            } else {
+                let background_texts = ctx.state.background.take_notices(&ctx.input.session_id);
+                let subagent_notices = ctx.state.subagents.take_notices(&ctx.input.session_id);
+                // auto-continue（B-07 汇总轮）：没有任何待注入通知时直接收口，
+                // 不空跑模型请求（前端移除占位消息）
+                if input.auto_continue && background_texts.is_empty() && subagent_notices.is_empty() {
+                    ctx.converge_open();
+                    return Ok(TurnOutput {
+                        result: super::protocol::idle_turn_result(),
+                        history: Vec::new(),
+                        tool_uses: 0,
+                        parked: false,
+                    });
+                }
+                for notice in &subagent_notices {
+                    emit_subagent_notice_card(&mut ctx, notice);
+                }
+                let mut texts: Vec<String> = Vec::new();
+                if !background_texts.is_empty() {
+                    texts.push(crate::agent::background::notification_message(&background_texts));
+                }
+                for notice in &subagent_notices {
+                    texts.push(notice.text.clone());
+                }
+                if !texts.is_empty() {
+                    ctx.history.push(ModelMessage::User {
+                        content: crate::agent::background::notification_message(&texts),
+                    });
+                }
             }
         }
-        if model_steps >= HARD_STEP_CAP {
+        if model_steps >= hard_step_cap {
             break;
         }
         // 软上限：禁用工具 + 注入收尾提醒（只注入一次）
-        if model_steps >= SOFT_STEP_CAP && !cap_reminder_sent {
+        if model_steps >= soft_step_cap && !cap_reminder_sent {
             cap_reminder_sent = true;
             ctx.history.push(ModelMessage::User {
                 content: "[已达单轮工具步数上限。请基于已有信息直接给出最终回答，不要再尝试调用工具。]".to_string(),
@@ -1887,8 +2095,8 @@ pub async fn run_agent_turn(
                 emit_compact_step(&mut ctx, "microcompact", before, after, cleared);
             }
         }
-        let specs = if tools_enabled && model_steps < SOFT_STEP_CAP {
-            tools::registry(
+        let specs = if tools_enabled && model_steps < soft_step_cap {
+            let registered = tools::registry(
                 has_workspace,
                 has_attachments,
                 kb_enabled,
@@ -1896,8 +2104,15 @@ pub async fn run_agent_turn(
                 has_skills,
                 web_fetch_enabled,
                 web_search_enabled,
+                subagents_enabled,
                 &ctx.mcp_specs,
-            )
+            );
+            // 子代理工具面裁剪（B-07）：剔除递归启动与计划审批；
+            // explore 再收缩为只读白名单
+            match &ctx.child {
+                Some(child) => subagent::filter_child_tools(registered, child.read_only),
+                None => registered,
+            }
         } else {
             Vec::new()
         };
@@ -2108,19 +2323,99 @@ pub async fn run_agent_turn(
         approx: ctx.approx_usage,
         latency_ms: ctx.latency_ms,
     };
-    Ok(TurnResult {
+    let result = TurnResult {
         ran: model_steps > 0,
         interrupted,
         plan_rejected,
         todos: ctx.todos,
         duration_ms: now_ms() - started_at,
-        content,
-        usage,
+        content: content.clone(),
+        usage: usage.clone(),
         retrieval: merge_retrieval(&ctx.retrieval_records),
         written: ctx.written,
         tools_unsupported,
         plan_entered: plan_entered.then_some(true),
-    })
+    };
+    // 子代理轮末 parked 判定（B-07，ZCode waitForChildRunEnd）：本轮正常结束
+    // 但自己启动的后台命令仍在运行 → 挂起等待（中间报告 + 中间通知由 hub
+    // 写入），后台任务完成时自动续轮；父轮不做此判定
+    let parked = match &ctx.child {
+        Some(child)
+            if !interrupted
+                && ctx
+                    .state
+                    .background
+                    .has_running_owned_by(&ctx.input.session_id, &child.agent_id) =>
+        {
+            ctx.state.subagents.suspend_parked(
+                &child.agent_id,
+                &content,
+                &usage,
+                ctx.tool_uses,
+                &ctx.history,
+            )
+        }
+        _ => false,
+    };
+    Ok(TurnOutput { result, history: ctx.history, tool_uses: ctx.tool_uses, parked })
+}
+
+/// 子代理终态通知的结果卡（B-07）：续轮 drain 时随通知注入，父会话过程流
+/// 直接展示子代理报告（模型与用户看到同源内容）
+fn emit_subagent_notice_card(ctx: &mut TurnCtx<'_>, notice: &subagent::SubagentNotice) {
+    let status_word = match notice.status {
+        subagent::SubagentStatus::Completed => "已完成",
+        subagent::SubagentStatus::Failed => "失败",
+        subagent::SubagentStatus::Cancelled => "已停止",
+        subagent::SubagentStatus::Parked => "阶段报告（等待后台任务）",
+        subagent::SubagentStatus::Running => "运行中",
+    };
+    let step_id = ctx.create_step(
+        step_kind::SUBAGENT,
+        &format!("子代理「{}」{}", notice.description, status_word),
+        Some(json!({
+            "agentId": notice.agent_id,
+            "agentType": notice.agent_type,
+            "description": notice.description,
+            "subagentStatus": notice.status.as_str(),
+            "toolUses": notice.tool_uses,
+            "background": true,
+        })),
+    );
+    let body = notice
+        .report
+        .clone()
+        .or_else(|| notice.error.clone())
+        .unwrap_or_default();
+    // 卡片只给状态摘要与报告首行（定位用），不贴报告全文——完整报告由会话中的
+    // 子代理运行卡片承载（B-07），两处都贴全文会让同一份报告在会话里出现两遍
+    let card_text = if !body.trim().is_empty() {
+        let first_line = body
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("")
+            .chars()
+            .take(120)
+            .collect::<String>();
+        if first_line.is_empty() {
+            String::new()
+        } else {
+            format!("{first_line}…（完整报告见右侧子代理面板）")
+        }
+    } else {
+        String::new()
+    };
+    if !card_text.is_empty() {
+        ctx.emit(event::STEP_DELTA, json!({ "stepId": step_id, "text": card_text }));
+    }
+    ctx.finish_step_with_duration(
+        &step_id,
+        notice.status == subagent::SubagentStatus::Failed,
+        notice.duration_ms.max(1) as i64,
+        None,
+        notice.error.as_deref(),
+    );
 }
 
 /* ============ 运行中追加输入（B-04 guide） ============ */

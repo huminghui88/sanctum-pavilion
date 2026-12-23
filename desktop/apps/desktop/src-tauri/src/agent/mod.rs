@@ -14,6 +14,8 @@
 //! - `compact`：轮内上下文压缩（microcompact + reactive 摘要；A-04/B-03）；
 //! - `title`：会话标题生成的提示词与输出清洗（B-12）；
 //! - `tools`：工具注册表（schema / 步骤描述 / 风险分类 / 真实执行）；
+//! - `background`：后台命令注册表（B-06）；
+//! - `subagent`：子代理注册表与 profile（B-07）；
 //! - `loop`（raw identifier）：轮次循环（模型步 + 工具批次 + 审批闸门 + 中断收敛）。
 
 pub mod background;
@@ -24,11 +26,14 @@ pub mod produced;
 pub mod prompt;
 pub mod protocol;
 pub mod r#loop;
+pub mod subagent;
 pub mod title;
 pub mod tools;
 
+use std::collections::HashMap;
 use std::sync::{atomic::AtomicBool, Arc};
 
+use parking_lot::Mutex;
 use tokio::sync::{mpsc, Notify};
 
 use protocol::ConfirmResponse;
@@ -72,4 +77,27 @@ impl AgentEntry {
     pub fn aborted(&self) -> bool {
         self.cancel.load(std::sync::atomic::Ordering::Relaxed)
     }
+}
+
+/// 轮次循环持有的运行时切片（B-07）：`AppState` 的可克隆镜像——字段名与
+/// `AppState` 一致，`AppState` 经 `Deref` 透明借用，子代理后台轮则按值克隆
+/// 后交给 `tokio::spawn`（脱离父任务生命周期独立运行）。`terminal_runs`
+/// 是终端面板专属，不在此列。
+#[derive(Clone)]
+pub struct TurnRuntime {
+    pub db: Arc<Mutex<rusqlite::Connection>>,
+    pub fts: Arc<Mutex<crate::fts::FtsIndex>>,
+    pub vectors: Arc<Mutex<crate::vecs::VectorStore>>,
+    /// 供应商 HTTP 客户端（reqwest 内部 Arc，clone 廉价）
+    pub client: reqwest::Client,
+    /// 进行中的智能体轮次（sessionId → 取消标记 + 审批应答通道）
+    pub agents: Arc<Mutex<HashMap<String, AgentEntry>>>,
+    /// 跨轮存活的后台命令注册表（B-06）
+    pub background: Arc<background::BackgroundHub>,
+    /// 浏览器面板桥（B-26）
+    pub browser: Arc<crate::browser::BrowserBridge>,
+    /// MCP 服务器连接池（A-01）
+    pub mcp: Arc<crate::mcp::McpPool>,
+    /// 子代理注册表（B-07）
+    pub subagents: Arc<subagent::SubagentHub>,
 }

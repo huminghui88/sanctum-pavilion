@@ -337,7 +337,6 @@ fn ref_label(kind: &str) -> &'static str {
         "attach" => "附件",
         "file" => "引用文件",
         "skill" => "启用技能",
-        "expert" => "专家",
         "kb" => "额外知识库",
         "command" => "执行指令",
         _ => "引用",
@@ -361,7 +360,7 @@ pub fn turn_text_with_attachments(
     let ops = turn.get("ops").and_then(Value::as_array);
     let mut sections: Vec<String> = Vec::new();
     if let Some(items) = refs.filter(|items| !items.is_empty()) {
-        let kinds = ["attach", "file", "skill", "expert", "kb", "command"];
+        let kinds = ["attach", "file", "skill", "kb", "command"];
         let mut lines = Vec::new();
         let mut has_file = false;
         let mut has_attach_path = false;
@@ -482,7 +481,7 @@ pub fn estimate_tokens(text: &str) -> i64 {
 }
 
 /// 一次工具调用（arguments 已解析为 JSON；解析失败时携带 _unparsed 原文）
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
@@ -490,14 +489,16 @@ pub struct ToolCall {
 }
 
 /// 思考块（Anthropic 需带签名回放；OpenAI 兼容投影时忽略）
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ThinkingBlock {
     pub text: String,
     pub signature: Option<String>,
 }
 
-/// provider 无关的消息模型（轮内历史的唯一形态）
-#[derive(Debug, Clone)]
+/// provider 无关的消息模型（轮内历史的唯一形态）。
+/// 序列化 derive 供子代理续接（B-07）持久化子循环历史（含工具往返）。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "role")]
 pub enum ModelMessage {
     System { content: String },
     User { content: String },
@@ -1793,19 +1794,6 @@ mod tests {
         assert!(text.contains("写入 index.html（新建，+938）"), "{text}");
         // 无附加信息时原样返回
         assert_eq!(turn_text(&json!({ "role": "user", "content": "你好" })), "你好");
-    }
-
-    #[test]
-    fn turn_text_labels_expert_ref() {
-        // A-03：消息携带的专家 token 以「专家：名称」进入本轮上下文说明
-        let turn = json!({
-            "role": "user",
-            "content": "把这段译成英文",
-            "refs": [{ "kind": "expert", "name": "翻译专家", "id": "ex-1" }]
-        });
-        let text = turn_text(&turn);
-        assert!(text.starts_with("把这段译成英文"), "{text}");
-        assert!(text.contains("- 专家：翻译专家"), "{text}");
     }
 
     #[test]

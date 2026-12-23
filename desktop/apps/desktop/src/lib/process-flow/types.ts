@@ -38,6 +38,8 @@ export type StepKind =
   | "background"
   /** 运行中追加的用户要求（B-04 guide）：按注入时刻插进工作过程时间线 */
   | "steer"
+  /** 子代理（B-07）：父轮里 agent / send_to_subagent 的启动回执与完成通知结果卡 */
+  | "subagent"
 
 export type StepStatus = "created" | "streaming" | "done" | "failed"
 
@@ -194,6 +196,22 @@ export type StepPayload = {
   droppedBytes?: number
   /** task_output 检索状态：success / not_ready / timeout / aborted */
   retrieval?: string
+  /** 子代理 ID（subagent 步骤；完成通知结果卡据此定位子代理运行消息） */
+  agentId?: string
+  /** 子代理类型（general-purpose / explore） */
+  agentType?: string
+  /** 任务短描述 */
+  description?: string
+  /** 委派提示词摘要（启动回执卡） */
+  prompt?: string
+  /** send_to_subagent 的投递方式：steered / new_turn / resumed */
+  delivery?: string
+  /** 子代理终态（完成通知卡）：completed / failed / cancelled / parked */
+  subagentStatus?: string
+  /** 子代理累计工具调用次数（完成通知卡） */
+  toolUses?: number
+  /** 子代理是否仍在等自己的后台任务（完成通知卡为 parked 时） */
+  hasBackground?: boolean
 }
 
 export type SessionStartData = { sessionId: string; seqBase: number }
@@ -279,6 +297,7 @@ export const STEP_KIND_LABEL: Record<StepKind, string> = {
   retry: "自动重试",
   background: "后台任务",
   steer: "用户追加",
+  subagent: "子代理",
 }
 
 /** 新建一段空的过程流状态 */
@@ -291,7 +310,9 @@ export function createProcessState(sessionId: string, seqBase = 0): ProcessState
     steps: [],
     summary: null,
     error: null,
-    startedAt: 0,
+    // 起点默认取创建时刻：父轮随后会由 session.start 覆盖为事件时刻；
+    // 子代理流与汇总续轮不发 session.start，没有这个默认值时长会算成「1970 年至今」
+    startedAt: Date.now(),
     endedAt: null,
   }
 }
@@ -313,9 +334,16 @@ export type MessageProcess = {
 
 /** 从一段活过程流状态中提取可持久化的工作过程快照 */
 export function toMessageProcess(state: ProcessState, interrupted = false): MessageProcess {
+  // 起点兜底：极端情况下（旧版本 / 外部适配器）状态没有 startedAt 时回退到最早步骤，
+  // 避免把 startedAt=0 固化进消息（时长会被算成「1970 年至今」）
+  const stepStart = state.steps.reduce(
+    (min, step) =>
+      step.startedAt > 0 && (min === 0 || step.startedAt < min) ? step.startedAt : min,
+    0
+  )
   return {
     steps: state.steps.map((step) => ({ ...step, payload: { ...step.payload } })),
-    startedAt: state.startedAt,
+    startedAt: state.startedAt > 0 ? state.startedAt : stepStart,
     endedAt: state.endedAt ?? Date.now(),
     interrupted,
   }
@@ -355,6 +383,13 @@ export type ConfirmResolution = {
   answers?: ConfirmAnswers
 }
 
+/** 审批请求的来源子代理（B-07：子代理的 HITL 透传到父会话，卡片标注「来自子代理 X」） */
+export type ConfirmOrigin = {
+  agentId: string
+  agentType: string
+  description: string
+}
+
 /** 审批通道的一条请求（confirm.request 事件的 data 载荷；与 Rust ConfirmRequest 对齐） */
 export type ConfirmRequest = {
   stepId: string
@@ -368,6 +403,8 @@ export type ConfirmRequest = {
   rule?: PermissionRuleHint
   /** question 类请求的问题载荷（1-4 题，后端已校验归一化） */
   questions?: AskQuestion[]
+  /** 来源子代理（存在 = 这条审批来自父会话的某个子代理，回包需带 target） */
+  origin?: ConfirmOrigin
 }
 
 /* ============ agent_run IPC 契约（与 Rust AgentRunInput / TurnResult 对齐） ============ */
@@ -442,11 +479,11 @@ export type AgentFlowInput = {
   turns: ChatTurn[]
   /** 已启用技能（SKILL.md 原文随行） */
   skills: SkillRef[]
-  /** 本轮携带的专家 id（A-03：由消息中 [name](expert:id) token 推导）：persona 全文不过 IPC，
-   *  后端轮首按 id 读 kv；null/缺省 = 无专家态 */
-  expertId?: string | null
   /** 上一轮任务清单快照（todo_read 的跨轮数据源；无清单时省略） */
   todos?: PlanTodo[]
+  /** 自动续轮（B-07）：子代理完成后的 model-only 续轮——后台通知为空时不请求模型
+   *  直接返回 ran:false（调用方据此移除占位消息） */
+  autoContinue?: boolean
   /** 过程流事件出口（seq 由调用方维护；桥接层负责 confirm.request 分发） */
   emit: (type: ProcessEventType, data: unknown) => void
   signal: AbortSignal

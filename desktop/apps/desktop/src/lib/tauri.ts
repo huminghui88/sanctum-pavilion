@@ -335,6 +335,47 @@ export function agentSteer(input: {
   return invoke<boolean>("agent_steer", input)
 }
 
+/* ============ 子代理（B-07：父智能体经 agent 工具委派的后台子任务） ============ */
+
+/** send_to_subagent 的投递方式（与 Rust SendDelivery 对齐） */
+export type SendDelivery = "steered" | "new_turn" | "resumed"
+
+/** 子代理列表项（抽屉「子代理」页签；与 Rust SubagentListItem camelCase 对齐） */
+export type SubagentListItem = {
+  agentId: string
+  agentType: string
+  description: string
+  status: "running" | "parked" | "completed" | "failed" | "cancelled"
+  statusLabel: string
+  startedAtMs: number
+  durationMs: number
+  round: number
+  toolUses: number
+  totalTokens: number | null
+  report: string | null
+  error: string | null
+}
+
+/** 停止一个子代理：活动循环在检查点收敛；parked 直接终态化 */
+export function agentStopSubagent(sessionId: string, agentId: string): Promise<void> {
+  return invoke<void>("agent_stop_subagent", { sessionId, agentId })
+}
+
+/** 向子代理发送续接指令（面板输入入口；与 send_to_subagent 工具同一实现）。
+ *  Running → steer 进当前轮；parked → 起下一轮；已结束 → 带着历史在后台恢复。 */
+export function agentSendToSubagent(
+  sessionId: string,
+  agentId: string,
+  message: string
+): Promise<SendDelivery> {
+  return invoke<SendDelivery>("agent_send_to_subagent", { sessionId, agentId, message })
+}
+
+/** 列出本会话的子代理（后端注册表；应用重启后清空） */
+export function subagentList(sessionId: string): Promise<SubagentListItem[]> {
+  return invoke<SubagentListItem[]>("subagent_list", { sessionId })
+}
+
 /* ============ 终端面板（A-07：一命令一进程 + 流式输出 + 终止） ============ */
 
 export type TerminalEvent =

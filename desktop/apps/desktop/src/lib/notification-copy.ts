@@ -67,25 +67,38 @@ export function turnNotificationPayload(params: {
   failed: boolean
   queued?: boolean
   scheduled?: boolean
+  /** 子代理终态（B-07）：标题「子代理已完成 / 出错」，正文取任务描述 */
+  subagent?: { description: string; status: "completed" | "failed" | "cancelled" }
 }): TaskNotificationPayload {
-  const title = params.failed
-    ? params.scheduled
-      ? "定时任务出错"
-      : params.queued
-        ? "排队任务出错"
-        : "任务出错"
-    : params.scheduled
-      ? "定时任务已完成"
-      : params.queued
-        ? "排队任务已完成"
-        : "任务已完成"
+  const title = params.subagent
+    ? params.subagent.status === "failed"
+      ? "子代理出错"
+      : params.subagent.status === "cancelled"
+        ? "子代理已停止"
+        : "子代理已完成"
+    : params.failed
+      ? params.scheduled
+        ? "定时任务出错"
+        : params.queued
+          ? "排队任务出错"
+          : "任务出错"
+      : params.scheduled
+        ? "定时任务已完成"
+        : params.queued
+          ? "排队任务已完成"
+          : "任务已完成"
   const sessionTitle = clampText(params.sessionTitle, SESSION_TITLE_MAX_CHARS)
+  const body = params.subagent
+    ? clampText(`子代理「${params.subagent.description}」`, BODY_MAX_CHARS)
+    : sessionTitle
+      ? `任务：${sessionTitle}`
+      : title
   return {
     taskId: params.taskId,
     status: params.failed ? "failed" : "completed",
     ...(params.turnId ? { dedupeId: params.turnId } : {}),
     title: clampText(title, TITLE_MAX_CHARS),
-    body: clampText(sessionTitle ? `任务：${sessionTitle}` : title, BODY_MAX_CHARS),
+    body,
   }
 }
 
@@ -93,6 +106,8 @@ export function turnNotificationPayload(params: {
  * 审批等待通知：change → 权限确认（正文取 detail 首行，通常是命令或路径）；
  * plan / question → elicitation（ZCode 同口径）。`dedupeId` 用 stepId，
  * 同一会话连续两次审批不会落在同一个 3 秒去重键上。
+ * 来自子代理的审批（B-07 `req.origin`）标题点明「子代理请求确认」并带上任务描述——
+ * 用户一眼知道是哪个后台子任务在等。
  */
 export function confirmNotificationPayload(params: {
   taskId: string
@@ -100,13 +115,16 @@ export function confirmNotificationPayload(params: {
 }): TaskNotificationPayload {
   const { taskId, req } = params
   const base = { taskId, dedupeId: req.stepId }
+  const originPrefix = req.origin ? `子代理「${clampText(req.origin.description, 40)}」` : null
 
   if (req.kind === "plan") {
     return {
       ...base,
       status: "elicitation_request",
-      title: "计划等待确认",
-      body: "请确认计划后继续执行",
+      title: originPrefix ? "子代理计划等待确认" : "计划等待确认",
+      body: originPrefix
+        ? clampText(`${originPrefix}：请确认计划后继续执行`, BODY_MAX_CHARS)
+        : "请确认计划后继续执行",
     }
   }
 
@@ -114,7 +132,7 @@ export function confirmNotificationPayload(params: {
     return {
       ...base,
       status: "elicitation_request",
-      title: "需要你的回复",
+      title: originPrefix ? "子代理需要你的回复" : "需要你的回复",
       body:
         clampText(req.questions?.[0]?.question, BODY_MAX_CHARS) ||
         "请回答问题后继续执行",
@@ -125,7 +143,9 @@ export function confirmNotificationPayload(params: {
   return {
     ...base,
     status: "permission_request",
-    title: "需要你的确认",
-    body: detail || clampText(req.title, BODY_MAX_CHARS) || "请确认后继续执行",
+    title: originPrefix ? "子代理请求确认" : "需要你的确认",
+    body: originPrefix
+      ? clampText(`${originPrefix}：${detail || req.title}`, BODY_MAX_CHARS)
+      : detail || clampText(req.title, BODY_MAX_CHARS) || "请确认后继续执行",
   }
 }

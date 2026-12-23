@@ -4,7 +4,6 @@ import { getCurrentWebview } from "@tauri-apps/api/webview"
 import {
   ArrowUp,
   BookOpen,
-  Bot,
   ChevronLeft,
   ChevronRight,
   Paperclip,
@@ -57,7 +56,6 @@ import {
   supportsImageInput,
   type AttachmentMeta,
   type ContextUsageInfo,
-  type Expert,
   type MessageContextRef,
   type Skill,
 } from "@/lib/types"
@@ -270,62 +268,25 @@ function useComposerSkills(): SkillOption[] {
   return options
 }
 
-/* 「+」菜单与 / 面板共用的专家候选（A-03：与技能同一入口范式，选中写入
- * [name](expert:id) token，token 随消息进入本轮上下文；单条消息只保留一个专家） */
-type ExpertOption = { id: string; name: string; desc: string }
-
-function useComposerExperts(): ExpertOption[] {
-  // 专家列表持久化在 SQLite kv（async 读取）；设置浮层关闭后重新拉取，
-  // 保证设置页的增删改立即反映到 / 面板与「+」菜单
-  const settingsSection = useWorkbench().settingsSection
-  const [options, setOptions] = React.useState<ExpertOption[]>([])
-  React.useEffect(() => {
-    let alive = true
-    void readStored("fangcun-experts").then((stored) => {
-      if (!alive) {
-        return
-      }
-      setOptions(
-        Array.isArray(stored)
-          ? (stored as Expert[]).map((expert) => ({
-              id: expert.id,
-              name: expert.name,
-              desc: expert.desc,
-            }))
-          : []
-      )
-    })
-    return () => {
-      alive = false
-    }
-  }, [settingsSection])
-  return options
-}
-
-/* ============ + 附加菜单（L2 玻璃面板；技能 / 专家 / 知识库为二级视图） ============ */
+/* ============ + 附加菜单（L2 玻璃面板；技能 / 知识库为二级视图） ============ */
 
 function AddMenu({
   skills,
-  experts,
   bases,
   refs,
   onToggleRef,
-  onToggleExpert,
   onPickAttachment,
   onManage,
 }: {
   skills: SkillOption[]
-  experts: ExpertOption[]
   bases: { id: string; name: string; desc: string }[]
   refs: MessageContextRef[]
   onToggleRef: (ref: MessageContextRef) => void
-  /** 专家单选：已选同一条 = 取消；已选其他条 = 原位替换 */
-  onToggleExpert: (ref: MessageContextRef) => void
   onPickAttachment: () => void
-  /** 直达对应设置分区（技能 / 专家 / 知识库管理页） */
-  onManage: (kind: "skill" | "expert" | "kb") => void
+  /** 直达对应设置分区（技能 / 知识库管理页） */
+  onManage: (kind: "skill" | "kb") => void
 }) {
-  const [view, setView] = React.useState<"root" | "skill" | "expert" | "kb">("root")
+  const [view, setView] = React.useState<"root" | "skill" | "kb">("root")
   const has = (ref: MessageContextRef) => refs.some((item) => refKey(item) === refKey(ref))
 
   if (view === "root") {
@@ -344,11 +305,6 @@ function AddMenu({
           技能
           <ChevronRight className="ml-auto size-3.5 text-text-3" />
         </PopoverItem>
-        <PopoverItem onClick={() => setView("expert")}>
-          <Bot className="size-4 text-[#d97757]" />
-          专家
-          <ChevronRight className="ml-auto size-3.5 text-text-3" />
-        </PopoverItem>
         <PopoverItem onClick={() => setView("kb")}>
           <BookOpen className="size-4 text-status-success" />
           知识库
@@ -358,7 +314,7 @@ function AddMenu({
     )
   }
 
-  const viewTitle = view === "skill" ? "技能" : view === "expert" ? "专家" : "知识库"
+  const viewTitle = view === "skill" ? "技能" : "知识库"
   const list = (
     view === "skill"
       ? skills.map((skill) => ({
@@ -367,19 +323,12 @@ function AddMenu({
           desc: skill.description,
           ref: { kind: "skill" as const, name: skill.name, id: skill.id, desc: skill.description },
         }))
-      : view === "expert"
-        ? experts.map((expert) => ({
-            id: expert.id,
-            name: expert.name,
-            desc: expert.desc,
-            ref: { kind: "expert" as const, name: expert.name, id: expert.id, desc: expert.desc },
-          }))
-        : bases.map((base) => ({
-            id: base.id,
-            name: base.name,
-            desc: base.desc,
-            ref: { kind: "kb" as const, name: base.name, id: base.id, desc: base.desc },
-          }))
+      : bases.map((base) => ({
+          id: base.id,
+          name: base.name,
+          desc: base.desc,
+          ref: { kind: "kb" as const, name: base.name, id: base.id, desc: base.desc },
+        }))
   ) as { id: string; name: string; desc: string; ref: MessageContextRef }[]
 
   return (
@@ -396,20 +345,16 @@ function AddMenu({
         <span className="text-body-sm font-semibold text-text-1">
           {viewTitle}
         </span>
-        <span className="ml-auto pr-1 text-label text-text-3">
-          {view === "expert" ? "单选" : "可多选"}
-        </span>
+        <span className="ml-auto pr-1 text-label text-text-3">可多选</span>
       </div>
-      {/* 列表不可控（技能 / 专家 / 知识库数量）：限高内滚，避免弹层自然高度超出可用空间后定位偏移 */}
+      {/* 列表不可控（技能 / 知识库数量）：限高内滚，避免弹层自然高度超出可用空间后定位偏移 */}
       <div className="max-h-[15rem] min-h-0 overflow-y-auto">
         <div className="flex flex-col gap-0.5">
           {list.length === 0 ? (
             <p className="px-2.5 py-4 text-label leading-relaxed text-text-3">
               {view === "skill"
                 ? "还没有已启用的技能，可在 设置 → 扩展 → 技能 安装"
-                : view === "expert"
-                  ? "还没有专家，可在 设置 → 扩展 → 专家 创建"
-                  : "还没有知识库，可在 设置 → 知识大脑 创建"}
+                : "还没有知识库，可在 设置 → 知识大脑 创建"}
             </p>
           ) : (
             list.map((item) => {
@@ -420,9 +365,7 @@ function AddMenu({
                   role="checkbox"
                   aria-checked={checked}
                   aria-label={`引用${viewTitle} ${item.name}`}
-                  onClick={() =>
-                    view === "expert" ? onToggleExpert(item.ref) : onToggleRef(item.ref)
-                  }
+                  onClick={() => onToggleRef(item.ref)}
                 >
                   <CheckSquare state={checked ? "all" : "none"} />
                   <span className="min-w-0 flex-1">
@@ -445,16 +388,10 @@ function AddMenu({
       <PopoverItem onClick={() => onManage(view)}>
         {view === "skill" ? (
           <Sparkles className="size-4 text-text-2" />
-        ) : view === "expert" ? (
-          <Bot className="size-4 text-text-2" />
         ) : (
           <BookOpen className="size-4 text-text-2" />
         )}
-        {view === "skill"
-          ? "管理技能…"
-          : view === "expert"
-            ? "管理专家…"
-            : "管理知识库…"}
+        {view === "skill" ? "管理技能…" : "管理知识库…"}
       </PopoverItem>
     </>
   )
@@ -501,7 +438,7 @@ function TriggerPanel({
       // data-mention-panel：供会话页 Esc 停止生成判定「有浮层打开」时避让
       data-mention-panel="true"
       role="listbox"
-      aria-label={trigger.kind === "@" ? "选择项目文件" : "选择技能、专家与指令"}
+      aria-label={trigger.kind === "@" ? "选择项目文件" : "选择技能与指令"}
       className="surface-overlay absolute bottom-[calc(100%+8px)] left-0 z-50 flex max-h-[16.5rem] w-[21rem] flex-col overflow-hidden rounded-xl p-1.5 text-body-sm animate-in fade-in-0 zoom-in-95 slide-in-from-bottom-2 duration-(--duration-enter) ease-glass"
     >
       <div className="flex shrink-0 items-center gap-1.5 px-2.5 pt-1 pb-0.5 text-label font-medium text-text-3">
@@ -518,7 +455,7 @@ function TriggerPanel({
         ) : (
           <>
             <Sparkles className="size-3.5" />
-            技能、专家与执行指令
+            技能与执行指令
           </>
         )}
       </div>
@@ -531,7 +468,7 @@ function TriggerPanel({
                 : projectState === "no-folders"
                   ? "该项目还未绑定源文件夹，可在项目编辑中添加"
                   : "没有匹配的文件"
-              : "没有匹配的技能、专家或指令"}
+              : "没有匹配的技能或指令"}
           </p>
         ) : (
           items.map((item, index) => {
@@ -667,7 +604,6 @@ export const Composer = React.forwardRef<ComposerHandle, {
   const editorRef = React.useRef<ComposerEditorHandle>(null)
 
   const skills = useComposerSkills()
-  const experts = useComposerExperts()
   const [knowledgeBaseList] = useKnowledgeBases()
 
   /** @ 列表数据源：会话模式取会话项目，主页草稿态取 composer 关联项目；
@@ -699,26 +635,6 @@ export const Composer = React.forwardRef<ComposerHandle, {
     } else {
       insertToken(`${token} `, undefined, { focus: false })
     }
-  }
-
-  /** 「+」菜单专家单选：同一条 = 取消（移除 token）；其他条 = 原位替换；无 = 光标处插入 */
-  const toggleExpert = (ref: MessageContextRef) => {
-    const current = refs.find((item) => item.kind === "expert")
-    if (current && refKey(current) === refKey(ref)) {
-      toggleRef(ref)
-      return
-    }
-    const token = `${buildContextToken(ref)} `
-    if (current) {
-      const oldToken = buildContextToken(current)
-      const at = value.indexOf(oldToken)
-      if (at >= 0) {
-        editorRef.current?.insert("", { from: at, to: at + oldToken.length, focus: false })
-        editorRef.current?.insert(token, { from: at, focus: false })
-        return
-      }
-    }
-    insertToken(token, undefined, { focus: false })
   }
 
   /** 附件导入（A-05）：材料化到附件库 → 记录元数据 → 光标处插入 token。
@@ -846,7 +762,7 @@ export const Composer = React.forwardRef<ComposerHandle, {
     }
   }, [])
 
-  /** 浮层候选项：@ → 项目文件；/ → 执行指令 + 技能 + 专家（均按触发词即时过滤） */
+  /** 浮层候选项：@ → 项目文件；/ → 执行指令 + 技能（均按触发词即时过滤） */
   const triggerItems = React.useMemo<TriggerItem[]>(() => {
     if (!trigger) {
       return []
@@ -900,55 +816,15 @@ export const Composer = React.forwardRef<ComposerHandle, {
         subtitle: skill.description,
         ref: { kind: "skill" as const, name: skill.name, id: skill.id, desc: skill.description },
       }))
-    // 专家（A-03 改造）：与技能同入口，选中写入 [name](expert:id) token
-    const expertItems: TriggerItem[] = experts
-      .filter(
-        (expert) =>
-          !kw || expert.name.toLowerCase().includes(kw) || expert.desc.toLowerCase().includes(kw)
-      )
-      .map((expert) => ({
-        key: `expert:${expert.id}`,
-        group: "专家",
-        Icon: Bot,
-        color: "text-[#d97757]",
-        title: expert.name,
-        subtitle: expert.desc,
-        ref: { kind: "expert" as const, name: expert.name, id: expert.id, desc: expert.desc },
-      }))
-    return [...commands, ...skillItems, ...expertItems]
-  }, [trigger, projectFiles, skills, experts])
+    return [...commands, ...skillItems]
+  }, [trigger, projectFiles, skills])
 
-  /** 选中浮层项：把 @query / /query 替换为 token 原文（指令 / 技能 / 专家后随一个空格便于续写）。
-   *  专家单选：输入中已有其他专家 token 时原位替换（位置换算为剔除旧 token 后的偏移）。 */
+  /** 选中浮层项：把 @query / /query 替换为 token 原文（指令 / 技能后随一个空格便于续写）。 */
   const pickTriggerItem = (item: TriggerItem) => {
     if (!trigger) {
       return
     }
     const token = buildContextToken(item.ref)
-    if (item.ref.kind === "expert") {
-      const editor = editorRef.current
-      // 替换 /query 区间：from = 触发符起点，to = 当前光标（与 insertToken 同口径）
-      let caret = editor?.getCaret() ?? value.length
-      let start = trigger.start
-      const current = refs.find((ref) => ref.kind === "expert")
-      if (current) {
-        // 专家单选：先剔除已有专家 token，再按剔除后的偏移插入（同项替换不产生重复）
-        const oldToken = buildContextToken(current)
-        const at = value.indexOf(oldToken)
-        if (at >= 0) {
-          editor?.insert("", { from: at, to: at + oldToken.length, focus: false })
-          if (at < start) {
-            start -= oldToken.length
-          }
-          if (at < caret) {
-            caret -= oldToken.length
-          }
-        }
-      }
-      editor?.insert(`${token} `, { from: start, to: caret })
-      setTrigger(null)
-      return
-    }
     const needsSpace = item.ref.kind === "command" || item.ref.kind === "skill"
     insertToken(needsSpace ? `${token} ` : token, trigger.start)
     setTrigger(null)
@@ -1213,7 +1089,6 @@ export const Composer = React.forwardRef<ComposerHandle, {
             <PopoverContent side="top" align="start" className="w-72">
               <AddMenu
                 skills={skills}
-                experts={experts}
                 bases={knowledgeBaseList.map((base) => ({
                   id: base.id,
                   name: base.name,
@@ -1221,17 +1096,10 @@ export const Composer = React.forwardRef<ComposerHandle, {
                 }))}
                 refs={refs}
                 onToggleRef={toggleRef}
-                onToggleExpert={toggleExpert}
                 onPickAttachment={pickAttachmentFiles}
                 onManage={(kind) => {
                   setAddOpen(false)
-                  openSettings(
-                    kind === "skill"
-                      ? "skills"
-                      : kind === "expert"
-                        ? "experts"
-                        : "knowledge-bases"
-                  )
+                  openSettings(kind === "skill" ? "skills" : "knowledge-bases")
                 }}
               />
             </PopoverContent>

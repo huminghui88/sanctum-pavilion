@@ -113,7 +113,10 @@ function buildSummaryText(rounds: MessageRound[], previousSummary?: string): str
     const user = round.messages.find((message) => message.role === "user")
     const assistant = [...round.messages]
       .reverse()
-      .find((message) => message.role === "assistant" && message.content)
+      .find(
+        (message) =>
+          message.role === "assistant" && message.content && !message.subagent
+      )
     if (user) {
       lines.push(`${index}. 用户：${clip(user.content, 80)}`)
     }
@@ -207,6 +210,10 @@ function renderCompactionInput(rounds: MessageRound[], previousSummary?: string)
   const lines: string[] = []
   for (const round of rounds) {
     for (const message of round.messages) {
+      // 子代理运行消息（B-07）不进摘要：结论已在父 assistant 的回复里
+      if (message.subagent) {
+        continue
+      }
       if (message.role === "user") {
         lines.push(`用户：${clip(message.content, SUMMARY_RENDER_CLIP_CHARS)}`)
         const refs = message.contextRefs ?? []

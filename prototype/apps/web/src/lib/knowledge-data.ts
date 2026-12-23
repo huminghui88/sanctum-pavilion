@@ -254,7 +254,7 @@ const DOC_PREVIEW_CONTENT: Record<string, string> = {
     "",
     "- **多模型会话**：接入 OpenAI 兼容与 Anthropic 供应商，流式输出与思考过程可视化",
     "- **知识大脑**：文档导入 → 解析 → 父子切片 → 向量化 → 会话召回",
-    "- **扩展体系**：专家、技能（Agent Skills）、MCP 工具",
+    "- **扩展体系**：技能（Agent Skills）、MCP 工具",
     "",
     "## 3. 知识检索质量",
     "",

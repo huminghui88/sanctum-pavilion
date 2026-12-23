@@ -142,10 +142,18 @@ function normalizeProvider(raw: Provider): Provider {
   }
 }
 
-/** 会话运行态由消息推导：仍有等待首包 / 流式生成中的消息才视为运行中 */
+/**
+ * 会话运行态由消息推导：仍有等待首包 / 流式生成中的消息才视为运行中。
+ * B-07：本会话还有运行中 / parked 的子代理时同样算「工作中」——主会话在等待
+ * 子代理结果的过程仍处于工作状态（侧栏呼吸点继续呼吸），即使父轮已经结束。
+ */
 function deriveSessionStatus(messages: ChatMessage[]): SessionStatus {
   return messages.some(
-    (message) => message.status === "pending" || message.status === "streaming"
+    (message) =>
+      message.status === "pending" ||
+      message.status === "streaming" ||
+      message.subagent?.status === "running" ||
+      message.subagent?.status === "parked"
   )
     ? "running"
     : "idle"
@@ -178,16 +186,34 @@ function normalizeQueue(raw: unknown): QueuedInput[] | undefined {
 /** 兼容旧版本会话数据：补齐 messages 数组、中断的生成态归为错误，并按消息重算运行态。
  * autoStart 强制归为 false：持久化数据里的待自动首轮不跨页面刷新重发。 */
 function normalizeSession(raw: Session): Session {
-  const messages = (Array.isArray(raw.messages) ? raw.messages : []).map((message) => ({
-    ...message,
-    status:
-      message.status === "streaming" || message.status === "pending"
-        ? ("error" as const)
-        : message.status,
-    ...(message.status === "streaming" || message.status === "pending"
-      ? { error: "生成被中断（页面刷新）" }
-      : {}),
-  }))
+  const messages = (Array.isArray(raw.messages) ? raw.messages : []).map((message) => {
+    // 子代理注册表只存在于后端内存（B-07）：重启后运行态子代理不可能恢复，
+    // 归为已停止——否则消息卡会永远停在「运行中」
+    if (
+      message.subagent &&
+      (message.subagent.status === "running" || message.subagent.status === "parked")
+    ) {
+      return {
+        ...message,
+        status: "done" as const,
+        subagent: {
+          ...message.subagent,
+          status: "cancelled" as const,
+          error: "应用重启，子代理已中断（需要时重新启动）",
+        },
+      }
+    }
+    return {
+      ...message,
+      status:
+        message.status === "streaming" || message.status === "pending"
+          ? ("error" as const)
+          : message.status,
+      ...(message.status === "streaming" || message.status === "pending"
+        ? { error: "生成被中断（页面刷新）" }
+        : {}),
+    }
+  })
   const { queue: rawQueue, titleSource: rawTitleSource, ...rest } = raw
   const queue = normalizeQueue(rawQueue)
   // 标题来源（B-12）：旧数据没有该字段 → 视为首条消息截断（可被模型标题覆盖）；
@@ -379,11 +405,11 @@ export type SettingsSectionId =
   | "knowledge-docs"
   | "chunk-policies"
   | "recall-policies"
-  | "experts"
   | "skills"
   | "web"
   | "permissions"
   | "automations"
+  | "subagents"
   | "about"
 
 export function WorkbenchProvider({ children }: { children: React.ReactNode }) {

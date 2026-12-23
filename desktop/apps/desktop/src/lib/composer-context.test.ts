@@ -52,7 +52,7 @@ describe("buildContextToken", () => {
     )
   })
 
-  it("附件 / 技能 / 专家 / 知识库使用 id 协议", () => {
+  it("附件 / 技能 / 知识库使用 id 协议", () => {
     expect(
       buildContextToken({ kind: "attach", name: "x.pdf", id: "att-1" })
     ).toBe("[x.pdf](attach:att-1)")
@@ -62,9 +62,6 @@ describe("buildContextToken", () => {
     expect(buildContextToken({ kind: "skill", name: "审查", id: "skill-1" })).toBe(
       "[审查](skill:skill-1)"
     )
-    expect(
-      buildContextToken({ kind: "expert", name: "架构师", id: "expert-1" })
-    ).toBe("[架构师](expert:expert-1)")
     expect(buildContextToken({ kind: "kb", name: "资料库", id: "kb-1" })).toBe(
       "[资料库](kb:kb-1)"
     )
@@ -110,14 +107,13 @@ describe("tokenizeContext / parseContextTokens", () => {
 
   it("解析各类引用，文件 ref 的 name 为完整 href", () => {
     const refs = parseContextTokens(
-      "[a](src/a.ts) [n](attach:att-1) [s](skill:skill-1) [e](expert:expert-1) [k](kb:kb-1) /review"
+      "[a](src/a.ts) [n](attach:att-1) [s](skill:skill-1) [k](kb:kb-1) /review"
     )
 
     expect(refs).toEqual([
       { kind: "file", name: "src/a.ts" },
       { kind: "attach", name: "n", id: "att-1", desc: "本地附件" },
       { kind: "skill", name: "s", id: "skill-1" },
-      { kind: "expert", name: "e", id: "expert-1" },
       { kind: "kb", name: "k", id: "kb-1" },
       {
         kind: "command",
@@ -133,6 +129,15 @@ describe("tokenizeContext / parseContextTokens", () => {
       { kind: "file", name: "a.md" },
       { kind: "file", name: "a.md" },
     ])
+  })
+
+  it("旧专家 token（expert:）按纯文本保留，不生成伪文件引用", () => {
+    // 专家功能已移除（changelog 第五十三轮）；升级前的会话文本不应被解析成文件 ref
+    expect(tokenizeContext("[翻译专家](expert:ex-1) 你好")).toEqual([
+      { type: "text", value: "[翻译专家](expert:ex-1)" },
+      { type: "text", value: " 你好" },
+    ])
+    expect(parseContextTokens("[翻译专家](expert:ex-1)")).toEqual([])
   })
 })
 
