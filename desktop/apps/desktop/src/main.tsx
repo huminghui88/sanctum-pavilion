@@ -2,6 +2,7 @@ import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 
 import "@workspace/ui/globals.css"
+import "@xterm/xterm/css/xterm.css"
 import { App } from "./App.tsx"
 import { ErrorBoundary } from "@/components/error-boundary.tsx"
 import { ThemeProvider } from "@/components/theme-provider.tsx"

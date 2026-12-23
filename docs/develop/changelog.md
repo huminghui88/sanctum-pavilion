@@ -2,6 +2,30 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-23 · 第六十一轮：A-07 完整 PTY 档（portable-pty 常驻 shell + xterm，含 GUI 验收）
+
+**目标**：把 A-07 从「一命令一进程」轻量档升级为完整 PTY：常驻 shell、stdin、resize、交互式程序与真实 ANSI。实现口径对照 ZCode `packages/services/src/terminal/terminalService.ts` 与 `packages/ui/src/terminal/TerminalSession.tsx`；按用户决策采用「关闭抽屉保活、显式关终端页签才杀进程」的生命周期。
+
+### 变更
+
+1. **后端 PTY 核心（`terminal.rs` 重写）**：新增 `portable-pty 0.9`；删除轻量档 `terminal_run / terminal_kill / TerminalHandle / terminal_runs`，改为 `PtyHub`（id → `PtySession`：writer / master / killer / pid / Unix 进程组 / Channel）+ `terminal_open / terminal_write / terminal_resize / terminal_close` 四 IPC。`started` 事件先于任何 data（携带会话 id，且会话在发送前已登记进注册表），保证前端能及时回写 xterm 的 DSR（`ESC[6n`）应答，避免 PowerShell 等光标位置卡死；数据以 base64 原始字节直通，后端不剥 ANSI，由 xterm 按流解码。
+2. **shell / env / 安全边界**：候选链对齐 ZCode——Windows `pwsh.exe → powershell.exe → %ComSpec% → cmd.exe`，Unix `$SHELL → /bin/zsh → /bin/bash → /bin/sh`（PATH / PATHEXT / 可执行位校验）；`TERM=xterm-256color`、`COLORTERM=truecolor`，Unix C/POSIX locale 补 `C.UTF-8`。cwd 复用 `resolve_cwd_in_roots`（项目根 / 无项目会话 scratch，canonicalize 包含校验），只校验启动目录；终端命令仍不走智能体审批。
+3. **读线程与退出**：独立读线程 16 KiB 一块推送；`powershell.exe` 套 ZCode 同款 `ESC[40m → ESC[49m` 跨块修正；Channel 发送失败视为面板销毁，结束进程树；wait 线程在 shell 退出后最多等 5s 让读端排空再发 `exit`，避免最后一屏输出晚于退出事件；`terminal_close` 先 `taskkill /T`（Windows）/ 进程组 SIGKILL（Unix）再 `ChildKiller.kill`。`db_delete_session` 与 `RunEvent::Exit` 分别按会话 / 全量清理，`PtyHub::Drop` 兜底；下一次 `terminal_open` 清理 WebView reload 留下的空壳会话。
+4. **前端 xterm（新 `components/chat/terminal-panel.tsx`）**：`@xterm/xterm 5.5` + `@xterm/addon-fit 0.10`；先 `term.open` + `fit` 再 open PTY，`onData → terminal_write`，data → base64 解码 → `term.write(Uint8Array)`；`ResizeObserver` + 200ms 尾随节流 + `lib/terminal.ts::createTerminalResizeQueue`（同尺寸去重 / 单飞 / 尾随最新值）同步 cols/rows；主题从 CSS 变量读取并用 canvas 规范化，`MutationObserver` 跟随明暗切换；Ctrl/Cmd+C 有选区复制、无选区交 xterm 发 `\x03`；状态栏含 shell / 启动目录 / 运行状态与清屏 / 停止 / 重启。
+5. **抽屉生命周期与快捷键**：`chat-view.tsx` 合并全屏 / 常规两个抽屉分支（切换不重挂 `SessionDrawer`），有终端页签时关闭抽屉改为隐藏挂载 → PTY 与滚动历史保活；关闭终端页签 / 切换会话 / 离开会话页 / 删除会话 / 退出应用才结束。`Ctrl + 反引号` 递增 `terminalFocusSeq` 聚焦 xterm；终端聚焦时 Ctrl+T 不再抢浏览器页签；关闭抽屉同时退出全屏，修复全屏下关抽屉留下空白页。终端页签标题由「powershell」改为「终端」。
+6. **测试**：Rust 新增 6 项（尺寸钳制 / Windows verbatim cwd 前缀剥离 / PowerShell 重绘跨块 / shell 候选链 / shell 可用性 / PTY 冒烟含 DSR 应答）；前端新增 `lib/terminal.test.ts` 10 项（尺寸钳制 / base64 解码 / 退出文案 / shell 名 / resize 队列去重与单飞）。轻量档专用的 `command::run_streaming` 收缩为 `#[cfg(test)]` 辅助，保留其输出 / 取消测试。
+7. **验收反馈修复（2026-12-23）**：Windows `canonicalize()` 返回的 `\\?\` / `\\?\UNC\` 扩展路径前缀被直接当作 PTY 启动目录，PowerShell 提示符与状态栏显示 `Microsoft.PowerShell.Core\FileSystem::\\?\D:\...`。新增 `terminal.rs::strip_verbatim_prefix` 在启动前转为普通路径（cwd 已完成工作区包含校验），UNC 还原为 `\\server\share`；补单测覆盖 verbatim / UNC / 普通路径。
+
+### 验证
+
+- 后端：`cargo check --lib` 0 警告；`cargo test --lib` **362 passed / 4 ignored**（含新增 terminal 6 项与既有 `run_streaming` 2 项）。
+- 前端：`npm run typecheck` 0 错误；`npm run lint` 0/0；`npm test` **24 files / 194 passed**；`npm run build` 通过。
+- **GUI 验收（2026-12-23 用户实测通过）**（`npm run tauri:dev`）：PowerShell 提示符 / 颜色正常且 `\\?\` 前缀已剥离（显示 `D:\Work\SP`）；`cd` / 环境变量跨命令保留；REPL 与交互式程序可用；Ctrl+C / 选区复制正常；抽屉拖拽与全屏 resize 同步；关闭抽屉保活、重开历史仍在；关页签 / 切会话 / 删会话的进程树清理正常；明暗主题跟随；中文输出正常。
+
+### 待办
+
+- 已收口；多终端页签 / shell 选择 / 远程 SSH 等增强按需另立任务。
+
 ## 2026-12-23 · 第六十轮：设置页大屏适配（分档列宽 / 宽屏多栏 / 高度伸缩 / 弹窗档位）
 
 **目标**（用户实测反馈）：设置页各分区只按小高度 / 小宽度适配——内容列硬性封顶 45rem（知识文档 62rem），模型双栏 18~26rem、知识文档资源管理器 14~27rem，列表几乎全部单列；1920×1080 / 2560×1440 / 3440×1440 下大面积空置且内部区域局促。本轮把会话主区已验证的容器查询分档范式（`CONVERSATION_COLUMN_CLASS`）搬到设置页，纯前端改动、不改 Rust / IPC。
@@ -120,7 +144,7 @@
 
 ### 待办
 
-- A-14 已收口（2026-12-23 含 GUI 验收）；下一项按需（P3：A-15 自动更新、B-08 / B-09 等）。
+- A-14 已收口（2026-12-23 含 GUI 验收）；下一项按需（P3：B-08 / B-09 等）。
 
 ## 2026-12-23 · 第五十六轮：A-25 收口——数据备份入口 + 供应商 / 模型配置审计
 
@@ -157,7 +181,7 @@
 
 ### 待办
 
-- A-25 已收口（2026-12-23）；下一项按需（P3：B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 / A-15 等）。
+- A-25 已收口（2026-12-23）；下一项按需（P3：B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 等）。
 
 ## 2026-12-23 · 第五十五轮：子代理 UI 缺陷修复（时长 / 叙述归位 / 过程步骤补全）（2026-12-23 含 GUI 验收）
 
@@ -198,7 +222,7 @@
 ### 待办
 
 - B-07 已收口（2026-12-23）。
-- 下一项：按需（其余 P3：B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 / A-15 等）。
+- 下一项：按需（其余 P3：B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 等）。
 
 ## 2026-12-23 · 第五十四轮：子代理 UI 重构（会话内单行摘要 + 抽屉详情 + 活动条）+ 专家移除残留收口
 
@@ -222,7 +246,7 @@
 ### 待办（下轮）
 
 - GUI 验收（todo B-07）：并行两个子代理只出现两行摘要 + 活动条；点摘要行 → 抽屉选中并显示完整过程/报告；完成后行变「已完成 + 耗时」仍可回看；失败行下显示原因；审批卡仍在行下可见；续接后抽屉内逐轮累积正确。（2026-12-23 随第五十五轮 GUI 验收通过，B-07 已收口。）
-- 下一项：按需（B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 / A-15 等）。
+- 下一项：按需（B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 等）。
 
 ## 2026-12-23 · 第五十三轮：移除专家（领域 Agent）功能（全部前后端清理）
 
@@ -300,7 +324,7 @@
 ### 待办（下轮）
 
 - GUI 验收（见 todo B-07）：并行调研 A/B 两库 → 两个子代理并发、父会话收到两份汇总；停止 / 续接 / parked / 审批透传 / 专属模型生效 / 等待期间侧栏呼吸点持续。
-- 下一项：按需（B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 / A-15 等）。
+- 下一项：按需（B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 等）。
 
 ## 2026-12-22 · 第五十一轮：浏览器面板真实化（B-26，2026-12-22 含 GUI 验收）
 
@@ -351,7 +375,7 @@
 
 ### 待办（下轮）
 
-- 下一项：按需（其余 P3：B-07 / B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 / A-15 等）。
+- 下一项：按需（其余 P3：B-07 / B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 等）。
 
 ## 2026-12-22 · 第五十轮：后台命令 + 后台任务（B-06，2026-12-22 含 GUI 验收）
 
@@ -403,7 +427,7 @@
 ### 待办（下轮）
 
 - B-06 已收口（2026-12-22）。
-- 下一项：按需（其余 P3：B-07 / B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 / A-15 等）。
+- 下一项：按需（其余 P3：B-07 / B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 等）。
 
 ## 2026-12-22 · 第四十九轮：定时任务（B-24，含可视化排程修订，2026-12-22 含 GUI 验收）
 

@@ -81,8 +81,8 @@ impl AgentEntry {
 
 /// 轮次循环持有的运行时切片（B-07）：`AppState` 的可克隆镜像——字段名与
 /// `AppState` 一致，`AppState` 经 `Deref` 透明借用，子代理后台轮则按值克隆
-/// 后交给 `tokio::spawn`（脱离父任务生命周期独立运行）。`terminal_runs`
-/// 是终端面板专属，不在此列。
+/// 后交给 `tokio::spawn`（脱离父任务生命周期独立运行）。常驻 PTY 终端
+/// 注册表（`AppState.terminal`）是终端面板专属，不在此列。
 #[derive(Clone)]
 pub struct TurnRuntime {
     pub db: Arc<Mutex<rusqlite::Connection>>,

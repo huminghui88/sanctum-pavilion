@@ -1871,6 +1871,8 @@ export function ChatView({
   })
   /** 抽屉全屏：占掉会话页 */
   const [drawerFull, setDrawerFull] = React.useState(false)
+  /** Ctrl + 反引号 聚焦信号：终端页签已激活时递增，终端面板据此聚焦 xterm */
+  const [terminalFocusSeq, setTerminalFocusSeq] = React.useState(0)
   /** 拖拽过程中的最新宽度（pointerup 时持久化） */
   const dragWidthRef = React.useRef(drawerWidth)
   /** 抽屉宽度容器：拖拽期间直接改其 style.width，绕开 React 重渲染 */
@@ -1889,7 +1891,8 @@ export function ChatView({
     }
     const box = drawerBoxRef.current
     if (box) {
-      box.style.width = `${drawerWidth}px`
+      // 全屏分支由 flex-1 接管宽度，清掉常规态写入的固定宽度
+      box.style.width = drawerFull ? "" : `${drawerWidth}px`
     }
   }, [drawerWidth, drawerOpen, drawerFull])
 
@@ -3620,7 +3623,18 @@ export function ChatView({
       if (settingsSection !== null) {
         return
       }
+      // 终端聚焦时 Ctrl+T 留给 shell（transpose），不抢浏览器页签
+      if (
+        browser &&
+        (document.activeElement as HTMLElement | null)?.closest(".xterm")
+      ) {
+        return
+      }
       event.preventDefault()
+      if (terminal) {
+        // 抽屉已开且终端页签已激活时，靠递增信号把焦点交给 xterm
+        setTerminalFocusSeq((current) => current + 1)
+      }
       openDrawerToolRef.current(terminal ? "terminal" : "browser")
     }
     window.addEventListener("keydown", handleKeyDown)
@@ -4349,6 +4363,18 @@ export function ChatView({
   const toggleDrawerFull = () => {
     setDrawerFull((current) => !current)
   }
+  /** 关闭抽屉时一并退出全屏：否则 main 仍带 hidden，抽屉卸载后会留下空白页 */
+  const closeDrawer = () => {
+    setDrawerOpen(false)
+    setDrawerFull(false)
+  }
+  const toggleDrawer = () => {
+    if (drawerOpen) {
+      closeDrawer()
+      return
+    }
+    setDrawerOpen(true)
+  }
 
   /**
    * 抽屉左缘手柄：pointer 拖动调宽（结束时持久化；双击恢复默认）。
@@ -4519,6 +4545,9 @@ export function ChatView({
     )
   }
 
+  /** 有终端页签时，抽屉关闭后仍挂载（隐藏）以保活 PTY；其余情况关闭即卸载 */
+  const drawerHasTerminalTab = drawerTabs.some((tab) => tab.tool === "terminal")
+
   return (
     <div className="flex min-w-0 flex-1">
       {/* 抽屉全屏时占掉会话页（display:none 保留消息流 DOM，退出时恢复滚动位置） */}
@@ -4602,7 +4631,7 @@ export function ChatView({
             size="icon-xs"
             aria-label={drawerOpen ? "关闭侧边栏" : "打开侧边栏"}
             aria-pressed={drawerOpen}
-            onClick={() => setDrawerOpen((open) => !open)}
+            onClick={toggleDrawer}
             className={cn(
               "text-text-2",
               drawerOpen && "bg-surface-selected text-text-1"
@@ -4794,50 +4823,40 @@ export function ChatView({
         )}
       </main>
 
-      {/* 右侧抽屉侧边栏：全屏占满；常规态左缘手柄可拖拽调宽（双击恢复默认） */}
-      {drawerOpen ? (
-        drawerFull ? (
-          <div className="relative flex min-w-0 flex-1">
-            <SessionDrawer
-              sessionId={sessionId}
-              project={project}
-              tabs={drawerTabs}
-              activeTabId={activeDrawerTabId}
-              browserNav={browserNav}
-              full
-              workspaceRoots={workspaceRoots}
-              workspaceEntries={drawerWorkspaceEntries}
-              subagents={sessionSubagents}
-              onOpenWorkspaceFile={openWorkspaceFile}
-              onNavigateFiles={navigateFilesTab}
-              onOpenTool={openDrawerTool}
-              onCloseTab={closeDrawerTab}
-              onSelectTab={setActiveDrawerTabId}
-              onToggleFull={toggleDrawerFull}
-              onClose={() => setDrawerOpen(false)}
-              className="h-full w-full"
-            />
-          </div>
-        ) : (
-          <div ref={drawerBoxRef} className="relative max-w-[60vw] flex-none">
-            <SessionDrawer
-              sessionId={sessionId}
-              project={project}
-              tabs={drawerTabs}
-              activeTabId={activeDrawerTabId}
-              browserNav={browserNav}
-              workspaceRoots={workspaceRoots}
-              workspaceEntries={drawerWorkspaceEntries}
-              subagents={sessionSubagents}
-              onOpenWorkspaceFile={openWorkspaceFile}
-              onNavigateFiles={navigateFilesTab}
-              onOpenTool={openDrawerTool}
-              onCloseTab={closeDrawerTab}
-              onSelectTab={setActiveDrawerTabId}
-              onToggleFull={toggleDrawerFull}
-              onClose={() => setDrawerOpen(false)}
-              className="h-full w-full"
-            />
+      {/* 右侧抽屉侧边栏：全屏占满；常规态左缘手柄可拖拽调宽（双击恢复默认）。
+          有终端页签时关闭抽屉仍保持挂载（隐藏）→ PTY shell 与滚动历史保活；
+          全屏 / 常规共用同一容器，切换只改 class，不重挂 SessionDrawer。 */}
+      {drawerOpen || drawerHasTerminalTab ? (
+        <div
+          ref={drawerBoxRef}
+          className={cn(
+            "relative",
+            drawerFull ? "flex min-w-0 flex-1" : "max-w-[60vw] flex-none",
+            !drawerOpen && "hidden"
+          )}
+        >
+          <SessionDrawer
+            sessionId={sessionId}
+            project={project}
+            tabs={drawerTabs}
+            activeTabId={activeDrawerTabId}
+            browserNav={browserNav}
+            full={drawerFull}
+            visible={drawerOpen}
+            focusSeq={terminalFocusSeq}
+            workspaceRoots={workspaceRoots}
+            workspaceEntries={drawerWorkspaceEntries}
+            subagents={sessionSubagents}
+            onOpenWorkspaceFile={openWorkspaceFile}
+            onNavigateFiles={navigateFilesTab}
+            onOpenTool={openDrawerTool}
+            onCloseTab={closeDrawerTab}
+            onSelectTab={setActiveDrawerTabId}
+            onToggleFull={toggleDrawerFull}
+            onClose={closeDrawer}
+            className="h-full w-full"
+          />
+          {drawerFull ? null : (
             <div
               role="separator"
               aria-orientation="vertical"
@@ -4848,8 +4867,8 @@ export function ChatView({
             >
               <span className="h-12 w-1 rounded-full bg-[var(--text-3)] opacity-0 transition-opacity duration-200 group-hover/grip:opacity-60" />
             </div>
-          </div>
-        )
+          )}
+        </div>
       ) : null}
 
       {/* B-05：回退弹窗（截断历史 + 可选恢复本轮及之后的文件改动） */}

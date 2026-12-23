@@ -38,7 +38,7 @@ const DEFAULT_READ_TIMEOUT_MS: u64 = 30_000;
 const MAX_READ_TIMEOUT_MS: u64 = 600_000;
 /// 等待轮询间隔（ZCode TaskOutput 为 100ms）
 const POLL_INTERVAL_MS: u64 = 100;
-/// `task_stop` 等待进程收尾的上限（run_streaming 内部 kill tree 最多约 8s）
+/// `task_stop` 等待进程收尾的上限（drive_streaming 内部 kill tree 最多约 8s）
 const STOP_WAIT_MS: u64 = 6_000;
 /// 每会话同时运行的后台任务上限（防模型失控）
 const MAX_RUNNING_PER_SESSION: usize = 4;

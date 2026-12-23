@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde_json::Value;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::Notify;
+#[cfg(test)]
+use tokio::sync::mpsc;
 
 /// 命令风险分级
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,10 +195,11 @@ pub struct StreamOutcome {
 }
 
 /// 流式输出每路上限（超出后继续排空管道，避免子进程阻塞）
+#[cfg(test)]
 const STREAM_CAP_BYTES: usize = 2 * 1024 * 1024;
 
 /// 流式输出回调（stdout / stderr 已按 UTF-8 解码并剥离 ANSI）。
-/// 后台任务直接写入环形缓冲；终端 / 现有 `run_streaming` 经 mpsc 转发。
+/// 后台任务直接写入环形缓冲；PTY 终端走 `terminal.rs` 的原始字节直通。
 pub(crate) type ChunkHandler = Arc<dyn Fn(StreamChunk) + Send + Sync>;
 
 /// 已拉起的流式子进程：`pid` 供后台任务登记 / 退出清理，`process_group`
@@ -316,6 +319,10 @@ pub(crate) async fn drive_streaming(
 
 /// 流式执行命令：stdout/stderr 逐块送给 `tx`（UTF-8 增量解码 + 去 ANSI）。
 /// 取消经 `cancel + notify` 结束进程树；`timeout=None` 表示不限时。
+///
+/// 仅测试使用（A-07 终端已改为 PTY 直通原始字节）；生产代码走
+/// `spawn_streaming + drive_streaming`（后台任务 / `run_command`）。
+#[cfg(test)]
 pub async fn run_streaming(
     command: &str,
     cwd: Option<&std::path::Path>,
