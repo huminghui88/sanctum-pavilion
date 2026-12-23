@@ -2,12 +2,11 @@ import * as React from "react"
 
 import { nextId } from "./local-store"
 import { appendBootLog } from "./boot-log"
-import { defaultComposer, initialProviders } from "./mock"
+import { defaultComposer } from "./mock"
 import {
   attachDelete,
   dbDeleteSession,
   dbLoadAll,
-  dbMarkBootstrapped,
   dbSaveProjects,
   dbSaveProviders,
   dbSaveSessions,
@@ -78,32 +77,16 @@ type BootData = {
 let bootData: BootData | null = null
 
 /**
- * 从后端装载持久化状态（App 在挂载 Provider 前调用；首次启动回填出厂供应商预设）。
- * 原型的演示会话 / 项目 / 文档不进入桌面端——正式版从真实数据起步。
+ * 从后端装载持久化状态（App 在挂载 Provider 前调用）。
+ * 初始状态不播种任何出厂数据：供应商 / 模型 / 项目 / 会话为空，由用户自行配置。
+ * 原型的演示会话 / 项目 / 文档 / 供应商预设都不进入桌面端——正式版从真实数据起步。
  */
 export async function bootWorkbench(): Promise<void> {
   const payload = await dbLoadAll().catch(async (error) => {
     await appendBootLog("db_load_all.failed", String(error))
     throw error
   })
-  await appendBootLog("db_load_all.ok", { firstRun: payload.firstRun, providers: payload.providers?.length })
-  if (payload.firstRun) {
-    bootData = {
-      projects: [],
-      sessions: [],
-      providers: initialProviders,
-      composer: null,
-    }
-    // 出厂预设落库并标记引导完成（供应商写入走本文件底部的持久化 effect 亦可，
-    // 这里主动落盘一次以保证首次启动即有数据）
-    try {
-      await dbSaveProviders(initialProviders)
-      await dbMarkBootstrapped()
-    } catch (error) {
-      console.error("[sanctum] 出厂数据落库失败", error)
-    }
-    return
-  }
+  await appendBootLog("db_load_all.ok", { providers: payload.providers?.length })
   bootData = {
     projects: (payload.projects as Project[]) ?? [],
     sessions: ((payload.sessions as Session[]) ?? []).map(normalizeSession),
@@ -416,7 +399,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const boot = bootData ?? {
     projects: [],
     sessions: [],
-    providers: initialProviders,
+    providers: [],
     composer: null,
   }
   const [projects, setProjects] = React.useState<Project[]>(boot.projects)
@@ -427,8 +410,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [composer, setComposerState] = React.useState<ComposerState>(() => {
     const initial = { ...defaultComposer, ...(boot.composer ?? {}) }
     composerPrefsSnapshot = initial
-    // 模型引用失效（指向已删除 / 内置出厂供应商）时回退首个可用生成类模型，
-    // 避免无效 id 流入请求与持久化
+    // 模型引用失效（指向已删除的供应商 / 模型）时回退首个可用生成类模型，
+    // 避免无效 id 流入请求与持久化；无可用模型时保持 null（由 UI 引导去设置里配置）
     const usable = (id: string | null) =>
       id !== null &&
       boot.providers.some((provider) =>

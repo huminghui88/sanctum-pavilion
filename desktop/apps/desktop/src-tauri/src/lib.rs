@@ -24,6 +24,7 @@ mod net;
 mod notifications;
 mod paths;
 mod permissions;
+mod preview;
 mod reasoning;
 mod shell;
 mod terminal;
@@ -167,13 +168,16 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         // B-22：系统通知（桌面端点击上报要求 on_action handler 先于通知展示注册）
         .plugin(tauri_plugin_notification::init())
+        // A-14：HTML 预览独立来源（preview:// / Windows 为 http://preview.localhost）。
+        // 必须在建窗之前注册；store 走 Builder 管理，首个预览请求时已就绪
+        .manage(preview::PreviewStore::default())
+        .register_uri_scheme_protocol(preview::PREVIEW_SCHEME, preview::handle)
         .invoke_handler(tauri::generate_handler![
             commands::db_load_all,
             commands::db_save_projects,
             commands::db_save_sessions,
             commands::db_delete_session,
             commands::db_save_providers,
-            commands::db_mark_bootstrapped,
             commands::kv_get,
             commands::kv_set,
             commands::permission_rules,
@@ -236,6 +240,7 @@ pub fn run() {
             shell::resolve_close_request,
             notifications::show_task_notification,
             browser::browser_panel_ready,
+            preview::html_preview_publish,
         ])
         // B-21：按三态策略放行 / 隐藏 / 通知前端弹确认框
         .on_window_event(|window, event| {

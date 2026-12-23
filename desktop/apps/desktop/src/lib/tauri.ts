@@ -34,7 +34,6 @@ export async function invoke<T>(command: string, args?: Record<string, unknown>)
 /* ============ 元数据（SQLite 镜像） ============ */
 
 export type BootPayload = {
-  firstRun: boolean
   projects: unknown[]
   sessions: unknown[]
   providers: unknown[]
@@ -59,10 +58,6 @@ export function dbDeleteSession(id: string): Promise<void> {
 
 export function dbSaveProviders(providers: unknown[]): Promise<void> {
   return invoke("db_save_providers", { providers })
-}
-
-export function dbMarkBootstrapped(): Promise<void> {
-  return invoke("db_mark_bootstrapped")
 }
 
 export function kvGet(key: string): Promise<string | null> {
@@ -630,6 +625,13 @@ export function docPreviewDoc(docId: string): Promise<PreviewPayload> {
  *  后端 raw 响应 → ArrayBuffer，超上限报错引导外部打开） */
 export function docPreviewRaw(docId: string): Promise<ArrayBuffer> {
   return invoke<ArrayBuffer>("doc_preview_raw", { docId })
+}
+
+/** HTML 预览发布（A-14）：把待预览 HTML 放进后端进程内存储，返回协议路径 token。
+ *  预览 iframe 用 `convertFileSrc(token, "preview")` 指向独立来源（自有 CSP），
+ *  不再用 srcDoc——srcDoc 会继承主文档 CSP，内联脚本会被 script-src 'self' 拦掉。 */
+export function htmlPreviewPublish(key: string, html: string): Promise<string> {
+  return invoke<string>("html_preview_publish", { key, html })
 }
 
 /** 浏览器面板就绪回传（B-26）：iframe 加载并量好几何后交给后端截图 */

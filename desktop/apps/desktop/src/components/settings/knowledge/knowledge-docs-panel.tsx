@@ -25,6 +25,7 @@ import {
 } from "lucide-react"
 
 import { MdLite } from "@/components/chat/md-lite"
+import { HtmlPreviewFrame } from "@/components/doc/html-preview-frame"
 import {
   BlocksView,
   SlidesPanel,
@@ -1822,10 +1823,10 @@ function DocDetailDrawer({
                   className="min-h-0 w-full flex-1 rounded-md border border-border bg-white"
                 />
               ) : rawPreviewKind(file.name) === "html" ? (
-                <iframe
-                  srcDoc={rawState.text}
+                <HtmlPreviewFrame
+                  sourceKey={`doc-${file.id}`}
+                  html={rawState.text ?? ""}
                   title="原件 HTML 预览"
-                  sandbox="allow-scripts"
                   className="min-h-[32rem] w-full rounded-md border border-border bg-white"
                 />
               ) : (

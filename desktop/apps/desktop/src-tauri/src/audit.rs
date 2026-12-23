@@ -5,8 +5,10 @@
 //! 保留最近 `AUDIT_KEPT` 条（插入后裁剪）。写入点：
 //! - `db_save_providers`：全量镜像落库前按旧行做字段级 diff，与镜像同事务提交；
 //! - `guard_empty_overwrite`：空覆盖拦截 / 自动留档；
-//! - `db_load_all`：`bootstrapped` 标记缺失但已有供应商时跳过出厂预设；
 //! - 启动恢复（backup）：成功 / 失败原因。
+//!
+//! （原「`db_load_all` 跳过出厂预设」的 `guard/protect` 分支已随出厂供应商 / 模型
+//! 预设的移除而删除，2026-12-23：初始状态不再播种任何供应商。）
 //!
 //! 纪律：API Key 永不落明文（只记末四位）；`reasoningLevelMappings` 属已废弃
 //! 字段、`category / inputTypes / capabilities / reasoningLevels` 为前端

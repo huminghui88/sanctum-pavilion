@@ -57,45 +57,28 @@ fn guard_empty_overwrite(
     Ok(())
 }
 
-/// 首次启动判定（A-25 加固）：`bootstrapped` 标记缺失 **且** 供应商表为空。
-/// 标记缺失但已有供应商（旧库 / 手工清理 kv / 外部替换库）时不得再播种出厂预设，
-/// 否则用户配置会被重置——这正是「配置被重置」最常见的根因。
-fn derive_first_run(bootstrapped_missing: bool, provider_count: i64) -> bool {
-    bootstrapped_missing && provider_count == 0
-}
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BootPayload {
-    /// 首次启动（无 bootstrapped 标记）：前端写入出厂供应商预设与默认策略
-    pub first_run: bool,
     pub projects: Vec<Value>,
     pub sessions: Vec<Value>,
     pub providers: Vec<Value>,
     pub composer: Option<Value>,
 }
 
-/// 启动全量装载：项目 / 会话（含消息）/ 供应商 / composer 偏好
+/// 启动全量装载：项目 / 会话（含消息）/ 供应商 / composer 偏好。
+/// 初始状态为空：不播种任何出厂供应商 / 模型（配置属于用户自己的接入数据）。
 #[tauri::command]
 pub fn db_load_all(state: State<'_, AppState>) -> AppResult<BootPayload> {
     let conn = state.db.lock();
-    let bootstrapped_missing = db::kv_get(&conn, "bootstrapped")?.is_none();
-    let provider_count: i64 =
-        conn.query_row("SELECT COUNT(*) FROM providers", [], |row| row.get(0))?;
-    let first_run = derive_first_run(bootstrapped_missing, provider_count);
-    // A-25：标记缺失但已有供应商——跳过出厂预设覆盖并留痕（配置被重置的根因）
-    if bootstrapped_missing && provider_count > 0 {
-        let detail = format!(
-            "bootstrapped 标记缺失但已有 {provider_count} 个供应商，已跳过出厂预设，保留现有配置"
-        );
-        let _ = crate::audit::record(&conn, "guard", "protect", "启动装载", &detail);
-        // 自愈补写标记：现有配置已视为完成引导，避免每次启动重复判定与留痕
-        let _ = db::kv_set(&conn, "bootstrapped", Some("1"));
-    }
-    let projects =
-        db::read_json_list(&conn, "SELECT data FROM projects ORDER BY position", [])?;
+    load_boot_payload(&conn)
+}
+
+/// 装载主体（独立成函数以便单测守护「初始状态为空」）。
+fn load_boot_payload(conn: &rusqlite::Connection) -> AppResult<BootPayload> {
+    let projects = db::read_json_list(conn, "SELECT data FROM projects ORDER BY position", [])?;
     let mut sessions: Vec<Value> = db::read_json_list(
-        &conn,
+        conn,
         "SELECT data FROM sessions ORDER BY updated_at DESC",
         [],
     )?;
@@ -122,11 +105,10 @@ pub fn db_load_all(state: State<'_, AppState>) -> AppResult<BootPayload> {
             map.insert("messages".to_string(), Value::Array(messages));
         }
     }
-    let providers =
-        db::read_json_list(&conn, "SELECT data FROM providers ORDER BY position", [])?;
-    let composer = db::kv_get(&conn, "fangcun-composer")?
+    let providers = db::read_json_list(conn, "SELECT data FROM providers ORDER BY position", [])?;
+    let composer = db::kv_get(conn, "fangcun-composer")?
         .and_then(|text| serde_json::from_str::<Value>(&text).ok());
-    Ok(BootPayload { first_run, projects, sessions, providers, composer })
+    Ok(BootPayload { projects, sessions, providers, composer })
 }
 
 /// 项目全量镜像（前端 debounce 后整体写回）
@@ -357,13 +339,6 @@ pub fn config_audit_clear(state: State<'_, AppState>) -> AppResult<()> {
 #[tauri::command]
 pub fn web_engines() -> Vec<crate::agent::tools::web_search::EngineInfo> {
     crate::agent::tools::web_search::engine_catalog()
-}
-
-/// 标记引导完成（首次启动种子数据写盘后调用）
-#[tauri::command]
-pub fn db_mark_bootstrapped(state: State<'_, AppState>) -> AppResult<()> {
-    let conn = state.db.lock();
-    db::kv_set(&conn, "bootstrapped", Some("1"))
 }
 
 /* ============ 知识大脑 ============ */
@@ -2167,15 +2142,27 @@ fn _unused(_: AppError) {}
 mod tests {
     use super::*;
 
+    /// 初始状态必须为空：全新库启动不得自带任何供应商 / 模型（出厂预设已移除）。
+    /// 回归背景：首个发布包首次启动会从 `mock.ts` 播种 5 个供应商与演示模型。
     #[test]
-    fn first_run_requires_missing_marker_and_empty_providers() {
-        // 全新库：标记缺失 + 无供应商 → 首次启动（播种出厂预设）
-        assert!(derive_first_run(true, 0));
-        // 标记存在：无论有无供应商都不是首次启动
-        assert!(!derive_first_run(false, 0));
-        assert!(!derive_first_run(false, 5));
-        // A-25 加固：标记缺失但已有供应商（旧库 / kv 被清）不得再播种覆盖
-        assert!(!derive_first_run(true, 5));
+    fn fresh_database_boots_without_providers() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let payload = load_boot_payload(&conn).unwrap();
+        let value = serde_json::to_value(&payload).unwrap();
+        assert!(value["providers"].as_array().unwrap().is_empty());
+        assert!(value["projects"].as_array().unwrap().is_empty());
+        assert!(value["sessions"].as_array().unwrap().is_empty());
+        assert!(value["composer"].is_null());
+        assert!(
+            !value.as_object().unwrap().contains_key("firstRun"),
+            "装载载荷不再回报 firstRun（出厂预设机制已移除）"
+        );
+        // 装载只是读：不得写入任何供应商行
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM providers", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
     }
 
     #[test]

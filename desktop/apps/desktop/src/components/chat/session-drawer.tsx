@@ -56,6 +56,8 @@ import {
   SlidesPanel,
   TablePanel,
 } from "@/components/doc/doc-viewers"
+import { HtmlPreviewFrame, HtmlPreviewView } from "@/components/doc/html-preview-frame"
+import { useHtmlPreviewUrl } from "@/lib/html-preview"
 import { WorkspaceFileBrowser } from "@/components/workbench/workspace-tree"
 import { SubagentDrawerPanel } from "./subagent-drawer-panel"
 import { useResponsiveMode } from "./panel-header"
@@ -1023,10 +1025,11 @@ function BrowserPanel({
   )
 }
 
-/** HTML 预览面板：源码 / 预览切换 + 刷新 + 复制 / 下载（沙箱 iframe，与会话卡片源码同源） */
+/** HTML 预览面板：源码 / 预览切换 + 刷新 + 复制 / 下载。
+ *  A-14：预览走 `preview://` 独立来源（不再 srcDoc），刷新按钮强制重发预览内容。 */
 function HtmlPanel({ html }: { html: HtmlBlockRef }) {
   const [view, setView] = React.useState<"preview" | "source">("preview")
-  const [reloadSeed, setReloadSeed] = React.useState(0)
+  const { url, error, reload } = useHtmlPreviewUrl(html.key, html.code)
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-3">
@@ -1043,7 +1046,7 @@ function HtmlPanel({ html }: { html: HtmlBlockRef }) {
             variant="ghost"
             size="icon-xs"
             aria-label="重新加载预览"
-            onClick={() => setReloadSeed((seed) => seed + 1)}
+            onClick={reload}
             className="shrink-0 text-text-3"
           >
             <RefreshCw className="size-3.5" />
@@ -1054,13 +1057,7 @@ function HtmlPanel({ html }: { html: HtmlBlockRef }) {
         <DownloadAction code={html.code} title={html.title} iconOnly />
       </div>
       {view === "preview" ? (
-        <iframe
-          key={reloadSeed}
-          title="HTML 侧边栏预览"
-          sandbox="allow-scripts"
-          srcDoc={html.code}
-          className="min-h-0 w-full flex-1 border-none bg-white"
-        />
+        <HtmlPreviewView url={url} error={error} title="HTML 侧边栏预览" />
       ) : (
         <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-body-sm leading-relaxed whitespace-pre text-text-1">
           <code>{html.code}</code>
@@ -1336,11 +1333,10 @@ function FilePanel({
     content = <PlaceholderPanel file={file} kindLabel={kindLabel} reason="未从文档中提取到可展示内容" />
   } else if (view === "preview" && kind === "html") {
     content = (
-      <iframe
+      <HtmlPreviewFrame
+        sourceKey={`file-${file.key}`}
+        html={file.code}
         title="HTML 文件预览"
-        sandbox="allow-scripts"
-        srcDoc={file.code}
-        className="min-h-0 w-full flex-1 border-none bg-white"
       />
     )
   } else if (view === "preview" && kind === "markdown") {

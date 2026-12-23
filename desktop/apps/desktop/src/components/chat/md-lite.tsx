@@ -1368,8 +1368,8 @@ export function MermaidPanel({ mermaid }: { mermaid: MermaidBlockRef }) {
 
 /**
  * HTML 块：会话内以「源码卡片」展示——绘制中只渲染纯文本源码（不挂 iframe，
- * 避免 srcDoc 逐 token 重建导致的频繁闪烁），生成完成后才提供 预览 / 复制 / 下载；
- * 预览交由宿主（聊天页）在右侧抽屉打开渲染页签。
+ * 避免预览 iframe 随 token 反复重建导致闪烁），生成完成后才提供 预览 / 复制 / 下载；
+ * 预览交由宿主（聊天页）在右侧抽屉打开渲染页签（A-14 起经 `preview://` 独立来源渲染）。
  */
 function HtmlCard({
   code,

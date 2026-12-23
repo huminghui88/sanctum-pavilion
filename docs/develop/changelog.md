@@ -2,6 +2,80 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-23 · 第五十八轮：初始状态修复——移除出厂供应商 / 模型预设
+
+**现象**（用户实测反馈）：安装第一个发布包后，初始状态自带 5 个供应商与一批演示模型（BigModel / 阿里云百炼 / 魔塔部署 / 本地模型 / AI 生产服务器）。产品口径：供应商与模型属于用户自己的接入配置，初始状态必须为空。
+
+**根因**：`lib/mock.ts::initialProviders` 是原型期遗留的种子配置；`bootWorkbench` 在 `db_load_all` 回报 `firstRun` 时把它播种并落库（`dbSaveProviders(initialProviders)` + `dbMarkBootstrapped()`）。后端 `derive_first_run = bootstrapped 标记缺失 && 供应商表为空` 恰好让「全新安装」命中播种。
+
+### 变更
+
+1. **删除出厂预设（前端）**：`lib/mock.ts` 仅保留 `permissionModes` 与 `defaultComposer`；`initialProviders`（含 `withThinkingPreset` helper）整体删除；`defaultComposer.providerId / modelId` 改为 `null`（不再指向已不存在的 `bigmodel / glm-5.4`）。
+2. **停止首次启动播种**：`lib/store.tsx` 的 `bootWorkbench` 去掉 `firstRun` 分支，统一按库装载；`WorkbenchProvider` 的空兜底改为 `providers: []`；`dbMarkBootstrapped` 调用与导入删除；composer 初始化注释按实况纠偏（无可用模型时保持 `null`，由 UI 引导去设置里配置——`chat-view` 已有「请在输入框下方选择模型，或前往 设置 → 模型 配置供应商」提示）。
+3. **后端移除首启机制**：`commands.rs` 删除 `derive_first_run`、`BootPayload.first_run`、`db_load_all` 内的 `bootstrapped` 判定与 `guard/protect` 审计分支，以及 `db_mark_bootstrapped` 命令（`lib.rs` 注册同步移除）；`db_load_all` 装载主体抽为 `load_boot_payload(&Connection)` 以便单测。`audit.rs` 模块注释同步说明该分支已删除。
+4. **前端 IPC 类型**：`lib/tauri.ts` 的 `BootPayload` 去掉 `firstRun`，删除 `dbMarkBootstrapped` 包装。
+5. **测试**：后端新增 `fresh_database_boots_without_providers`（内存库 + `init_schema` → 装载 `providers/projects/sessions` 全空、载荷无 `firstRun`、装载不写入供应商行），替换原 `first_run_requires_missing_marker_and_empty_providers`；前端新增 `lib/mock.test.ts`（默认不预置供应商 / 模型 + 权限模式默认「变更前确认」）。
+
+### 验证
+
+- 后端：`cargo test --lib` **356 passed / 4 ignored**；`cargo check` 0 警告。
+- 前端：`npm test` **21 files / 171 passed**（新增 mock 2 项）；`npm run typecheck`、`npm run lint`（0/0）通过。
+- **全新运行目录实测（发布包 + CDP）**：清空 `target/release/data|cache` 后启动新构建，`db_load_all` 返回 `providers / projects / sessions` 全为 0、载荷无 `firstRun`，composer 为 `{providerId:null, modelId:null, mode:"confirm"}`，输入框下方模型按钮显示「选择模型」，启动诊断 `db_load_all.ok {providers:0}`——初始状态不再自带任何供应商 / 模型。取证进程已结束、测试运行目录已清理。
+
+### 边界
+
+- **已有数据不自动删除**：早期构建播种的供应商若已落库（开发库 / 首次安装的安装目录数据），仍按用户数据保留，可在「设置 → 模型」手动删除；不做「识别出厂种子并自动清理」的迁移（用户可能已填入 API Key / 改过配置，自动删配置风险更高）。
+- `resolveBaseUrl` 的官方端点回退表（`PROVIDER_ENDPOINTS`）保留：用户新建已知供应商时未填 baseUrl 仍可自动补全，不属于「预置供应商」。
+
+### GUI 验收（2026-12-23 用户实测通过）
+
+- [x] 全新运行目录启动后供应商 / 模型为空；「设置 → 模型」手动添加供应商后可正常对话
+- [x] 已有库不受影响（会话 / 项目 / 已配置供应商仍在）
+
+## 2026-12-23 · 第五十七轮：A-14 CSP 收口（生产白名单 CSP + HTML 预览独立来源）
+
+**目标**：`tauri.conf.json` 长期 `"csp": null`，生产包无任何内容安全策略。本应用经 IPC 暴露 `run_command` / `fs_write_file` 等全量后端能力，主文档一旦被注入脚本即等于本机代码执行；而主文档确有「模型文本 → HTML 字符串 → innerHTML」路径（KaTeX、Mermaid）。本轮按「主文档严格、不可信 HTML 换独立来源」的口径收口。
+
+### 变更
+
+1. **主文档 CSP（严格）**：`src-tauri/tauri.conf.json` 注入
+   `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; media-src 'none'; connect-src 'self' ipc: http://ipc.localhost; frame-src 'self' blob: https: http: preview: http://preview.localhost; worker-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'`。
+   - `script-src` 保持 `'self'`（不放开 inline / eval）；`style-src` 放行 inline（KaTeX `style` 属性、Mermaid 注入 `<style>`、`theme-provider` 运行时 `<style>` 都不能加 nonce）；`img-src` / `font-src` 放行 `data:`（Vite 内联的品牌 SVG 与字体）；`connect-src` 放行 `http://ipc.localhost`（Tauri IPC 走 `fetch(convertFileSrc(cmd,'ipc'))`）。
+   - `dangerousDisableAssetCspModification: ["style-src"]`：防止 Tauri 构建期给 HTML 内联 `<style>` 注入 nonce 后让 `'unsafe-inline'` 按 CSP3 失效（「加一行内联 CSS 就让 Mermaid / 主题样式静默失效」的地雷）。
+   - 不配置 `devCsp`：desktop dev 内容由 Vite 提供，`devCsp` 在该模式下无效（仅发布包验收，用户决策）。
+2. **HTML 预览独立来源（新 `src-tauri/src/preview.rs`）**：`srcDoc` 按规范继承父文档 CSP，内联脚本必被拦；改由自定义协议 `preview://`（Windows 为 `http://preview.localhost`）承载——`html_preview_publish(key, html)` 存入进程内 `PreviewStore`（64 条 / 单条 12 MiB / 合计 48 MiB，按插入顺序淘汰），token 由来源标识确定性转义（`[A-Za-z0-9-]` 原样、其余 `_<hex>`，单射）；协议响应带自有 CSP（允许内联 / eval / CDN，`connect-src 'none'` 禁止外联，`sandbox allow-scripts` 保持不透明 origin）+ `nosniff` / `no-store` / `no-referrer`。`lib.rs` 注册 `mod preview`、`manage(PreviewStore)`、`register_uri_scheme_protocol` 与命令。
+3. **前端**：新 `lib/html-preview.ts`（发布缓存 + `useHtmlPreviewUrl`，A-09 口径）与 `components/doc/html-preview-frame.tsx`（`HtmlPreviewView` / `HtmlPreviewFrame`）；三处 `srcDoc` 全部替换——会话抽屉 `HtmlPanel`（刷新按钮改强制重发）、产出文件 `FilePanel`、知识库原文 HTML；`lib/tauri.ts` 增 `htmlPreviewPublish`。
+4. **违规诊断**：新 `lib/csp-report.ts` 监听 `securitypolicyviolation`（按指令 + 被拦地址去重、每次运行最多 10 条），写 boot-log `csp.violation`；`main.tsx` 挂载前安装。
+5. **测试**：`preview.rs` 9 项（token 单射与字符集 / 超长 key / 同 key 覆盖计字节 / 条数淘汰 / 字节预算淘汰 / 超限拒绝 / 200 头与 404·405 / `tauri.conf.json` 主 CSP 守护）；前端 `csp-report.test.ts` 4 项。
+6. **伴随修复**：`eslint.config.js` 的 `globalIgnores` 补 `src-tauri/target`——release 构建会把前端资产重新编码成 `target/release/build/*/out/tauri-codegen-assets/*.js`，ESLint 扫到这些压缩 bundle 会报解析错误（本地跑过发布构建后 lint 必红）。
+
+### 验证
+
+- 后端：`cargo test --lib` **356 passed / 4 ignored**（新增 9 项：`preview.rs` 8 项 + `tauri.conf.json` 主 CSP 守护 1 项）；`cargo check` 0 警告；`rustfmt --check src/preview.rs` 通过。
+- 前端：`npm test` **20 files / 169 passed**（新增 csp-report 4）；`npm run typecheck`、`npm run lint`（0/0）、`npm run build` 通过。
+- 源码 `grep srcDoc` 零命中（仅 `.mimosa` 历史基线快照）。
+
+### CSP 生效取证（2026-12-23，发布包 + WebView2 CDP）
+
+发布包 `Sanctum Pavilion_0.1.0_x64-setup.exe`（15.82 MiB）以 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` 启动后，在真实 WebView2 页面内取证（判据用「页面创建内联 script 元素 + `securitypolicyviolation` 事件」，不用 `new Function`——CDP 求值上下文本身可能绕过 CSP）：
+
+- 主文档（`http://tauri.localhost`）：内联 script 未执行（`inlineScriptRan=false`），事件 `script-src-elem|inline`；`fetch('https://example.com')` 被拒并报 `connect-src|https://example.com/`；IPC `kv_get` 正常（`connect-src ipc: http://ipc.localhost` 生效）；`#root` 正常渲染，启动诊断只有 `boot.begin / db_load_all.ok / boot.done`（无任何资源违规）。
+- 预览文档：iframe 地址为 `http://preview.localhost/cdp-preview-check`（`frame-src` 放行），内联脚本执行成功（预览自有 CSP 的 `'unsafe-inline'`），`fetch` 被拒并报 `connect-src`，`localStorage` 抛错（opaque origin）；子页经 `postMessage` 回传结果正常。
+- 资源来源复核：blob PDF iframe（知识库原件路径）加载成功、blob SVG 图片（Mermaid 导出路径）加载成功、远程 `https://example.com` iframe（浏览器面板路径）加载成功，三者均无违规事件。
+- 取证写入的 2 条 `csp.violation` 诊断已从 boot-log 清理，未污染用户诊断；取证进程已结束。
+
+### GUI 验收（2026-12-23 用户实测通过）
+
+- [x] 发布包启动无白屏；流式对话 / 审批 / 终端等 IPC 正常
+- [x] KaTeX 行内与块级版式正确；Mermaid 主题色正确、缩放与导出 PNG 正常；主题切换正常
+- [x] 会话 HTML 产物预览（含内联与 CDN 脚本）、产出文件 HTML 预览、知识库原文 HTML 预览正常
+- [x] 知识库 PDF 原件 blob 预览正常；浏览器面板可打开公网站点；Markdown 远程图片与附件图片显示
+- [x] 无项目会话临时工作区写入仍可用；「关于 → 诊断日志」无 `csp.violation`
+
+### 待办
+
+- A-14 已收口（2026-12-23 含 GUI 验收）；下一项按需（P3：A-15 自动更新、B-08 / B-09 等）。
+
 ## 2026-12-23 · 第五十六轮：A-25 收口——数据备份入口 + 供应商 / 模型配置审计
 
 **目标**：补完 A-25 剩余两项——① 设置 → 常规「数据备份」入口（列出 `data/backups/` 快照 + 一键导出 / 恢复）；② 供应商 / 模型配置变更审计留痕，用于定位「配置被重置」类问题。

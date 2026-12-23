@@ -12,7 +12,7 @@
 | 1 | 补齐已承诺能力 | A-01 → A-02 → A-03 → A-05 → A-04+B-03 | ✅ 全部完成（A-01/02/03 2026-12-17；A-05、A-04+B-03 2026-12-18，含 GUI 验收；数据守护 A-25 于 2026-12-23 补齐备份 / 恢复入口与配置变更审计，含 GUI 验收） |
 | 2 | 智能体循环强化 | B-01 → B-02 → B-04 → A-26 → A-27 | ✅ 2026-12-21 阶段收尾：五项全部完成且含 GUI 验收（B-01 / B-02 / B-04；A-26 无项目会话临时工作区；A-27 过程时间线空白 + 交付文件契约/引用预览；均 2026-12-18） |
 | 3 | 体验扩展 | B-10 → B-05 → B-12 → B-13 → A-06~A-08、A-11、A-12、A-18 → B-16/B-18 | ✅ A-19（2026-12-17，处理步骤持久化 + 进度弹窗）、A-20（2026-12-17，预览原文/解析双视图）、A-21（2026-12-17，Office 版式原文）、A-22（2026-12-17，表格切片红线修复）、A-23（2026-12-17，全格式表格语义保护）、A-24（2026-12-17，索引冻结：锁重入死锁修复）、A-18（2026-12-17 实现，2026-12-22 含 GUI 验收）、B-10（2026-12-18 实现 WebFetch/WebSearch；2026-12-21 两次修订：移除付费搜索源 → 联网检索改由技能驱动 → 再改为应用原生多引擎搜索）、A-28（2026-12-21，技能包 scripts/references 全量落盘 + base directory ✅ 含 GUI 验收）、A-29（2026-12-21，原生多引擎搜索 + 联网总开关默认关闭 + 联网页重做 ✅ 含 GUI 验收）、A-30（2026-12-21，工具结果全部即时呈现 + 技能步摘要 + 串行耗时实测 ✅ 含 GUI 验收）、A-31（2026-12-21，产出卡行数修复 + 命令/脚本生成交付文件轮末登记 ✅ 含 GUI 验收）、B-05（2026-12-21，文件检查点 / 回退 / 会话 fork ✅ 含 GUI 验收）、B-12（2026-12-21，会话标题模型生成 + 标题来源 CAS + 手动改名入口 ✅ 含 GUI 验收）、B-13（2026-12-21，项目级权限规则持久化 + 始终允许 + 设置页管理 ✅ 含 GUI 验收）、A-06（2026-12-21，执行指令语义化：11 条后端模板 + compact 本地 + 指令表文档 ✅ 含 GUI 验收）、A-07 轻量档（2026-12-21，真实终端 IPC + 流式输出 + 进程树终止 + Ctrl + 反引号；完整 PTY 未做 ✅ 含 GUI 验收）、A-08（2026-12-21，PDF 换页分页 + lopdf 书签目录 + 「章节 · 第 N 页」切片标题 + 7MB 预览卡死修复 ✅ 含 GUI 验收）、A-11（2026-12-22，前端 Vitest 从 0 到 1：6 个纯函数测试文件 / 52 项断言 + CI 接入 ✅ 含 GUI 验收）、A-12（2026-12-22，根 / ChatView / 设置内容 ErrorBoundary + 有界 boot-log 诊断日志 + 关于页查看入口 ✅ 含 GUI 验收）、B-16（2026-12-22，侧栏任务搜索 + Ctrl+F + 命中片段高亮 + 结果定位命中消息；纯内存零后端改动 ✅ 含 GUI 验收）、B-18（2026-12-22，消息编辑重发：仅最后一条真实用户消息，确认后截断本轮 + 检查点删除，composer 回填含附件元数据，首条编辑标题重置；复用 session_rewind 零后端改动 ✅ 含 GUI 验收）；阶段 3 全部完成（阶段 4 进展见下行） |
-| 4 | 平台化（按需） | B-21/B-22 → B-24 → B-06 → 其余 P3 | B-21（2026-12-22 托盘 + 关闭三态（每次询问 / 隐藏 / 退出）✅ 含 GUI 验收）；B-22（2026-12-22 系统通知：Rust `tauri-plugin-notification` + 前端文案 / 偏好，轮次终态 / 审批等待 / 队列出队轮次触发，点击唤起并定位会话 ✅ 含 GUI 验收）；B-24（2026-12-22 实现 + 可视化修订：前端单源调度 + Rust 20s `automation-tick`、kv v2 可视化频率 / 锚点间隔 / 仅一次 / 高级 cron（v1 自动迁移）、5 分钟错过跳过、一次性派发即终结与手动运行消耗、20 条任务 / 200 条历史、后台会话复用 `runAgentFlow` + 无人值守审批、可视化编辑器 / 推理强度 / 立即运行确认 / 运行历史 ✅ 含 GUI 验收）；B-06（2026-12-22 实现：显式 `run_in_background` + 内存注册表 / 256 KiB 环形缓冲、`task_output`（block 等待）/ `task_stop` 进程树、终态通知下一轮注入、每会话 4 / 全局 8 上限、Unix 进程组 ✅ 含 GUI 验收）；B-07（2026-12-22 实现：后台子代理 + 审批透传 + parked / 续接 / 抽屉面板 + 类型专属模型（默认跟随会话）+ 主会话等待期间「工作中」；2026-12-23 呈现重构（单行摘要 + 抽屉 + 活动条）与缺陷修复（时长 / 叙述归位 / 过程步骤补全），✅ 含 GUI 验收）；其余按需 |
+| 4 | 平台化（按需） | B-21/B-22 → B-24 → B-06 → 其余 P3 | B-21（2026-12-22 托盘 + 关闭三态（每次询问 / 隐藏 / 退出）✅ 含 GUI 验收）；B-22（2026-12-22 系统通知：Rust `tauri-plugin-notification` + 前端文案 / 偏好，轮次终态 / 审批等待 / 队列出队轮次触发，点击唤起并定位会话 ✅ 含 GUI 验收）；B-24（2026-12-22 实现 + 可视化修订：前端单源调度 + Rust 20s `automation-tick`、kv v2 可视化频率 / 锚点间隔 / 仅一次 / 高级 cron（v1 自动迁移）、5 分钟错过跳过、一次性派发即终结与手动运行消耗、20 条任务 / 200 条历史、后台会话复用 `runAgentFlow` + 无人值守审批、可视化编辑器 / 推理强度 / 立即运行确认 / 运行历史 ✅ 含 GUI 验收）；B-06（2026-12-22 实现：显式 `run_in_background` + 内存注册表 / 256 KiB 环形缓冲、`task_output`（block 等待）/ `task_stop` 进程树、终态通知下一轮注入、每会话 4 / 全局 8 上限、Unix 进程组 ✅ 含 GUI 验收）；B-07（2026-12-22 实现：后台子代理 + 审批透传 + parked / 续接 / 抽屉面板 + 类型专属模型（默认跟随会话）+ 主会话等待期间「工作中」；2026-12-23 呈现重构（单行摘要 + 抽屉 + 活动条）与缺陷修复（时长 / 叙述归位 / 过程步骤补全），✅ 含 GUI 验收）；A-14（2026-12-23，生产白名单 CSP + HTML 预览独立来源，✅ 含 GUI 验收）；其余按需 |
 
 优先级标记：`P1` 尽快做 · `P2` 排期做 · `P3` 有需要再做。
 
@@ -312,7 +312,7 @@
 - [x] `commands::guard_empty_overwrite`：projects / providers 从「有」覆盖成「空」前强制留档，留档失败拒绝写入
 - [x] 前端四个持久化 effect（sessions / projects / providers / composer）增加 `bootData` 判空守卫；BootGate 既有（启动失败不挂载 Provider）
 - [x] 设置 → 常规「数据备份」入口（2026-12-23）：新 `src-tauri/src/backup.rs`——`backup_overview` / `backup_create`（manual-* 保留 20 份）/ `backup_export`（原生另存为）/ `backup_delete` / `backup_restore`（拒绝生成中轮次与活跃子代理；校验快照 `quick_check` + 必备表 → 建 `pre-restore-*` 安全留档 → 写 `data/backups/.restore-pending.json` → `app.restart()`；下次启动在 `db::open` 前替换主库、删除 WAL 边车并清空 FTS / 向量索引缓存，随后强制重建全文索引）；前端 `components/settings/data-backup.tsx` 提供列表（类型 / 时间 / 大小）、立即创建、逐条导出 / 恢复 / 删除与恢复中遮罩
-- [x] 供应商 / 模型配置变更写审计留痕（2026-12-23）：新 `src-tauri/src/audit.rs` + `config_audit` 表（保留最近 1000 条）——`db_save_providers` 落库前按旧行做字段级 diff（供应商增删改 / 模型增删改 / 参数「旧 → 新」；API Key 只记末四位；忽略 normalize 默认字段噪声），与镜像同事务提交；`guard_empty_overwrite` 记录拦截 / 留档；启动装载 `first_run` 加固为「标记缺失且供应商为空」，标记缺失但已有供应商时跳过出厂预设并记 `guard/protect`；恢复成功 / 失败写 `backup/restore` / `restore_failed`；设置页「配置变更记录」查看 / 清空
+- [x] 供应商 / 模型配置变更写审计留痕（2026-12-23）：新 `src-tauri/src/audit.rs` + `config_audit` 表（保留最近 1000 条）——`db_save_providers` 落库前按旧行做字段级 diff（供应商增删改 / 模型增删改 / 参数「旧 → 新」；API Key 只记末四位；忽略 normalize 默认字段噪声），与镜像同事务提交；`guard_empty_overwrite` 记录拦截 / 留档；启动装载 `first_run` 加固为「标记缺失且供应商为空」，标记缺失但已有供应商时跳过出厂预设并记 `guard/protect`（⚠️ 2026-12-23 第五十八轮：出厂供应商 / 模型预设整体移除，初始状态为空，`first_run` / `db_mark_bootstrapped` / `guard/protect` 随之删除；A-25 其余守护不受影响，见 changelog 第五十八轮）；恢复成功 / 失败写 `backup/restore` / `restore_failed`；设置页「配置变更记录」查看 / 清空
 - [x] 伴随修复（2026-12-23）：`storage_migrate` 复制 `data/backups` 与 `data/skills`（此前迁盘后备份列表为空、技能包丢失，与 paths.rs 注释承诺不符）
 
 **验收**：
@@ -424,15 +424,16 @@
 - [x] 自动化：`cargo test --lib` 241 项全绿（4 ignored）；`cargo check` 0 警告；前端 `npm run typecheck` / `npm run lint`（0/0）/ `npm run build` 通过（2026-12-21）
 - [x] GUI 验收（用户实测 2026-12-21）：产出页文件行数与预览一致；脚本生成的 SVG 已登记进产出页并可打开预览，回答不再触发「没有实际写入记录」误报；`temp/` 下的生成脚本仍不进产出页；旧会话 md / html 行数回退不为 0
 
-### A-14 Tauri CSP 收口 `P2`·阶段 4（发布前必做）
+### A-14 Tauri CSP 收口 `P2`·阶段 4（发布前必做）✅ 2026-12-23（含 GUI 验收）
 
 **现状**：`tauri.conf.json` `"csp": null`（开发方便），发布前应收口。
 
 **动作**：
-- [ ] 生产 profile 注入白名单 CSP（self + asset 协议；梳理 inline 样式与 iframe 沙箱需求）
+- [x] 生产 profile 注入白名单 CSP（self + asset 协议；梳理 inline 样式与 iframe 沙箱需求）（2026-12-23：`script-src 'self'` 严格、`style-src 'unsafe-inline'`（KaTeX / Mermaid / 主题切换）、`img-src` / `font-src` 放行 `data:`、`connect-src` 放行 `ipc: http://ipc.localhost`、`frame-src` 放行 PDF blob 与浏览器面板 http(s)；`dangerousDisableAssetCspModification: ["style-src"]` 防 nonce 让 `'unsafe-inline'` 失效；asset 协议未启用故不加 `asset:`；dev 不设 CSP——devCsp 在 devUrl 模式下无效）
+- [x] HTML 预览改独立来源（2026-12-23）：`srcDoc` 按规范继承父文档 CSP → 新 `src-tauri/src/preview.rs` 自定义协议 `preview://`（Windows `http://preview.localhost`）+ `html_preview_publish`（64 条 / 单条 12 MiB / 合计 48 MiB，token 确定性转义）+ 自有 CSP（`connect-src 'none'` 禁外联、`sandbox allow-scripts`）；前端 `lib/html-preview.ts` / `html-preview-frame.tsx` 替换三处 srcDoc；`lib/csp-report.ts` 把违规写诊断日志
 
 **验收**：
-- [ ] 生产包 CSP 生效且全部功能正常（含 HTML 预览 iframe、Mermaid、KaTeX）
+- [x] 生产包 CSP 生效且全部功能正常（含 HTML 预览 iframe、Mermaid、KaTeX）（2026-12-23 用户实测通过）；自动化已绿（`cargo test --lib` 356 / `npm test` 20 files·169），发布包 CDP 取证确认「内联脚本被拦 + connect-src 违规事件 + IPC 正常 + 预览 http://preview.localhost 可跑内联脚本且外联被拒 + blob/远程 iframe 放行」（详见 changelog 第五十七轮）
 
 ### A-15 自动更新 `P3`·阶段 4
 
