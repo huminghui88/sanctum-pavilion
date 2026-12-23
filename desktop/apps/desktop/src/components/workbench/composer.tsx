@@ -43,6 +43,7 @@ import {
 } from "@/lib/composer-context"
 import { DEFAULT_COMPACT_THRESHOLD } from "@/lib/context-usage"
 import { formatTokensCompact } from "@/lib/format"
+import { CONVERSATION_COLUMN_CLASS } from "@/lib/layout"
 import { readStored } from "@/lib/local-store"
 import {
   needsVisionAttachment,
@@ -131,11 +132,14 @@ function ContextUsageChip({
         <button
           type="button"
           aria-label={`上下文已用 ${percent}%，查看明细`}
+          title={`上下文已用 ${approxMark}${percent}%`}
           className="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-label font-medium text-text-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 aria-expanded:bg-surface-hover"
         >
           <ContextRing ratio={ratio} threshold={thresholdRatio} />
-          {approxMark}
-          {percent}%
+          <span className="@max-[36rem]:hidden">
+            {approxMark}
+            {percent}%
+          </span>
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-72">
@@ -940,11 +944,12 @@ export const Composer = React.forwardRef<ComposerHandle, {
 
   return (
     // 卡片表面容器；编辑器聚焦时只加强边框，不用彩色辉光。
-    // 宽度与会话消息流一致（max-w-[46rem]）；主页草稿态由外层 42.5rem 容器收窄
+    // 宽度与会话消息流一致（容器查询分档：46 → 52 → 56rem）；主页草稿态由外层
+    // 42.5rem 容器收窄。卡片自身 @container 供底行控件做窄态图标化。
     <div
       ref={cardRef}
       className={cn(
-        "surface-card w-full max-w-[46rem] rounded-2xl transition-[border-color,box-shadow] duration-(--duration-fast) ease-glass focus-within:border-border-strong",
+        `surface-card @container rounded-2xl transition-[border-color,box-shadow] duration-(--duration-fast) ease-glass focus-within:border-border-strong ${CONVERSATION_COLUMN_CLASS}`,
         dragActive && "border-border-strong ring-2 ring-[color-mix(in_srgb,var(--accent)_28%,transparent)]"
       )}
     >
@@ -1066,9 +1071,9 @@ export const Composer = React.forwardRef<ComposerHandle, {
       ) : null}
 
       {/* 底行：左组（附加 + / 模式）+ 右组（上下文 / 模型 / 发送或停止）。
-          两段式 + ml-auto：单行时右组靠右；窄容器整组换行后仍右对齐，
-          不再用 flex-1 占位（占位在换行后吞掉一行，右组掉行错乱） */}
-      <div className="flex flex-wrap items-center gap-1 gap-y-1 px-2.5 pt-1 pb-2">
+          单行不换行：右组 min-w-0 让模型 chip 先截断；卡片窄于 36rem 时
+          各控件用 @max 变体收成纯图标（权限 / 模型 / 上下文百分比）。 */}
+      <div className="flex flex-nowrap items-center gap-1 px-2.5 pt-1 pb-2">
         <div className="flex shrink-0 items-center gap-1">
           <Popover open={addOpen} onOpenChange={setAddOpen}>
             <PopoverTrigger asChild>
@@ -1108,7 +1113,7 @@ export const Composer = React.forwardRef<ComposerHandle, {
           <ModePicker />
         </div>
 
-        <div className="ml-auto flex shrink-0 items-center justify-end gap-1">
+        <div className="ml-auto flex min-w-0 items-center justify-end gap-1">
           {/* 上下文统计在模型选择左侧 */}
           {contextInfo ? (
             <ContextUsageChip

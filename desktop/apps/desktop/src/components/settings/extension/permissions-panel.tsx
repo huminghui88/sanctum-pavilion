@@ -178,60 +178,62 @@ export function PermissionsPanel() {
           </p>
         </div>
       ) : (
-        groups.map((group) => (
-          <section key={group.projectId} className="mt-5 first:mt-0">
-            <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
-              <h3 className="text-label font-semibold text-text-2">
-                {group.name}
-                <span className="ml-1.5 font-normal text-text-3">（{group.rules.length}）</span>
-              </h3>
-              <span className="truncate text-caption text-text-3" title={group.projectId}>
-                {projectNames.has(group.projectId) ? group.projectId : "项目已删除，可清理"}
-              </span>
-            </div>
-            <div className="lite overflow-hidden rounded-xl">
-              {group.rules.map((rule, index) => {
-                const meta = toolMeta(rule.tool)
-                return (
-                  <div
-                    key={rule.id}
-                    className={
-                      index > 0
-                        ? "flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t border-border px-5 py-3.5"
-                        : "flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-5 py-3.5"
-                    }
-                  >
-                    <div className="min-w-[12rem] flex-1">
-                      <p className="flex flex-wrap items-center gap-1.5">
-                        <Badge variant={meta.variant}>{meta.label}</Badge>
-                        <span className="text-body-sm font-semibold text-text-1">
-                          {rule.label || rule.tool}
-                        </span>
-                      </p>
-                      <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-label text-text-3">
-                        <code className="rounded bg-surface-tint px-1 py-0.5 font-mono text-caption text-text-2">
-                          {rule.ruleContent ?? "整个工具"}
-                        </code>
-                        {formatCreatedAt(rule.createdAt) ? (
-                          <span>{formatCreatedAt(rule.createdAt)} 授权</span>
-                        ) : null}
-                      </p>
-                    </div>
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      className="shrink-0 text-status-danger hover:text-status-danger"
-                      onClick={() => setDeleteTarget(rule)}
-                      aria-label={`删除权限规则 ${rule.label || rule.tool}`}
+        <div className="grid grid-cols-1 items-start gap-5 @min-[64rem]:grid-cols-2">
+          {groups.map((group) => (
+            <section key={group.projectId} className="min-w-0">
+              <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                <h3 className="text-label font-semibold text-text-2">
+                  {group.name}
+                  <span className="ml-1.5 font-normal text-text-3">（{group.rules.length}）</span>
+                </h3>
+                <span className="truncate text-caption text-text-3" title={group.projectId}>
+                  {projectNames.has(group.projectId) ? group.projectId : "项目已删除，可清理"}
+                </span>
+              </div>
+              <div className="lite overflow-hidden rounded-xl">
+                {group.rules.map((rule, index) => {
+                  const meta = toolMeta(rule.tool)
+                  return (
+                    <div
+                      key={rule.id}
+                      className={
+                        index > 0
+                          ? "flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t border-border px-5 py-3.5"
+                          : "flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-5 py-3.5"
+                      }
                     >
-                      <Trash2 className="size-3.5" />
-                    </Button>
-                  </div>
-                )
-              })}
-            </div>
-          </section>
-        ))
+                      <div className="min-w-[12rem] flex-1">
+                        <p className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant={meta.variant}>{meta.label}</Badge>
+                          <span className="text-body-sm font-semibold text-text-1">
+                            {rule.label || rule.tool}
+                          </span>
+                        </p>
+                        <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-label text-text-3">
+                          <code className="rounded bg-surface-tint px-1 py-0.5 font-mono text-caption text-text-2">
+                            {rule.ruleContent ?? "整个工具"}
+                          </code>
+                          {formatCreatedAt(rule.createdAt) ? (
+                            <span>{formatCreatedAt(rule.createdAt)} 授权</span>
+                          ) : null}
+                        </p>
+                      </div>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        className="shrink-0 text-status-danger hover:text-status-danger"
+                        onClick={() => setDeleteTarget(rule)}
+                        aria-label={`删除权限规则 ${rule.label || rule.tool}`}
+                      >
+                        <Trash2 className="size-3.5" />
+                      </Button>
+                    </div>
+                  )
+                })}
+              </div>
+            </section>
+          ))}
+        </div>
       )}
 
       <p className="mt-4 text-body-xs leading-relaxed text-text-3">

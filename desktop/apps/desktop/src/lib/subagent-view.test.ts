@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest"
 
-import { deriveSubagentView } from "./subagent-view"
+import {
+  deriveSubagentView,
+  latestSubagentReport,
+  shouldShowSubagentResult,
+} from "./subagent-view"
 import type { ProcessStep } from "./process-flow/types"
 import type { SubagentRunMeta } from "./types"
 
@@ -84,5 +88,43 @@ describe("deriveSubagentView", () => {
     expect(view.active).toBe(true)
     expect(view.steps.map((item) => item.stepId)).toEqual(["s1"])
     expect(view.streamingReport).toBe("中间报告")
+  })
+})
+
+describe("shouldShowSubagentResult", () => {
+  it("只在 completed / parked 时展示回写块", () => {
+    expect(shouldShowSubagentResult(meta({ status: "completed" }))).toBe(true)
+    expect(shouldShowSubagentResult(meta({ status: "parked" }))).toBe(true)
+    expect(shouldShowSubagentResult(meta({ status: "running" }))).toBe(false)
+    expect(shouldShowSubagentResult(meta({ status: "failed" }))).toBe(false)
+    expect(shouldShowSubagentResult(meta({ status: "cancelled" }))).toBe(false)
+  })
+})
+
+describe("latestSubagentReport", () => {
+  it("优先取逐轮报告末项", () => {
+    expect(
+      latestSubagentReport(meta({ reports: ["R1", "R2"], report: "R1" }))
+    ).toBe("R2")
+  })
+
+  it("无逐轮报告时回退单值 report", () => {
+    expect(latestSubagentReport(meta({ reports: [], report: "单轮报告" }))).toBe(
+      "单轮报告"
+    )
+  })
+
+  it("completed 且报告都缺失时用正文兜底；运行中 / 失败不兜底", () => {
+    expect(latestSubagentReport(meta({ status: "completed" }), "正文报告")).toBe(
+      "正文报告"
+    )
+    expect(latestSubagentReport(meta({ status: "running" }), "流式正文")).toBe("")
+    expect(latestSubagentReport(meta({ status: "failed" }), "失败前正文")).toBe("")
+  })
+
+  it("空白报告视为缺失", () => {
+    expect(latestSubagentReport(meta({ status: "completed", reports: ["  "] }), "  ")).toBe(
+      ""
+    )
   })
 })

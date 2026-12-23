@@ -49,6 +49,8 @@ import { RecallPoliciesPanel } from "@/components/settings/knowledge/recall-poli
 import { BrandLogo } from "@/components/brand"
 import { ErrorBoundary } from "@/components/error-boundary"
 import { readBootLog, type BootLogEntry } from "@/lib/boot-log"
+import { SETTINGS_MODEL_PANE_HEIGHT_CLASS } from "@/lib/layout"
+import { settingsColumnClass } from "@/lib/settings-layout"
 import { useTheme, type Palette as PaletteId, type Theme, type UiScale } from "@/components/theme-provider"
 import { useToast } from "@/components/toast"
 import {
@@ -236,34 +238,30 @@ export function SettingsPage({
         </nav>
       </aside>
 
-      {/* 右侧内容 */}
-      <main className="relative min-w-0 flex-1 overflow-y-auto">
+      {/* 右侧内容：main 为外层查询容器（可用宽）/ 内层内容列为分档容器（面板列宽） */}
+      <main className="@container relative min-w-0 flex-1 overflow-y-auto">
         <ErrorBoundary
           scope="settings"
           resetKeys={[active]}
           variant="panel"
           className="min-h-full"
         >
-          <div
-            className={cn(
-              "@container mx-auto w-full px-5 py-5 min-[900px]:px-7 min-[900px]:py-8",
-              // 知识文档页是双栏文件管理器，放宽内容宽度
-              active === "knowledge-docs" ? "max-w-[62rem]" : "max-w-[45rem]"
-            )}
-          >
-            {active === "general" ? <GeneralPanel /> : null}
-            {active === "appearance" ? <AppearancePanel /> : null}
-            {active === "models" ? <ModelsPanel /> : null}
-            {active === "knowledge-bases" ? <KnowledgeBasesPanel /> : null}
-            {active === "knowledge-docs" ? <KnowledgeDocsPanel /> : null}
-            {active === "chunk-policies" ? <ChunkPoliciesPanel /> : null}
-            {active === "recall-policies" ? <RecallPoliciesPanel /> : null}
-            {active === "skills" ? <SkillsPanel /> : null}
-            {active === "web" ? <WebPanel /> : null}
-            {active === "permissions" ? <PermissionsPanel /> : null}
-            {active === "subagents" ? <SubagentsPanel /> : null}
-            {active === "automations" ? <AutomationsPanel /> : null}
-            {active === "about" ? <AboutPanel /> : null}
+          <div className="mx-auto w-full px-5 py-5 min-[900px]:px-7 min-[900px]:py-8 @min-[100rem]:px-9 @min-[100rem]:py-9">
+            <div className={cn("@container", settingsColumnClass(active))}>
+              {active === "general" ? <GeneralPanel /> : null}
+              {active === "appearance" ? <AppearancePanel /> : null}
+              {active === "models" ? <ModelsPanel /> : null}
+              {active === "knowledge-bases" ? <KnowledgeBasesPanel /> : null}
+              {active === "knowledge-docs" ? <KnowledgeDocsPanel /> : null}
+              {active === "chunk-policies" ? <ChunkPoliciesPanel /> : null}
+              {active === "recall-policies" ? <RecallPoliciesPanel /> : null}
+              {active === "skills" ? <SkillsPanel /> : null}
+              {active === "web" ? <WebPanel /> : null}
+              {active === "permissions" ? <PermissionsPanel /> : null}
+              {active === "subagents" ? <SubagentsPanel /> : null}
+              {active === "automations" ? <AutomationsPanel /> : null}
+              {active === "about" ? <AboutPanel /> : null}
+            </div>
           </div>
         </ErrorBoundary>
       </main>
@@ -523,8 +521,8 @@ function GeneralPanel() {
             )}
           </div>
           {/* 与说明并排时靠右对齐；换到下一行时改为靠左 */}
-          <div className="flex w-[15.625rem] max-w-full shrink-0 flex-col items-start gap-1.5 @md:items-end">
-            <div className="field-surface flex h-9 w-[15.625rem] items-center gap-2 rounded-lg px-3">
+          <div className="flex w-full shrink-0 flex-col items-start gap-1.5 @md:w-[24rem] @md:items-end @min-[48rem]:w-[26rem]">
+            <div className="field-surface flex h-9 w-full items-center gap-2 rounded-lg px-3">
               {migrating ? (
                 <Loader2 className="size-4 shrink-0 animate-spin text-text-2" />
               ) : (
@@ -814,7 +812,7 @@ function AppearancePanel() {
         title="配色方案"
         desc="焦糖是默认配色；纯色为黑白灰极简；森林为淡绿自然。点击卡片即时切换，本地记忆。"
       />
-      <div className="grid grid-cols-3 gap-2.5">
+      <div className="grid grid-cols-1 gap-2.5 @min-[30rem]:grid-cols-3">
         {PALETTE_OPTIONS.map((option) => {
           const active = palette === option.value
           const sample = PALETTE_PREVIEWS[option.value]
@@ -856,7 +854,7 @@ function AppearancePanel() {
         title="主题预览"
         desc="同时预览明亮与暗黑主题，当前界面使用的主题会标记为「当前生效」，点击卡片可快速切换。"
       />
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 @min-[36rem]:grid-cols-2">
         {(["light", "dark"] as const).map((mode) => {
           const preview = previews[mode]
           return (
@@ -986,7 +984,7 @@ function AboutPanel() {
       <Dialog open={logOpen} onOpenChange={setLogOpen}>
         <DialogContent
           aria-describedby={undefined}
-          className="w-[min(44rem,calc(100vw-2rem))]"
+          className="w-[min(64rem,calc(100vw-2rem))]"
         >
           <DialogHeader>
             <DialogTitle>启动与错误日志</DialogTitle>
@@ -1001,7 +999,7 @@ function AboutPanel() {
             {logLoading ? (
               <p className="text-body-sm text-text-3">正在读取…</p>
             ) : logEntries && logEntries.length > 0 ? (
-              <pre className="max-h-[55vh] overflow-auto rounded-lg border border-border bg-surface-1 p-3 text-label leading-5 whitespace-pre-wrap break-words text-text-2">
+              <pre className="max-h-[min(70dvh,52rem)] overflow-auto rounded-lg border border-border bg-surface-1 p-3 text-label leading-5 whitespace-pre-wrap break-words text-text-2">
                 {formatBootLog(logEntries)}
               </pre>
             ) : (
@@ -1149,10 +1147,16 @@ function ModelsPanel() {
         </Button>
       </div>
 
-      {/* 双栏面板：供应商列表 | 详情。内容区够宽时左右并排；较窄时供应商变为顶部横向切换条，详情排在下方 */}
-      <div className="flex flex-col overflow-hidden rounded-xl border border-border @xl:min-h-[18rem] @xl:max-h-[26rem] @xl:flex-row">
+      {/* 双栏面板：供应商列表 | 详情。内容区够宽时左右并排；较窄时供应商变为顶部横向切换条，详情排在下方。
+          高度随窗口伸缩（大屏更高），不再固定 18~26rem。 */}
+      <div
+        className={cn(
+          "flex flex-col overflow-hidden rounded-xl border border-border @xl:flex-row",
+          SETTINGS_MODEL_PANE_HEIGHT_CLASS
+        )}
+      >
         {/* 供应商列表：窄容器为横向条，宽容器为左栏 */}
-        <div className="flex shrink-0 flex-wrap gap-x-0 gap-y-0.5 border-b border-border bg-surface-tint p-1.5 @xl:w-[13rem] @xl:flex-col @xl:overflow-y-auto @xl:border-r @xl:border-b-0">
+        <div className="flex shrink-0 flex-wrap gap-x-0 gap-y-0.5 border-b border-border bg-surface-tint p-1.5 @xl:w-[13rem] @xl:flex-col @xl:overflow-y-auto @xl:border-r @xl:border-b-0 @min-[76rem]:w-[15rem]">
           <p className="hidden w-full px-2 pt-1.5 pb-1 text-label font-semibold text-text-3 @xl:block">
             供应商
           </p>
@@ -1270,7 +1274,7 @@ function ProviderDetail({
   }
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="@container flex flex-col gap-4">
       {/* 头部：名称 + 启用开关 + 菜单 */}
       <div className="flex items-center gap-2.5">
         <span
@@ -1322,8 +1326,8 @@ function ProviderDetail({
       </div>
 
       {/* 接入配置（所有供应商一致；托管 / 本地服务可留空） */}
-      <div className="flex flex-col gap-3">
-        <div className="flex flex-col gap-1.5">
+      <div className="grid grid-cols-1 gap-3 @min-[40rem]:grid-cols-2">
+        <div className="flex min-w-0 flex-col gap-1.5">
           <span className="text-body-sm font-semibold text-text-2">Base URL</span>
           <Input
             value={provider.baseUrl ?? ""}
@@ -1331,7 +1335,7 @@ function ProviderDetail({
             placeholder="https://api.example.com/v1（托管 / 本地服务可留空）"
           />
         </div>
-        <div className="flex flex-col gap-1.5">
+        <div className="flex min-w-0 flex-col gap-1.5">
           <span className="text-body-sm font-semibold text-text-2">API 格式</span>
           <PopoverSelect
             value={provider.apiFormat ?? "chat-completions"}
@@ -1341,7 +1345,7 @@ function ProviderDetail({
             triggerClassName="h-9 w-full"
           />
         </div>
-        <div className="flex flex-col gap-1.5">
+        <div className="flex min-w-0 flex-col gap-1.5 @min-[40rem]:col-span-2">
           <span className="text-body-sm font-semibold text-text-2">API Key</span>
           <div className="relative">
             <Input
@@ -1732,7 +1736,7 @@ function SyncModelsDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent aria-describedby={undefined} className="w-[min(36rem,calc(100vw-2rem))]">
+      <DialogContent aria-describedby={undefined} className="w-[min(48rem,calc(100vw-2rem))]">
         <DialogHeader>
           <DialogTitle>同步模型</DialogTitle>
           <DialogClose asChild>
@@ -2056,7 +2060,7 @@ function ModelDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent aria-describedby={undefined} className="w-[min(34rem,calc(100vw-2rem))] w-max-[34rem]">
+      <DialogContent aria-describedby={undefined} className="w-[min(42rem,calc(100vw-2rem))]">
         <DialogHeader>
           <DialogTitle>{mode === "create" ? "添加模型" : "编辑模型配置"}</DialogTitle>
           <DialogClose asChild>

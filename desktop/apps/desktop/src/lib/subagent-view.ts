@@ -22,6 +22,33 @@ export type SubagentView = {
   streamingReport: string
 }
 
+/** 是否应该展示「子代理结果 / 阶段报告」折叠块：
+ *  只有已结束（completed）或等待后台任务（parked，阶段报告）才有回写内容；
+ *  失败 / 停止仍走摘要行下的原因行，不在折叠块里重复。 */
+export function shouldShowSubagentResult(meta: SubagentRunMeta): boolean {
+  return meta.status === "completed" || meta.status === "parked"
+}
+
+/** 最近一轮报告（回写折叠块 / 胶囊详情用）：
+ *  `reports` 末项 → 单值 `report` → completed 时正文兜底（旧消息 / 异常路径）。 */
+export function latestSubagentReport(
+  meta: SubagentRunMeta,
+  content = ""
+): string {
+  const reports = meta.reports ?? []
+  const fromReports = reports.length > 0 ? reports[reports.length - 1] : ""
+  if (fromReports.trim()) {
+    return fromReports
+  }
+  if (meta.report?.trim()) {
+    return meta.report
+  }
+  if (meta.status === "completed" && content.trim()) {
+    return content
+  }
+  return ""
+}
+
 export function deriveSubagentView(args: {
   meta: SubagentRunMeta
   process?: MessageProcess | null

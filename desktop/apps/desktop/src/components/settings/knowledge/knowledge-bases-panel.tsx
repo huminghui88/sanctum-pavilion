@@ -117,13 +117,13 @@ export function KnowledgeBasesPanel() {
           <p className="text-body-sm text-text-3">暂无知识库，点击「新建知识库」创建第一个。</p>
         </div>
       ) : (
-        <div className="flex flex-col gap-2">
+        <div className="grid grid-cols-1 gap-2 @min-[48rem]:grid-cols-2 @min-[80rem]:grid-cols-3">
           {bases.map((base) => {
             const bound = base.recallPolicyId !== null
             const docCount = docCountOf(base)
             const linkNames = linkNamesOf(base)
             return (
-              <div key={base.id} className="lite flex flex-col gap-2.5 rounded-xl px-4 py-3.5">
+              <div key={base.id} className="lite flex min-w-0 flex-col gap-2.5 rounded-xl px-4 py-3.5">
                 <div className="flex items-center gap-2.5">
                   <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-surface-selected text-text-2">
                     <BookOpen className="size-3.5" />
@@ -298,7 +298,7 @@ function BaseDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent aria-describedby={undefined} className="w-[min(28rem,calc(100vw-2rem))]">
+      <DialogContent aria-describedby={undefined} className="w-[min(34rem,calc(100vw-2rem))]">
         <DialogHeader>
           <DialogTitle>{base ? "编辑知识库" : "新建知识库"}</DialogTitle>
           <DialogClose asChild>

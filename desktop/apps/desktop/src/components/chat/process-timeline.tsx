@@ -52,28 +52,6 @@ const KIND_ICON: Record<StepKind, LucideIcon> = {
   subagent: Bot,
 }
 
-/** 子代理终态徽标（B-07）：agent 启动回执 / send_to_subagent 投递 / 完成通知结果卡 */
-const SUBAGENT_STATUS_CLASS: Record<string, string> = {
-  completed: "text-status-success",
-  failed: "text-status-danger",
-  cancelled: "text-text-3",
-  parked: "text-status-warning",
-}
-
-const SUBAGENT_STATUS_LABEL: Record<string, string> = {
-  completed: "已完成",
-  failed: "失败",
-  cancelled: "已停止",
-  parked: "等待后台任务",
-}
-
-/** send_to_subagent 投递方式 → 结果卡文案 */
-const DELIVERY_LABEL: Record<string, string> = {
-  steered: "已追加到当前轮",
-  new_turn: "已排入下一轮",
-  resumed: "已恢复运行",
-}
-
 /** 后台任务状态（B-06）：task_output / task_stop 步骤的 header 徽标 */
 const TASK_STATUS_LABEL: Record<string, string> = {
   running: "运行中",
@@ -461,57 +439,11 @@ function StepBody({
         </div>
       )
 
-    case "subagent": {
-      // B-07：启动回执 / 续接投递 / 完成通知三类结果卡——类型 + 状态徽标，
-      // 正文为回执说明或子代理报告（限高内滚，完整报告在子代理消息卡）
-      const status = step.payload.subagentStatus
-      const text = cleanStepText(step.text, false).trim()
-      return (
-        <div className="mt-2 overflow-hidden rounded-md border border-border bg-surface-sunken">
-          <div className="flex flex-wrap items-center gap-1.5 border-b border-border px-2.5 py-1.5 text-caption text-text-2">
-            {step.payload.agentType ? (
-              <span className="shrink-0 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 font-mono">
-                {step.payload.agentType}
-              </span>
-            ) : null}
-            {step.payload.background ? (
-              <span className="shrink-0 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 text-text-3">
-                后台
-              </span>
-            ) : null}
-            {step.payload.delivery ? (
-              <span className="shrink-0 font-medium text-status-info">
-                {DELIVERY_LABEL[step.payload.delivery] ?? step.payload.delivery}
-              </span>
-            ) : null}
-            {status ? (
-              <span
-                className={cn(
-                  "shrink-0 font-medium",
-                  SUBAGENT_STATUS_CLASS[status] ?? "text-text-3"
-                )}
-              >
-                {SUBAGENT_STATUS_LABEL[status] ?? status}
-              </span>
-            ) : null}
-            <span className="min-w-0 flex-1 truncate font-mono text-text-3" title={step.payload.agentId}>
-              {step.payload.agentId}
-            </span>
-          </div>
-          {typeof step.payload.toolUses === "number" ? (
-            <div className="border-b border-border px-2.5 py-1 text-caption text-text-3">
-              工具调用 {step.payload.toolUses} 次
-              {step.payload.hasBackground ? " · 仍在等待自己的后台任务" : ""}
-            </div>
-          ) : null}
-          {text ? (
-            <pre className="max-h-[220px] overflow-auto p-2.5 font-mono text-caption leading-relaxed whitespace-pre-wrap text-text-1">
-              {text}
-            </pre>
-          ) : null}
-        </div>
-      )
-    }
+    case "subagent":
+      // B-07：启动回执 / 续接投递 / 终态（含 parked 阶段报告）都不再进工作过程流——
+      // 会话内的子代理摘要行承载状态，结果收在行下「子代理结果」折叠块，完整过程
+      // 在右侧独立会话页签；这里同时避免把内部 agentId 暴露给用户。
+      return null
 
     default:
       return null
@@ -928,6 +860,11 @@ const GROUP_META: Record<
 function buildEntries(steps: ProcessStep[]): TimelineEntry[] {
   const entries: TimelineEntry[] = []
   for (const step of steps) {
+    // B-07：子代理的启动 / 续接 / 终态步骤不进工作过程流——会话内摘要行
+    // 承载状态，结果在行下折叠块，完整过程在右侧独立页签。
+    if (step.kind === "subagent") {
+      continue
+    }
     const last = entries[entries.length - 1]
     if (step.kind === "tool_call" || step.kind === "file_read") {
       if (last && last.type === "group" && last.kind === "read") {
@@ -1237,7 +1174,10 @@ export function ProcessTimeline({
           }
           return min === 0 || step.startedAt < min ? step.startedAt : min
         }, 0)
-  if (steps.length === 0) {
+  // B-07：子代理步骤不在过程流呈现（摘要行 / 独立会话页签承载）；过滤后再判空，
+  // 避免一轮只有委派步骤时出现「工作完成」但展开为空的块
+  const visibleSteps = steps.filter((step) => step.kind !== "subagent")
+  if (visibleSteps.length === 0) {
     // 尚无任何后端步骤（大附件 / 长思考时首帧等待可达数分钟）：先给出运行中
     // 状态与计时，避免「发送后界面毫无反馈」的假死观感（步骤到达后自动切换）
     if (!running) {
@@ -1272,7 +1212,7 @@ export function ProcessTimeline({
     )
   }
 
-  const entries = buildEntries(steps)
+  const entries = buildEntries(visibleSteps)
   return (
     <div className="flex flex-col gap-2">
       <BlockHeader

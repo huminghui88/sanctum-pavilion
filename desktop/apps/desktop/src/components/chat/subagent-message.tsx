@@ -1,25 +1,42 @@
 /**
- * 子代理（B-07）——会话内摘要行 + 抽屉详情共用部件。
+ * 子代理（B-07）——会话内摘要行 + 右侧会话面板共用部件。
  *
  * 对齐 ZCode 桌面端产品边界（`ToolCallBlocks/renderers/agent.tsx:375-402`）：
  * 父会话里 Agent 只保留**一行身份摘要**，不内联过程、不内联报告、不可展开；
- * 完整过程时间线与逐轮报告统一在右侧「子代理」抽屉面板查看。点击摘要行打开
- * 抽屉并选中该子代理。运行中/完成的状态由图标 + 文案 + 耗时表达。
+ * 完整过程时间线与逐轮报告统一在右侧**该子代理的独立会话页签**查看。完成 /
+ * 阶段报告在摘要行下以默认收起的「子代理结果」折叠块回写（参考思考过程样式），
+ * 避免长报告污染主会话。点击摘要行打开独立页签。运行中/完成的状态由图标 +
+ * 文案 + 耗时表达。
  *
  * 本文件导出：
- * - `SubagentMessageBlock`：会话内单行摘要（含审批卡挂载位）
- * - `SubagentHeader`：抽屉详情头部（类型 / 模型 / 状态 / 用量）
- * - `SubagentFollowUpInput`：抽屉续接输入（Enter 发送、Shift+Enter 换行）
- * - `SUBAGENT_STATUS_META`：状态文案与配色（两处共用）
+ * - `SubagentMessageBlock`：会话内单行摘要（含审批卡挂载位与结果折叠块）
+ * - `SubagentResultBlock`：完成 / 阶段报告的收起态回写
+ * - `SubagentFollowUpInput`：续接输入（Enter 发送、Shift+Enter 换行）
+ * - `SUBAGENT_STATUS_META`：状态文案与配色（多处共用）
+ * - `useSubagentElapsed`：实时耗时（摘要行 / 胶囊 / 会话面板共用）
  */
 import * as React from "react"
-import { Bot, Check, ChevronRight, Loader2, Octagon, Send, Timer } from "lucide-react"
+import {
+  Bot,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Loader2,
+  Octagon,
+  Send,
+  Timer,
+} from "lucide-react"
 import { cn } from "cn"
 
 import { Button } from "@workspace/ui/components/button"
 import { useSubagentActions } from "@/components/workbench/subagent-runner"
-import { formatDuration, formatTokensCompact } from "@/lib/format"
+import { formatDuration } from "@/lib/format"
+import {
+  latestSubagentReport,
+  shouldShowSubagentResult,
+} from "@/lib/subagent-view"
 import type { ChatMessage, SubagentRunMeta, SubagentRunStatus } from "@/lib/types"
+import { MdLite } from "./md-lite"
 
 /** 状态徽标文案与配色（摘要行 / 抽屉面板共用） */
 export const SUBAGENT_STATUS_META: Record<
@@ -79,59 +96,12 @@ function elapsedOf(meta: SubagentRunMeta, active: boolean, now: number): number 
   return Math.max(0, (meta.endedAt ?? (active ? now : settledEnd(meta))) - meta.startedAt)
 }
 
-/** 子代理头部（抽屉详情）：主行 = 图标 + 描述 + 类型 / 模型 / 轮次 + 右侧状态。
- *  耗时不在头部重复（详情里的过程块标题 / 起止时间行已承载），用量行
- *  （工具次数 / tokens）仅在有值时出现。不再显示「后台」徽标——子代理总在后台运行。 */
-export function SubagentHeader({ meta }: { meta: SubagentRunMeta }) {
-  const status = SUBAGENT_STATUS_META[meta.status]
-  const hasUsage =
-    (typeof meta.toolUses === "number" && meta.toolUses > 0) ||
-    (typeof meta.totalTokens === "number" && meta.totalTokens > 0)
-  return (
-    <div className="flex flex-col gap-0.5">
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="inline-flex min-w-0 flex-1 items-center gap-1.5 text-body-sm font-semibold text-text-1">
-          <Bot className="size-4 shrink-0 text-accent" />
-          <span className="truncate" title={meta.description}>
-            子代理「{meta.description}」
-          </span>
-        </span>
-        <span className="shrink-0 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 font-mono text-caption text-text-2">
-          {meta.agentType}
-        </span>
-        {meta.modelLabel ? (
-          <span
-            className="shrink-0 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 font-mono text-caption text-text-3"
-            title="运行模型"
-          >
-            {meta.modelLabel}
-          </span>
-        ) : null}
-        {meta.round > 1 ? (
-          <span className="shrink-0 text-caption text-text-3 tabular-nums">第 {meta.round} 轮</span>
-        ) : null}
-        <span
-          className={cn(
-            "inline-flex shrink-0 items-center gap-1 text-caption font-medium",
-            status.className
-          )}
-        >
-          <SubagentStatusIcon status={meta.status} />
-          {status.label}
-        </span>
-      </div>
-      {hasUsage ? (
-        <div className="flex flex-wrap items-center gap-x-2 text-caption text-text-3 tabular-nums">
-          {typeof meta.toolUses === "number" && meta.toolUses > 0 ? (
-            <span>工具 {meta.toolUses} 次</span>
-          ) : null}
-          {typeof meta.totalTokens === "number" && meta.totalTokens > 0 ? (
-            <span>{formatTokensCompact(meta.totalTokens)} tokens</span>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
-  )
+/** 子代理实时耗时：运行中 / parked 每秒走表，终态静态。
+ *  摘要行、浮动胶囊、右侧会话面板共用同一口径。 */
+export function useSubagentElapsed(meta: SubagentRunMeta): number {
+  const active = meta.status === "running" || meta.status === "parked"
+  const now = useNow(active)
+  return elapsedOf(meta, active, now)
 }
 
 /** 续接输入（抽屉详情）：Enter 发送、Shift+Enter 换行 */
@@ -206,10 +176,73 @@ export function SubagentFollowUpInput({
 }
 
 /**
+ * 子代理完成回写（B-07）：默认收起的「思考过程」式折叠块，挂在摘要行下方。
+ *
+ * 报告正文只在展开后出现（限高内滚），避免把长报告直接铺进主会话；完整过程与
+ * 逐轮报告仍在右侧独立页签。工作过程流不再重复渲染同一份结果卡。
+ */
+export function SubagentResultBlock({
+  message,
+  onOpenDetail,
+}: {
+  message: ChatMessage
+  onOpenDetail: () => void
+}) {
+  const meta = message.subagent!
+  const [open, setOpen] = React.useState(false)
+  const report = latestSubagentReport(meta, message.content)
+  if (!shouldShowSubagentResult(meta) || !report.trim()) {
+    return null
+  }
+  const parked = meta.status === "parked"
+  const reportCount = meta.reports?.length ?? 0
+  return (
+    <div className="lite rounded-lg">
+      <button
+        type="button"
+        onClick={() => setOpen((current) => !current)}
+        aria-expanded={open}
+        aria-label={`${open ? "收起" : "展开"}子代理${parked ? "阶段报告" : "结果"}`}
+        className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-label font-medium text-text-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <Bot className="size-3.5 shrink-0 text-status-success" />
+        {parked ? "子代理阶段报告" : "子代理结果"}
+        {reportCount > 1 ? (
+          <span className="font-normal text-text-3">共 {reportCount} 轮</span>
+        ) : null}
+        <ChevronDown
+          className={cn(
+            "ml-auto size-3.5 text-text-3 transition-transform duration-(--duration-shift) ease-spring",
+            open && "rotate-180"
+          )}
+        />
+      </button>
+      {open ? (
+        <div className="border-t border-border">
+          <div className="max-h-64 overflow-y-auto px-3 py-2">
+            <MdLite text={report} final />
+          </div>
+          <div className="flex justify-end border-t border-border px-3 py-1">
+            <button
+              type="button"
+              onClick={onOpenDetail}
+              className="inline-flex cursor-pointer items-center gap-0.5 rounded-md px-1.5 py-0.5 text-caption text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              查看完整会话
+              <ChevronRight className="size-3" />
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+/**
  * 会话内子代理摘要行（B-07）：一行显示「类型 + 描述 + 状态 + 耗时」，点击整行
- * 打开右侧「子代理」抽屉并选中该子代理。过程与报告不在会话内联（对齐 ZCode
- * Agent 行的单行摘要边界）；失败 / 停止在行下补一行原因。审批卡按 origin 匹配
- * 后仍挂在行下方（`confirmNode`）。
+ * 在右侧打开该子代理的独立会话页签。过程与报告不在会话内联（对齐 ZCode
+ * Agent 行的单行摘要边界）；完成 / 阶段报告收进下方的折叠块，失败 / 停止在
+ * 行下补一行原因。审批卡按 origin 匹配后仍挂在行下方（`confirmNode`）。
  */
 export function SubagentMessageBlock({
   message,
@@ -219,29 +252,27 @@ export function SubagentMessageBlock({
   /** 当前挂起的审批来自这个子代理时非空（ChatView 按 origin 匹配） */
   confirmNode?: React.ReactNode
   message: ChatMessage
-  onOpenDetail: () => void
+  /** 打开该子代理的右侧独立会话页签（参数 = agentId + 描述） */
+  onOpenDetail: (agentId: string, description: string) => void
 }) {
   const meta = message.subagent!
-  const active = meta.status === "running" || meta.status === "parked"
-  const tick = useNow(active)
-  const elapsed = elapsedOf(meta, active, tick)
+  const elapsed = useSubagentElapsed(meta)
   const status = SUBAGENT_STATUS_META[meta.status]
   const failed = meta.status === "failed" || meta.status === "cancelled"
+  const open = () => onOpenDetail(meta.agentId, meta.description)
   return (
-    // 左侧标记线：视觉上表明这是从当前轮「委派出去的后台任务」，与普通回答区分
-    <div
-      className="flex flex-col gap-1 border-l-2 border-accent/25 pl-3"
-      data-message-id={message.id}
-    >
+    <div className="flex flex-col gap-1.5" data-message-id={message.id}>
       <button
         type="button"
-        onClick={onOpenDetail}
-        aria-label={`查看子代理「${meta.description}」详情`}
-        title="查看子代理详情"
-        className="group flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md py-1 pr-1.5 text-left outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover focus-visible:bg-surface-hover"
+        onClick={open}
+        aria-label={`查看子代理「${meta.description}」会话`}
+        title="在右侧查看子代理会话"
+        className="group flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover focus-visible:bg-surface-hover"
       >
-        <Bot className="size-4 shrink-0 text-accent" />
-        <span className="shrink-0 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 font-mono text-caption text-text-2">
+        <span className="grid size-5 shrink-0 place-items-center rounded-md bg-status-success/12 text-status-success">
+          <Bot className="size-3.5" />
+        </span>
+        <span className="shrink-0 text-caption font-semibold text-status-success">
           {meta.agentType}
         </span>
         <span className="min-w-0 flex-1 truncate text-body-sm text-text-1" title={meta.description}>
@@ -260,10 +291,11 @@ export function SubagentMessageBlock({
           {formatDuration(elapsed)}
         </span>
         <span className="inline-flex shrink-0 items-center gap-0.5 text-caption text-text-3 opacity-0 transition-opacity duration-(--duration-instant) ease-glass group-hover:opacity-100 group-focus-visible:opacity-100">
-          详情
+          会话
           <ChevronRight className="size-3" />
         </span>
       </button>
+      <SubagentResultBlock message={message} onOpenDetail={open} />
       {failed ? (
         <div className="flex items-start gap-1.5 text-caption leading-relaxed text-text-3">
           <Octagon className="mt-0.5 size-3 shrink-0 text-status-danger" />

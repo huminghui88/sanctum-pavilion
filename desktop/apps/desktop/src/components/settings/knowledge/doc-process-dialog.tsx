@@ -119,7 +119,7 @@ export function DocProcessDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent
         aria-describedby={undefined}
-        className="w-[min(46rem,calc(100vw-2rem))] max-h-[min(85vh,48rem)]"
+        className="w-[min(56rem,calc(100vw-2rem))] max-h-[min(85dvh,56rem)]"
       >
         <DialogHeader>
           <DialogTitle>处理进度 · {file.name}</DialogTitle>

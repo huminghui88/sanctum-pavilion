@@ -387,7 +387,7 @@ export function AutomationsPanel() {
           </p>
         </div>
       ) : (
-        <div className="flex flex-col gap-1.5">
+        <div className="grid grid-cols-1 items-start gap-1.5 @min-[68rem]:grid-cols-2">
           {automations.map((automation) => {
             const lastRun = latestRuns.get(automation.id)
             // 活动运行不一定是最新一条（长运行期间的新触发会记 skipped），单独查
@@ -424,7 +424,7 @@ export function AutomationsPanel() {
             return (
               <div
                 key={automation.id}
-                className="lite flex flex-wrap items-start gap-x-4 gap-y-3 rounded-xl px-4 py-3.5"
+                className="lite flex min-w-0 flex-wrap items-start gap-x-4 gap-y-3 rounded-xl px-4 py-3.5"
               >
                 <div className="min-w-[15rem] flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -621,7 +621,7 @@ export function AutomationsPanel() {
         >
           <DialogContent
             aria-describedby={undefined}
-            className="w-[min(40rem,calc(100vw-2rem))]"
+            className="w-[min(56rem,calc(100vw-2rem))]"
           >
             <DialogHeader>
               <div className="min-w-0">
@@ -874,7 +874,7 @@ function AutomationDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent
         aria-describedby={undefined}
-        className="w-[min(36rem,calc(100vw-2rem))]"
+        className="w-[min(44rem,calc(100vw-2rem))]"
       >
         <DialogHeader>
           <DialogTitle>

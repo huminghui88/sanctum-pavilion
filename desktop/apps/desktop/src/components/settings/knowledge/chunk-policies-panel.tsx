@@ -97,7 +97,7 @@ export function ChunkPoliciesPanel() {
           </p>
         </div>
       ) : (
-        <div className="flex flex-col gap-2">
+        <div className="grid grid-cols-1 gap-2 @min-[56rem]:grid-cols-2">
           {policies.map((policy) => (
             <PolicyRow
               key={policy.id}
@@ -200,7 +200,7 @@ function ChunkPolicyDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent aria-describedby={undefined} className="w-[min(30rem,calc(100vw-2rem))]">
+      <DialogContent aria-describedby={undefined} className="w-[min(38rem,calc(100vw-2rem))]">
         <DialogHeader>
           <DialogTitle>{policy ? "编辑切片策略" : "新建切片策略"}</DialogTitle>
           <DialogClose asChild>

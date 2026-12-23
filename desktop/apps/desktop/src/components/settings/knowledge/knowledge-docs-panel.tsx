@@ -65,6 +65,7 @@ import {
 } from "@/lib/doc-tree"
 import { formatBytes, formatTokensCompact } from "@/lib/format"
 import { docToMarkdown } from "@/lib/doc-view"
+import { SETTINGS_DOC_PANE_HEIGHT_CLASS } from "@/lib/layout"
 import { nextId, nowStamp } from "@/lib/local-store"
 import { docPreviewDoc, docPreviewRaw, kbImport, kbReprocess, kbState, pickFiles } from "@/lib/tauri"
 import {
@@ -576,10 +577,10 @@ export function KnowledgeDocsPanel() {
       </div>
 
       {/* 资源管理器：高度随窗口高度伸缩（小窗口不占用过多纵向空间），左侧文件夹树 + 右侧地址栏与图标网格 */}
-      <div className="@container flex h-[clamp(14rem,calc(100dvh_-_19rem),27rem)] overflow-hidden rounded-xl border border-border">
+      <div className={cn("@container flex overflow-hidden rounded-xl border border-border", SETTINGS_DOC_PANE_HEIGHT_CLASS)}>
         <nav
           aria-label="文件夹"
-          className="w-[8.5rem] shrink-0 overflow-y-auto border-r border-border bg-surface-tint p-1.5 @xl:w-[12rem]"
+          className="w-[8.5rem] shrink-0 overflow-y-auto border-r border-border bg-surface-tint p-1.5 @xl:w-[12rem] @min-[80rem]:w-[14rem]"
         >
           <div className="flex items-center">
             <span className="size-5 shrink-0" />
@@ -675,7 +676,7 @@ export function KnowledgeDocsPanel() {
                 <p className="text-body-sm text-text-3">可新建子文件夹，或导入文档。</p>
               </div>
             ) : (
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(6.25rem,1fr))] gap-1">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))] gap-1 @min-[80rem]:grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))]">
                 {items.map((node) => {
                   const active = selectedId === node.id
                   const folder = isFolder(node)
@@ -1034,7 +1035,7 @@ function MoveDialog({
         </DialogHeader>
         <DialogBody className="gap-3">
           <p className="text-body-sm text-text-3">选择目标位置：</p>
-          <div className="flex max-h-64 flex-col gap-0.5 overflow-y-auto">
+          <div className="flex max-h-[min(50dvh,24rem)] flex-col gap-0.5 overflow-y-auto">
             {targets.map((target) => (
               <button
                 key={target.id}
@@ -1635,7 +1636,7 @@ function DocDetailDrawer({
       <div
         className={cn(
           "relative flex animate-in slide-in-from-right-8 fade-in flex-col surface-overlay duration-300 outline-none",
-          full ? "h-full w-full" : "h-full w-[min(42rem,94vw)] border-l border-border"
+          full ? "h-full w-full" : "h-full w-[min(52rem,94vw)] border-l border-border @min-[80rem]:w-[min(60rem,90vw)]"
         )}
       >
         {/* 头部：文件标识 + 全屏 / 收起全屏 + 关闭 */}
@@ -1889,7 +1890,7 @@ function DocDetailDrawer({
 
             {/* 双栏主从：左 = 分段卡片（注入单元，限高滚动）；右 = 选中分段的分片列表（检索单元，限高滚动） */}
             <div className="flex min-h-0 flex-1 overflow-hidden">
-              <div className="flex w-[15rem] shrink-0 flex-col border-r border-border bg-surface-tint">
+              <div className="flex w-[15rem] shrink-0 flex-col border-r border-border bg-surface-tint @min-[80rem]:w-[18rem]">
                 <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-border px-3 text-caption font-semibold text-text-3">
                   分段 · 注入上下文的单元
                 </div>
@@ -2179,7 +2180,7 @@ function ChunkRow({
               {copied ? "已复制" : "复制内容"}
             </button>
           </div>
-          <div className="max-h-64 overflow-y-auto">
+          <div className="max-h-[min(50dvh,28rem)] overflow-y-auto">
             <MdLite text={chunk.content} />
           </div>
         </div>

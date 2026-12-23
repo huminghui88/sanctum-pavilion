@@ -9,7 +9,6 @@ import {
   Brain,
   Check,
   ChevronDown,
-  ChevronRight,
   Copy,
   Database,
   FileCode2,
@@ -22,7 +21,6 @@ import {
   Image,
   Lightbulb,
   ListChecks,
-  Loader2,
   MessagesSquare,
   Package,
   PanelRight,
@@ -147,9 +145,12 @@ import type {
 import { toMessageProcess } from "@/lib/process-flow/types"
 import { ProcessTimeline } from "./process-timeline"
 import { SubagentMessageBlock } from "./subagent-message"
+import { SubagentCapsule } from "./subagent-capsule"
 import { QueueBar } from "./queue-bar"
 import { RewindDialog } from "./rewind-dialog"
 import { EditMessageDialog } from "./edit-message-dialog"
+import { findSubagentTab, pruneSubagentTabs } from "@/lib/drawer-tabs"
+import { CONVERSATION_COLUMN_CLASS } from "@/lib/layout"
 import {
   useSelectedModel,
   useWorkbench,
@@ -650,8 +651,8 @@ function MessageRow({
   confirmReq?: ActiveConfirm | null
   /** B-07：来自本条子代理消息的审批卡（ChatView 按 origin 匹配后渲染） */
   subagentConfirmNode?: React.ReactNode
-  /** B-07：点击子代理摘要行 → 打开抽屉「子代理」页签并选中该子代理 */
-  onOpenSubagent?: (agentId: string) => void
+  /** B-07：点击子代理摘要行 → 在右侧打开该子代理的独立会话页签 */
+  onOpenSubagent?: (agentId: string, description: string) => void
   /** 过程文件点击预览 */
   onOpenFile?: (path: string) => void
   /** 附件 pill 点击预览（A-05：附件库原件） */
@@ -738,7 +739,7 @@ function MessageRow({
       <SubagentMessageBlock
         message={message}
         confirmNode={subagentConfirmNode}
-        onOpenDetail={() => onOpenSubagent?.(message.subagent!.agentId)}
+        onOpenDetail={(agentId, description) => onOpenSubagent?.(agentId, description)}
       />
     )
   }
@@ -1545,7 +1546,7 @@ function ArtifactsView({
   }
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
-      <div className="mx-auto flex w-full max-w-[46rem] flex-col gap-4">
+      <div className={`mx-auto flex ${CONVERSATION_COLUMN_CLASS} flex-col gap-4`}>
         {rounds.length === 0 ? (
           <div className="flex flex-col items-center gap-2 py-20 text-center">
             <span className="grid size-10 place-items-center rounded-xl border border-border bg-surface-2 text-text-3">
@@ -2090,19 +2091,10 @@ export function ChatView({
     [messages]
   )
   const rounds = React.useMemo(() => groupRounds(messages), [messages])
-  /** 本会话的子代理运行消息（B-07 抽屉「子代理」页签数据源） */
+  /** 本会话的子代理运行消息（B-07：独立会话页签 / 浮动胶囊共用数据源） */
   const sessionSubagents = React.useMemo(
     () => messages.filter((message) => message.subagent),
     [messages]
-  )
-  /** B-07 活动条：本会话运行中 / parked 的子代理数（composer 上方提示 + 抽屉入口） */
-  const runningSubagentCount = React.useMemo(
-    () =>
-      sessionSubagents.filter(
-        (message) =>
-          message.subagent?.status === "running" || message.subagent?.status === "parked"
-      ).length,
-    [sessionSubagents]
   )
   /** 最后一条真实 user 消息 id（B-18：只有它能进入编辑） */
   const latestUserId = React.useMemo(() => {
@@ -3565,19 +3557,49 @@ export function ChatView({
     []
   )
 
-  /** B-07：会话内子代理摘要行 → 打开「子代理」抽屉并选中该子代理。
-   *  seq 递增保证重复点击同一子代理也会重新聚焦（面板按 seq 消费）。 */
-  const [subagentFocus, setSubagentFocus] = React.useState<{
-    agentId: string
-    seq: number
-  } | null>(null)
-  const openSubagentDetail = React.useCallback(
-    (agentId: string) => {
-      setSubagentFocus((prev) => ({ agentId, seq: (prev?.seq ?? 0) + 1 }))
-      openDrawerTool("subagents")
+  /** B-07：会话内摘要行 / 浮动胶囊列表项 → 在右侧打开该子代理的独立会话页签。
+   *  同一 agentId 已开页签时只聚焦，不重复新建。 */
+  const openSubagentTab = React.useCallback(
+    (agentId: string, description: string) => {
+      const existing = findSubagentTab(drawerTabsRef.current, agentId)
+      if (existing) {
+        setActiveDrawerTabId(existing.id)
+      } else {
+        const tab: DrawerTab = {
+          id: nextDrawerTabId(),
+          tool: "subagent",
+          subagentAgentId: agentId,
+          subagentTitle: description,
+        }
+        setDrawerTabs((current) => [...current, tab])
+        setActiveDrawerTabId(tab.id)
+      }
+      setDrawerOpen(true)
     },
-    [openDrawerTool]
+    []
   )
+
+  /** 子代理被回退 / 删除后，对应独立会话页签在渲染期一并清理（A-09 口径，
+   *  不用 effect setState）；活动页签失效时回退到最后一个页签。 */
+  const liveSubagentIds = React.useMemo(
+    () =>
+      new Set(
+        sessionSubagents
+          .map((message) => message.subagent?.agentId)
+          .filter((agentId): agentId is string => Boolean(agentId))
+      ),
+    [sessionSubagents]
+  )
+  const prunedDrawerTabs = pruneSubagentTabs(drawerTabs, liveSubagentIds)
+  if (prunedDrawerTabs !== drawerTabs) {
+    setDrawerTabs(prunedDrawerTabs)
+    if (
+      activeDrawerTabId &&
+      !prunedDrawerTabs.some((tab) => tab.id === activeDrawerTabId)
+    ) {
+      setActiveDrawerTabId(prunedDrawerTabs[prunedDrawerTabs.length - 1]?.id ?? null)
+    }
+  }
 
   // Ctrl+` 打开 / 聚焦终端页签，Ctrl+T 打开浏览器页签；设置页打开时不抢快捷键。
   // 用 ref 持有最新 openDrawerTool，避免每次渲染重绑 window 监听。
@@ -4448,7 +4470,7 @@ export function ChatView({
                 <ConfirmCard req={activeConfirm} />
               ) : null
             }
-            onOpenSubagent={openSubagentDetail}
+            onOpenSubagent={openSubagentTab}
             onOpenFile={openWorkspaceFile}
             onOpenChunkSource={openChunkSource}
             onAttachClick={openAttachmentPreview}
@@ -4503,7 +4525,8 @@ export function ChatView({
       <main
         style={{ minWidth: CHAT_MIN_WIDTH }}
         className={cn(
-          "relative flex min-w-0 flex-1 flex-col",
+          // @container：消息流 / 排队条 / 输入框按主区实际宽度分档（右侧栏开合时重排）
+          "@container relative flex min-w-0 flex-1 flex-col",
           drawerFull && "hidden"
         )}
       >
@@ -4604,6 +4627,7 @@ export function ChatView({
                 labels={roundLabels}
                 onSelect={jumpToRound}
               />
+              {/* pb-12：底部留出浮动胶囊 / 回到底部按钮的空间，滚到底时最后一条不被遮挡 */}
               <div
                 ref={scrollRef}
                 onScroll={handleScroll}
@@ -4612,29 +4636,32 @@ export function ChatView({
                 onTouchEnd={handleUserScroll}
                 onPointerDown={handleUserScroll}
                 onPointerUp={handleUserScroll}
-                className="h-full overflow-y-auto px-6 pt-6 pb-2"
+                className="h-full overflow-y-auto px-6 pt-6 pb-12"
               >
-              <div className="mx-auto flex w-full max-w-[46rem] flex-col gap-6" ref={contentRef}>
-                {messages.length === 0 ? (
-                  <div className="flex flex-col items-center gap-2 py-20 text-center">
-                    <span className="grid size-10 place-items-center rounded-xl border border-border bg-surface-2 text-text-3">
-                      <MessagesSquare className="size-5" />
-                    </span>
-                    <p className="font-heading text-body font-semibold text-text-2">
-                      还没有消息
-                    </p>
-                    <p className="text-label text-text-3">
-                      在下方输入，开始与方寸阁对话
-                    </p>
-                  </div>
-                ) : (
-                  <>
-                    {rounds.slice(0, summarySplitIndex).map(renderRound)}
-                    {summaryMessage ? <CompactionCard message={summaryMessage} /> : null}
-                    {rounds.slice(summarySplitIndex).map(renderRound)}
-                  </>
-                )}
-              </div>
+                <div
+                  className={`mx-auto flex ${CONVERSATION_COLUMN_CLASS} flex-col gap-6`}
+                  ref={contentRef}
+                >
+                  {messages.length === 0 ? (
+                    <div className="flex flex-col items-center gap-2 py-20 text-center">
+                      <span className="grid size-10 place-items-center rounded-xl border border-border bg-surface-2 text-text-3">
+                        <MessagesSquare className="size-5" />
+                      </span>
+                      <p className="font-heading text-body font-semibold text-text-2">
+                        还没有消息
+                      </p>
+                      <p className="text-label text-text-3">
+                        在下方输入，开始与方寸阁对话
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      {rounds.slice(0, summarySplitIndex).map(renderRound)}
+                      {summaryMessage ? <CompactionCard message={summaryMessage} /> : null}
+                      {rounds.slice(summarySplitIndex).map(renderRound)}
+                    </>
+                  )}
+                </div>
               </div>
               {/* 回到底部：离开底部时悬浮显示，点击平滑回底后隐藏 */}
               {showScrollToBottom ? (
@@ -4648,6 +4675,12 @@ export function ChatView({
                   <ArrowDown className="size-4" />
                 </button>
               ) : null}
+              {/* B-07 浮动胶囊：底居中汇总运行中 / parked 子代理（点开列表，可打开右侧会话） */}
+              <SubagentCapsule
+                sessionId={sessionId}
+                subagents={sessionSubagents}
+                onOpenSubagent={openSubagentTab}
+              />
             </div>
 
             {/* 底部：批量删除操作条 / 输入区 */}
@@ -4715,30 +4748,9 @@ export function ChatView({
             ) : (
               <footer className="shrink-0 px-6 pt-3 pb-4">
                 <div className="flex flex-col items-center gap-2">
-                  {/* B-07 活动条：后台子代理运行中时给出常驻提示与抽屉入口（对齐
-                      ZCode 的 Activity 胶囊——跨轮 / 上滚时也能感知后台任务） */}
-                  {runningSubagentCount > 0 ? (
-                    <div className="w-full max-w-[46rem]">
-                      <button
-                        type="button"
-                        onClick={() => openDrawerTool("subagents")}
-                        className="flex w-full items-center gap-2 rounded-lg border border-border bg-surface-tint px-3 py-1.5 text-left text-caption text-text-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover focus-visible:bg-surface-hover"
-                      >
-                        <Loader2 className="size-3.5 shrink-0 animate-spin text-status-info" />
-                        <span className="font-medium text-text-1">
-                          {runningSubagentCount} 个子代理运行中
-                        </span>
-                        <span className="min-w-0 flex-1 truncate text-text-3">
-                          完成后自动汇总到本会话
-                        </span>
-                        <span className="shrink-0 text-text-3">查看详情</span>
-                        <ChevronRight className="size-3 shrink-0 text-text-3" />
-                      </button>
-                    </div>
-                  ) : null}
                   {/* B-04：排队条（composer 上方）——队列项可编辑 / 删除 / 立即发送 */}
                   {session.queue && session.queue.length > 0 ? (
-                    <div className="w-full max-w-[46rem]">
+                    <div className={CONVERSATION_COLUMN_CLASS}>
                       <QueueBar
                         items={session.queue}
                         busy={busy}
@@ -4796,7 +4808,6 @@ export function ChatView({
               workspaceRoots={workspaceRoots}
               workspaceEntries={drawerWorkspaceEntries}
               subagents={sessionSubagents}
-              subagentFocus={subagentFocus}
               onOpenWorkspaceFile={openWorkspaceFile}
               onNavigateFiles={navigateFilesTab}
               onOpenTool={openDrawerTool}
@@ -4818,7 +4829,6 @@ export function ChatView({
               workspaceRoots={workspaceRoots}
               workspaceEntries={drawerWorkspaceEntries}
               subagents={sessionSubagents}
-              subagentFocus={subagentFocus}
               onOpenWorkspaceFile={openWorkspaceFile}
               onNavigateFiles={navigateFilesTab}
               onOpenTool={openDrawerTool}

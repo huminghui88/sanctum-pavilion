@@ -85,12 +85,13 @@ export function ModePicker() {
               : "border-border text-text-2 hover:border-border-strong hover:bg-surface-hover hover:text-text-1 aria-expanded:border-border-strong aria-expanded:text-text-1"
           )}
           aria-label="会话权限模式"
+          title={`权限模式：${current.name}`}
         >
           <CurrentIcon className="size-4 shrink-0" />
-          <span className="shrink-0 whitespace-nowrap">{current.name}</span>
+          <span className="shrink-0 whitespace-nowrap @max-[36rem]:hidden">{current.name}</span>
           <ChevronDown
             className={cn(
-              "size-3.5 opacity-70 transition-transform duration-(--duration-fast) ease-spring group-data-[state=open]/chip:rotate-180",
+              "size-3.5 opacity-70 transition-transform duration-(--duration-fast) ease-spring group-data-[state=open]/chip:rotate-180 @max-[36rem]:hidden",
               !risky && "text-text-3"
             )}
           />
@@ -142,7 +143,7 @@ export function ModePicker() {
           className="flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-border-strong bg-surface-selected px-2 text-label font-medium text-text-1 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-selected-hover"
         >
           <Lightbulb className="size-4" />
-          计划
+          <span className="@max-[36rem]:hidden">计划</span>
         </button>
       ) : null}
 

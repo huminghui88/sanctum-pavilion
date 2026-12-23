@@ -95,11 +95,14 @@ export function ModelSelect({
   modelId,
   onChange,
   noneLabel = "未选择",
+  className,
 }: {
   categories: ModelCategory[]
   modelId: string | null
   onChange: (modelId: string | null) => void
   noneLabel?: string
+  /** 覆盖触发器的宽度（默认 w-64；卡片 / 网格内传 w-full） */
+  className?: string
 }) {
   const { providers } = useWorkbench()
   const { options, available } = modelOptions(providers, categories, noneLabel, modelId)
@@ -109,7 +112,7 @@ export function ModelSelect({
         value={modelId ?? NO_MODEL}
         options={options}
         onChange={(value) => onChange(value === NO_MODEL ? null : value)}
-        className="w-64"
+        className={className ?? "w-64"}
         triggerClassName="w-full"
       />
       {available === 0 ? (

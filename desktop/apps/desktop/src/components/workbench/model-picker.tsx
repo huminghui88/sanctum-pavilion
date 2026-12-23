@@ -2,6 +2,7 @@ import { useMemo, useState } from "react"
 import { cn } from "cn"
 import {
   ArrowLeft,
+  Box,
   ChevronDown,
   ChevronRight,
   Search,
@@ -51,8 +52,13 @@ export function ModelPicker() {
       }}
     >
       <PopoverTrigger
-        className="group/chip flex h-7 max-w-[min(15rem,100%)] cursor-pointer items-center gap-1.5 rounded-md px-2 text-label font-medium text-text-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 aria-expanded:bg-surface-hover aria-expanded:text-text-1"
+        className="group/chip flex h-7 min-w-0 max-w-[min(15rem,100%)] cursor-pointer items-center gap-1.5 rounded-md px-2 text-label font-medium text-text-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 aria-expanded:bg-surface-hover aria-expanded:text-text-1"
         aria-label="选择模型"
+        title={
+          model
+            ? `模型：${model.modelId}${composer.thinking ? ` · ${thinkingLabel(composer.thinking)}` : ""}`
+            : "选择模型"
+        }
       >
         <span
           className="size-2 shrink-0 rounded-full"
@@ -62,13 +68,17 @@ export function ModelPicker() {
               "var(--text-3)",
           }}
         />
-        <span className="min-w-0 truncate">{model ? model.modelId : "选择模型"}</span>
+        <span className="min-w-0 truncate @max-[36rem]:hidden">
+          {model ? model.modelId : "选择模型"}
+        </span>
+        {/* 窄容器：模型名 / 思考档位收成纯图标（悬浮提示仍给完整信息） */}
+        <Box className="hidden size-3.5 shrink-0 @max-[36rem]:block" />
         {composer.thinking ? (
-          <span className="shrink-0 text-text-3">
+          <span className="shrink-0 text-text-3 @max-[36rem]:hidden">
             {thinkingLabel(composer.thinking)}
           </span>
         ) : null}
-        <ChevronDown className="size-3.5 shrink-0 text-text-3 transition-transform duration-(--duration-fast) ease-spring group-data-[state=open]/chip:rotate-180" />
+        <ChevronDown className="size-3.5 shrink-0 text-text-3 transition-transform duration-(--duration-fast) ease-spring group-data-[state=open]/chip:rotate-180 @max-[36rem]:hidden" />
       </PopoverTrigger>
       <PopoverContent className="w-80" side="top" align="end">
         {view.type === "providers" ? (

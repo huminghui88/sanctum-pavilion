@@ -225,7 +225,7 @@ export function DataBackupSection() {
       >
         <DialogContent
           aria-describedby={undefined}
-          className="w-[min(46rem,calc(100vw-2rem))]"
+          className="w-[min(56rem,calc(100vw-2rem))]"
         >
           <DialogHeader>
             <DialogTitle>数据库快照</DialogTitle>
@@ -365,7 +365,7 @@ export function DataBackupSection() {
                     </p>
                   </div>
                 ) : (
-                  <div className="max-h-[46vh] overflow-auto rounded-xl border border-border">
+                  <div className="max-h-[min(65dvh,42rem)] overflow-auto rounded-xl border border-border">
                     {entries.map((entry, index) => {
                       const meta = backupKindMeta(entry.kind)
                       const busy = busyName === entry.name
@@ -459,7 +459,7 @@ export function DataBackupSection() {
       >
         <DialogContent
           aria-describedby={undefined}
-          className="w-[min(46rem,calc(100vw-2rem))]"
+          className="w-[min(60rem,calc(100vw-2rem))]"
         >
           <DialogHeader>
             <DialogTitle>配置变更记录</DialogTitle>
@@ -550,7 +550,7 @@ export function DataBackupSection() {
                 </p>
               </div>
             ) : (
-              <div className="max-h-[55vh] overflow-auto rounded-xl border border-border">
+              <div className="max-h-[min(70dvh,48rem)] overflow-auto rounded-xl border border-border">
                 {auditEntries.map((entry, index) => {
                   const meta = auditCategoryMeta(entry.category)
                   return (

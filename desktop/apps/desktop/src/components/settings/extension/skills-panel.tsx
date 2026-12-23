@@ -224,11 +224,11 @@ function SkillSection() {
             暂无已安装技能；请上传 SKILL.md 或导入 zip 技能包。
           </div>
         ) : (
-          <div className="flex flex-col gap-1.5">
+          <div className="grid grid-cols-1 gap-1.5 @min-[64rem]:grid-cols-2">
             {skills.map((skill) => (
               <div
                 key={skill.id}
-                className="lite flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-1.5"
+                className="lite flex min-h-11 min-w-0 items-center gap-2.5 rounded-lg px-3 py-1.5"
               >
                 {skill.source === "local-zip" ? (
                   <FileArchive className="size-4 shrink-0 text-doc-zip" />
@@ -298,7 +298,7 @@ function SkillSection() {
       {/* 查看 SKILL.md */}
       {viewSkill ? (
         <Dialog open onOpenChange={(open) => !open && setViewSkill(null)}>
-          <DialogContent aria-describedby={undefined} className="w-[min(36rem,calc(100vw-2rem))]">
+          <DialogContent aria-describedby={undefined} className="w-[min(52rem,calc(100vw-2rem))]">
             <DialogHeader>
               <DialogTitle>SKILL.md · {viewSkill.name}</DialogTitle>
               <DialogClose asChild>
@@ -306,7 +306,7 @@ function SkillSection() {
               </DialogClose>
             </DialogHeader>
             <DialogBody>
-              <pre className="field-surface max-h-[24rem] overflow-auto rounded-lg p-3 font-mono text-body-sm leading-relaxed whitespace-pre-wrap text-text-2">
+              <pre className="field-surface max-h-[min(60dvh,40rem)] overflow-auto rounded-lg p-3 font-mono text-body-sm leading-relaxed whitespace-pre-wrap text-text-2">
                 {viewSkill.content ?? ""}
               </pre>
             </DialogBody>
@@ -549,13 +549,13 @@ function McpSection() {
           </p>
         </div>
       ) : (
-        <div className="flex flex-col gap-1.5">
+        <div className="grid grid-cols-1 gap-1.5 @min-[64rem]:grid-cols-2">
           {servers.map((server) => {
             const syncing = syncingIds.includes(server.id)
             return (
               <div
                 key={server.id}
-                className="lite flex min-h-11 cursor-pointer items-center gap-2.5 rounded-lg px-3 py-1.5 transition-colors hover:bg-surface-hover"
+                className="lite flex min-h-11 min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-3 py-1.5 transition-colors hover:bg-surface-hover"
                 onClick={() => setDetail(server)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {
@@ -841,7 +841,7 @@ function McpImportDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent aria-describedby={undefined} className="w-[min(34rem,calc(100vw-2rem))]">
+      <DialogContent aria-describedby={undefined} className="w-[min(40rem,calc(100vw-2rem))]">
         <DialogHeader>
           <DialogTitle>导入 MCP 配置</DialogTitle>
           <DialogClose asChild>
@@ -984,7 +984,7 @@ function McpDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent aria-describedby={undefined} className="w-[min(30rem,calc(100vw-2rem))]">
+      <DialogContent aria-describedby={undefined} className="w-[min(38rem,calc(100vw-2rem))]">
         <DialogHeader>
           <DialogTitle>
             {mode === "create" ? "接入 MCP 服务器" : "编辑 MCP 服务器"}

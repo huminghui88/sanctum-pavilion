@@ -205,7 +205,7 @@ export function DocTreePickerDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent aria-describedby={undefined} className="w-[min(30rem,calc(100vw-2rem))]">
+      <DialogContent aria-describedby={undefined} className="w-[min(40rem,calc(100vw-2rem))]">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogClose asChild>
@@ -226,7 +226,7 @@ export function DocTreePickerDialog({
               className="h-9 rounded-lg pr-3 pl-8 text-body-sm"
             />
           </div>
-          <div className="lite flex max-h-72 flex-col gap-0.5 overflow-y-auto p-1.5">
+          <div className="lite flex max-h-[min(60dvh,28rem)] flex-col gap-0.5 overflow-y-auto p-1.5">
             {totalDocCount === 0 ? (
               <p className="px-2 py-6 text-center text-body-sm text-text-3">
                 还没有知识文档，请先在「知识文档」中导入。

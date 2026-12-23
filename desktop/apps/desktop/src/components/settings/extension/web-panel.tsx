@@ -184,60 +184,62 @@ export function WebPanel() {
           </Button>
         </div>
       ) : (
-        GROUPS.map((group) => {
-          const engines = catalog.filter((engine) => engine.group === group.id)
-          if (engines.length === 0) return null
-          return (
-            <section key={group.id} className="mt-4 first:mt-0">
-              <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
-                <h3 className="text-label font-semibold text-text-2">
-                  {group.title}（{engines.length}）
-                </h3>
-                <span className="text-caption text-text-3">{group.desc}</span>
-              </div>
-              <div
-                className={cn(
-                  "lite overflow-hidden rounded-xl",
-                  !settings.enabled && "opacity-60",
-                )}
-              >
-                {engines.map((engine, index) => (
-                  <div
-                    key={engine.id}
-                    className={cn(
-                      "flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-5 py-3.5",
-                      index > 0 && "border-t border-border",
-                    )}
-                  >
-                    <div className="min-w-[12rem] flex-1">
-                      <p className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-body-sm font-semibold text-text-1">
-                          {engine.name}
-                        </span>
-                        <code className="rounded bg-surface-tint px-1 py-0.5 font-mono text-caption text-text-3">
-                          {engine.id}
-                        </code>
-                        {engine.access === "intl" ? (
-                          <Badge variant="info">需国际网络</Badge>
-                        ) : null}
-                        {engine.antibot === "high" ? (
-                          <Badge variant="warning">反爬高</Badge>
-                        ) : null}
-                      </p>
-                      <p className="mt-0.5 text-label text-text-3">{engine.note}</p>
+        <div className="grid grid-cols-1 items-start gap-4 @min-[64rem]:grid-cols-3">
+          {GROUPS.map((group) => {
+            const engines = catalog.filter((engine) => engine.group === group.id)
+            if (engines.length === 0) return null
+            return (
+              <section key={group.id} className="min-w-0">
+                <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                  <h3 className="text-label font-semibold text-text-2">
+                    {group.title}（{engines.length}）
+                  </h3>
+                  <span className="text-caption text-text-3">{group.desc}</span>
+                </div>
+                <div
+                  className={cn(
+                    "lite overflow-hidden rounded-xl",
+                    !settings.enabled && "opacity-60",
+                  )}
+                >
+                  {engines.map((engine, index) => (
+                    <div
+                      key={engine.id}
+                      className={cn(
+                        "flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-5 py-3.5",
+                        index > 0 && "border-t border-border",
+                      )}
+                    >
+                      <div className="min-w-[12rem] flex-1">
+                        <p className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-body-sm font-semibold text-text-1">
+                            {engine.name}
+                          </span>
+                          <code className="rounded bg-surface-tint px-1 py-0.5 font-mono text-caption text-text-3">
+                            {engine.id}
+                          </code>
+                          {engine.access === "intl" ? (
+                            <Badge variant="info">需国际网络</Badge>
+                          ) : null}
+                          {engine.antibot === "high" ? (
+                            <Badge variant="warning">反爬高</Badge>
+                          ) : null}
+                        </p>
+                        <p className="mt-0.5 text-label text-text-3">{engine.note}</p>
+                      </div>
+                      <Switch
+                        checked={engineOn(engine)}
+                        disabled={!settings.enabled}
+                        onCheckedChange={(checked) => setEngine(engine.id, checked)}
+                        aria-label={`${engineOn(engine) ? "停用" : "启用"}搜索源 ${engine.name}`}
+                      />
                     </div>
-                    <Switch
-                      checked={engineOn(engine)}
-                      disabled={!settings.enabled}
-                      onCheckedChange={(checked) => setEngine(engine.id, checked)}
-                      aria-label={`${engineOn(engine) ? "停用" : "启用"}搜索源 ${engine.name}`}
-                    />
-                  </div>
-                ))}
-              </div>
-            </section>
-          )
-        })
+                  ))}
+                </div>
+              </section>
+            )
+          })}
+        </div>
       )}
 
       <p className="mt-4 text-body-xs leading-relaxed text-text-3">

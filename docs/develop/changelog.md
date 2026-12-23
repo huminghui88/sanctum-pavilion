@@ -2,6 +2,52 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-23 · 第六十轮：设置页大屏适配（分档列宽 / 宽屏多栏 / 高度伸缩 / 弹窗档位）
+
+**目标**（用户实测反馈）：设置页各分区只按小高度 / 小宽度适配——内容列硬性封顶 45rem（知识文档 62rem），模型双栏 18~26rem、知识文档资源管理器 14~27rem，列表几乎全部单列；1920×1080 / 2560×1440 / 3440×1440 下大面积空置且内部区域局促。本轮把会话主区已验证的容器查询分档范式（`CONVERSATION_COLUMN_CLASS`）搬到设置页，纯前端改动、不改 Rust / IPC。
+
+### 变更
+
+1. **骨架两级容器**：`settings-page.tsx` 右侧 `<main>` 改为外层 `@container`（查询可用宽度），新增内层 `@container` 内容列承载 13 个分区；此前 `@container` 与 `max-w` 在同一个盒子上，导致大宽度容器断点永远不可达。外层内边距补 `@min-[100rem]:px-9 @min-[100rem]:py-9`。
+2. **分档列宽**：`lib/layout.ts` 新增 `SETTINGS_FORM_COLUMN_CLASS`（45→52→56rem）、`SETTINGS_WIDE_COLUMN_CLASS`（62→72→84→92→104rem）、`SETTINGS_DOC_COLUMN_CLASS`（62→76→88→96→108rem）；新 `lib/settings-layout.ts::settingsColumnClass(section)` 纯映射（表单：常规 / 外观 / 关于；文档：知识文档；其余宽列），配 `lib/settings-layout.test.ts` 4 项覆盖 13 分区。
+3. **高度伸缩**：模型双栏 `@xl:min-h-[18rem] @xl:max-h-[26rem]` → `SETTINGS_MODEL_PANE_HEIGHT_CLASS`（`clamp(22rem, 100dvh − 18rem, 56rem)`）；知识文档资源管理器 → `SETTINGS_DOC_PANE_HEIGHT_CLASS`（`clamp(24rem, 100dvh − 19rem, 64rem)`）；窄窗口保持下限、页面整体滚动兜底。
+4. **宽屏多栏**：知识库卡片 `1 / 2 @48rem / 3 @80rem`；切片 / 召回策略 2 列 `@56rem`；已安装技能与 MCP 各 2 列 `@64rem`；联网三个引擎组 `@64rem` 3 列；权限按项目 2 列；子代理类型专属模型 2 列、运行约定 3 列；定时任务 2 列 `@68rem`；卡片补 `min-w-0`。
+5. **详情与表单两列**：`ProviderDetail` 根加 `@container`，接入配置 Base URL / API 格式 `@min-[40rem]:grid-cols-2`、API Key 通栏，供应商左栏 `@min-[76rem]:w-[15rem]`；常规数据存储路径右侧控件改 `w-full @md:w-[24rem] @min-[48rem]:w-[26rem]`，路径框 `w-full`；外观配色卡窄屏单列、主题预览窄屏单列；`ModelSelect` 新增可选 `className`（子代理卡片传 `w-full`）。
+6. **弹窗档位放宽**：模型新建 / 编辑 34→42rem（同时移除非法类 `w-max-[34rem]`）、同步模型 36→48、定时任务编辑 36→44 / 历史 40→56、切片 / 召回策略 30→38、知识库编辑 28→34、文档树选择 30→40、MCP 编辑 30→38 / 导入 34→40、SKILL.md 36→52、文档处理进度 46→56、数据库快照 46→56、配置变更 46→60、关于日志 44→64；弹窗内长列表高度统一 `max-h-[min(50–70dvh, 24–52rem)]`（移动 / 切片预览 / 文档树 / 备份 / 审计 / SKILL.md / 日志）。
+7. **知识文档文件区**：瓦片最小宽 6.25→7.5rem（`@min-[80rem]` 8.5rem）、文件夹树 12→14rem、详情抽屉 42→52rem（`@min-[80rem]` 60rem）、切片分段左栏 15→18rem。
+
+### 验证
+
+- 前端：`npm test` **23 files / 184 passed**（新增 `settings-layout` 4 项）；`npm run typecheck` 0 错误；`npm run lint` 0/0；`npm run build` 通过，产物 CSS 确认生成 `@container (width>=40/48/56/64/68/76/80/100/130/170rem)` 与 `calc(100dvh - 18rem / 19rem)` 规则。
+- 后端：`cargo test --lib` **356 passed / 4 ignored**（本轮无 Rust 改动，回归）。
+- **GUI 验收（2026-12-23 用户实测通过）**（`npm run tauri:dev`）：1920×1080 / 2560×1440 / 3440×1440 下常规 / 外观 / 关于内容列约 56rem 居中；模型双栏高度随窗口增长、详情接入配置两列；知识文档资源管理器更高、瓦片更大、详情抽屉 52–60rem；知识库 2–3 列、策略 2 列、技能 / MCP 2 列、联网 3 组、权限 2 组、子代理 2/3 列、定时任务 2 列；各弹窗按新档位变宽变高且内部滚动正常；930×600 窄窗全部回落单列、无横向溢出。
+
+### 待办
+
+- 已收口；下一项按需。
+
+## 2026-12-23 · 第五十九轮：子智能体呈现二次优化（独立会话页签 / 浮动胶囊 / 折叠回写）+ 会话宽度自适应
+
+**目标**：按用户提供的 ZCode 截图与 5 条要求收口子智能体 UI：① 会话内列出调用、真实运行在后台，点击在右侧查看**该子代理的独立会话**；② 完成后回写参考「思考过程」内嵌折叠，避免污染主会话；③ 底部**浮动胶囊**汇总活跃子代理，点开列表、点项进右侧会话；④ 输入框适配右侧栏打开后的窄主区；⑤ 消息流 / 输入框在大宽度容器下自适应加宽。
+
+### 变更
+
+1. **右侧独立子智能体会话页签**：`DrawerTool` 新增 `subagent`，`DrawerTab` 携带 `subagentAgentId / subagentTitle`；`SessionDrawer` 按 agentId 渲染 `SubagentSessionPanel`（`subagent-session-panel.tsx`）——元信息 + 委派任务用户气泡 + 过程时间线（默认收起）+ 逐轮「追加指令气泡 + 报告」+ 运行中流式报告 + 「工作中 X」/ 停止 + 续接输入。**按用户修订去掉「子代理」总览页签**：`DrawerTool` / `TOOL_ORDER` / 抽屉「开始」工具卡 / `+` 菜单均不再出现，`SubagentDrawerPanel` / `SubagentDetail` / `SubagentHeader` 一并删除；唯一入口是会话内摘要行 / 底部浮动胶囊，点击在右侧打开单个子代理的独立会话页签。`chat-view.tsx::openSubagentTab` 按 agentId 去重聚焦，页签被回退 / 删除后渲染期自动清理（`lib/drawer-tabs.ts` + 4 项单测）；移除原 `subagentFocus` 聚焦链路。
+2. **完成回写折叠块**：`subagent-message.tsx::SubagentResultBlock` 在 completed / parked 时挂到摘要行下，`lite` 样式、默认收起、标题「子代理结果 / 阶段报告」+「共 N 轮」；展开用 `MdLite` 渲染最近一轮报告（`max-h-64` 内滚），底部「查看完整会话」跳独立页签。摘要行改为石绿 Bot 头像 + 类型 + 描述 + 状态 + 耗时，去掉左侧竖线。`lib/subagent-view.ts` 新增 `latestSubagentReport` / `shouldShowSubagentResult`（+5 项单测）。`process-timeline.tsx` 过滤全部 `subagent` 步骤（启动回执 / 续接投递 / 终态报告），不再重复报告、也不把内部 `agentId` 展示给用户。
+3. **底部浮动胶囊**：新增 `subagent-capsule.tsx`，消息区底部居中悬浮（`absolute inset-x-0 bottom-3 z-20`）；仅 running / parked 时显示「活跃中 N」+ 叠放头像，Popover 向上列表给出描述 / 类型 / 状态 / 已运行时长 / 停止，整行点击打开独立页签；全部结束即消失（不保留「已结束」态）。删除 composer 上方整行活动条；消息滚动区 `pb-12` 预留胶囊空间。
+4. **输入框窄容器适配**：Composer 卡片加 `@container`，底行改 `flex-nowrap`、右组 `min-w-0`（模型 chip 先截断）；`@max-[36rem]` 下权限模式名 / chevron / 「计划」文字隐藏、模型名与思考档位收成「供应商色点 + Box 图标」、上下文百分比隐藏只留圆环；各 chip 补完整 `title`。
+5. **宽度自适应**：新增 `lib/layout.ts::CONVERSATION_COLUMN_CLASS`（46rem → 52rem @72rem → 56rem @88rem）；ChatView `<main>` 加 `@container`，消息内容列 / 排队条 / 产出列 / Composer 共用同一分档；主页草稿态外层 42.5rem 容器不受影响。
+
+### 验证
+
+- 前端：`npm test` **22 files / 180 passed**（新增 `drawer-tabs` 4 / `subagent-view` 5）；`npm run typecheck` 0 错误；`npm run lint` 0/0；`npm run build` 通过（构建产物确认生成 `@container (width>=72rem/88rem)` 与 `@container not (width>=36rem)` 规则）。
+- 后端：`cargo test --lib` **356 passed / 4 ignored**（本轮无 Rust 改动，回归）。
+- **GUI 验收（2026-12-23 用户实测通过）**（`npm run tauri:dev`）：并行两个 Explore 子代理 → 摘要行 / 胶囊列表打开独立页签；抽屉「开始」页只有文件 / 终端 / 浏览器三张工具卡，`+` 菜单无「子代理」，已打开的旧总览页签不再出现；胶囊活跃中 N / 列表停止 / 全部结束消失；完成后摘要行下折叠块默认收起、展开见报告；过程块无重复结果卡与 agentId；右侧栏打开时输入框单行紧凑；消息流 / 输入框在 1280 / 1920 下按 46→52→56rem 分档；回退 / 删除轮次后页签自动关闭。
+
+### 待办
+
+- 已收口；下一项按需。
+
 ## 2026-12-23 · 第五十八轮：初始状态修复——移除出厂供应商 / 模型预设
 
 **现象**（用户实测反馈）：安装第一个发布包后，初始状态自带 5 个供应商与一批演示模型（BigModel / 阿里云百炼 / 魔塔部署 / 本地模型 / AI 生产服务器）。产品口径：供应商与模型属于用户自己的接入配置，初始状态必须为空。

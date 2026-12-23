@@ -377,7 +377,8 @@ export function agentSteer(input: {
 /** send_to_subagent 的投递方式（与 Rust SendDelivery 对齐） */
 export type SendDelivery = "steered" | "new_turn" | "resumed"
 
-/** 子代理列表项（抽屉「子代理」页签；与 Rust SubagentListItem camelCase 对齐） */
+/** 子代理列表项（IPC `subagent_list`；与 Rust SubagentListItem camelCase 对齐。
+ *  当前 UI 以会话消息为数据源，此封装保留给诊断 / 后续能力） */
 export type SubagentListItem = {
   agentId: string
   agentType: string

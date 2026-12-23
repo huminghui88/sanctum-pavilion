@@ -128,7 +128,7 @@ export function SubagentsPanel() {
           配置的模型被删除或停用时，对应类型的委派会明确报错而不是悄悄换模型。
         </p>
       </div>
-      <div className="flex flex-col gap-2">
+      <div className="grid grid-cols-1 gap-2 @min-[64rem]:grid-cols-2">
         {typeRows.map((row) => {
           const rule = settings.models[row.key]
           const found = rule
@@ -137,7 +137,7 @@ export function SubagentsPanel() {
           const levels = found?.reasoningLevels ?? []
           const thinking = rule?.thinking ?? ""
           return (
-            <div key={row.key} className="lite flex flex-col gap-3 rounded-xl px-5 py-4">
+            <div key={row.key} className="lite flex min-w-0 flex-col gap-3 rounded-xl px-5 py-4">
               <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
                 <span className="text-body-sm font-semibold text-text-1">{row.name}</span>
                 <span className="text-caption leading-relaxed text-text-3">{row.desc}</span>
@@ -148,6 +148,7 @@ export function SubagentsPanel() {
                   <ModelSelect
                     categories={["llm", "vlm"]}
                     modelId={rule?.modelId ?? null}
+                    className="w-full"
                     onChange={(modelId) => {
                       if (!modelId) {
                         updateRule(row.key, null)
@@ -213,8 +214,8 @@ export function SubagentsPanel() {
           运行约定
         </h2>
       </div>
-      <ul className="flex flex-col gap-2">
-        <li className="lite flex gap-3 rounded-xl px-4 py-3">
+      <ul className="grid grid-cols-1 items-start gap-2 @min-[64rem]:grid-cols-3">
+        <li className="lite flex min-w-0 gap-3 rounded-xl px-4 py-3">
           <Clock className="mt-0.5 size-4 shrink-0 text-text-3" />
           <div className="min-w-0 text-body-sm leading-relaxed text-text-2">
             <p className="font-semibold text-text-1">总在后台，完成即通知</p>
@@ -224,7 +225,7 @@ export function SubagentsPanel() {
             </p>
           </div>
         </li>
-        <li className="lite flex gap-3 rounded-xl px-4 py-3">
+        <li className="lite flex min-w-0 gap-3 rounded-xl px-4 py-3">
           <ShieldCheck className="mt-0.5 size-4 shrink-0 text-text-3" />
           <div className="min-w-0 text-body-sm leading-relaxed text-text-2">
             <p className="font-semibold text-text-1">审批透传到本会话</p>
@@ -234,7 +235,7 @@ export function SubagentsPanel() {
             </p>
           </div>
         </li>
-        <li className="lite flex gap-3 rounded-xl px-4 py-3">
+        <li className="lite flex min-w-0 gap-3 rounded-xl px-4 py-3">
           <Bot className="mt-0.5 size-4 shrink-0 text-text-3" />
           <div className="min-w-0 text-body-sm leading-relaxed text-text-2">
             <p className="font-semibold text-text-1">可用类型</p>
