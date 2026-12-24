@@ -1,4 +1,4 @@
-# 桌面端三件套门禁：typecheck / eslint / cargo test（docs/develop/todo.md A-10）
+# 桌面端三件套门禁：typecheck / eslint / cargo test
 # 前端检查在 ubuntu-latest（跨平台无差异、快）；cargo test 在 windows-latest（与开发环境一致）。
 # 本地等价命令（desktop/ 目录）：npm ci && npm run typecheck && npm run lint && npm test && npm run build，
 # 随后 src-tauri/ 下 cargo test。
@@ -9,14 +9,12 @@ on:
     branches: [main]
     paths-ignore:
       - "docs/**"
-      - "prototype/**"
       - "resource/**"
       - "README*.md"
   pull_request:
     branches: [main]
     paths-ignore:
       - "docs/**"
-      - "prototype/**"
       - "resource/**"
       - "README*.md"
 

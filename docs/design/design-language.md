@@ -1,6 +1,6 @@
 # 设计语言 · 墨与朱
 
-> 方寸阁的视觉语言。实现位于 `prototype/packages/ui/src/styles/globals.css`（单一事实源）。
+> 方寸阁的视觉语言。实现位于 `desktop/packages/ui/src/styles/globals.css`（单一事实源）。
 > 前身「液态玻璃」已于 UI 改版时停用，取舍记录见 [README](./README.md) 的 ADR D5。
 
 设计语言取自「方寸阁」自身的物件：印章的方寸、藏书阁、书画上的朱印与红格线（朱丝栏）。原则是**极简 + 精确**：层级靠排版、留白与表面高度表达，不靠装饰。装饰性的纹理、辉光、渐变一律不做。
@@ -169,7 +169,7 @@ shadcn 的 `--background/--foreground/--primary/...` 全部映射到上述令牌
 | 品牌 logo | `resource/svgs/logo.svg`（`BrandMark`） | `currentColor` | 方印、favicon、关于页 |
 | 彩色面性图标 | `resource/icons/*`（`BrandIcon`） | 自带彩色 | **项目 avatar**；不作功能图标 |
 
-彩色图标管道：iconfont 原件经 `prototype/scripts/clean-icons.mjs` 清洗后输出到 `apps/web/src/assets/brand-icons/`，在 `brand.tsx` 的 `BRAND_ICONS` 登记。补充图标：放入 `resource/icons/` → 跑 `npm run icons` → 登记。
+彩色图标管道：iconfont 原件存放在 `resource/icons/`，清洗后的产物位于 `desktop/apps/desktop/src/assets/brand-icons/`，在 `brand.tsx` 的 `BRAND_ICONS` 登记。新增图标：放入 `resource/icons/` 清洗后按现有命名落位并登记（原型的清洗脚本已随 prototype 移除）。
 
 ## 8. 组件规范要点
 

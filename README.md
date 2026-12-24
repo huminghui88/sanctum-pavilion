@@ -21,7 +21,7 @@
 | --- | --- |
 | 桌面壳 | Tauri 2（Rust 后端：持久化 / 检索 / 供应商 HTTP 的唯一执行者） |
 | 前端 | React 19 + TypeScript（strict） |
-| 构建 | Vite + npm workspaces + Turborepo（monorepo） |
+| 构建 | Vite + npm workspaces（monorepo） |
 | 样式 | Tailwind CSS 4（CSS-first）+ radix-ui / shadcn 组件约定 |
 | 存储与检索 | SQLite（WAL）+ Tantivy（全文）+ MonaVec（向量） |
 | 图标与字体 | lucide-react + iconfont 品牌图标；Inter + 思源宋体 |
@@ -33,13 +33,10 @@ sanctum-pavilion/
 ├── desktop/              # 桌面端（Tauri 2，当前主力开发）
 │   ├── apps/desktop/     #   应用包（React 前端 + src-tauri Rust 后端）
 │   └── packages/ui/      #   共享 UI 包（shadcn 风格组件 + 设计令牌单一事实源）
-├── prototype/            # Web 原型（UI 与交互的权威参考，保持不动）
-│   ├── apps/web/         #   原型应用（Vite dev 端口 5173）
-│   └── packages/ui/
 ├── docs/
-│   ├── design/           # 设计文档：「墨与朱」设计语言、主页工作区设计
-│   └── develop/          # 开发文档：完整架构说明、开发变更记录
-└── resource/             # 品牌图标源文件（iconfont 清洗管道的输入）
+│   ├── manual.md         # 功能手册与架构说明
+│   └── design/           # 设计文档：「墨与朱」设计语言、主页工作区设计
+└── resource/             # 品牌图标源文件（logo 与彩色图标原件）
 ```
 
 ## 🚀 快速开始
@@ -62,27 +59,18 @@ npm run tauri:build    # 打包 NSIS 安装包
 
 > 在 `desktop/apps/desktop/src-tauri/` 下可运行 `cargo test` 执行后端单元测试（分词 / 索引 / 切片）。
 
-### Web 原型（`prototype/`）
-
-```bash
-cd prototype
-npm install
-npm run dev            # turbo → vite，默认 http://localhost:5173（与桌面端 5183 可并行）
-```
-
 ## 📖 文档
 
 | 文档 | 内容 |
 | --- | --- |
-| [架构说明](./docs/develop/architecture.md) | 技术栈、monorepo 结构、状态管理、检索管线、Tauri IPC 契约、UI 适配规范 |
+| [功能手册（含架构）](./docs/manual.md) | 能力清单、总体架构、IPC 与数据契约、安全与验证、UI 适配规范 |
 | [设计语言](./docs/design/design-language.md) | 「墨与朱」：品牌、色彩、表面层次、排印、动效、图标体系 |
-| [开发变更记录](./docs/develop/changelog.md) | 逐轮开发的目标、变更清单与验证结论 |
 
 ## 🤝 参与贡献
 
 1. Fork 本仓库，新建特性分支（如 `feat/xxx`、`fix/xxx`）
-2. 提交代码（提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/)，如 `feat(web): 新增轻量 Markdown 渲染组件`）
-3. 提 PR 前自查：`npm run typecheck` 通过；新增 UI 对照[架构说明 §7](./docs/develop/architecture.md#7-ui-开发注意要点窗口尺寸适配规范)的窗口适配清单逐条核对
+2. 提交代码（提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/)，如 `feat(desktop): 新增轻量 Markdown 渲染组件`）
+3. 提 PR 前自查：`npm run typecheck` 通过；新增 UI 对照[功能手册 §12.4](./docs/manual.md#124-ui-窗口尺寸适配规范)的窗口适配清单逐条核对
 4. 新建 Pull Request
 
 ## 📄 许可证

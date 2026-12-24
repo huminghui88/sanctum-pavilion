@@ -1272,9 +1272,9 @@ export function SessionDrawer({
   focusSeq?: number
   /** 外层容器控制宽度（常规 w-full / 全屏 h-full w-full） */
   className?: string
-  /** 项目关联根目录（桌面端）：文件页签走文件树（多根先选根）；省略时回退 mock 平铺 */
+  /** 项目关联根目录（桌面端）：文件页签走文件树（多根先选根）；省略时显示空态说明 */
   workspaceRoots?: string[]
-  /** 真实工作区条目（桌面端扫描结果；省略时 FilesPanel 回退 mock） */
+  /** 真实工作区条目（桌面端扫描结果；省略时文件页签显示空态说明） */
   workspaceEntries?: WorkspaceEntry[]
   /** B-07：本会话的子代理运行消息（独立子代理会话页签的数据源） */
   subagents?: ChatMessage[]

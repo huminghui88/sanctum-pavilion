@@ -156,8 +156,6 @@ const THEME_OPTIONS: PopoverSelectOption<Theme>[] = [
   { value: "system", label: "跟随系统", desc: "自动切换" },
 ]
 
-const LANGUAGE_OPTIONS = [{ value: "zh-CN", label: "简体中文" }] as const
-
 const UI_SCALE_OPTIONS: PopoverSelectOption<string>[] = [
   { value: "0.5", label: "50%" },
   { value: "0.75", label: "75%" },
@@ -457,17 +455,6 @@ function GeneralPanel() {
   return (
     <>
       <PanelTitle title="常规" desc="基础偏好与数据存储。" />
-
-      <GroupTitle title="界面" />
-      <GroupCard>
-        <SettingRow label="界面语言" desc="应用界面显示语言。">
-          <PopoverSelect
-            value="zh-CN"
-            options={[...LANGUAGE_OPTIONS]}
-            onChange={() => {}}
-          />
-        </SettingRow>
-      </GroupCard>
 
       <GroupTitle title="通知" />
       <GroupCard>

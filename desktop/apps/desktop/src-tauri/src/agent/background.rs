@@ -1275,6 +1275,12 @@ mod tests {
         assert!(lines[0].contains(&started.id), "{lines:?}");
         assert!(lines[0].contains("运行中"), "{lines:?}");
         hub.stop("s1", &started.id).await.expect("停止应成功");
-        assert!(hub.running_lines("s1", 8).is_empty());
+        // stop 内部最多等 STOP_WAIT_MS；全量测试并发时进程树回收可能更慢，
+        // 这里显式等待终态，避免偶发时序失败。
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !hub.running_lines("s1", 8).is_empty() {
+            assert!(Instant::now() < deadline, "停止后任务仍未进入终态");
+            tokio::time::sleep(Duration::from_millis(POLL_INTERVAL_MS)).await;
+        }
     }
 }

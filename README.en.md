@@ -21,7 +21,7 @@ Sanctum Pavilion (方寸阁) is a personal AI desktop workbench organized around
 | --- | --- |
 | Desktop shell | Tauri 2 (Rust backend as the sole executor of persistence / retrieval / provider HTTP) |
 | Frontend | React 19 + TypeScript (strict) |
-| Build | Vite + npm workspaces + Turborepo (monorepo) |
+| Build | Vite + npm workspaces (monorepo) |
 | Styling | Tailwind CSS 4 (CSS-first) + radix-ui / shadcn component conventions |
 | Storage & retrieval | SQLite (WAL) + Tantivy (full-text) + MonaVec (vector) |
 | Icons & fonts | lucide-react + iconfont brand icons; Inter + Noto Serif SC |
@@ -33,13 +33,10 @@ sanctum-pavilion/
 ├── desktop/              # Desktop app (Tauri 2, primary development)
 │   ├── apps/desktop/     #   App package (React frontend + src-tauri Rust backend)
 │   └── packages/ui/      #   Shared UI package (shadcn-style components + design tokens)
-├── prototype/            # Web prototype (authoritative UI/interaction reference, kept stable)
-│   ├── apps/web/         #   Prototype app (Vite dev server on port 5173)
-│   └── packages/ui/
 ├── docs/
-│   ├── design/           # Design docs: "Ink & Vermilion" design language, homepage workspace
-│   └── develop/          # Development docs: full architecture, changelog
-└── resource/             # Brand icon sources (input of the iconfont cleaning pipeline)
+│   ├── manual.md         # Feature manual and architecture
+│   └── design/           # Design docs: "Ink & Vermilion" design language, homepage workspace
+└── resource/             # Brand icon sources (logo and colored icon originals)
 ```
 
 ## 🚀 Getting Started
@@ -62,29 +59,20 @@ npm run tauri:build    # Package the NSIS installer
 
 > Run `cargo test` in `desktop/apps/desktop/src-tauri/` for backend unit tests (tokenization / indexing / chunking).
 
-### Web prototype (`prototype/`)
-
-```bash
-cd prototype
-npm install
-npm run dev            # turbo → vite, http://localhost:5173 by default (can run alongside the desktop dev port 5183)
-```
-
 ## 📖 Documentation
 
 | Doc | Contents |
 | --- | --- |
-| [Architecture](./docs/develop/architecture.md) | Tech stack, monorepo layout, state management, retrieval pipeline, Tauri IPC contract, UI adaptation rules |
+| [Feature manual & architecture](./docs/manual.md) | Capability inventory, overall architecture, IPC and data contracts, security, verification, UI adaptation rules |
 | [Design language](./docs/design/design-language.md) | "Ink & Vermilion": brand, color, surface layers, typography, motion, iconography |
-| [Development changelog](./docs/develop/changelog.md) | Per-round goals, change lists, and verification results |
 
 > Note: the docs are currently written in Chinese; this README serves as the English overview.
 
 ## 🤝 Contributing
 
 1. Fork the repository and create a feature branch (e.g. `feat/xxx`, `fix/xxx`)
-2. Commit your changes (commit messages follow [Conventional Commits](https://www.conventionalcommits.org/), e.g. `feat(web): add lightweight Markdown renderer`)
-3. Before opening a PR: `npm run typecheck` must pass; for new UI, check every item of the window-adaptation checklist in [Architecture §7](./docs/develop/architecture.md#7-ui-开发注意要点窗口尺寸适配规范)
+2. Commit your changes (commit messages follow [Conventional Commits](https://www.conventionalcommits.org/), e.g. `feat(desktop): add lightweight Markdown renderer`)
+3. Before opening a PR: `npm run typecheck` must pass; for new UI, check every item of the window-adaptation checklist in [Feature manual §12.4](./docs/manual.md#124-ui-窗口尺寸适配规范)
 4. Create a Pull Request
 
 ## 📄 License
