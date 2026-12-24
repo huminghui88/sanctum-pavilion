@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   Blocks,
+  Brain,
   BookOpen,
   Boxes,
   CalendarClock,
@@ -39,6 +40,7 @@ import {
 
 import { AutomationsPanel } from "@/components/settings/automation/automations-panel"
 import { DataBackupSection } from "@/components/settings/data-backup"
+import { MemoryPanel } from "@/components/settings/extension/memory-panel"
 import { PermissionsPanel } from "@/components/settings/extension/permissions-panel"
 import { SessionControlPanel } from "@/components/settings/extension/session-control-panel"
 import { SkillsPanel } from "@/components/settings/extension/skills-panel"
@@ -135,6 +137,7 @@ const SECTIONS: {
       { id: "permissions", name: "权限", icon: ShieldCheck },
       { id: "subagents", name: "子代理", icon: Network },
       { id: "session-control", name: "会话控制", icon: MessagesSquare },
+      { id: "memory", name: "记忆", icon: Brain },
     ],
   },
   {
@@ -267,6 +270,7 @@ export function SettingsPage({
               {active === "permissions" ? <PermissionsPanel /> : null}
               {active === "subagents" ? <SubagentsPanel /> : null}
               {active === "session-control" ? <SessionControlPanel /> : null}
+              {active === "memory" ? <MemoryPanel /> : null}
               {active === "automations" ? <AutomationsPanel /> : null}
               {active === "about" ? <AboutPanel /> : null}
             </div>

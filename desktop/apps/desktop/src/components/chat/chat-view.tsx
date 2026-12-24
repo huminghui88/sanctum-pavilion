@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowDown,
   BookMarked,
+  BookmarkPlus,
   Bot,
   Brain,
   Check,
@@ -50,6 +51,7 @@ import {
   docPreviewDoc,
   fsListFiles,
   fsPreviewFile,
+  memoryExtract,
   scratchPreviewFile,
   type RewindOutcome,
 } from "@/lib/tauri"
@@ -148,6 +150,11 @@ import { SubagentCapsule } from "./subagent-capsule"
 import { QueueBar } from "./queue-bar"
 import { RewindDialog } from "./rewind-dialog"
 import { EditMessageDialog } from "./edit-message-dialog"
+import { MemorySaveDialog } from "./memory-save-dialog"
+import {
+  MEMORY_EXTRACT_THROTTLE_MS,
+  shouldExtractMemory,
+} from "@/lib/memory"
 import { findSubagentTab, pruneSubagentTabs } from "@/lib/drawer-tabs"
 import { CONVERSATION_COLUMN_CLASS } from "@/lib/layout"
 import {
@@ -294,6 +301,7 @@ function MessageFooter({
   busy,
   locked,
   onEditUserMessage,
+  onRemember,
   onRewindRound,
   onForkRound,
   onDeleteRound,
@@ -305,6 +313,8 @@ function MessageFooter({
   locked?: boolean
   /** B-18：编辑最后一轮提问（仅最新 user 消息传入） */
   onEditUserMessage?: () => void
+  /** B-14：把本条消息保存为跨会话记忆（user / assistant 均可） */
+  onRemember?: () => void
   onRewindRound: () => void
   onForkRound: () => void
   onDeleteRound: () => void
@@ -343,6 +353,18 @@ function MessageFooter({
           className="text-text-3"
         >
           <Pencil className="size-3.5" />
+        </Button>
+      ) : null}
+      {onRemember ? (
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label="记住这一点（保存为跨会话记忆）"
+          title="记住这一点（保存为跨会话记忆）"
+          onClick={onRemember}
+          className="text-text-3"
+        >
+          <BookmarkPlus className="size-3.5" />
         </Button>
       ) : null}
       <Button
@@ -632,6 +654,7 @@ function MessageRow({
   onRewindRound,
   onForkRound,
   onEditMessage,
+  onRemember,
   onPreviewHtml,
   onPreviewMermaid,
   liveProcess,
@@ -657,6 +680,8 @@ function MessageRow({
   onForkRound: () => void
   /** B-18：编辑最后一轮提问（仅最新 user 消息传入） */
   onEditMessage?: () => void
+  /** B-14：把本条消息保存为跨会话记忆（user / assistant 均可） */
+  onRemember?: () => void
   onPreviewHtml: (html: HtmlBlockRef) => void
   onPreviewMermaid: (mermaid: MermaidBlockRef) => void
   /** 本轮正在生成时的活工作流（过程块内联在本消息中） */
@@ -744,6 +769,7 @@ function MessageRow({
           busy={busy}
           locked={locked}
           onEditUserMessage={onEditMessage}
+          onRemember={onRemember}
           onRewindRound={onRewindRound}
           onForkRound={onForkRound}
           onDeleteRound={onDeleteRound}
@@ -810,7 +836,7 @@ function MessageRow({
       ) : (
         <MdLite
           text={message.content}
-          final={message.status === "done"}
+          final={message.status === "done" || message.status === "error"}
           onPreviewHtml={onPreviewHtml}
           onPreviewMermaid={onPreviewMermaid}
           onOpenFile={onOpenFile}
@@ -856,6 +882,7 @@ function MessageRow({
         roundSize={roundSize}
         busy={busy}
         locked={locked}
+        onRemember={onRemember}
         onRewindRound={onRewindRound}
         onForkRound={onForkRound}
         onDeleteRound={onDeleteRound}
@@ -2119,6 +2146,10 @@ export function ChatView({
   const [rewindTargetKey, setRewindTargetKey] = React.useState<string | null>(null)
   /** B-18：最后一轮编辑计划（确认弹窗打开期间的快照，关闭即清空） */
   const [editPlan, setEditPlan] = React.useState<EditPlan | null>(null)
+  /** B-14：待保存为记忆的消息（消息 footer 书签按钮；关闭即清空） */
+  const [rememberTarget, setRememberTarget] = React.useState<ChatMessage | null>(null)
+  /** B-14：会话自动提取节流（sessionId → 最近一次请求时刻；仅渲染层内存） */
+  const memoryExtractAtRef = React.useRef(new Map<string, number>())
   /** 分叉进行中的轮次 key（防重复点击；不做整页 loading） */
   const [forkingRoundKey, setForkingRoundKey] = React.useState<string | null>(null)
   const rewindTarget = rewindTargetKey
@@ -2405,6 +2436,54 @@ export function ChatView({
       console.debug("[sanctum] 会话标题生成失败，保留首条消息标题", error)
     } finally {
       titleRequestsRef.current.delete(targetSessionId)
+    }
+  }
+
+  /**
+   * 自动提取记忆（B-14 后置，对标 ZCode 成功轮次后的后台 Extraction 子代理）：
+   * - 只在本轮正常完成、问答都够长时触发（`shouldExtractMemory`）；
+   * - 开关（启用 / 自动提取）由后端 IPC 入口二次校验，关闭时不发起模型请求；
+   * - 同会话 30 秒内最多一次（长会话避免每轮都调辅模型）；
+   * - 失败只记诊断日志，不影响主流程。
+   */
+  const maybeExtractMemory = async (
+    targetSessionId: string,
+    roundTurns: ChatTurn[],
+    assistantText: string,
+    targetProvider: Provider,
+    targetModel: ModelConfig
+  ) => {
+    const lastUser = [...roundTurns].reverse().find((turn) => turn.role === "user")
+    const userText = lastUser ? stripContextTokens(lastUser.content) : ""
+    if (!shouldExtractMemory({ userText, assistantText })) {
+      return
+    }
+    const now = Date.now()
+    const last = memoryExtractAtRef.current.get(targetSessionId) ?? 0
+    if (now - last < MEMORY_EXTRACT_THROTTLE_MS) {
+      return
+    }
+    memoryExtractAtRef.current.set(targetSessionId, now)
+    try {
+      const outcome = await memoryExtract({
+        provider: targetProvider,
+        model: targetModel,
+        userText,
+        assistantText,
+        projectId:
+          (getSession(targetSessionId) ?? sessions.find((item) => item.id === targetSessionId))
+            ?.projectId ?? null,
+      })
+      if (outcome.added.length > 0) {
+        toast(
+          "info",
+          `已自动记住 ${outcome.added.length} 条记忆`,
+          outcome.added[0].text
+        )
+      }
+    } catch (error) {
+      // 失败 / 超时 / 输出无效：静默，不打扰主流程（设置页可手动补）
+      console.debug("[sanctum] 自动提取记忆失败", error)
     }
   }
 
@@ -2906,6 +2985,8 @@ export function ChatView({
       // B-12：首轮正常完成后异步生成标题（不阻塞队列出队；失败保留首条消息标题）
       if (!interrupted && !failed) {
         void maybeGenerateSessionTitle(sessionId, turns, provider, model)
+        // B-14：成功轮次后异步自动提取记忆（默认关闭，开关后端二次校验）
+        void maybeExtractMemory(sessionId, turns, acc, provider, model)
       }
     }
   }
@@ -4431,6 +4512,15 @@ export function ChatView({
                 ? () => beginEdit(message.id)
                 : undefined
             }
+            onRemember={
+              // B-14：压缩摘要 / 子代理运行消息不提供；助手消息完成且有正文才可保存
+              !message.compaction &&
+              !message.subagent &&
+              (message.role === "user" ||
+                (message.status === "done" && message.content.trim().length > 0))
+                ? () => setRememberTarget(message)
+                : undefined
+            }
             onPreviewHtml={(html) => openHtmlPreview(message.id, html)}
             onPreviewMermaid={(mermaid) => openMermaidPreview(message.id, mermaid)}
             liveProcess={
@@ -4851,6 +4941,18 @@ export function ChatView({
           workspaceRoots={workspaceRoots}
           onClose={() => setEditPlan(null)}
           onEdited={handleEditApplied}
+        />
+      ) : null}
+
+      {/* B-14：把消息保存为跨会话记忆（预填正文，可改类型与范围） */}
+      {rememberTarget ? (
+        <MemorySaveDialog
+          message={rememberTarget}
+          projectId={session?.projectId ?? null}
+          projectName={
+            projects.find((project) => project.id === session?.projectId)?.name ?? null
+          }
+          onClose={() => setRememberTarget(null)}
         />
       ) : null}
 

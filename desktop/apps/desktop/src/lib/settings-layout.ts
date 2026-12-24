@@ -24,6 +24,7 @@ const WIDE_SECTIONS: ReadonlySet<SettingsSectionId> = new Set([
   "permissions",
   "subagents",
   "automations",
+  "memory",
 ])
 
 export function isWideSettingsSection(section: SettingsSectionId): boolean {

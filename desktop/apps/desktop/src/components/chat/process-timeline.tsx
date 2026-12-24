@@ -2,6 +2,7 @@ import * as React from "react"
 import { cn } from "cn"
 import {
   Activity,
+  Ban,
   Bot,
   Brain,
   Check,
@@ -10,6 +11,7 @@ import {
   CircleAlert,
   Clock,
   Command,
+  CopyCheck,
   CornerDownRight,
   FileCode2,
   FilePlus2,
@@ -207,6 +209,25 @@ function StepHeader({
         >
           <ShieldCheck className="size-3" />
           规则放行
+        </span>
+      ) : null}
+      {/* 同批重复调用（B-09）：拦截 / 合并归因；首个相同调用 id 见 title */}
+      {step.payload.blocked === "duplicate" ? (
+        <span
+          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-status-danger/40 bg-status-danger/10 px-1.5 py-0.5 text-caption font-medium text-status-danger"
+          title={`同一模型步内第 ${step.payload.duplicateCount ?? 2} 次相同调用，已拦截未执行（首个调用：${step.payload.duplicateOf ?? "未知"}）`}
+        >
+          <Ban className="size-3" />
+          重复拦截
+        </span>
+      ) : null}
+      {step.payload.deduplicated ? (
+        <span
+          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 text-caption font-medium text-text-2"
+          title={`与首个相同调用合并、未重复执行（首个调用：${step.payload.duplicateOf ?? "未知"}）`}
+        >
+          <CopyCheck className="size-3" />
+          重复合并
         </span>
       ) : null}
       {extra}

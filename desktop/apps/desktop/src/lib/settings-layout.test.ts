@@ -26,6 +26,7 @@ const ALL_SECTIONS: SettingsSectionId[] = [
   "automations",
   "subagents",
   "session-control",
+  "memory",
   "about",
 ]
 
@@ -51,15 +52,15 @@ describe("settingsColumnClass", () => {
         section !== "about" &&
         section !== "knowledge-docs"
     )
-    expect(wide).toHaveLength(10)
+    expect(wide).toHaveLength(11)
     for (const section of wide) {
       expect(isWideSettingsSection(section)).toBe(true)
       expect(settingsColumnClass(section)).toBe(SETTINGS_WIDE_COLUMN_CLASS)
     }
   })
 
-  it("15 个分区都有确定的列宽口径", () => {
-    expect(ALL_SECTIONS).toHaveLength(15)
+  it("16 个分区都有确定的列宽口径", () => {
+    expect(ALL_SECTIONS).toHaveLength(16)
     for (const section of ALL_SECTIONS) {
       expect(settingsColumnClass(section)).toBeTruthy()
     }

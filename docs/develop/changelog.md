@@ -2,6 +2,47 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-24 · 第七十三轮：历史会话 Mermaid 渲染异常（重启后空白 / 语法不可渲染）
+
+**现象**（用户实测反馈）：重启应用加载历史会话后，Mermaid 图出现多种异常——部分正常、部分聊天内空白但可在侧边栏查看、部分显示「图表语法暂不可渲染」、部分只剩空块和复制按钮；首次进入时整批报错，切换会话后异常分布又变化。运行时逐条流式输出全部正常。
+
+**根因**：
+1. `md-lite.tsx` 的 renderId 是 `mermaid-${Date.now().toString(36)}-${seedRef.current}`；`seedRef` 是每个 MermaidBlock 实例自己的计数器且从 0 开始。历史会话一次挂载多张图时，各 effect 几乎在同一毫秒执行，全部拿到相同 id。
+2. mermaid 12.4.1 按这个 id 做全局 DOM 操作：render 前 `removeExistingElements(document, id, …)` 删除文档中同 id 的已插入 SVG；多个渲染器用 `selectSvgElement(id)`（等价 `body.select("#id")`）取「文档中第一个」同 id SVG。于是后渲染的图会删掉或画进前一张图——聊天内只剩最后一张、其余空白；侧边栏用新 id 独立渲染仍正常；渲染器选错结构时抛错，显示「图表语法暂不可渲染」。切换会话会重新挂载并重算时间戳，幸存图集合随之变化。
+3. 失败态没有恢复路径：`import("mermaid")` 无 catch、渲染失败只 `setError` 不重试、真实错误被隐藏；冷启动一次偶发失败会永久停留在错误态。另外 `FenceBlock` 只给 Mermaid 传 `closed`（HTML 传 `closed || final`），历史 error 消息的未闭合围栏会永远停在「生成中」。
+
+**变更**：
+1. 新增 `lib/mermaid-render.ts`：`nextMermaidRenderId` 模块级自增（同毫秒也唯一，跨卡片 / 侧边栏）；`enqueueMermaidRender` 把 initialize + render 串行原子执行（mermaid 配置是全局状态，避免同批图交叉初始化）；`loadMermaid` 缓存动态 import、失败时清缓存以便重试。
+2. `md-lite.tsx`：`useMermaidSvg` 改用唯一 id / 串行队列；`initialize` 移入队列、执行时读取主题令牌；失败先自动重试 1 次（600ms），仍失败才清图并暴露错误；新增 `retry()`；`fitMermaidViewBox` 单独兜底，离屏测量异常不再误报语法错误；控制台记录 renderId / 错误 / 代码前缀。
+3. 错误态 UI 增加「重试」与可折叠「错误详情」；头部「展开」不再依赖渲染成功（失败也能去侧边栏用独立渲染器查看）；侧边栏补无 viewBox 的原样渲染兜底与重试。
+4. `FenceBlock` 的 Mermaid 分支改传 `settled={closed || final}`；`chat-view` 的 `final` 覆盖 `done | error`，历史中断消息的未闭合围栏按终态处理，不再无限「生成中」。
+5. 新增 `lib/mermaid-render.test.ts` 2 项：同毫秒连续生成 50 个 id 全部唯一；队列严格串行且中间任务失败不阻断后续。
+
+**验证**：
+- `npm test` **34 files / 257 passed**（新增 2 项）；`npm run typecheck` 0 错误；`npm run lint` 0/0；`npm run build` 通过。
+- GUI 2026-12-24 用户确认验收通过：重启后含多图的历史会话渲染、反复切换会话、侧边栏展开、未闭合围栏与非法语法重试均正常。
+
+**待办**：已收口。
+
+## 2026-12-24 · 第七十二轮：B-09 重复循环守卫 + B-14 记忆系统
+
+**目标**：按 todo 口径完成 B-09（重复循环守卫）与 B-14（记忆系统），参考 ZCode 源码但按方寸阁「整步返回后执行 + kv 存储 + 单机个人工作台」适配，不照搬其流式重发 / 文件式记忆目录。
+
+**变更**：
+1. **B-09 同批重复调用守卫**（`agent/loop.rs`）：`canonical_args` 改为对象键递归排序（对齐 ZCode `stableJson`）；新增 `plan_batch_duplicates` / `duplicate_action` / `settle_batch_duplicate`——同一模型步内按「工具名 + 规范化入参」**累计**（中间插别的调用不清零），第 5 次起拦截不执行并回 `<tool_use_error>` 要求换路径；第 2–4 次且为只读并行工具、首个结果已结算且两次调用之间**没有写 / 命令穿插**时**合并**（只回指首个 `tool_call_id`，不重复执行也不重复占上下文；`[read X, write X, read X]` 的第二次 read 仍真实执行，避免复用过期结果）；控制类与轮询类（task_output / task_stop / wait_sessions / list_sessions / kb_list）豁免；拦截 / 合并都在建卡与审批之前判定。跨步连续相同调用提醒改为只在刚好第 3 次注入一次（ZCode §4.1 同口径）。步骤 payload 新增 `blocked / deduplicated / duplicateOf / duplicateCount`，时间线新增「重复拦截」/「重复合并」徽标（`process-timeline.tsx`、`process-flow/types.ts`）。
+2. **B-09 轮内 token 预算提醒**：`TURN_TOKEN_BUDGET = 2,000,000`（按轮累计各步 input + output；usage 缺失时按请求历史与输出正文估算），`upsert_token_budget_notice` 在每次请求前维护**唯一一条** `<total_tokens>本轮累计已用 X / 2000000 tokens，剩余 Y tokens。…</total_tokens>`（删上一版再追加，不随步数累积；剩余 ≤20% 追加「优先收尾」；首步无用量不注入）。稳定段「工作方式」新增一行解释该标签。
+3. **B-14 后端记忆**（新 `agent/memory.rs`）：kv `fangcun-memory` v1 `{version, enabled:true, autoExtract:false, entries:[{id,text,kind,source,projectId,createdAt}]}`（200 条 / 单条 500 字 / 注入约 8000 字，新条目优先）；全部变更是单次持锁「读 → 改 → 写」原子落库；`add_entry` / `merge_extracted` 落库前脱敏（Key 前缀 / Bearer / `api_key= / password: / 密码：` / 32+ 字母数字长串）并去重（规范化相等或长句包含）、容量满时先挤最旧 auto；`prompt_lines` 按项目过滤（全局 + 本项目）。辅模型提取提示词 / JSON 解析（兼容 think / fenced / 纯数组）/ 输入截断均在模块内，解析失败静默为空。
+4. **B-14 接线**：`prompt.rs` 新增动态段「# 记忆」（背景参考、需核实、`remember` 用法；不写稳定段以保 B-08 缓存前缀）；`loop.rs` 轮首读 kv（子代理轮关闭）并注册工具；`tools/mod.rs` 新增 `remember` 工具（中风险审批、计划模式拒绝、执行入口二次校验开关）；`commands.rs` + `lib.rs` 新增 `memory_snapshot / memory_add / memory_delete / memory_clear / memory_save_settings / memory_extract` 六个 IPC，`memory_extract` 走 `aux_model_request` 同源通道并在 Rust 侧完成合并。
+5. **B-14 前端**：新 `lib/memory.ts`（契约 / 快照归一 / 分组 / 预填清洗 / 自动提取门控）+ `lib/memory.test.ts`；`lib/tauri.ts` 六个封装；新 `components/chat/memory-save-dialog.tsx`（消息 footer 书签「记住这一点」：预填正文、类型、仅本项目）；新 `components/settings/extension/memory-panel.tsx`（总开关 / 自动提取 / 手动添加 / 分组列表 / 删除 / 清空）；`SettingsSectionId` 新增 `memory`、导航「记忆」、宽列档与测试同步（16 分区 / 11 宽列）；ChatView `runTurn` 成功收尾后异步自动提取（同会话 30 秒节流，失败只记诊断日志）。
+6. 文档：architecture 新增 §6.25（记忆）/ §6.26（重复循环守卫与 token 预算）并同步 §6.5 IPC 清单；todo 勾选 B-09 / B-14 动作、自动化与 GUI 验收；本轮记录。
+
+**验证**：
+- `cargo test --lib` **420 passed / 4 ignored**（新增 22 项：loop 8 + memory 13 + prompt 1）；`cargo check --lib` 0 警告。
+- `npm test` **33 files / 255 passed**（新增 `memory` 5 项）；`npm run typecheck` 0 错误；`npm run lint` 0/0；`npm run build` 通过（同分支另含第七十三轮 Mermaid 修复，其 257 项口径见该轮）。
+- 与 ZCode 的差异已在 §6.26 写明：不做流式提前执行 / 整条回复重发、不做相同结果提醒与工具总数提醒、预算按轮而非会话级 15M；保留 64/70 软硬上限兜底。
+
+**待办**：已收口——GUI 验收 2026-12-24 用户实测通过（B-09 / B-14 全部验收项）。后续可选：token 预算数值若需按用户习惯调整，改为设置项；记忆语义检索按需另立任务。
+
 ## 2026-12-24 · 第七十一轮：阶段 4 三项验收收口 + feat/a07-full-pty 合并
 
 **目标**：用户确认 B-20 / B-23 / B-26 后置与两项实测修复（魔塔端点 404、轮内压缩线位置）GUI 验收全部通过；同时把分叉的 `feat/a07-full-pty`（A-07 完整 PTY / B-08 提示词缓存 / B-15 会话控制 / B-17 组织态 / B-19 用量看板）合入 main 并推送。

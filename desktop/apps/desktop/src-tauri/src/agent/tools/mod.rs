@@ -181,6 +181,7 @@ fn grep_spec() -> ToolSpec {
 /// web_fetch_enabled / web_search_enabled 为联网门控（A-29：总开关默认关闭；
 /// 搜索还需至少一个引擎开启）；subagents_enabled 决定子代理工具；
 /// session_control_enabled 决定会话控制三件（B-15：默认关闭）；
+/// memory_enabled 决定 remember（B-14：记忆开关关闭时不注册）；
 /// mcp_specs 为已启用 MCP 服务器的外部工具面（A-01，命名空间 mcp__ 前缀）。
 pub fn registry(
     has_workspace: bool,
@@ -192,6 +193,7 @@ pub fn registry(
     web_search_enabled: bool,
     subagents_enabled: bool,
     session_control_enabled: bool,
+    memory_enabled: bool,
     mcp_specs: &[ToolSpec],
 ) -> Vec<ToolSpec> {
     let mut specs = Vec::new();
@@ -535,6 +537,23 @@ pub fn registry(
             }),
         ));
     }
+    // 记忆（B-14）：用户明确要求记住长期事实 / 偏好时保存（对标 ZCode 由模型
+    // 写 memory 文件，这里写本地 kv；项目范围需会话关联项目）
+    if memory_enabled {
+        specs.push(tool(
+            "remember",
+            "保存一条跨会话记忆（本地存储；可在 设置 → 记忆 中查看 / 删除）。只在用户明确要求记住、或用户说出的长期事实 / 偏好会持续影响后续工作时使用；不要保存一次性的任务细节、临时结果或已有记忆的重复内容。\n- text：一条自包含的单句事实（用户主语言；不要包含 API Key / 密码等凭据——落库前会自动脱敏）。\n- kind：user（用户是谁）/ feedback（如何与他协作）/ project（进行中的工作与约束）/ reference（外部资源指引）。\n- scope：global（默认，所有会话可见）/ project（仅当前项目会话可见；无项目会话不可用）。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "description": "一条自包含的长期记忆（单句，不含凭据）" },
+                    "kind": { "type": "string", "enum": ["user", "feedback", "project", "reference"], "description": "记忆类型（默认 user）" },
+                    "scope": { "type": "string", "enum": ["global", "project"], "description": "生效范围（默认 global；project 仅当前项目）" }
+                },
+                "required": ["text"]
+            }),
+        ));
+    }
     if plan_mode {
         specs.push(tool(
             "exit_plan_mode",
@@ -835,6 +854,25 @@ pub fn describe(
                 concurrency: Concurrency::Serial,
             }
         }
+        "remember" => {
+            let preview: String = args
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .chars()
+                .take(40)
+                .collect();
+            Descriptor {
+                kind: crate::agent::protocol::step_kind::TOOL_CALL,
+                title: format!("记住：{preview}"),
+                payload: json!({ "args": format!("remember {preview}"), "memory": true }),
+                // 中风险（对标 ZCode：记忆写入走审批）——confirm 档逐次询问，
+                // auto / full 放行；计划模式不放行（写入持久状态）
+                risk: Risk::Medium,
+                control: Control::None,
+                concurrency: Concurrency::Serial,
+            }
+        }
         "web_fetch" => {
             let url = args.get("url").and_then(Value::as_str).unwrap_or("");
             let short = web::short_url(url, 60);
@@ -1088,6 +1126,48 @@ pub async fn execute(
                 args,
             )
             .await
+        }
+        // 记忆（B-14）：模型按用户要求保存长期事实；KV 读改写单次持锁完成，
+        // 计划模式 / 关闭开关已在闸门拒绝（执行入口仍做参数校验）
+        "remember" => {
+            // 执行入口二次校验开关（工具面已裁剪；防模型幻觉调用 / 旧轮次工具面）
+            let enabled = {
+                let conn = state.db.lock();
+                crate::agent::memory::load(&conn).enabled
+            };
+            if !enabled {
+                return ToolOutcome::error(
+                    "记忆已在设置中关闭（设置 → 记忆），本次没有保存。请告知用户开启后再试。",
+                );
+            }
+            let text = args.get("text").and_then(Value::as_str).unwrap_or("");
+            let scope = args.get("scope").and_then(Value::as_str).unwrap_or("global");
+            if scope == "project" && input.project_id.is_none() {
+                ToolOutcome::error(
+                    "当前会话未关联项目，scope=project 不可用；请改用 scope=global，或向用户说明项目记忆需要先关联项目。",
+                )
+            } else {
+                let project_id =
+                    if scope == "project" { input.project_id.as_deref() } else { None };
+                let kind = args.get("kind").and_then(Value::as_str);
+                let outcome = {
+                    let conn = state.db.lock();
+                    crate::agent::memory::add_entry(&conn, text, kind, "model", project_id)
+                };
+                match outcome {
+                    Ok(result) if result.duplicate => ToolOutcome::simple(format!(
+                        "已有相同的记忆，无需重复保存：[{}] {}",
+                        result.entry.kind, result.entry.text
+                    ))
+                    .with_payload(json!({ "memoryId": result.entry.id, "duplicate": true })),
+                    Ok(result) => ToolOutcome::simple(format!(
+                        "已记住（保存在本地，可在 设置 → 记忆 中查看 / 删除）：[{}] {}",
+                        result.entry.kind, result.entry.text
+                    ))
+                    .with_payload(json!({ "memoryId": result.entry.id })),
+                    Err(error) => ToolOutcome::error(error),
+                }
+            }
         }
         "load_skill" => load_skill(input, args),
         "web_fetch" => {
@@ -1485,7 +1565,7 @@ mod tests {
 
     #[test]
     fn registry_respects_capabilities() {
-        let full = registry(true, true, true, true, true, true, true, false, true, &[]);
+        let full = registry(true, true, true, true, true, true, true, false, true, true, &[]);
         let names: Vec<&str> = full.iter().map(|t| t.name.as_str()).collect();
         for expected in [
             "list_files", "glob", "grep", "read_file", "write_file", "edit_file",
@@ -1494,12 +1574,13 @@ mod tests {
             "kb_list", "kb_search", "load_skill", "exit_plan_mode",
             "web_fetch", "web_search", "browser_snapshot",
             "list_sessions", "send_to_session", "wait_sessions",
+            "remember",
         ] {
             assert!(names.contains(&expected), "缺工具 {expected}：{names:?}");
         }
         // 无工作区 → 无文件 / 命令工具；联网总开关关闭 → 无 web_fetch / web_search；
         // 会话控制默认关闭 → 三件工具都不出现
-        let bare = registry(false, false, false, false, false, false, false, false, false, &[]);
+        let bare = registry(false, false, false, false, false, false, false, false, false, false, &[]);
         let bare_names: Vec<&str> = bare.iter().map(|t| t.name.as_str()).collect();
         assert!(!bare_names.contains(&"run_command"));
         assert!(!bare_names.contains(&"task_output"));
@@ -1513,26 +1594,27 @@ mod tests {
         assert!(!bare_names.contains(&"list_sessions"));
         assert!(!bare_names.contains(&"send_to_session"));
         assert!(!bare_names.contains(&"wait_sessions"));
+        assert!(!bare_names.contains(&"remember"), "记忆开关关闭时不注册 remember");
         // 会话控制门控独立于工作区 / 联网：开启即出现三件
-        let control = registry(false, false, false, false, false, false, false, false, true, &[]);
+        let control = registry(false, false, false, false, false, false, false, false, true, false, &[]);
         let control_names: Vec<&str> = control.iter().map(|t| t.name.as_str()).collect();
         for expected in ["list_sessions", "send_to_session", "wait_sessions"] {
             assert!(control_names.contains(&expected), "缺工具 {expected}：{control_names:?}");
         }
         // 联网门控：仅抓取
-        let fetch_only = registry(false, false, false, false, false, true, false, false, false, &[]);
+        let fetch_only = registry(false, false, false, false, false, true, false, false, false, false, &[]);
         let fetch_names: Vec<&str> = fetch_only.iter().map(|t| t.name.as_str()).collect();
         assert!(fetch_names.contains(&"web_fetch"), "{fetch_names:?}");
         assert!(fetch_names.contains(&"browser_snapshot"), "{fetch_names:?}");
         assert!(!fetch_names.contains(&"web_search"), "{fetch_names:?}");
         // 联网门控：仅搜索（总开关开 + 至少一个引擎开，未开抓取不会出现此组合，
         // 但注册表按两个独立门控组装，单测锚定解耦）
-        let search_only = registry(false, false, false, false, false, false, true, false, false, &[]);
+        let search_only = registry(false, false, false, false, false, false, true, false, false, false, &[]);
         let search_names: Vec<&str> = search_only.iter().map(|t| t.name.as_str()).collect();
         assert!(search_names.contains(&"web_search"), "{search_names:?}");
         assert!(!search_names.contains(&"web_fetch"), "{search_names:?}");
         // 无工作区但有附件 → read_file / grep 仍可用（附件库只读附加根）
-        let attach_only = registry(false, true, false, false, false, false, false, false, false, &[]);
+        let attach_only = registry(false, true, false, false, false, false, false, false, false, false, &[]);
         let attach_names: Vec<&str> = attach_only.iter().map(|t| t.name.as_str()).collect();
         assert!(attach_names.contains(&"read_file"), "{attach_names:?}");
         assert!(attach_names.contains(&"grep"), "{attach_names:?}");
@@ -1544,7 +1626,7 @@ mod tests {
             description: "d".into(),
             input_schema: json!({ "type": "object" }),
         }];
-        let with_mcp = registry(false, false, false, false, false, false, false, false, false, &external);
+        let with_mcp = registry(false, false, false, false, false, false, false, false, false, false, &external);
         assert!(with_mcp.iter().any(|t| t.name == "mcp__fs__read"));
     }
 

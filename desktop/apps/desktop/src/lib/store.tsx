@@ -427,6 +427,7 @@ export type SettingsSectionId =
   | "automations"
   | "subagents"
   | "session-control"
+  | "memory"
   | "about"
 
 export function WorkbenchProvider({ children }: { children: React.ReactNode }) {

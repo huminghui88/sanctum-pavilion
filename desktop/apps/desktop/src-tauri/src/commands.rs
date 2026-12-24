@@ -343,6 +343,117 @@ pub fn web_engines() -> Vec<crate::agent::tools::web_search::EngineInfo> {
     crate::agent::tools::web_search::engine_catalog()
 }
 
+/* ============ 记忆（B-14） ============ */
+
+/// 记忆快照：开关 + 全部条目（设置页 / 消息操作入口用）。
+#[tauri::command]
+pub fn memory_snapshot(state: State<'_, AppState>) -> AppResult<Value> {
+    let conn = state.db.lock();
+    Ok(agent::memory::snapshot(&agent::memory::load(&conn)))
+}
+
+/// 手动新增一条记忆（设置页 / 消息「记住这一点」）：归一化 + 脱敏 + 去重 +
+/// 容量约束后原子写回；重复时返回已有条目（`duplicate: true`）。
+#[tauri::command]
+pub fn memory_add(
+    state: State<'_, AppState>,
+    text: String,
+    kind: Option<String>,
+    project_id: Option<String>,
+) -> AppResult<agent::memory::AddOutcome> {
+    let conn = state.db.lock();
+    agent::memory::add_entry(
+        &conn,
+        &text,
+        kind.as_deref(),
+        "manual",
+        project_id.as_deref(),
+    )
+    .map_err(AppError::msg)
+}
+
+/// 删除一条记忆（不可恢复）。
+#[tauri::command]
+pub fn memory_delete(state: State<'_, AppState>, id: String) -> AppResult<bool> {
+    let conn = state.db.lock();
+    agent::memory::delete_entry(&conn, &id).map_err(AppError::msg)
+}
+
+/// 清空全部记忆（开关保持不变）。
+#[tauri::command]
+pub fn memory_clear(state: State<'_, AppState>) -> AppResult<()> {
+    let conn = state.db.lock();
+    agent::memory::clear(&conn).map_err(AppError::msg)
+}
+
+/// 保存开关（注入总开关 / 自动提取）。
+#[tauri::command]
+pub fn memory_save_settings(
+    state: State<'_, AppState>,
+    enabled: bool,
+    auto_extract: bool,
+) -> AppResult<Value> {
+    let conn = state.db.lock();
+    let config =
+        agent::memory::save_settings(&conn, enabled, auto_extract).map_err(AppError::msg)?;
+    Ok(agent::memory::snapshot(&config))
+}
+
+/// 自动提取（B-14 后置）：辅模型分析一轮成功对话，产出新记忆并**原子落库**。
+/// 开关在执行入口二次校验（防旧前端 / 竞态）；解析失败按「无候选」静默返回，
+/// 只有真实的模型请求失败才向上抛（前端记诊断日志、不打扰用户）。
+#[tauri::command]
+pub async fn memory_extract(
+    state: State<'_, AppState>,
+    provider: Value,
+    model: Value,
+    user_text: String,
+    assistant_text: String,
+    project_id: Option<String>,
+) -> AppResult<agent::memory::MergeOutcome> {
+    let empty = || agent::memory::MergeOutcome {
+        added: Vec::new(),
+        skipped: 0,
+    };
+    // 开关校验（短作用域锁）
+    {
+        let conn = state.db.lock();
+        let config = agent::memory::load(&conn);
+        if !config.enabled || !config.auto_extract {
+            return Ok(empty());
+        }
+    }
+    let input = agent::memory::extract_input(&user_text, &assistant_text);
+    if input.trim().is_empty() {
+        return Ok(empty());
+    }
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let output = net::aux_model_request(
+        &state.client,
+        &provider,
+        &model,
+        agent::memory::MEMORY_EXTRACT_SYSTEM_PROMPT,
+        &input,
+        Some(1_024),
+        std::time::Duration::from_secs(60),
+        net::AuxReasoning::default(),
+        &cancelled,
+        None,
+    )
+    .await
+    .map_err(|error| match error {
+        net::StepError::ToolsUnsupported => AppError::msg("该端点不支持本次请求"),
+        net::StepError::Failed(message) => AppError::msg(message),
+    })?;
+    let candidates = agent::memory::parse_extraction(&output.text);
+    if candidates.is_empty() {
+        return Ok(empty());
+    }
+    let conn = state.db.lock();
+    agent::memory::merge_extracted(&conn, &candidates, project_id.as_deref())
+        .map_err(AppError::msg)
+}
+
 /* ============ 知识大脑 ============ */
 
 /// 知识域状态读取（含切片内容）
