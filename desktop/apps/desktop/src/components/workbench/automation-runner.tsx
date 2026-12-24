@@ -23,16 +23,16 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 
 import { createLocalMessage, estimateTokens } from "@/lib/chat-service"
 import { buildTurns } from "@/lib/context-usage"
-import { nextId, readStored } from "@/lib/local-store"
+import { nextId } from "@/lib/local-store"
 import { notifyTurnFinished } from "@/lib/notifications"
 import { runAgentFlow } from "@/lib/process-flow/agent-ipc"
 import { useProcessFlow } from "@/lib/process-flow/store"
 import {
   toMessageProcess,
   type ProcessEnvelope,
-  type SkillRef,
 } from "@/lib/process-flow/types"
 import { abortControllers } from "@/lib/session-abort"
+import { loadEnabledSkills } from "@/lib/skills"
 import { useWorkbench } from "@/lib/store"
 import { useKnowledgeBases } from "@/lib/use-knowledge"
 import type { KnowledgeBase, Project, RetrievalPlan } from "@/lib/types"
@@ -121,31 +121,6 @@ function buildAutomationRetrievalPlan(
       prompt
     )
   return { mode: "none", baseIds: [], requestedButUnavailable: wantsRetrieval }
-}
-
-async function loadEnabledSkills(): Promise<SkillRef[]> {
-  try {
-    const stored = (await readStored("fangcun-skills")) as
-      | {
-          id: string
-          name: string
-          description?: string
-          enabled: boolean
-          content?: string
-        }[]
-      | null
-    return (stored ?? [])
-      .filter((skill) => skill.enabled && skill.content)
-      .map((skill) => ({
-        id: skill.id,
-        name: skill.name,
-        description: skill.description ?? "",
-        content: skill.content ?? "",
-      }))
-  } catch {
-    // 技能读取失败不影响任务执行（与交互式轮次一致：无技能态继续）
-    return []
-  }
 }
 
 export function AutomationRunner({ children }: { children: React.ReactNode }) {
@@ -430,6 +405,8 @@ export function AutomationRunner({ children }: { children: React.ReactNode }) {
               : {
                   inputTokens: turn.usage.inputTokens,
                   outputTokens: turn.usage.outputTokens,
+                  cacheReadTokens: turn.usage.cacheReadTokens || undefined,
+                  cacheWriteTokens: turn.usage.cacheWriteTokens || undefined,
                   roundInputTokens,
                   latencyMs: turn.usage.latencyMs,
                   durationMs: turn.durationMs,

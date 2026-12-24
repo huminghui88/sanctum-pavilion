@@ -11,6 +11,7 @@ import { ProcessFlowProvider } from "@/lib/process-flow/store"
 import { bootWorkbench, WorkbenchProvider } from "@/lib/store"
 import { AutomationRunner } from "@/components/workbench/automation-runner"
 import { CrashNotice } from "@/components/workbench/crash-notice"
+import { SessionControlRunner } from "@/components/workbench/session-control-runner"
 import { SubagentRunner } from "@/components/workbench/subagent-runner"
 import { Workbench } from "@/components/workbench/workbench"
 
@@ -120,7 +121,9 @@ function AppShell() {
                 <div className="relative z-1 h-full">
                   <AutomationRunner>
                     <SubagentRunner>
-                      <Workbench />
+                      <SessionControlRunner>
+                        <Workbench />
+                      </SessionControlRunner>
                     </SubagentRunner>
                   </AutomationRunner>
                 </div>

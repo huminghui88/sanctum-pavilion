@@ -2,7 +2,24 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
-## 2026-12-24 · 第六十五轮：轮内压缩分割线回到压缩发生的位置（对齐 ZCode）
+## 2026-12-24 · 第七十一轮：阶段 4 三项验收收口 + feat/a07-full-pty 合并
+
+**目标**：用户确认 B-20 / B-23 / B-26 后置与两项实测修复（魔塔端点 404、轮内压缩线位置）GUI 验收全部通过；同时把分叉的 `feat/a07-full-pty`（A-07 完整 PTY / B-08 提示词缓存 / B-15 会话控制 / B-17 组织态 / B-19 用量看板）合入 main 并推送。
+
+**变更**：
+1. 接受分支 3 个提交，合并冲突按「两套能力并存」处理：B-08 双 system（`StableSystem` / `DynamicSystem`）与 B-20 breakdown 共存——`SystemPrompt::full_text()` 作为 system 口径，breakdown 跳过 Stable / Dynamic 段防重复计入；`TurnUsage` 同时保留 `cacheRead / cacheWrite` 与 `breakdown`；`approx` 保留「任一步缺 usage 或没有真实 prompt tokens」的修复口径。
+2. IPC 清单合并（`terminal_open / write / resize / close` + `session_control_reply` + `browser_panel_*` + `crash_status`）；`session-drawer` 采用 A-07 抽出的 `terminal-panel.tsx`，保留 B-26 原生 BrowserPanel；App 同时挂 `CrashNotice` / `SessionControlRunner`。
+3. changelog 编号去重：分支保留第六十一~六十五轮（A-07 / B-08 / B-15 / B-17 / B-19），本轮之前的 B-20 / B-23 / B-26 / 404 / 压缩线顺延为第六十六~七十轮；architecture 的 B-20 / B-23 保持 §6.20 / §6.21，分支原 §6.20~6.22 顺延为 §6.22~6.24。
+4. todo 勾选 B-20 / B-23 / B-26 全部验收项；§0 阶段 4 总览更新为含 GUI 验收。
+
+**验证**（合并后全量回归）：
+- `cargo test --lib` **398 passed / 4 ignored**；`cargo check --lib` 0 警告。
+- `npm test` **32 files / 249 passed**；`npm run typecheck` 0 错误；`npm run lint` 0/0；`npm run build` 通过。
+- 分支核对：`feat/agent-compact-retry-parallel`、`feat/b16-task-search`、`feat/b18-message-edit`、`feat/b21-tray`、`feat/b21-close-dialog` 均为 main 祖先（0 ahead）；仅 `feat/a07-full-pty` 的 3 个提交待合，已合入。
+
+**待办**：推送 main；`feat/a07-full-pty` 合并后保留，如需清理另行确认。
+
+## 2026-12-24 · 第七十轮：轮内压缩分割线回到压缩发生的位置（对齐 ZCode）
 
 **现象**（用户实测反馈）：会话进行中的轮内压缩（microcompact / reactive）会把「上下文已自动压缩」分割线画在助手消息块顶部。压缩实际发生在某两次工具批次之间，线却提前到过程块之上（用户描述为「往上提」），展开过程块后还能在中间看到一个重复的压缩步骤卡片；与 ZCode 在工具流中间落线（截图）不一致。
 
@@ -16,11 +33,11 @@
 
 **验证**：
 - `npm run typecheck` 0 错误；`npm run lint` 0/0；`npm test` **27 files / 211 passed**（新增 3 项）。
-- GUI 验收（待用户实测）：长会话触发轮内压缩后展开过程块，压缩线应位于压缩发生的那次工具批次之间（不再出现在消息顶部）；折叠态与压缩前一致。
+- GUI 验收（2026-12-24 用户实测通过）：长会话触发轮内压缩后展开过程块，压缩线位于压缩发生的那次工具批次之间（不再出现在消息顶部）；折叠态与压缩前一致。
 
-**待办**：GUI 复测；若希望折叠态也显示压缩线，需要另行设计折叠摘要分段（本轮按 ZCode 行为随过程块收起）。
+**待办**：已收口；若希望折叠态也显示压缩线，需要另行设计折叠摘要分段（本轮按 ZCode 行为随过程块收起）。
 
-## 2026-12-24 · 第六十四轮：魔塔社区 Anthropic 端点 404 修复（会话发起失败）
+## 2026-12-24 · 第六十九轮：魔塔社区 Anthropic 端点 404 修复（会话发起失败）
 
 **现象**（用户实测反馈）：使用「魔塔社区」供应商的 `Qwen/Qwen3.8-27B` 发起会话再次 404。该供应商配置为 Base URL `https://api-inference.modelscope.cn`（根地址）+ `apiFormat: anthropic-messages`。
 
@@ -34,11 +51,11 @@
 **验证**：
 - `cargo test --lib` **371 passed / 4 ignored**（新增 2 项端点归一化测试）；`cargo check` 0 警告；前端零改动。
 - 直连实测（本地开发库中的魔塔 Key）：`POST https://api-inference.modelscope.cn/v1/messages` → 200（Qwen/Qwen3.8-27B 正常返回）；`POST https://api-inference.modelscope.cn/messages` → 404；`GET /v1/models` → 200 且目录含 `Qwen/Qwen3.8-27B`。
-- GUI 验收（待用户实测）：同一会话重新发送不再 404。
+- GUI 验收（2026-12-24 用户实测通过）：同一会话重新发送不再 404。
 
-**待办**：GUI 复测；若仍失败，错误卡现在会给出实际 POST URL 便于继续定位。
+**待办**：已收口；错误卡保留实际 POST URL，若后续再遇 404 可直接定位。
 
-## 2026-12-24 · 第六十三轮：B-26 后置——原生子 WebView + CDP 只读
+## 2026-12-24 · 第六十八轮：B-26 后置——原生子 WebView + CDP 只读
 
 **目标**：收口 todo B-26 的「后置：Tauri 多 webview / CDP 深度集成」。轻量路线（沙箱 iframe + 主 WebView2 合成截图）在 X-Frame-Options / `frame-ancestors` 站点只能显示空白；本轮按用户确认的范围（原生子 WebView + CDP 只读，不做点击 / 输入）替换展示载体，并让文本模型读取渲染后的页面文本。
 
@@ -57,13 +74,13 @@
 - 后端：`cargo test --lib` **369 passed / 4 ignored**（browser 9 项：导航白名单 / 几何校验 / waiter / 截图 JSON / 页面文本解析 / 提示词与结果文案 / 事件序列化；preview CSP 测试同步更新）；`cargo check` 0 警告。
 - 前端：`npm test` **26 files / 208 passed**（新增 `browser-panel` 4 项）；`npm run typecheck` 0 错误；`npm run lint` 0/0；`npm run build` 通过。
 - 运行时探针：`FANGCUN_BROWSER_PROBE=1 npm run tauri:dev` 输出「add_child 成功，当前 URL：https://example.com/」，确认 `unstable` 多 webview 可用且不死锁；同一探针安装 WebView2 新窗口 / 权限 / 下载 / 进程失败守卫，无安装错误日志。
-- GUI 验收（待用户实测）：XFO 站点显示 / 视觉截图 / 文本模式渲染文本 / 弹层遮挡隐藏 / 拖拽与缩放跟随 / 930×600 与 50%·125% 缩放 / 后台会话回退。
+- GUI 验收（2026-12-24 用户实测通过）：XFO 站点显示 / 视觉截图 / 文本模式渲染文本 / 弹层遮挡隐藏 / 拖拽与缩放跟随 / 930×600 与 50%·125% 缩放 / 后台会话回退。
 
 ### 待办
 
-- GUI 验收通过后勾选 todo B-26 最后一条；若 `unstable` API 在后续 Tauri minor 变化，先跑探针再升级。
+- 已收口。若 `unstable` API 在后续 Tauri minor 变化，先跑 `FANGCUN_BROWSER_PROBE=1` 探针再升级。
 
-## 2026-12-24 · 第六十二轮：B-23 崩溃捕获与恢复
+## 2026-12-24 · 第六十七轮：B-23 崩溃捕获与恢复
 
 **目标**：Rust 无 panic hook、前端运行期无全局错误监听、没有「上次异常退出」提示。按 todo 口径补齐：panic hook + 前端 `window.onerror` 面包屑 + 启动检测与提示。ZCode 自身没有 unclean-exit 标记（只有 Crashpad dump 与 renderer 崩溃弹框），启动提示属方寸阁增量。
 
@@ -78,13 +95,13 @@
 
 - 后端：`cargo test --lib` **369 passed / 4 ignored**（crash 4 项：标记往返 / wire 形状 / 保留裁剪 / 文本截断）；`cargo check` 0 警告。
 - 前端：`npm test` **26 files / 208 passed**（新增 `runtime-errors` 8 项）；`npm run typecheck` 0 错误；`npm run lint` 0/0；`npm run build` 通过。
-- GUI 验收（待用户实测）：`debug_crash` → 重启横幅 → 诊断日志含 panic 详情；干净退出 / 恢复重启不提示。
+- GUI 验收（2026-12-24 用户实测通过）：`debug_crash` → 重启横幅 → 诊断日志含 panic 详情；干净退出 / 恢复重启不提示。
 
 ### 待办
 
-- GUI 验收通过后勾选 todo B-23 最后一条。
+- 已收口。
 
-## 2026-12-24 · 第六十一轮：B-20 上下文构成分解
+## 2026-12-24 · 第六十六轮：B-20 上下文构成分解
 
 **目标**：上下文 popover 只有环形总数，用户无法判断 45K 里系统提示、工具 schema、技能、知识库与消息各占多少。按用户确认的 6 类口径（系统提示词 / 技能 / 内置工具 schema / MCP 工具 schema / 消息与工具往返 / 知识库注入）在后端按真实请求计算，前端只做占比展示。
 
@@ -100,11 +117,123 @@
 
 - 后端：`cargo test --lib` **369 passed / 4 ignored**（breakdown 7 项 + protocol wire）；`cargo check` 0 警告。
 - 前端：`npm test` **26 files / 208 passed**（新增 `context-breakdown` 12 项）；`npm run typecheck` 0 错误；`npm run lint` 0/0；`npm run build` 通过。
-- GUI 验收（待用户实测）：6 类之和 = 已用；载入大技能后「技能」增长；旧会话两行回退；真实 usage 不再带 `~`。
+- GUI 验收（2026-12-24 用户实测通过）：6 类之和 = 已用；载入大技能后「技能」增长；旧会话两行回退；真实 usage 不再带 `~`。
 
 ### 待办
 
-- GUI 验收通过后勾选 todo B-20 最后一条。
+- 已收口。
+
+## 2026-12-24 · 第六十五轮：B-19 用量统计看板（消息 stats 聚合 + 设置「用量」分区，含 GUI 验收）
+
+**目标**：把消息级 token chip 扩展为跨会话的用量视角：按日 / 按模型聚合、7 / 30 天切换、指标卡 + 每日柱状 + 模型分布；30 天外统计可手动清理。口径对照 ZCode App Usage（`usage-stats-builder.ts` / `usage.ts`）：`cacheHitRate = cacheRead / inputTokens`（input 已含 cache）、7d/30d 是查询范围；核实当前 HEAD 已取消 30 天自动清理、用量事实永久保留，因此方寸阁不自动删除，只提供显式减负入口。
+
+### 变更
+
+1. **聚合纯函数（新 `lib/usage-stats.ts`）**：数据源为 assistant 消息 `stats`。7 / 30 天窗口按**本地日历日**（今天 + 前 N-1 天）生成连续日桶，缺失日补 0；单条输入与消息 chip 同口径 `roundInputTokens ?? inputTokens`，输出直接累计；汇总 total / input / output / requests / activeDays / approxRequests / interruptedRequests / contextTokens / cacheRead / cacheWrite / cacheHitRate；模型按 `modelProvider + modelLabel` 展示名分组并计算 share（Top 6 + 其他在 UI 聚合）。
+2. **清理纯函数**：`countPrunableUsage` / `pruneUsageStats` 移除 `createdAt < cutoff` 的 assistant `stats` 与 `compaction.at < cutoff` 的 `compaction.usage`，只克隆变更会话 / 消息、保留正文与历史；store 新增 `pruneUsageBefore(cutoff)`，仅对变更会话 `markSessionDirty`（payload 仍为完整 Session，不触发消息差异删除）。
+3. **设置 → 基础设置 →「用量」**（新 `components/settings/usage-panel.tsx`）：7 / 30 天 pill 切换 + 刷新；打开面板时取 sessions 快照（避免后台流式 token 每个都重扫全部历史），刷新重新取快照并显示统计时间；6 张指标卡（总 Tokens / 输入本轮 / 输出 / 请求数 / 缓存命中率 / 活跃天数）；每日输入 / 输出堆叠柱状（纯 CSS，无图表依赖）；模型分布水平条形 Top 6 + 其他；无数据空态；脚注标注压缩 / 回退 / 删除历史不计入、fork 重复计入、旧消息无 roundInput 回退偏大、估算轮次。
+4. **数据维护**：显示 30 天前可清理的消息统计 / 压缩摘要条数与 tokens；确认 Dialog 说明只移除统计字段、正文保留、旧消息 chip 不再显示、不可撤销；清理后刷新面板快照。
+5. **设置分区接入**：`SettingsSectionId` 新增 `usage`；导航「基础设置」模型后加入口（`ChartColumn`）；`settings-layout` 宽列映射与测试同步（15 分区 / 10 宽列）。
+
+### 验证
+
+- 前端：`npm test` **28 files / 222 passed**（新增 `usage-stats` 8 项：本地日 key / 7 天窗口边界 / roundInput 回退 / 模型分组与 share / 缓存分母 / approx·interrupted / 30 天桶数 / 清理保留正文）；`npm run typecheck` 0 错误；`npm run lint` 0/0；`npm run build` 通过。
+- 后端：无 Rust 改动，`cargo test --lib` 回归。
+- **GUI 实测（2026-12-24 用户实测通过）**：看板数字与消息 chip 抽样一致；7 / 30 天切换桶数正确；模型分布与消息 model 标签一致；刷新 / 空态正常；清理 30 天外统计后旧消息 chip 消失、正文保留、当前范围数字不变。
+
+### 待办
+
+- 已知边界：无独立 usage 账本，压缩 / 回退 / 删除会丢历史用量、fork 复制会重复计入；如需严格审计账本另立任务（ZCode `model_usage` 口径）。
+
+## 2026-12-24 · 第六十四轮：B-17 置顶 / 归档 / 未读（侧栏组织态 + 后台终态未读，含 GUI 验收）
+
+**目标**：会话列表从「仅按时间排序 + 删除」升级为置顶 / 归档 / 未读三态。口径对照 ZCode tasks-index：`pinned` / `archived` 是列表 membership，置顶为独立分区（项目 / 时间线集合排除 pinned，避免重复出现），归档任务（ZCode 在设置「归档管理」）不清 pin、运行中禁止归档；未读只在后台 `completedSuccess` / `error` 终态产生、用户中断不产生，打开任务清除；指示器优先级 `error > unread > loading`。方寸阁为本地单写者、无多端并发，未读简化为 `unreadAt` 时间戳（不做 `last_unread_at` CAS）。
+
+### 变更
+
+1. **数据模型（`Session`）**：新增可选 `pinned` / `archived` / `unreadAt`，随 `sessions.data` JSON 自动落库（`db_save_sessions` 只剔除 messages），无 SQLite 迁移；`normalizeSession` 只保留显式 true / 正数时间戳，置顶 / 归档 / 未读均不修改 `updatedAt`。
+2. **store 行为**：新增 `pinSession` / `archiveSession` / `markSessionUnread` / `markSessionRead`；归档运行中会话 no-op、不清置顶 / 未读（取消归档恢复原状态）、归档当前选中会话回主页；`selectSession` 打开即清未读。新增 `selectedSessionIdRef` + `setSelected` 同步镜像，保证 ChatView 卸载后的异步轮次仍能判断「当前是否在看」。`updateMessage` 在非选中会话 `pending|streaming → done|error`（`stats.interrupted` 除外、已未读不重复）时写 `unreadAt`，覆盖主会话 / 定时任务 / 会话控制 / 子代理续轮全部入口。
+3. **侧栏（`sidebar.tsx` + 新 `lib/session-list.ts`）**：顶部新增全局「置顶」分区；项目分组与「任务」区只渲染非置顶、非归档会话，只有置顶任务的项目 / 孤儿区显示「任务已置顶」；nav 底部新增「已归档 · N」默认收起（localStorage `fangcun-show-archived`），展开为扁平列表可取消归档。任务行行尾「铅笔 + 垃圾桶」收口为「⋯」操作菜单（置顶 / 重命名 / 归档 / 标记未读·已读 / 删除二次确认），双击重命名保留；状态点未读优先于运行中、归档行不显示未读点。
+4. **联动**：任务搜索 `searchSessions` / `recentSessions` 跳过归档（不返回侧栏不可见的幽灵结果）；会话控制 `buildSessionPage` 的 `list_sessions` 过滤归档。
+
+### 验证
+
+- 前端：`npm test` **28 files / 222 passed**（新增 `session-list` 4 项：三态互斥 / 归档优先 / 分区排序 / 项目与孤儿派生；`session-unread` 5 项：终态、中断、正在看、已未读、非终态；`session-search` 与 `session-control` 各增归档过滤）；`npm run typecheck` 0 错误；`npm run lint` 0/0；`npm run build` 通过。
+- 后端：无 Rust 改动，`cargo test --lib` 回归。
+- **GUI 实测（2026-12-24 用户实测通过）**：并行生成切走后完成出现未读点、打开清除；手动标记未读 / 已读；置顶固定顶部且重启保留；归档隐藏 / 已归档区展开 / 取消归档恢复置顶；运行中归档置灰；搜索不返回归档会话。
+
+### 待办
+
+- 不做自动归档、置顶项目、未读筛选视图、项目级未读点（todo 未要求）；未读只看「是否当前选中」，不区分窗口失焦 / 设置页遮挡（ZCode 的离开补写 / 回来自动清除未移植）。
+
+## 2026-12-23 · 第六十三轮：B-15 会话控制工具面（起步三件 + 默认关闭门控，含 GUI 验收）
+
+**目标**：让模型能跨会话列清单 / 投递消息 / 等待结果。口径对照 ZCode `packages/session-control`：send 异步回执 `accepted/queued + operation {sessionId, commandId}`，wait 按 operation 有界等待（any / all、默认 30s / 上限 300s、self_wait 硬拒绝），写工具需审批、子代理不注入。架构沿用 B-24 裁决：会话 / 消息权威在前端 store，Rust 只做配置、工具面与请求桥。
+
+### 变更
+
+1. **Rust 会话控制模块（新 `agent/session_control.rs`）**：kv `fangcun-session-control` v1 `{version:1, enabled:false}`（缺省 / 坏值一律关闭）；`SessionControlBridge` 仿 `browser.rs`（AppHandle + oneshot + 请求 id + 超时 + 本轮取消通道），事件 `session-control-request`；三件工具 `list_sessions`（query / limit 1..200 / cursor，默认 50）、`send_to_session`（session_id / prompt 1..1,000,000 / retry_of 幂等，回执打印可原样回传的 operation）、`wait_sessions`（operations 1..100 去重 + camelCase 兼容、mode any/all 必填、timeout_ms 0..300000、self_wait 双重拒绝；完成快照带目标最后回复，每会话 8K / 整体约 30K 字符）。执行入口二次读配置。新增 IPC `session_control_reply`。
+2. **Rust 接线**：`TurnRuntime.session_control`；setup 注入 AppHandle；`tools::registry` 新增 `session_control_enabled` 与三个 spec；`describe` 列表 / 等待 Low + Parallel、投递 Medium + Serial；`plan_mode_allowed` 仅放行 list / wait；`approval_detail` 显示目标会话 + 消息预览 + 无人值守说明；`PromptContext.session_control_enabled` 控制稳定段「# 会话控制」；`is_disallowed_in_child` 剔除三件，防子代理跨会话递归。
+3. **前端执行器（新 `components/workbench/session-control-runner.tsx`）**：AppShell 级 `listen("session-control-request")`，经 `session_control_reply` 回包。list 走内存标题过滤 / updatedAt 倒序 / `offset:N` 分页；send 校验目标与模型、`retry_of` 幂等、每目标排队上限 8，目标忙或 A-18 全局 3 并发满时排队、1s 泵空闲后启动；目标轮次复用 `runAgentFlow`（目标模型 / 思考档位 / 项目工作区，固定 confirm + `requestConfirm` 返回 skipped 并记录 attention，`requestConfirm` 不弹卡），流式正文 / 思考 / 过程 / stats 与定时任务同口径；wait 200ms 轮询 any/all，unknown 优先收口，`timeoutMs=0` 只查快照；终态 operation 内存保留 30 分钟 / 200 条。
+4. **来源与设置**：`ChatMessage.source` 记录跨会话来源，目标 user 气泡显示「来自会话「X」」（模型只见正文）；`lib/session-control.ts` 放契约与纯函数；新增 `lib/skills.ts::loadEnabledSkills` 供三个后台执行器复用；设置 → 扩展管理 →「会话控制」单开关（`SettingsSectionId` 新增 `session-control`，14 分区口径与布局测试同步）。
+5. **测试**：Rust 新增 12 项（配置、桥回包幂等、wire camelCase、list/send/wait 渲染、self_wait / 重复 operation、timeout 归一化、截断、子代理禁用）；前端新增 `lib/session-control.test.ts` 9 项（设置装载、过滤分页、wait 状态机、队列槽位、截断）。
+
+### 验证
+
+- 后端：`cargo check --lib` 0 警告；`cargo test --lib` **383 passed / 4 ignored**。
+- 前端：`npm test` **28 files / 222 passed**（B-15 新增 9 项；其余为 B-17/B-19 新增）；`npm run typecheck` / `npm run lint`（0/0）/ `npm run build` 通过。
+- **GUI 实测（2026-12-24 用户实测通过）**：设置开启门控 → A 会话要求「把结论同步到 B」→ list / send 审批 / B 来源徽标与后台生成 / A wait 返回 completed + 回复；关闭后工具消失；B 生成中投递返回 queued 并在空闲后自动开始。
+
+### 待办
+
+- 起步三件之外的 ReadSession / CreateSession / ForkSession / InterruptSession 等按需再排期；目标轮次目前固定无人值守，若需要“目标会话打开时真实审批”另立任务。
+
+## 2026-12-23 · 第六十二轮：B-08 system prompt 稳定段缓存锚点（双 system 段 + 后置 user 附件，含 GUI 验收）
+
+**目标**：让供应商 prompt 缓存真正命中——此前每轮把日期 / 运行中后台任务 / 子代理运行时长 / 知识库范围 / 计划模式全量拼进同一条 system，任何一处变化都会改写前缀，成本与 TTFT 白付。口径对照 ZCode `context/builder.ts`（稳定段打 ephemeral、环境 / 日期走 meta_user）、`runtime/helpers/provider-request-messages.ts`（最后一条非 system 消息挂滚动缓存断点）与 `system-reminder/source.ts`（`<system-reminder>` 包裹的后置 user 附件）。
+
+### 变更
+
+1. **提示词分段（`agent/prompt.rs`）**：`build_system_prompt` 返回 `SystemPrompt { stable, dynamic, attachment }`。稳定段 = 身份 / 环境（日期已移除）/ 工作方式 / 交付文件契约 / 技能清单 / MCP 服务器 / 子代理类型与委派纪律 / 完成工作——同一会话内跨轮字节一致；动态段 = 知识库范围与作答纪律 / 「`/`」执行指令 / 计划模式——逐轮可变；后置附件 = 今日日期 / 任务清单 / 运行中后台任务（含 ID 与已运行时长）/ 运行中子代理。`PromptContext` 新增 `todos`；子代理变体走同一结构（全部内容进稳定段，日期进附件）。新增 `wrap_system_reminder`（`<system-reminder>` 包裹，嵌套标签中和为 `&lt;`）。
+2. **历史与投影（`ModelMessage` / `agent/history.rs`）**：枚举拆 `StableSystem` / `DynamicSystem` / `System`（中途压缩摘要）三变体；`split_system` 返回 `SystemProjection { stable, dynamic, mid }`。Anthropic 投影：`system` 改为 text 块数组——稳定段 / 动态段各带 `cache_control: {"type":"ephemeral"}`，动态块自带 `\n\n` 左边界，摘要块在后不带断点（单请求 3 个断点，留出额度）；消息部分新增 `apply_rolling_cache_breakpoint`，最后一条非 system 消息的末尾块打 ephemeral（字符串 content 提升为 text 块数组，tool_result 折叠消息落在末尾块）。OpenAI 兼容：不写缓存字段，`openai_text()` 按「稳定 → 动态 → 摘要」拼成单条 system 字符串，稳定段是字节前缀。
+3. **轮次拼接（`agent/loop.rs`）**：轮首压入稳定 / 动态两条 system；前端 turns 投影完之后再追加后置附件（`<system-reminder>` user 消息）——附件位于本轮请求末尾，下一轮历史在此截断，不会破坏更早的稳定前缀。reactive 超窗恢复的「保留 system 前缀」、消息 token 估算、`compact` 的 token / 摘要渲染同步覆盖三变体；`ModelStepRequest.system` 字段删除（system 只随历史首部携带）。
+4. **用量缓存明细**：`ModelStep` 新增 `cache_read_tokens` / `cache_write_tokens`；Anthropic `message_start.usage` 读取 `cache_read_input_tokens` / `cache_creation_input_tokens`，并把总量归一化为 `input_tokens + 读 + 写`（ZCode `ModelUsage.inputTokens` 口径，上下文压力 / 压缩阈值继续按总量）；OpenAI 兼容读取 `prompt_tokens_details.cached_tokens`（兼容 DeepSeek `prompt_cache_hit_tokens`）。`TurnUsage` / 前端 `TurnUsage` / `MessageStats` 新增 `cacheReadTokens` / `cacheWriteTokens`（跟随最后一步），消息「用量」弹层新增「缓存命中（占请求上下文百分比）/ 缓存写入」两行。
+5. **文档与测试**：新增/改写 Rust 单测 8 项——提示词稳定/动态/附件三分与跨轮稳定、`<system-reminder>` 标签中和、子代理无动态段、后台/子代理运行清单进附件、system 投影三分与断点位置、滚动断点提升 / 折叠 / 空历史、Anthropic wire（system 双块 + 断点 + usage 归一化）、OpenAI wire（稳定前缀 + cached_tokens）。
+6. **验收反馈修复（2026-12-23，Anthropic 格式 404）**：用户把魔搭 `Qwen/Qwen3.8-27B` 改为 Anthropic 格式后会话发起报 404。实测魔搭 `POST https://api-inference.modelscope.cn/v1/messages` 存在（401 鉴权），而 `POST .../messages` 为 404；根因是端点拼接自相矛盾——消息 / 视觉请求用 `{base}/messages`（Anthropic 官方 SDK 的 `base_url` 是根地址，正确路径应是 `/v1/messages`），模型列表却用 `{base}/v1/models`（Base URL 带 `/v1` 时变成 `/v1/v1/models`）。新增 `anthropic_endpoint(base, path)`：Base URL 以 `/v1` 结尾时直接追加、否则补 `/v1`，消息 / 视觉 / 模型列表三处统一走它（根地址与带 `/v1` 两种写法都可用）；HTTP 失败信息补实际 `POST {url}`（视觉转写同步），404 可直接定位是端点还是配置问题；设置 → 模型 → 供应商详情在 Anthropic 格式下补 Base URL 提示；新增端点归一化单测 1 项。
+
+### 验证
+
+- 后端：`cargo check --lib` 0 警告；`cargo test --lib` **371 passed / 4 ignored**（新增 9 项，含两条 mock HTTP wire 断言与端点归一化）。
+- 前端：`npm run typecheck` 0 错误；`npm run lint` 0/0；`npm test` **24 files / 194 passed**；`npm run build` 通过。
+- **GUI 验收（2026-12-23 用户实测通过）**：魔搭 Anthropic 格式（`Qwen/Qwen3.8-27B`，Base URL 填根地址或带 `/v1`）会话恢复正常；B-08 缓存锚点验收收口（Anthropic 第二轮缓存命中与 TTFT、OpenAI 兼容缓存命中、历史轮 / 压缩摘要 / 计划模式切换 / 后台任务与子代理运行期间缓存不异常失效均按实测通过）。
+
+### 待办
+
+- 已收口；附件内联（A-05）目前只对最后一条 user 轮内联正文，带附件会话的下一轮会在该 user 消息处出现一次前缀分叉（system 前缀仍命中），如需完全 append-only 另立任务。
+
+## 2026-12-23 · 第六十一轮：A-07 完整 PTY 档（portable-pty 常驻 shell + xterm，含 GUI 验收）
+
+**目标**：把 A-07 从「一命令一进程」轻量档升级为完整 PTY：常驻 shell、stdin、resize、交互式程序与真实 ANSI。实现口径对照 ZCode `packages/services/src/terminal/terminalService.ts` 与 `packages/ui/src/terminal/TerminalSession.tsx`；按用户决策采用「关闭抽屉保活、显式关终端页签才杀进程」的生命周期。
+
+### 变更
+
+1. **后端 PTY 核心（`terminal.rs` 重写）**：新增 `portable-pty 0.9`；删除轻量档 `terminal_run / terminal_kill / TerminalHandle / terminal_runs`，改为 `PtyHub`（id → `PtySession`：writer / master / killer / pid / Unix 进程组 / Channel）+ `terminal_open / terminal_write / terminal_resize / terminal_close` 四 IPC。`started` 事件先于任何 data（携带会话 id，且会话在发送前已登记进注册表），保证前端能及时回写 xterm 的 DSR（`ESC[6n`）应答，避免 PowerShell 等光标位置卡死；数据以 base64 原始字节直通，后端不剥 ANSI，由 xterm 按流解码。
+2. **shell / env / 安全边界**：候选链对齐 ZCode——Windows `pwsh.exe → powershell.exe → %ComSpec% → cmd.exe`，Unix `$SHELL → /bin/zsh → /bin/bash → /bin/sh`（PATH / PATHEXT / 可执行位校验）；`TERM=xterm-256color`、`COLORTERM=truecolor`，Unix C/POSIX locale 补 `C.UTF-8`。cwd 复用 `resolve_cwd_in_roots`（项目根 / 无项目会话 scratch，canonicalize 包含校验），只校验启动目录；终端命令仍不走智能体审批。
+3. **读线程与退出**：独立读线程 16 KiB 一块推送；`powershell.exe` 套 ZCode 同款 `ESC[40m → ESC[49m` 跨块修正；Channel 发送失败视为面板销毁，结束进程树；wait 线程在 shell 退出后最多等 5s 让读端排空再发 `exit`，避免最后一屏输出晚于退出事件；`terminal_close` 先 `taskkill /T`（Windows）/ 进程组 SIGKILL（Unix）再 `ChildKiller.kill`。`db_delete_session` 与 `RunEvent::Exit` 分别按会话 / 全量清理，`PtyHub::Drop` 兜底；下一次 `terminal_open` 清理 WebView reload 留下的空壳会话。
+4. **前端 xterm（新 `components/chat/terminal-panel.tsx`）**：`@xterm/xterm 5.5` + `@xterm/addon-fit 0.10`；先 `term.open` + `fit` 再 open PTY，`onData → terminal_write`，data → base64 解码 → `term.write(Uint8Array)`；`ResizeObserver` + 200ms 尾随节流 + `lib/terminal.ts::createTerminalResizeQueue`（同尺寸去重 / 单飞 / 尾随最新值）同步 cols/rows；主题从 CSS 变量读取并用 canvas 规范化，`MutationObserver` 跟随明暗切换；Ctrl/Cmd+C 有选区复制、无选区交 xterm 发 `\x03`；状态栏含 shell / 启动目录 / 运行状态与清屏 / 停止 / 重启。
+5. **抽屉生命周期与快捷键**：`chat-view.tsx` 合并全屏 / 常规两个抽屉分支（切换不重挂 `SessionDrawer`），有终端页签时关闭抽屉改为隐藏挂载 → PTY 与滚动历史保活；关闭终端页签 / 切换会话 / 离开会话页 / 删除会话 / 退出应用才结束。`Ctrl + 反引号` 递增 `terminalFocusSeq` 聚焦 xterm；终端聚焦时 Ctrl+T 不再抢浏览器页签；关闭抽屉同时退出全屏，修复全屏下关抽屉留下空白页。终端页签标题由「powershell」改为「终端」。
+6. **测试**：Rust 新增 6 项（尺寸钳制 / Windows verbatim cwd 前缀剥离 / PowerShell 重绘跨块 / shell 候选链 / shell 可用性 / PTY 冒烟含 DSR 应答）；前端新增 `lib/terminal.test.ts` 10 项（尺寸钳制 / base64 解码 / 退出文案 / shell 名 / resize 队列去重与单飞）。轻量档专用的 `command::run_streaming` 收缩为 `#[cfg(test)]` 辅助，保留其输出 / 取消测试。
+7. **验收反馈修复（2026-12-23）**：Windows `canonicalize()` 返回的 `\\?\` / `\\?\UNC\` 扩展路径前缀被直接当作 PTY 启动目录，PowerShell 提示符与状态栏显示 `Microsoft.PowerShell.Core\FileSystem::\\?\D:\...`。新增 `terminal.rs::strip_verbatim_prefix` 在启动前转为普通路径（cwd 已完成工作区包含校验），UNC 还原为 `\\server\share`；补单测覆盖 verbatim / UNC / 普通路径。
+
+### 验证
+
+- 后端：`cargo check --lib` 0 警告；`cargo test --lib` **362 passed / 4 ignored**（含新增 terminal 6 项与既有 `run_streaming` 2 项）。
+- 前端：`npm run typecheck` 0 错误；`npm run lint` 0/0；`npm test` **24 files / 194 passed**；`npm run build` 通过。
+- **GUI 验收（2026-12-23 用户实测通过）**（`npm run tauri:dev`）：PowerShell 提示符 / 颜色正常且 `\\?\` 前缀已剥离（显示 `D:\Work\SP`）；`cd` / 环境变量跨命令保留；REPL 与交互式程序可用；Ctrl+C / 选区复制正常；抽屉拖拽与全屏 resize 同步；关闭抽屉保活、重开历史仍在；关页签 / 切会话 / 删会话的进程树清理正常；明暗主题跟随；中文输出正常。
+
+### 待办
+
+- 已收口；多终端页签 / shell 选择 / 远程 SSH 等增强按需另立任务。
 
 ## 2026-12-23 · 第六十轮：设置页大屏适配（分档列宽 / 宽屏多栏 / 高度伸缩 / 弹窗档位）
 
@@ -224,7 +353,7 @@
 
 ### 待办
 
-- A-14 已收口（2026-12-23 含 GUI 验收）；下一项按需（P3：A-15 自动更新、B-08 / B-09 等）。
+- A-14 已收口（2026-12-23 含 GUI 验收）；下一项按需（P3：B-08 / B-09 等）。
 
 ## 2026-12-23 · 第五十六轮：A-25 收口——数据备份入口 + 供应商 / 模型配置审计
 
@@ -261,7 +390,7 @@
 
 ### 待办
 
-- A-25 已收口（2026-12-23）；下一项按需（P3：B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 / A-15 等）。
+- A-25 已收口（2026-12-23）；下一项按需（P3：B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 等）。
 
 ## 2026-12-23 · 第五十五轮：子代理 UI 缺陷修复（时长 / 叙述归位 / 过程步骤补全）（2026-12-23 含 GUI 验收）
 
@@ -302,7 +431,7 @@
 ### 待办
 
 - B-07 已收口（2026-12-23）。
-- 下一项：按需（其余 P3：B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 / A-15 等）。
+- 下一项：按需（其余 P3：B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 等）。
 
 ## 2026-12-23 · 第五十四轮：子代理 UI 重构（会话内单行摘要 + 抽屉详情 + 活动条）+ 专家移除残留收口
 
@@ -326,7 +455,7 @@
 ### 待办（下轮）
 
 - GUI 验收（todo B-07）：并行两个子代理只出现两行摘要 + 活动条；点摘要行 → 抽屉选中并显示完整过程/报告；完成后行变「已完成 + 耗时」仍可回看；失败行下显示原因；审批卡仍在行下可见；续接后抽屉内逐轮累积正确。（2026-12-23 随第五十五轮 GUI 验收通过，B-07 已收口。）
-- 下一项：按需（B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 / A-15 等）。
+- 下一项：按需（B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 等）。
 
 ## 2026-12-23 · 第五十三轮：移除专家（领域 Agent）功能（全部前后端清理）
 
@@ -404,7 +533,7 @@
 ### 待办（下轮）
 
 - GUI 验收（见 todo B-07）：并行调研 A/B 两库 → 两个子代理并发、父会话收到两份汇总；停止 / 续接 / parked / 审批透传 / 专属模型生效 / 等待期间侧栏呼吸点持续。
-- 下一项：按需（B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 / A-15 等）。
+- 下一项：按需（B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 等）。
 
 ## 2026-12-22 · 第五十一轮：浏览器面板真实化（B-26，2026-12-22 含 GUI 验收）
 
@@ -455,7 +584,7 @@
 
 ### 待办（下轮）
 
-- 下一项：按需（其余 P3：B-07 / B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 / A-15 等）。
+- 下一项：按需（其余 P3：B-07 / B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 等）。
 
 ## 2026-12-22 · 第五十轮：后台命令 + 后台任务（B-06，2026-12-22 含 GUI 验收）
 
@@ -507,7 +636,7 @@
 ### 待办（下轮）
 
 - B-06 已收口（2026-12-22）。
-- 下一项：按需（其余 P3：B-07 / B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 / A-15 等）。
+- 下一项：按需（其余 P3：B-07 / B-08 / B-09 / B-14 / B-15 / B-17 / B-19 / B-20 / B-23 / B-27、A-14 等）。
 
 ## 2026-12-22 · 第四十九轮：定时任务（B-24，含可视化排程修订，2026-12-22 含 GUI 验收）
 

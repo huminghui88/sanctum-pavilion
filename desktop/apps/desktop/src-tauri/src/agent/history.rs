@@ -7,25 +7,140 @@
 //!   连续工具结果折叠进同一条 user 消息（`tool_result` 块 + 紧随的 text 块）；
 //! - 中途的 system 消息（压缩摘要）归并进 system 字符串。
 //!
+//! 缓存锚点（B-08，对标 ZCode `context/builder.ts` + `provider-request-messages.ts`）：
+//! - system 拆稳定段 / 动态段 / 中途摘要：Anthropic 按 text 块发送，稳定段与动态段
+//!   打 `ephemeral` 缓存断点；OpenAI 兼容按稳定段在前拼成单条字符串（前缀自然命中）；
+//! - Anthropic 消息末尾打**滚动缓存断点**（最后一条非 system 消息的末尾块），
+//!   下一轮 / 下一步复用整段前缀。
+//!
 //! 投影是纯函数：每次请求从同一份历史重建，历史本身永远保持 provider 无关形态。
 
 use serde_json::{json, Value};
 
 use crate::net::{ModelMessage, ToolSpec};
 
-/// 分离 system 消息（前置 prompt + 中途压缩摘要合并；返回剩余非 system 消息）
-pub fn split_system(messages: &[ModelMessage]) -> (String, Vec<ModelMessage>) {
-    let mut system_parts: Vec<String> = Vec::new();
+/// system 投影三部分（B-08）：稳定段 / 动态段 / 中途 system（压缩摘要等）
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SystemProjection {
+    /// 稳定 system（跨轮字节一致；Anthropic 打缓存断点）
+    pub stable: String,
+    /// 动态 system（逐轮可变；Anthropic 打缓存断点）
+    pub dynamic: String,
+    /// 中途 system（压缩摘要；并入 system 尾部，不单独打缓存断点）
+    pub mid: String,
+}
+
+impl SystemProjection {
+    /// OpenAI 兼容：单条 system 字符串（稳定段在前，动态段 / 摘要追加在后，
+    /// 供应商按前缀稳定性自然命中）。
+    pub fn openai_text(&self) -> String {
+        [&self.stable, &self.dynamic, &self.mid]
+            .iter()
+            .filter(|part| !part.trim().is_empty())
+            .map(|part| part.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    /// Anthropic：system 数组。每段自带左边界（`\n\n`，对标 ZCode「每个后续
+    /// block 自带左边界」），稳定 / 动态段带 `ephemeral` 缓存断点；中途摘要
+    /// 不带断点（滚动断点已覆盖整段前缀，避免耗尽 4 个断点额度）。
+    pub fn anthropic_blocks(&self) -> Vec<Value> {
+        let mut blocks = Vec::new();
+        if !self.stable.trim().is_empty() {
+            blocks.push(json!({
+                "type": "text",
+                "text": self.stable,
+                "cache_control": { "type": "ephemeral" },
+            }));
+        }
+        if !self.dynamic.trim().is_empty() {
+            blocks.push(json!({
+                "type": "text",
+                "text": format!("\n\n{}", self.dynamic),
+                "cache_control": { "type": "ephemeral" },
+            }));
+        }
+        if !self.mid.trim().is_empty() {
+            blocks.push(json!({
+                "type": "text",
+                "text": format!("\n\n{}", self.mid),
+            }));
+        }
+        blocks
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.stable.trim().is_empty() && self.dynamic.trim().is_empty() && self.mid.trim().is_empty()
+    }
+}
+
+/// 分离 system 消息（稳定段 / 动态段 / 中途摘要；返回剩余非 system 消息）
+pub fn split_system(messages: &[ModelMessage]) -> (SystemProjection, Vec<ModelMessage>) {
+    let mut parts = SystemProjection::default();
+    let mut stable_parts: Vec<String> = Vec::new();
+    let mut dynamic_parts: Vec<String> = Vec::new();
+    let mut mid_parts: Vec<String> = Vec::new();
     let mut rest = Vec::new();
     for message in messages {
         match message {
-            ModelMessage::System { content } if !content.trim().is_empty() => {
-                system_parts.push(content.clone());
+            ModelMessage::StableSystem { content } if !content.trim().is_empty() => {
+                stable_parts.push(content.clone());
             }
+            ModelMessage::DynamicSystem { content } if !content.trim().is_empty() => {
+                dynamic_parts.push(content.clone());
+            }
+            ModelMessage::System { content } if !content.trim().is_empty() => {
+                mid_parts.push(content.clone());
+            }
+            ModelMessage::StableSystem { .. }
+            | ModelMessage::DynamicSystem { .. }
+            | ModelMessage::System { .. } => {}
             other => rest.push(other.clone()),
         }
     }
-    (system_parts.join("\n\n"), rest)
+    parts.stable = stable_parts.join("\n\n");
+    parts.dynamic = dynamic_parts.join("\n\n");
+    parts.mid = mid_parts.join("\n\n");
+    (parts, rest)
+}
+
+/// 给最后一条消息的末尾内容块打 `ephemeral` 缓存断点（Anthropic 滚动断点）。
+/// 字符串 content 提升为 text 块数组；思考块不接受 `cache_control`（Anthropic
+/// 仅支持 text / image / document / tool_use / tool_result），遇到时向前找
+/// 最近一个可标记块；找不到可标记块则本请求不打断点。
+pub fn apply_rolling_cache_breakpoint(messages: &mut [Value]) {
+    let Some(last) = messages.last_mut() else {
+        return;
+    };
+    match last.get_mut("content") {
+        Some(Value::String(text)) => {
+            let text = text.clone();
+            last["content"] = json!([{
+                "type": "text",
+                "text": text,
+                "cache_control": { "type": "ephemeral" },
+            }]);
+        }
+        Some(Value::Array(blocks)) => {
+            if let Some(block) = blocks
+                .iter_mut()
+                .rev()
+                .find(|block| block.is_object() && cache_control_supported(block))
+            {
+                block["cache_control"] = json!({ "type": "ephemeral" });
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Anthropic 允许 `cache_control` 的块类型（思考块 / 红思块不允许）
+fn cache_control_supported(block: &Value) -> bool {
+    !matches!(
+        block.get("type").and_then(Value::as_str),
+        Some("thinking") | Some("redacted_thinking")
+    )
 }
 
 /* ============ OpenAI 兼容（chat/completions） ============ */
@@ -52,7 +167,9 @@ pub fn project_messages_openai(messages: &[ModelMessage]) -> Vec<Value> {
     let mut out = Vec::new();
     for message in messages {
         match message {
-            ModelMessage::System { .. } => {}
+            ModelMessage::StableSystem { .. }
+            | ModelMessage::DynamicSystem { .. }
+            | ModelMessage::System { .. } => {}
             ModelMessage::User { content } => {
                 out.push(json!({ "role": "user", "content": content }));
             }
@@ -121,7 +238,9 @@ pub fn project_messages_anthropic(messages: &[ModelMessage]) -> Vec<Value> {
     let mut index = 0usize;
     while index < messages.len() {
         match &messages[index] {
-            ModelMessage::System { .. } => {
+            ModelMessage::StableSystem { .. }
+            | ModelMessage::DynamicSystem { .. }
+            | ModelMessage::System { .. } => {
                 index += 1;
             }
             ModelMessage::User { content } => {
@@ -400,8 +519,105 @@ mod tests {
             ModelMessage::User { content: "你好".into() },
         ];
         let (system, rest) = split_system(&messages);
-        assert_eq!(system, "压缩摘要");
+        assert_eq!(system.mid, "压缩摘要");
+        assert!(system.stable.is_empty());
+        assert!(system.dynamic.is_empty());
         assert_eq!(rest.len(), 1);
+    }
+
+    /// B-08：稳定段 / 动态段 / 中途摘要分开投影；Anthropic 只给前两段打缓存断点，
+    /// OpenAI 兼容按稳定段在前的顺序拼成单条字符串。
+    #[test]
+    fn system_projection_splits_cache_segments() {
+        let messages = vec![
+            ModelMessage::StableSystem { content: "稳定".into() },
+            ModelMessage::DynamicSystem { content: "动态".into() },
+            ModelMessage::User { content: "你好".into() },
+            ModelMessage::System { content: "压缩摘要".into() },
+        ];
+        let (system, rest) = split_system(&messages);
+        assert_eq!(system.stable, "稳定");
+        assert_eq!(system.dynamic, "动态");
+        assert_eq!(system.mid, "压缩摘要");
+        assert_eq!(rest.len(), 1, "非 system 消息原序保留");
+
+        // OpenAI：单条字符串，稳定段在最前（前缀稳定 → 供应商自然命中）
+        assert_eq!(system.openai_text(), "稳定\n\n动态\n\n压缩摘要");
+
+        // Anthropic：三块均自带左边界；稳定 / 动态带 ephemeral，摘要有边界无断点
+        let blocks = system.anthropic_blocks();
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[0]["text"], "稳定");
+        assert_eq!(blocks[0]["cache_control"], json!({ "type": "ephemeral" }));
+        assert_eq!(blocks[1]["text"], "\n\n动态");
+        assert_eq!(blocks[1]["cache_control"], json!({ "type": "ephemeral" }));
+        assert_eq!(blocks[2]["text"], "\n\n压缩摘要");
+        assert!(blocks[2].get("cache_control").is_none());
+
+        // 空段不产生空 block
+        let (only_stable, _) = split_system(&[ModelMessage::StableSystem { content: "只有稳定".into() }]);
+        assert_eq!(only_stable.anthropic_blocks().len(), 1);
+        assert_eq!(only_stable.openai_text(), "只有稳定");
+        assert!(SystemProjection::default().anthropic_blocks().is_empty());
+        assert!(SystemProjection::default().is_empty());
+    }
+
+    /// B-08：滚动缓存断点挂在最后一条消息的末尾块——字符串 content 提升为
+    /// text 块数组，块数组则在最后一个块上打标记；空消息不动。
+    #[test]
+    fn rolling_cache_breakpoint_moves_to_last_block() {
+        let mut wire = vec![
+            json!({ "role": "user", "content": "第一条" }),
+            json!({ "role": "assistant", "content": [{ "type": "text", "text": "回答" }] }),
+            json!({ "role": "user", "content": "最后一条" }),
+        ];
+        apply_rolling_cache_breakpoint(&mut wire);
+        // 前面的消息不受影响
+        assert_eq!(wire[0]["content"], "第一条");
+        assert!(wire[1]["content"][0].get("cache_control").is_none());
+        // 最后一条提升为块数组并带断点
+        assert_eq!(wire[2]["content"].as_array().unwrap().len(), 1);
+        assert_eq!(wire[2]["content"][0]["text"], "最后一条");
+        assert_eq!(wire[2]["content"][0]["cache_control"], json!({ "type": "ephemeral" }));
+
+        // 最后一条本来就是块数组：断点落在末尾块（如 tool_result 折叠消息）
+        let mut folded = vec![json!({
+            "role": "user",
+            "content": [
+                { "type": "tool_result", "tool_use_id": "c1", "content": "结果" },
+                { "type": "text", "text": "追加" },
+            ],
+        })];
+        apply_rolling_cache_breakpoint(&mut folded);
+        assert!(folded[0]["content"][0].get("cache_control").is_none());
+        assert_eq!(folded[0]["content"][1]["cache_control"], json!({ "type": "ephemeral" }));
+
+        // 空数组 / 空历史不 panic
+        let mut empty = vec![json!({ "role": "user", "content": [] })];
+        apply_rolling_cache_breakpoint(&mut empty);
+        let mut none: Vec<Value> = Vec::new();
+        apply_rolling_cache_breakpoint(&mut none);
+
+        // 思考块不接受 cache_control：断点前移到最近的可标记块（无则跳过）
+        let mut thinking_tail = vec![json!({
+            "role": "assistant",
+            "content": [
+                { "type": "text", "text": "说明" },
+                { "type": "thinking", "thinking": "思考", "signature": "s" },
+            ],
+        })];
+        apply_rolling_cache_breakpoint(&mut thinking_tail);
+        assert_eq!(
+            thinking_tail[0]["content"][0]["cache_control"],
+            json!({ "type": "ephemeral" })
+        );
+        assert!(thinking_tail[0]["content"][1].get("cache_control").is_none());
+        let mut thinking_only = vec![json!({
+            "role": "assistant",
+            "content": [{ "type": "thinking", "thinking": "思考", "signature": "s" }],
+        })];
+        apply_rolling_cache_breakpoint(&mut thinking_only);
+        assert!(thinking_only[0]["content"][0].get("cache_control").is_none());
     }
 
     #[test]

@@ -414,52 +414,55 @@ export function subagentList(sessionId: string): Promise<SubagentListItem[]> {
   return invoke<SubagentListItem[]>("subagent_list", { sessionId })
 }
 
-/* ============ 终端面板（A-07：一命令一进程 + 流式输出 + 终止） ============ */
+/* ============ 终端面板（A-07：完整 PTY 常驻 shell + xterm） ============ */
 
 export type TerminalEvent =
-  | { kind: "started"; runId: string; cwd: string }
-  | { kind: "output"; stream: "stdout" | "stderr"; data: string }
-  | {
-      kind: "exit"
-      exitCode: number | null
-      timedOut: boolean
-      cancelled: boolean
-      truncated: boolean
-      elapsedMs: number
-    }
+  /** 会话已启动：保证先于任何 data 到达，前端据此把 xterm 应答写回 PTY */
+  | { kind: "started"; id: string; cwd: string; shell: string }
+  /** PTY 原始输出（base64）：xterm 自行处理 UTF-8 / ANSI / 光标 */
+  | { kind: "data"; data: string }
+  | { kind: "exit"; exitCode: number | null; signal: string | null }
+  | { kind: "error"; message: string }
 
-export type TerminalRunInput = {
+export type TerminalOpenInput = {
   sessionId: string
   workspaceRoots: string[]
-  command: string
   cwd?: string
-  /** 缺省 / 0 = 不限时；显式值由后端钳制到 5s–2h */
-  timeoutMs?: number
+  cols: number
+  rows: number
 }
 
-export type TerminalRunResult = {
-  runId: string
+export type TerminalOpenResult = {
+  id: string
   cwd: string
-  exitCode: number | null
-  timedOut: boolean
-  cancelled: boolean
-  truncated: boolean
-  elapsedMs: number
+  shell: string
+  pid: number | null
+  platform: "windows" | "unix"
 }
 
-/** 运行终端命令：事件经 Channel 实时推送，Promise 在进程结束后返回结果 */
-export function terminalRun(
-  input: TerminalRunInput,
+/** 启动常驻 PTY：事件经 Channel 持续推送，Promise 在 shell 启动后返回会话信息 */
+export function terminalOpen(
+  input: TerminalOpenInput,
   onEvent: (event: TerminalEvent) => void
-): Promise<TerminalRunResult> {
+): Promise<TerminalOpenResult> {
   const channel = new Channel<TerminalEvent>()
   channel.onmessage = onEvent
-  return invoke<TerminalRunResult>("terminal_run", { input, onEvent: channel })
+  return invoke<TerminalOpenResult>("terminal_open", { input, onEvent: channel })
 }
 
-/** 终止终端命令（结束进程树）；false = 该 run 已结束 / 不存在 */
-export function terminalKill(runId: string): Promise<boolean> {
-  return invoke<boolean>("terminal_kill", { runId })
+/** 写入 stdin（xterm onData 原样转发） */
+export function terminalWrite(id: string, data: string): Promise<void> {
+  return invoke<void>("terminal_write", { id, data })
+}
+
+/** 同步 PTY 尺寸（xterm FitAddon 计算出的 cols/rows） */
+export function terminalResize(id: string, cols: number, rows: number): Promise<void> {
+  return invoke<void>("terminal_resize", { id, cols, rows })
+}
+
+/** 结束 shell 与子进程树；false = 会话已不存在 */
+export function terminalClose(id: string): Promise<boolean> {
+  return invoke<boolean>("terminal_close", { id })
 }
 
 /* ============ 项目工作区（真实文件清单 / 内容预览） ============ */

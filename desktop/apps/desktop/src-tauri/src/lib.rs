@@ -43,8 +43,10 @@ pub const SUBAGENT_EVENT: &str = "subagent-event";
 pub struct AppState {
     /// 智能体轮次 / 工具执行共用的运行时切片（子代理后台轮按值克隆，B-07）
     runtime: agent::TurnRuntime,
-    /// 进行中的终端命令（runId → 取消句柄；A-07；终端面板专属，不进子代理切片）
-    pub terminal_runs: Mutex<HashMap<String, terminal::TerminalHandle>>,
+    /// 常驻 PTY 终端注册表（A-07；终端面板专属，不进子代理切片）。
+    /// Arc 使 `terminal_open` 能在读线程启动前把会话登记进注册表，
+    /// 避免前端收到 started 后立刻写回 DSR 应答时查不到会话。
+    pub terminal: Arc<terminal::PtyHub>,
 }
 
 impl std::ops::Deref for AppState {
@@ -152,8 +154,9 @@ fn bootstrap_state() -> (AppState, std::path::PathBuf) {
             browser: Arc::new(browser::BrowserBridge::new()),
             mcp: Arc::new(mcp::McpPool::new()),
             subagents: Arc::new(agent::subagent::SubagentHub::new()),
+            session_control: Arc::new(agent::session_control::SessionControlBridge::new()),
         },
-        terminal_runs: Mutex::new(HashMap::new()),
+        terminal: Arc::new(terminal::PtyHub::new()),
     };
     (state, webview_dir)
 }
@@ -211,8 +214,10 @@ pub fn run() {
             commands::agent_stop_subagent,
             commands::agent_send_to_subagent,
             commands::subagent_list,
-            terminal::terminal_run,
-            terminal::terminal_kill,
+            terminal::terminal_open,
+            terminal::terminal_write,
+            terminal::terminal_resize,
+            terminal::terminal_close,
             commands::app_cache_dir,
             commands::storage_info,
             commands::storage_migrate,
@@ -250,6 +255,7 @@ pub fn run() {
             browser::browser_panel_reload,
             browser::browser_panel_history,
             browser::browser_panel_reset,
+            agent::session_control::session_control_reply,
             preview::html_preview_publish,
             crash::crash_status,
             crash::debug_crash,
@@ -274,6 +280,8 @@ pub fn run() {
             };
             // B-26：浏览器桥需要主窗口句柄（截图 / 导航事件都经主 WebView）
             state.browser.attach(app.handle().clone());
+            // B-15：会话控制桥同样经主 WebView 执行目标会话轮次
+            state.session_control.attach(app.handle().clone());
             // B-07：子代理事件广播需要 AppHandle；后台任务完成回调把 parked
             // 子代理唤醒（闭包持运行时切片，独立于 AppState 借用）
             state.subagents.attach(app.handle().clone());
@@ -332,6 +340,8 @@ pub fn run() {
             let state = app_handle.state::<AppState>();
             state.background.shutdown_all();
             state.subagents.shutdown_all();
+            // A-07：常驻 PTY shell 随应用退出结束（关窗隐藏到托盘时继续保留）
+            state.terminal.shutdown_all();
         }
     });
 }

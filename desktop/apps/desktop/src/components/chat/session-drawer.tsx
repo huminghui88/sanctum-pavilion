@@ -28,7 +28,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Square,
   SquareTerminal,
   Workflow,
   X,
@@ -60,6 +59,7 @@ import { HtmlPreviewFrame, HtmlPreviewView } from "@/components/doc/html-preview
 import { useHtmlPreviewUrl } from "@/lib/html-preview"
 import { WorkspaceFileBrowser } from "@/components/workbench/workspace-tree"
 import { SubagentSessionPanel } from "./subagent-session-panel"
+import { TerminalPanel } from "./terminal-panel"
 import { useResponsiveMode } from "./panel-header"
 import { useToast } from "@/components/toast"
 import { listen } from "@tauri-apps/api/event"
@@ -72,8 +72,6 @@ import {
   browserPanelReload,
   browserPanelReset,
   fsRevealFile,
-  terminalKill,
-  terminalRun,
 } from "@/lib/tauri"
 import {
   overlayOcclusionSnapshot,
@@ -164,7 +162,7 @@ const TOOL_META: Record<
   },
   terminal: {
     label: "新建终端",
-    tabLabel: "powershell",
+    tabLabel: "终端",
     desc: "在会话工作区运行命令",
     shortcut: "Ctrl + `",
   },
@@ -473,395 +471,6 @@ function FilesPanel({
             ))}
           </ul>
         )}
-      </div>
-    </div>
-  )
-}
-
-/** 终端面板（A-07）：用户输入的命令真实执行，输出经 Channel 流式呈现。
- *  轻量档：每条命令一个进程，不做 PTY / stdin 交互；停止会结束进程树。 */
-function TerminalPanel({
-  sessionId,
-  workspaceRoots,
-  path,
-  active = true,
-}: {
-  /** 会话 id（无项目会话用它定位 scratch）；项目级文件抽屉为空时仅在项目根内执行 */
-  sessionId?: string
-  workspaceRoots: string[]
-  /** 初始提示符目录（项目主目录；无项目时为空，后端使用会话 scratch） */
-  path: string | null
-  /** 页签可见时才吸底滚动（隐藏时 display:none 的高度为 0） */
-  active?: boolean
-}) {
-  type TerminalBlock = {
-    id: number
-    kind: "command" | "stdout" | "stderr" | "meta" | "error"
-    text: string
-  }
-  const OUTPUT_LIMIT = 512 * 1024
-  const [blocks, setBlocks] = React.useState<TerminalBlock[]>([])
-  const [input, setInput] = React.useState("")
-  const [running, setRunning] = React.useState(false)
-  const [cwd, setCwd] = React.useState<string | null>(null)
-  const [history, setHistory] = React.useState<string[]>([])
-  const blockIdRef = React.useRef(0)
-  const outputCharsRef = React.useRef(0)
-  const capNotifiedRef = React.useRef(false)
-  const runIdRef = React.useRef<string | null>(null)
-  const runningRef = React.useRef(false)
-  const historyIndexRef = React.useRef(-1)
-  const scrollRef = React.useRef<HTMLDivElement>(null)
-  const panelRef = React.useRef<HTMLDivElement>(null)
-  const inputRef = React.useRef<HTMLInputElement>(null)
-  const stickRef = React.useRef(true)
-
-  const prompt = `PS ${cwd ?? path ?? "临时工作区"}>`
-  const nextBlockId = () => {
-    blockIdRef.current += 1
-    return blockIdRef.current
-  }
-
-  React.useEffect(() => {
-    if (!active) {
-      return
-    }
-    const el = scrollRef.current
-    if (el && stickRef.current) {
-      el.scrollTop = el.scrollHeight
-    }
-  }, [blocks, active])
-
-  // 关闭抽屉 / 切换会话时终止运行中的命令（key 由调用方按 sessionId 重建）
-  React.useEffect(
-    () => () => {
-      const runId = runIdRef.current
-      if (runId) {
-        void terminalKill(runId).catch(() => {})
-      }
-    },
-    []
-  )
-
-  const stop = React.useCallback(() => {
-    const runId = runIdRef.current
-    if (!runId) {
-      return
-    }
-    void terminalKill(runId).catch((error: unknown) => {
-      setBlocks((current) => [
-        ...current,
-        {
-          id: nextBlockId(),
-          kind: "error",
-          text: `停止命令失败：${error instanceof Error ? error.message : String(error)}`,
-        },
-      ])
-    })
-  }, [])
-
-  // 运行中 Ctrl+C：有文本选区时交给复制，否则终止进程树
-  React.useEffect(() => {
-    if (!running) {
-      return undefined
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (!event.ctrlKey || event.altKey || event.metaKey) {
-        return
-      }
-      if (event.key.toLowerCase() !== "c") {
-        return
-      }
-      // 只在终端面板内响应，避免用户在其他输入框复制时误停命令
-      if (!panelRef.current?.contains(document.activeElement)) {
-        return
-      }
-      const selection = window.getSelection()
-      if (selection && !selection.isCollapsed) {
-        return
-      }
-      event.preventDefault()
-      stop()
-    }
-    window.addEventListener("keydown", handleKeyDown)
-    return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [running, stop])
-
-  const appendChunk = (kind: "stdout" | "stderr", text: string) => {
-    if (!text) {
-      return
-    }
-    if (outputCharsRef.current >= OUTPUT_LIMIT) {
-      if (!capNotifiedRef.current) {
-        capNotifiedRef.current = true
-        setBlocks((current) => [
-          ...current,
-          { id: nextBlockId(), kind: "meta", text: "输出超过 512 KB，后续内容已省略（clear 后重试）" },
-        ])
-      }
-      return
-    }
-    const room = OUTPUT_LIMIT - outputCharsRef.current
-    const data = text.length > room ? text.slice(0, room) : text
-    outputCharsRef.current += data.length
-    setBlocks((current) => {
-      const last = current[current.length - 1]
-      if (last && last.kind === kind) {
-        return [...current.slice(0, -1), { ...last, text: last.text + data }]
-      }
-      return [...current, { id: nextBlockId(), kind, text: data }]
-    })
-    if (data.length < text.length && !capNotifiedRef.current) {
-      capNotifiedRef.current = true
-      setBlocks((current) => [
-        ...current,
-        { id: nextBlockId(), kind: "meta", text: "输出超过 512 KB，后续内容已省略（clear 后重试）" },
-      ])
-    }
-  }
-
-  const submit = () => {
-    const raw = input
-    const command = raw.trim()
-    if (!command) {
-      setInput("")
-      return
-    }
-    if (runningRef.current) {
-      setBlocks((current) => [
-        ...current,
-        { id: nextBlockId(), kind: "meta", text: "命令运行中，请先停止或等待结束" },
-      ])
-      return
-    }
-    if (!sessionId && workspaceRoots.length === 0) {
-      setBlocks((current) => [
-        ...current,
-        {
-          id: nextBlockId(),
-          kind: "error",
-          text: "当前没有可用的工作区：请先关联项目目录，或在会话内使用终端（无项目会话使用会话临时工作区）。",
-        },
-      ])
-      return
-    }
-    setInput("")
-    setHistory((current) => [...current, raw].slice(-100))
-    historyIndexRef.current = -1
-    if (command.toLowerCase() === "clear") {
-      setBlocks([])
-      outputCharsRef.current = 0
-      capNotifiedRef.current = false
-      return
-    }
-    if (command.toLowerCase() === "help") {
-      setBlocks((current) => [
-        ...current,
-        { id: nextBlockId(), kind: "command", text: `$ ${command}` },
-        {
-          id: nextBlockId(),
-          kind: "meta",
-          text: "输入任意命令回车执行：每条命令独立进程，cd / 环境变量不跨命令保留；clear 清屏；运行中点停止或 Ctrl+C 终止进程树。",
-        },
-      ])
-      return
-    }
-
-    setBlocks((current) => [
-      ...current,
-      { id: nextBlockId(), kind: "command", text: `$ ${command}` },
-    ])
-    outputCharsRef.current = 0
-    capNotifiedRef.current = false
-    runningRef.current = true
-    setRunning(true)
-    runIdRef.current = null
-    stickRef.current = true
-
-    let settled = false
-    const settle = (data: {
-      exitCode: number | null
-      timedOut: boolean
-      cancelled: boolean
-      truncated: boolean
-      elapsedMs: number
-    }) => {
-      if (settled) {
-        return
-      }
-      settled = true
-      runIdRef.current = null
-      runningRef.current = false
-      setRunning(false)
-      const status = data.cancelled
-        ? "已停止"
-        : data.timedOut
-          ? "已超时终止"
-          : data.exitCode === null
-            ? "进程结束（无退出码）"
-            : `退出码 ${data.exitCode}`
-      const elapsed = (data.elapsedMs / 1000).toFixed(2)
-      const truncated = data.truncated ? " · 输出已截断" : ""
-      setBlocks((current) => [
-        ...current,
-        { id: nextBlockId(), kind: "meta", text: `[${status} · ${elapsed}s${truncated}]` },
-      ])
-    }
-
-    void terminalRun(
-      { sessionId: sessionId ?? "", workspaceRoots, command },
-      (event) => {
-        if (event.kind === "started") {
-          runIdRef.current = event.runId
-          setCwd(event.cwd)
-          return
-        }
-        if (event.kind === "output") {
-          appendChunk(event.stream, event.data)
-          return
-        }
-        settle(event)
-      }
-    )
-      .then(settle)
-      .catch((error: unknown) => {
-        if (settled) {
-          return
-        }
-        settled = true
-        runIdRef.current = null
-        runningRef.current = false
-        setRunning(false)
-        setBlocks((current) => [
-          ...current,
-          {
-            id: nextBlockId(),
-            kind: "error",
-            text: `命令启动失败：${error instanceof Error ? error.message : String(error)}`,
-          },
-        ])
-      })
-  }
-
-  const navigateHistory = (direction: -1 | 1) => {
-    if (history.length === 0) {
-      return
-    }
-    const current = historyIndexRef.current
-    if (direction < 0) {
-      const next = current < 0 ? history.length - 1 : Math.max(0, current - 1)
-      historyIndexRef.current = next
-      setInput(history[next] ?? "")
-      return
-    }
-    if (current < 0) {
-      return
-    }
-    const next = current + 1
-    if (next >= history.length) {
-      historyIndexRef.current = -1
-      setInput("")
-      return
-    }
-    historyIndexRef.current = next
-    setInput(history[next] ?? "")
-  }
-
-  return (
-    <div ref={panelRef} className="flex min-h-0 flex-1 flex-col">
-      <div
-        ref={scrollRef}
-        onClick={() => inputRef.current?.focus()}
-        onScroll={() => {
-          const el = scrollRef.current
-          if (el) {
-            stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
-          }
-        }}
-        className="min-h-0 flex-1 cursor-text overflow-y-auto px-3.5 py-3 font-mono text-body-sm leading-relaxed"
-      >
-        {blocks.length === 0 ? (
-          <div className="space-y-1 text-text-3">
-            <p>终端命令直接在你的工作区执行（不经过智能体审批）。</p>
-            <p>每条命令独立进程：cd / 环境变量不跨命令保留；clear 清屏，help 查看说明。</p>
-          </div>
-        ) : null}
-        {blocks.map((block) =>
-          block.kind === "command" ? (
-            <p key={block.id} className="break-all whitespace-pre-wrap text-text-1">
-              <span className="text-text-3">{prompt}</span> {block.text}
-            </p>
-          ) : block.kind === "stdout" ? (
-            <pre key={block.id} className="break-all whitespace-pre-wrap text-text-2">
-              {block.text}
-            </pre>
-          ) : block.kind === "stderr" ? (
-            <pre key={block.id} className="break-all whitespace-pre-wrap text-warning">
-              {block.text}
-            </pre>
-          ) : (
-            <p
-              key={block.id}
-              className={cn(
-                "break-all whitespace-pre-wrap text-label",
-                block.kind === "error" ? "text-warning" : "text-text-3"
-              )}
-            >
-              {block.text}
-            </p>
-          )
-        )}
-      </div>
-      <div className="shrink-0 border-t border-border px-3.5 py-2">
-        <div className="flex items-center gap-1.5">
-          <span
-            className="max-w-[45%] shrink-0 truncate text-text-1"
-            title={cwd ?? path ?? "临时工作区"}
-          >
-            {prompt}
-          </span>
-          <input
-            ref={inputRef}
-            value={input}
-            onChange={(event) => setInput(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault()
-                submit()
-                return
-              }
-              if (event.key === "ArrowUp" && !event.altKey && !event.metaKey) {
-                event.preventDefault()
-                navigateHistory(-1)
-                return
-              }
-              if (event.key === "ArrowDown" && !event.altKey && !event.metaKey) {
-                event.preventDefault()
-                navigateHistory(1)
-              }
-            }}
-            placeholder={running ? "命令运行中…（可点停止或 Ctrl+C）" : "输入命令，Enter 执行"}
-            aria-label="终端命令输入"
-            spellCheck={false}
-            autoComplete="off"
-            className="min-w-0 flex-1 border-none bg-transparent text-text-1 caret-text-1 outline-none placeholder:text-text-3"
-          />
-          {running ? (
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label="停止终端命令"
-              title="停止命令（Ctrl+C）"
-              onClick={stop}
-              className="text-text-2"
-            >
-              <Square className="size-3.5" />
-            </Button>
-          ) : null}
-        </div>
-        <p className="mt-1 text-label text-text-3">
-          一命令一进程；cd / 环境变量不保留；终端命令不经智能体审批。
-        </p>
       </div>
     </div>
   )
@@ -1634,6 +1243,8 @@ export function SessionDrawer({
   activeTabId,
   browserNav,
   full = false,
+  visible = true,
+  focusSeq = 0,
   className,
   workspaceRoots,
   workspaceEntries,
@@ -1655,6 +1266,10 @@ export function SessionDrawer({
   browserNav?: BrowserNavRequest | null
   /** 抽屉全屏态（占掉会话页） */
   full?: boolean
+  /** 抽屉本身可见（关闭抽屉时保持挂载以保活 PTY 终端，仅隐藏内容） */
+  visible?: boolean
+  /** Ctrl + 反引号 聚焦信号（递增时聚焦终端） */
+  focusSeq?: number
   /** 外层容器控制宽度（常规 w-full / 全屏 h-full w-full） */
   className?: string
   /** 项目关联根目录（桌面端）：文件页签走文件树（多根先选根）；省略时回退 mock 平铺 */
@@ -1964,6 +1579,8 @@ export function SessionDrawer({
                 workspaceRoots={workspaceRoots ?? []}
                 path={workspacePath}
                 active={activeTab.tool === "terminal"}
+                visible={visible}
+                focusSeq={focusSeq}
               />
             </div>
           ) : null}

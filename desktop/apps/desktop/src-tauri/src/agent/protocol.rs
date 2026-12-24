@@ -294,6 +294,12 @@ pub struct WrittenFile {
 pub struct TurnUsage {
     pub input_tokens: i64,
     pub output_tokens: i64,
+    /// 最后一步的缓存命中输入 tokens（B-08：Anthropic `cache_read_input_tokens` /
+    /// OpenAI `prompt_tokens_details.cached_tokens`；未上报为 0）
+    pub cache_read_tokens: i64,
+    /// 最后一步写入缓存的输入 tokens（Anthropic `cache_creation_input_tokens`；
+    /// 其它协议为 0）
+    pub cache_write_tokens: i64,
     /// usage 缺失走估算
     pub approx: bool,
     /// 首步首 token 延迟（毫秒）
@@ -345,6 +351,8 @@ pub fn idle_turn_result() -> TurnResult {
         usage: TurnUsage {
             input_tokens: 0,
             output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
             approx: true,
             latency_ms: 0,
             breakdown: Vec::new(),
@@ -531,6 +539,8 @@ mod tests {
             usage: TurnUsage {
                 input_tokens: 1200,
                 output_tokens: 340,
+                cache_read_tokens: 1024,
+                cache_write_tokens: 128,
                 approx: false,
                 latency_ms: 800,
                 breakdown: vec![crate::agent::breakdown::ContextBreakdownItem {
@@ -553,6 +563,8 @@ mod tests {
         assert_eq!(value["content"], "已完成");
         assert_eq!(value["todos"][0]["status"], "completed");
         assert_eq!(value["usage"]["inputTokens"], 1200);
+        assert_eq!(value["usage"]["cacheReadTokens"], 1024);
+        assert_eq!(value["usage"]["cacheWriteTokens"], 128);
         assert_eq!(value["usage"]["approx"], false);
         assert_eq!(value["usage"]["breakdown"][0]["source"], "system");
         assert_eq!(value["usage"]["breakdown"][0]["chars"], 400);

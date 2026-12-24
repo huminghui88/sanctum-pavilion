@@ -10,6 +10,7 @@ import {
   BookOpen,
   Boxes,
   CalendarClock,
+  ChartColumn,
   Check,
   ChevronDown,
   Copy,
@@ -21,6 +22,7 @@ import {
   Info,
   Loader2,
   Lock,
+  MessagesSquare,
   Network,
   Palette,
   Pencil,
@@ -38,6 +40,7 @@ import {
 import { AutomationsPanel } from "@/components/settings/automation/automations-panel"
 import { DataBackupSection } from "@/components/settings/data-backup"
 import { PermissionsPanel } from "@/components/settings/extension/permissions-panel"
+import { SessionControlPanel } from "@/components/settings/extension/session-control-panel"
 import { SkillsPanel } from "@/components/settings/extension/skills-panel"
 import { SubagentsPanel } from "@/components/settings/extension/subagents-panel"
 import { WebPanel } from "@/components/settings/extension/web-panel"
@@ -45,6 +48,7 @@ import { KnowledgeBasesPanel } from "@/components/settings/knowledge/knowledge-b
 import { KnowledgeDocsPanel } from "@/components/settings/knowledge/knowledge-docs-panel"
 import { ChunkPoliciesPanel } from "@/components/settings/knowledge/chunk-policies-panel"
 import { RecallPoliciesPanel } from "@/components/settings/knowledge/recall-policies-panel"
+import { UsagePanel } from "@/components/settings/usage-panel"
 
 import { BrandLogo } from "@/components/brand"
 import { ErrorBoundary } from "@/components/error-boundary"
@@ -111,6 +115,7 @@ const SECTIONS: {
       { id: "general", name: "常规", icon: Settings2 },
       { id: "appearance", name: "外观", icon: Palette },
       { id: "models", name: "模型", icon: Boxes },
+      { id: "usage", name: "用量", icon: ChartColumn },
     ],
   },
   {
@@ -129,6 +134,7 @@ const SECTIONS: {
       { id: "web", name: "联网", icon: Globe },
       { id: "permissions", name: "权限", icon: ShieldCheck },
       { id: "subagents", name: "子代理", icon: Network },
+      { id: "session-control", name: "会话控制", icon: MessagesSquare },
     ],
   },
   {
@@ -251,6 +257,7 @@ export function SettingsPage({
               {active === "general" ? <GeneralPanel /> : null}
               {active === "appearance" ? <AppearancePanel /> : null}
               {active === "models" ? <ModelsPanel /> : null}
+              {active === "usage" ? <UsagePanel /> : null}
               {active === "knowledge-bases" ? <KnowledgeBasesPanel /> : null}
               {active === "knowledge-docs" ? <KnowledgeDocsPanel /> : null}
               {active === "chunk-policies" ? <ChunkPoliciesPanel /> : null}
@@ -259,6 +266,7 @@ export function SettingsPage({
               {active === "web" ? <WebPanel /> : null}
               {active === "permissions" ? <PermissionsPanel /> : null}
               {active === "subagents" ? <SubagentsPanel /> : null}
+              {active === "session-control" ? <SessionControlPanel /> : null}
               {active === "automations" ? <AutomationsPanel /> : null}
               {active === "about" ? <AboutPanel /> : null}
             </div>
@@ -1334,6 +1342,11 @@ function ProviderDetail({
             onChange={(event) => updateProvider(provider.id, { baseUrl: event.target.value })}
             placeholder="https://api.example.com/v1（托管 / 本地服务可留空）"
           />
+          {provider.apiFormat === "anthropic-messages" ? (
+            <span className="text-label leading-relaxed text-text-3">
+              Anthropic 协议可填根地址或带 /v1 的地址（请求自动补 /v1/messages、/v1/models）
+            </span>
+          ) : null}
         </div>
         <div className="flex min-w-0 flex-col gap-1.5">
           <span className="text-body-sm font-semibold text-text-2">API 格式</span>

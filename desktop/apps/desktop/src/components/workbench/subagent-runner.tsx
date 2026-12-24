@@ -22,7 +22,6 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 
 import { createLocalMessage, estimateTokens } from "@/lib/chat-service"
 import { buildTurns, computeContextUsage } from "@/lib/context-usage"
-import { readStored } from "@/lib/local-store"
 import { notifyTurnFinished } from "@/lib/notifications"
 import { isNoThinkLevel, resolveAutoThinking, THINKING_AUTO } from "@/lib/model-thinking"
 import { runAgentFlow } from "@/lib/process-flow/agent-ipc"
@@ -37,10 +36,10 @@ import {
   type ProcessEnvelope,
   type ProcessState,
   type ProcessStep,
-  type SkillRef,
   type SteerDrainedItem,
 } from "@/lib/process-flow/types"
 import { abortControllers } from "@/lib/session-abort"
+import { loadEnabledSkills } from "@/lib/skills"
 import { parseSubagentEvent, SUBAGENT_EVENT, type SubagentEvent } from "@/lib/subagent-events"
 import {
   canStartContinuation,
@@ -120,24 +119,6 @@ export function useSubagentActions(): SubagentFlowContextValue {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-async function loadEnabledSkills(): Promise<SkillRef[]> {
-  try {
-    const stored = (await readStored("fangcun-skills")) as
-      | { id: string; name: string; description?: string; enabled: boolean; content?: string }[]
-      | null
-    return (stored ?? [])
-      .filter((skill) => skill.enabled && skill.content)
-      .map((skill) => ({
-        id: skill.id,
-        name: skill.name,
-        description: skill.description ?? "",
-        content: skill.content ?? "",
-      }))
-  } catch {
-    return []
-  }
 }
 
 const steerKey = (sessionId: string, agentId: string, text: string) =>
@@ -597,6 +578,8 @@ export function SubagentRunner({ children }: { children: React.ReactNode }) {
           : {
               inputTokens: turn.usage.inputTokens,
               outputTokens: turn.usage.outputTokens,
+              cacheReadTokens: turn.usage.cacheReadTokens || undefined,
+              cacheWriteTokens: turn.usage.cacheWriteTokens || undefined,
               roundInputTokens: 0,
               latencyMs: turn.usage.latencyMs,
               durationMs: turn.durationMs,

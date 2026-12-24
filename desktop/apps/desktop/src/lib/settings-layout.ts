@@ -14,6 +14,7 @@ import {
 /** 使用宽列的分区（列表 / 详情 / 卡片密集页） */
 const WIDE_SECTIONS: ReadonlySet<SettingsSectionId> = new Set([
   "models",
+  "usage",
   "knowledge-bases",
   "knowledge-docs",
   "chunk-policies",

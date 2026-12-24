@@ -15,6 +15,7 @@ const ALL_SECTIONS: SettingsSectionId[] = [
   "general",
   "appearance",
   "models",
+  "usage",
   "knowledge-bases",
   "knowledge-docs",
   "chunk-policies",
@@ -24,12 +25,13 @@ const ALL_SECTIONS: SettingsSectionId[] = [
   "permissions",
   "automations",
   "subagents",
+  "session-control",
   "about",
 ]
 
 describe("settingsColumnClass", () => {
   it("表单类分区保持易读列宽", () => {
-    for (const section of ["general", "appearance", "about"] as const) {
+    for (const section of ["general", "appearance", "session-control", "about"] as const) {
       expect(isWideSettingsSection(section)).toBe(false)
       expect(settingsColumnClass(section)).toBe(SETTINGS_FORM_COLUMN_CLASS)
     }
@@ -45,18 +47,19 @@ describe("settingsColumnClass", () => {
       (section) =>
         section !== "general" &&
         section !== "appearance" &&
+        section !== "session-control" &&
         section !== "about" &&
         section !== "knowledge-docs"
     )
-    expect(wide).toHaveLength(9)
+    expect(wide).toHaveLength(10)
     for (const section of wide) {
       expect(isWideSettingsSection(section)).toBe(true)
       expect(settingsColumnClass(section)).toBe(SETTINGS_WIDE_COLUMN_CLASS)
     }
   })
 
-  it("13 个分区都有确定的列宽口径", () => {
-    expect(ALL_SECTIONS).toHaveLength(13)
+  it("15 个分区都有确定的列宽口径", () => {
+    expect(ALL_SECTIONS).toHaveLength(15)
     for (const section of ALL_SECTIONS) {
       expect(settingsColumnClass(section)).toBeTruthy()
     }

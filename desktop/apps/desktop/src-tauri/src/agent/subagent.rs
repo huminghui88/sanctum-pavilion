@@ -302,10 +302,17 @@ pub const EXPLORE_TOOLS: &[&str] = &[
 /// `SUBAGENT_CHILD_FORCED_DISALLOWED_TOOLS`）
 pub fn is_disallowed_in_child(name: &str) -> bool {
     // ZCode `subagent/tool-policy.ts` isSubagentDispatchToolName：子代理不能再派发
-    // 子代理，也不能续接别的子代理；计划模式的进入 / 退出一并剔除
+    // 子代理，也不能续接别的子代理；计划模式的进入 / 退出一并剔除；
+    // 会话控制（B-15）同样不注入子代理，防跨会话递归与权限绕过
     matches!(
         name,
-        "agent" | "send_to_subagent" | "enter_plan_mode" | "exit_plan_mode"
+        "agent"
+            | "send_to_subagent"
+            | "enter_plan_mode"
+            | "exit_plan_mode"
+            | "list_sessions"
+            | "send_to_session"
+            | "wait_sessions"
     )
 }
 
@@ -835,7 +842,14 @@ impl SubagentHub {
             // 保存历史供续接（剥离首部连续 System——续接轮重建最新提示词）
             state.history = history
                 .iter()
-                .skip_while(|message| matches!(message, crate::net::ModelMessage::System { .. }))
+                .skip_while(|message| {
+                    matches!(
+                        message,
+                        crate::net::ModelMessage::StableSystem { .. }
+                            | crate::net::ModelMessage::DynamicSystem { .. }
+                            | crate::net::ModelMessage::System { .. }
+                    )
+                })
                 .cloned()
                 .collect();
             let mut notice = task.view_locked(&state);
@@ -881,7 +895,14 @@ impl SubagentHub {
             state.round += 1;
             state.history = history
                 .iter()
-                .skip_while(|message| matches!(message, crate::net::ModelMessage::System { .. }))
+                .skip_while(|message| {
+                    matches!(
+                        message,
+                        crate::net::ModelMessage::StableSystem { .. }
+                            | crate::net::ModelMessage::DynamicSystem { .. }
+                            | crate::net::ModelMessage::System { .. }
+                    )
+                })
                 .cloned()
                 .collect();
             let mut notice = task.view_locked(&state);
@@ -1771,6 +1792,7 @@ impl crate::AppState {
             browser: self.browser.clone(),
             mcp: self.mcp.clone(),
             subagents: self.subagents.clone(),
+            session_control: self.session_control.clone(),
         }
     }
 }
@@ -1786,6 +1808,15 @@ mod tests {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::db::init_schema(&conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn session_control_tools_are_disallowed_in_child() {
+        for name in ["list_sessions", "send_to_session", "wait_sessions"] {
+            assert!(is_disallowed_in_child(name), "{name} 不应注入子代理");
+        }
+        assert!(!is_disallowed_in_child("read_file"));
+        assert!(!is_disallowed_in_child("task_output"));
     }
 
     #[test]
@@ -2136,6 +2167,8 @@ mod tests {
         let usage = TurnUsage {
             input_tokens: 10,
             output_tokens: 5,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
             approx: false,
             latency_ms: 1,
             breakdown: Vec::new(),
@@ -2194,6 +2227,8 @@ mod tests {
         let usage = TurnUsage {
             input_tokens: 0,
             output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
             approx: true,
             latency_ms: 0,
             breakdown: Vec::new(),

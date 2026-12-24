@@ -237,6 +237,8 @@ pub fn db_delete_session(state: State<'_, AppState>, id: String) -> AppResult<()
     state.background.shutdown_session(&id);
     // 子代理随会话删除终止并清空（B-07）：活动子循环在下个检查点退出
     state.subagents.shutdown_session(&id);
+    // 常驻 PTY 终端随会话删除结束（A-07）：shell 与子进程树一并终止
+    state.terminal.shutdown_session(&id);
     {
         let conn = state.db.lock();
         conn.execute("DELETE FROM messages WHERE session_id = ?1", [&id])?;

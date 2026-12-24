@@ -141,6 +141,9 @@ pub fn compute(
 
     for (index, message) in history.iter().enumerate() {
         match message {
+            // B-08：轮首稳定段 / 动态段就是 system_prompt（已按全文计入）；
+            // 历史首条 System（旧形态）同样跳过，避免重复计数
+            ModelMessage::StableSystem { .. } | ModelMessage::DynamicSystem { .. } => continue,
             ModelMessage::System { content } => {
                 // 首条 System 就是 system_prompt，已单独计入
                 if index == 0 {
@@ -336,6 +339,30 @@ mod tests {
         assert_eq!(
             item(&items, SOURCE_MESSAGES).tokens,
             estimate_tokens(&call_text)
+        );
+    }
+
+    #[test]
+    fn stable_and_dynamic_system_are_not_double_counted() {
+        let stable = "稳定段".repeat(50);
+        let dynamic = "动态段".repeat(20);
+        let system = format!("{stable}\n\n{dynamic}");
+        let history = vec![
+            ModelMessage::StableSystem {
+                content: stable.clone(),
+            },
+            ModelMessage::DynamicSystem {
+                content: dynamic.clone(),
+            },
+            ModelMessage::User {
+                content: "问题".into(),
+            },
+        ];
+        let items = compute(&system, &[], &history);
+        assert_eq!(item(&items, SOURCE_SYSTEM).tokens, estimate_tokens(&system));
+        assert_eq!(
+            item(&items, SOURCE_MESSAGES).tokens,
+            estimate_tokens("问题")
         );
     }
 
