@@ -12,7 +12,7 @@
 | 1 | 补齐已承诺能力 | A-01 → A-02 → A-03 → A-05 → A-04+B-03 | ✅ 全部完成（A-01/02/03 2026-12-17；A-05、A-04+B-03 2026-12-18，含 GUI 验收；数据守护 A-25 于 2026-12-23 补齐备份 / 恢复入口与配置变更审计，含 GUI 验收） |
 | 2 | 智能体循环强化 | B-01 → B-02 → B-04 → A-26 → A-27 | ✅ 2026-12-21 阶段收尾：五项全部完成且含 GUI 验收（B-01 / B-02 / B-04；A-26 无项目会话临时工作区；A-27 过程时间线空白 + 交付文件契约/引用预览；均 2026-12-18） |
 | 3 | 体验扩展 | B-10 → B-05 → B-12 → B-13 → A-06~A-08、A-11、A-12、A-18 → B-16/B-18 | ✅ A-19（2026-12-17，处理步骤持久化 + 进度弹窗）、A-20（2026-12-17，预览原文/解析双视图）、A-21（2026-12-17，Office 版式原文）、A-22（2026-12-17，表格切片红线修复）、A-23（2026-12-17，全格式表格语义保护）、A-24（2026-12-17，索引冻结：锁重入死锁修复）、A-18（2026-12-17 实现，2026-12-22 含 GUI 验收）、B-10（2026-12-18 实现 WebFetch/WebSearch；2026-12-21 两次修订：移除付费搜索源 → 联网检索改由技能驱动 → 再改为应用原生多引擎搜索）、A-28（2026-12-21，技能包 scripts/references 全量落盘 + base directory ✅ 含 GUI 验收）、A-29（2026-12-21，原生多引擎搜索 + 联网总开关默认关闭 + 联网页重做 ✅ 含 GUI 验收）、A-30（2026-12-21，工具结果全部即时呈现 + 技能步摘要 + 串行耗时实测 ✅ 含 GUI 验收）、A-31（2026-12-21，产出卡行数修复 + 命令/脚本生成交付文件轮末登记 ✅ 含 GUI 验收）、B-05（2026-12-21，文件检查点 / 回退 / 会话 fork ✅ 含 GUI 验收）、B-12（2026-12-21，会话标题模型生成 + 标题来源 CAS + 手动改名入口 ✅ 含 GUI 验收）、B-13（2026-12-21，项目级权限规则持久化 + 始终允许 + 设置页管理 ✅ 含 GUI 验收）、A-06（2026-12-21，执行指令语义化：11 条后端模板 + compact 本地 + 指令表文档 ✅ 含 GUI 验收）、A-07 轻量档（2026-12-21，真实终端 IPC + 流式输出 + 进程树终止 + Ctrl + 反引号 ✅ 含 GUI 验收）、A-07 完整 PTY（2026-12-23，portable-pty 常驻 shell + xterm + stdin / resize / 交互式程序 + 关闭抽屉保活 ✅ 含 GUI 验收）、A-08（2026-12-21，PDF 换页分页 + lopdf 书签目录 + 「章节 · 第 N 页」切片标题 + 7MB 预览卡死修复 ✅ 含 GUI 验收）、A-11（2026-12-22，前端 Vitest 从 0 到 1：6 个纯函数测试文件 / 52 项断言 + CI 接入 ✅ 含 GUI 验收）、A-12（2026-12-22，根 / ChatView / 设置内容 ErrorBoundary + 有界 boot-log 诊断日志 + 关于页查看入口 ✅ 含 GUI 验收）、B-16（2026-12-22，侧栏任务搜索 + Ctrl+F + 命中片段高亮 + 结果定位命中消息；纯内存零后端改动 ✅ 含 GUI 验收）、B-18（2026-12-22，消息编辑重发：仅最后一条真实用户消息，确认后截断本轮 + 检查点删除，composer 回填含附件元数据，首条编辑标题重置；复用 session_rewind 零后端改动 ✅ 含 GUI 验收）；A-32（2026-12-23，设置页大屏适配：分档列宽 + 宽屏多栏 + 高度伸缩 + 弹窗档位，✅ 含 GUI 验收）；B-08（2026-12-23，system prompt 稳定段缓存锚点：稳定段 / 动态段双 system + 后置 user 附件 + Anthropic ephemeral 断点与滚动断点 + 用量缓存明细，并修复 Anthropic 端点归一化，✅ 含 GUI 验收）；阶段 3 全部完成（阶段 4 进展见下行） |
-| 4 | 平台化（按需） | B-21/B-22 → B-24 → B-06 → 其余 P3 | B-21（2026-12-22 托盘 + 关闭三态（每次询问 / 隐藏 / 退出）✅ 含 GUI 验收）；B-22（2026-12-22 系统通知：Rust `tauri-plugin-notification` + 前端文案 / 偏好，轮次终态 / 审批等待 / 队列出队轮次触发，点击唤起并定位会话 ✅ 含 GUI 验收）；B-24（2026-12-22 实现 + 可视化修订：前端单源调度 + Rust 20s `automation-tick`、kv v2 可视化频率 / 锚点间隔 / 仅一次 / 高级 cron（v1 自动迁移）、5 分钟错过跳过、一次性派发即终结与手动运行消耗、20 条任务 / 200 条历史、后台会话复用 `runAgentFlow` + 无人值守审批、可视化编辑器 / 推理强度 / 立即运行确认 / 运行历史 ✅ 含 GUI 验收）；B-06（2026-12-22 实现：显式 `run_in_background` + 内存注册表 / 256 KiB 环形缓冲、`task_output`（block 等待）/ `task_stop` 进程树、终态通知下一轮注入、每会话 4 / 全局 8 上限、Unix 进程组 ✅ 含 GUI 验收）；B-07（2026-12-22 实现：后台子代理 + 审批透传 + parked / 续接 / 抽屉面板 + 类型专属模型（默认跟随会话）+ 主会话等待期间「工作中」；2026-12-23 呈现重构（单行摘要 + 抽屉 + 活动条）与缺陷修复（时长 / 叙述归位 / 过程步骤补全），✅ 含 GUI 验收；2026-12-23 呈现二次优化（每子代理独立会话页签、无总览页签 + 底部浮动胶囊 + 摘要行下折叠回写 + 会话 / 输入框宽度分档与窄态），✅ 含 GUI 验收）；A-14（2026-12-23，生产白名单 CSP + HTML 预览独立来源，✅ 含 GUI 验收）；其余按需 |
+| 4 | 平台化（按需） | B-21/B-22 → B-24 → B-06 → 其余 P3 | B-21（2026-12-22 托盘 + 关闭三态（每次询问 / 隐藏 / 退出）✅ 含 GUI 验收）；B-22（2026-12-22 系统通知：Rust `tauri-plugin-notification` + 前端文案 / 偏好，轮次终态 / 审批等待 / 队列出队轮次触发，点击唤起并定位会话 ✅ 含 GUI 验收）；B-24（2026-12-22 实现 + 可视化修订：前端单源调度 + Rust 20s `automation-tick`、kv v2 可视化频率 / 锚点间隔 / 仅一次 / 高级 cron（v1 自动迁移）、5 分钟错过跳过、一次性派发即终结与手动运行消耗、20 条任务 / 200 条历史、后台会话复用 `runAgentFlow` + 无人值守审批、可视化编辑器 / 推理强度 / 立即运行确认 / 运行历史 ✅ 含 GUI 验收）；B-06（2026-12-22 实现：显式 `run_in_background` + 内存注册表 / 256 KiB 环形缓冲、`task_output`（block 等待）/ `task_stop` 进程树、终态通知下一轮注入、每会话 4 / 全局 8 上限、Unix 进程组 ✅ 含 GUI 验收）；B-07（2026-12-22 实现：后台子代理 + 审批透传 + parked / 续接 / 抽屉面板 + 类型专属模型（默认跟随会话）+ 主会话等待期间「工作中」；2026-12-23 呈现重构（单行摘要 + 抽屉 + 活动条）与缺陷修复（时长 / 叙述归位 / 过程步骤补全），✅ 含 GUI 验收；2026-12-23 呈现二次优化（每子代理独立会话页签、无总览页签 + 底部浮动胶囊 + 摘要行下折叠回写 + 会话 / 输入框宽度分档与窄态），✅ 含 GUI 验收）；A-14（2026-12-23，生产白名单 CSP + HTML 预览独立来源，✅ 含 GUI 验收）；B-15（2026-12-23 实现：会话控制起步三件 list_sessions / send_to_session / wait_sessions + 默认关闭门控 + 事件桥渲染层执行 + operation 排队 / any-all 等待 / 无人值守跳过审批，自动化通过、GUI 实测通过（2026-12-24））；B-17（2026-12-24 实现：`pinned` / `archived` / `unreadAt` 会话字段 + 侧栏全局置顶区 / 已归档折叠区 / 行操作菜单 / 后台终态未读点 + 搜索与会话控制过滤归档，自动化通过、GUI 实测通过（2026-12-24））；B-19（2026-12-24 实现：设置「用量」分区——7/30 天指标卡 + 每日堆叠柱状 + 模型分布 + 30 天外统计手动清理，消息 stats 前端聚合、无 Rust 改动，自动化通过、GUI 实测通过（2026-12-24））；其余按需 |
 
 优先级标记：`P1` 尽快做 · `P2` 排期做 · `P3` 有需要再做。
 
@@ -637,17 +637,18 @@
 **验收**：
 - [ ] 手动记住「我的部署目标是 XX」后，新会话自动带上该事实；设置页可删除
 
-#### B-15 会话控制工具面 `P3`·阶段 4
+#### B-15 会话控制工具面 `P3`·阶段 4 ✅ 2026-12-24（含 GUI 验收）
 
 **现状**：模型只能操作当前会话。
-**ZCode 依据**：`session-control` 包——模型可调 ListSessions / ReadSession / SendToSession / ForkSession / WaitSessions 等 12 个工具。
+**ZCode 依据**：`session-control` 包——模型可调 ListSessions / ReadSession / SendToSession / ForkSession / WaitSessions 等 12 个工具；起步三件对照 `contract/observation.ts`（wait any/all、默认 30s / 上限 300s、operation 绑 commandId、self_wait 硬拒绝）、`contract/results.ts`（send 异步回执 admission/delivery/operation）与 `core/src/tool/session-control/index.ts`（写工具需审批、子代理不注入）。
 
 **动作**：
-- [ ] 起步三件：list_sessions / send_to_session / wait_sessions（依赖 A-18 并发生成才有意义）
-- [ ] 能力门控默认关闭，设置开启
+- [x] 起步三件：list_sessions / send_to_session / wait_sessions（依赖 A-18 并发生成才有意义）（2026-12-23：新 `agent/session_control.rs` + 前端 `components/workbench/session-control-runner.tsx`。list 标题子串过滤 / updatedAt 倒序 / `offset:N` 分页，默认 50 上限 200；send 异步回执 `accepted/queued + operation {sessionId, commandId}`，`retry_of` 幂等，目标忙或全局 3 并发满时每会话最多排队 8 条、空闲后 1s 泵启动；wait 按 operation 等待 any/all、默认 30s 上限 300s、`timeout_ms=0` 只查快照，完成快照附带目标最后回复（8K/会话、约 30K 总长），self_wait 双重拒绝。会话权威仍在前端：Rust 经 `session-control-request` 事件请求渲染层执行，前端 `session_control_reply` 回包，Rust oneshot + 超时 + 本轮取消等待（同 `browser.rs`）。目标轮次固定 confirm + 无人值守跳过审批（attention 标记），跨会话消息带 `ChatMessage.source` 并在目标气泡显示「来自会话「X」」；子代理工具面剔除三件、计划模式仅放行 list/wait）
+- [x] 能力门控默认关闭，设置开启（2026-12-23：kv `fangcun-session-control` v1 `{version:1, enabled:false}`；设置 → 扩展管理 →「会话控制」单开关，轮首读配置决定工具面与系统提示词「# 会话控制」段，执行入口二次校验；关闭时工具从工具面移除）
 
 **验收**：
-- [ ] 「把 A 会话的结论同步到 B 会话」由模型自主完成
+- [x] GUI 实测（2026-12-24 用户实测通过）：「把 A 会话的结论同步到 B 会话」由模型自主完成
+- [x] 自动化：`cargo test --lib` 383 passed / 4 ignored（新增 12 项：配置默认关闭 / 坏值、桥回包幂等、wire camelCase、list/send/wait 渲染、self_wait 与重复 operation、timeout 归一化、字符截断、子代理禁用；`cargo check --lib` 0 警告）；`npm test` 28 files / 222 passed（B-15 新增 9 项：设置装载 / 过滤分页 / wait any-all 与 unknown / 队列槽位 / 截断；B-17 再扩展归档过滤）；`npm run typecheck` / `npm run lint`（0/0）/ `npm run build` 通过（2026-12-23）
 
 ### B3 会话管理
 
@@ -664,16 +665,21 @@
 - [x] 自动化：`npm test` 7 files / 66 passed（新增 session-search 14 项）；`npm run typecheck` / `npm run lint`（0/0）/ `npm run build` 通过；`cargo test --lib` 293 passed（无 Rust 改动回归）（2026-12-22）
 - [x] GUI 实测（2026-12-22 用户实测通过）：输入关键词即时过滤出会话并显示匹配片段；大会话（>500 消息）不卡顿；点击 / Enter 打开会话并定位命中消息
 
-#### B-17 置顶 / 归档 / 未读 `P3`·阶段 4
+#### B-17 置顶 / 归档 / 未读 `P3`·阶段 4 ✅ 2026-12-24（含 GUI 验收）
 
 **现状**：仅按时间排序 + 删除。
-**ZCode 依据**：tasks-index 独立索引 + 置顶 / 归档 / 未读三状态。
+**ZCode 依据**：tasks-index 独立索引 + 置顶 / 归档 / 未读三状态。`tasks` 表 `pinned` / `archived` 为 0/1 membership，`unread_at` NULL=已读；置顶是独立查询集合（项目 / 时间线集合显式排除 pinned，避免重复），归档在侧栏隐藏（ZCode 放在设置「归档管理」），归档不清 pin，运行中禁止归档；未读只在后台 `completedSuccess` / `error` 终态产生，用户中断不产生，打开任务按 marker 清除；指示器优先级 `error > unread > loading`。
 
 **动作**：
-- [ ] 会话记录增 `pinned` / `archived` 字段 + 侧栏分组与过滤；运行中 / 有新消息标记未读点
+- [x] 会话记录增 `pinned` / `archived` / `unreadAt` 可选字段（随 `sessions.data` JSON 落库，无 SQLite 迁移）；`normalizeSession` 归一脏值；置顶 / 归档 / 未读均不改 `updatedAt`
+- [x] store 新增 `pinSession` / `archiveSession` / `markSessionUnread` / `markSessionRead`；归档运行中 no-op、不清 pin / 未读，归档当前选中会话回主页；`selectSession` 打开即清未读；`updateMessage` 在非选中会话 `pending|streaming → done|error`（非中断）时自动写 `unreadAt`，覆盖主会话 / 定时任务 / 会话控制 / 子代理续轮全部入口
+- [x] 侧栏顶部新增全局「置顶」分区（项目 /「任务」区只渲染非置顶、非归档会话，只有置顶任务的项目显示「任务已置顶」）；nav 底部「已归档 · N」默认收起、可展开（localStorage `fangcun-show-archived`），行内可取消归档
+- [x] 任务行行尾改为「⋯」操作菜单（置顶 / 重命名 / 归档 / 标记未读 / 删除二次确认，双击重命名保留）；状态点未读优先于运行中、归档行不显示未读点
+- [x] 联动：任务搜索（`searchSessions` / `recentSessions`）与会话控制 `list_sessions` 过滤归档会话
 
 **验收**：
-- [ ] 置顶会话固定在分组顶部；归档默认隐藏可切换查看
+- [x] 自动化：`npm test` **28 files / 222 passed**（新增 `session-list` 4 项、`session-unread` 5 项；`session-search` 增归档过滤、`session-control` 增列表排除归档）；`npm run typecheck` / `npm run lint`（0/0）/ `npm run build` 通过；`cargo test --lib` 无 Rust 改动回归（2026-12-24）
+- [x] GUI 实测（2026-12-24 用户实测通过）：两个会话并行生成，切到 B 后 A 完成出现未读点、点开 A 清除；手动标记未读 / 已读；置顶固定在顶部且重启保留；归档从项目 / 任务区消失、「已归档 N」展开可见并可取消归档（原置顶恢复）；运行中归档项置灰；搜索不返回归档会话
 
 #### B-18 消息编辑重发 `P2`·阶段 3 ✅ 2026-12-22（含 GUI 验收）
 
@@ -689,16 +695,21 @@
 - [x] 自动化：`npm test` 8 files / 74 passed（新增 session-edit 8 项：最后一条定位 / 保留更早轮次 / 未来压缩摘要 / 附件 meta / 标题截断等）；`npm run typecheck` / `npm run lint`（0/0）/ `npm run build` 通过；`cargo test --lib` 293 passed（无 Rust 改动回归）（2026-12-22）
 - [x] GUI 实测（2026-12-22 用户实测通过）：三轮回话仅最后一条 user 有编辑入口且按钮常显；取消不丢历史；确认后最后一轮回答消失、更早轮次不变、composer 回填可修改重发；过程流与产出页签一致；带附件提问回填后附件可用；生成中入口禁用；首条编辑标题重新生成、custom 标题保留；900×600 弹窗不溢出
 
-#### B-19 用量统计看板 `P3`·阶段 4
+#### B-19 用量统计看板 `P3`·阶段 4 ✅ 2026-12-24（含 GUI 验收）
 
 **现状**：仅消息级 token chip，无跨会话聚合视角。
-**ZCode 依据**：App Usage 看板（7/30 天指标卡、热力图、模型柱图 / 饼图；usage SQLite 30 天保留）。
+**ZCode 依据**：App Usage 看板（7/30 天指标卡、热力图、模型柱图 / 饼图）。核实当前 HEAD：`model_usage` 是 token 唯一事实源，**30 天自动清理已取消、用量事实永久保留**，7d/30d 只是查询范围；`cacheHitRate = cacheRead / inputTokens`（input 已含 cache）。方寸阁按 todo 口径从消息 `stats` 聚合，不另建账本。
 
 **动作**：
-- [ ] 按日 / 模型聚合 usage（消息 stats 已有数据）；设置页「用量」分区：指标卡 + 每日柱状 + 模型分布
+- [x] 新 `lib/usage-stats.ts`：按本地日历日开窗（7 / 30 天连续补 0）、按 provider + model 分组；单条输入与消息 chip 同口径（`roundInputTokens ?? inputTokens`），缓存命中率按请求上下文 `cacheRead / inputTokens`；汇总 total / input / output / requests / activeDays / approx / interrupted
+- [x] 新 `lib/usage-stats.ts` 清理纯函数：`countPrunableUsage` / `pruneUsageStats` 移除 30 天前 assistant `stats` 与 `compaction.usage`，保留正文 / 历史；store 新增 `pruneUsageBefore`（仅变更会话标脏）
+- [x] 设置页新增「基础设置 → 用量」分区（`SettingsSectionId` 增 `usage`，宽列档）：7 / 30 天切换 + 刷新（打开面板时 sessions 快照，避免流式 token 重扫）、6 张指标卡、每日输入 / 输出堆叠柱状、模型分布 Top 6 + 其他、无数据空态
+- [x] 数据维护：显示 30 天前可清理条数 / tokens，确认弹窗说明「只移除统计、正文保留、旧消息 chip 不再显示、不可撤销」；脚注标注压缩 / 回退 / 删除历史不计入、fork 重复计入、旧消息回退口径与估算轮次
+- [x] 无图表依赖：手写 CSS 柱状 / 条形图；`settings-layout` 宽列映射与测试同步（15 分区 / 10 宽列）
 
 **验收**：
-- [ ] 看板数字与消息 chip 抽样一致；30 天外的数据可清理
+- [x] 自动化：`npm test` **28 files / 222 passed**（新增 `usage-stats` 8 项：日桶 / 窗口边界 / roundInput 回退 / 模型分组 share / 缓存分母 / approx·interrupted / 30 天桶数 / 清理保留正文）；`npm run typecheck` / `npm run lint`（0/0）/ `npm run build` 通过（2026-12-24）
+- [x] GUI 实测（2026-12-24 用户实测通过）：看板数字与消息 chip 抽样一致；7 / 30 天切换桶数正确；模型分布与消息 model 标签一致；刷新与空态正常；对 >30 天旧数据清理后旧消息 chip 消失、正文保留、当前范围数字不变
 
 #### B-20 上下文构成分解 `P3`·阶段 4
 

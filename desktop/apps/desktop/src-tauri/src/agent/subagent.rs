@@ -302,10 +302,17 @@ pub const EXPLORE_TOOLS: &[&str] = &[
 /// `SUBAGENT_CHILD_FORCED_DISALLOWED_TOOLS`）
 pub fn is_disallowed_in_child(name: &str) -> bool {
     // ZCode `subagent/tool-policy.ts` isSubagentDispatchToolName：子代理不能再派发
-    // 子代理，也不能续接别的子代理；计划模式的进入 / 退出一并剔除
+    // 子代理，也不能续接别的子代理；计划模式的进入 / 退出一并剔除；
+    // 会话控制（B-15）同样不注入子代理，防跨会话递归与权限绕过
     matches!(
         name,
-        "agent" | "send_to_subagent" | "enter_plan_mode" | "exit_plan_mode"
+        "agent"
+            | "send_to_subagent"
+            | "enter_plan_mode"
+            | "exit_plan_mode"
+            | "list_sessions"
+            | "send_to_session"
+            | "wait_sessions"
     )
 }
 
@@ -1785,6 +1792,7 @@ impl crate::AppState {
             browser: self.browser.clone(),
             mcp: self.mcp.clone(),
             subagents: self.subagents.clone(),
+            session_control: self.session_control.clone(),
         }
     }
 }
@@ -1800,6 +1808,15 @@ mod tests {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::db::init_schema(&conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn session_control_tools_are_disallowed_in_child() {
+        for name in ["list_sessions", "send_to_session", "wait_sessions"] {
+            assert!(is_disallowed_in_child(name), "{name} 不应注入子代理");
+        }
+        assert!(!is_disallowed_in_child("read_file"));
+        assert!(!is_disallowed_in_child("task_output"));
     }
 
     #[test]

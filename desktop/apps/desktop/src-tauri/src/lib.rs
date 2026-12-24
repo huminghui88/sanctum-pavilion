@@ -153,6 +153,7 @@ fn bootstrap_state() -> (AppState, std::path::PathBuf) {
             browser: Arc::new(browser::BrowserBridge::new()),
             mcp: Arc::new(mcp::McpPool::new()),
             subagents: Arc::new(agent::subagent::SubagentHub::new()),
+            session_control: Arc::new(agent::session_control::SessionControlBridge::new()),
         },
         terminal: Arc::new(terminal::PtyHub::new()),
     };
@@ -244,6 +245,7 @@ pub fn run() {
             shell::resolve_close_request,
             notifications::show_task_notification,
             browser::browser_panel_ready,
+            agent::session_control::session_control_reply,
             preview::html_preview_publish,
         ])
         // B-21：按三态策略放行 / 隐藏 / 通知前端弹确认框
@@ -263,6 +265,8 @@ pub fn run() {
             };
             // B-26：浏览器桥需要主窗口句柄（截图 / 导航事件都经主 WebView）
             state.browser.attach(app.handle().clone());
+            // B-15：会话控制桥同样经主 WebView 执行目标会话轮次
+            state.session_control.attach(app.handle().clone());
             // B-07：子代理事件广播需要 AppHandle；后台任务完成回调把 parked
             // 子代理唤醒（闭包持运行时切片，独立于 AppState 借用）
             state.subagents.attach(app.handle().clone());

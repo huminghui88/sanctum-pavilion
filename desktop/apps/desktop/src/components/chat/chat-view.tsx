@@ -728,6 +728,13 @@ function MessageRow({
         data-message-id={message.id}
       >
         <div className="max-w-[82%] rounded-xl rounded-br-md border border-border-strong bg-surface-2 px-4 py-2.5 text-body leading-relaxed break-words whitespace-pre-wrap text-text-1">
+          {/* B-15：会话控制投递的消息标记来源（只影响展示，不改变请求历史） */}
+          {message.source ? (
+            <div className="mb-1 flex items-center gap-1 text-label text-text-3">
+              <MessagesSquare className="size-3" />
+              来自会话「{message.source.title}」
+            </div>
+          ) : null}
           {/* 原文含内联上下文 token（文件链接 / 指令 / 附件），渲染为 pill；
               附件 pill 可点击预览附件库原件（A-05） */}
           <ContextTokensText text={message.content} onAttachClick={onAttachClick} />

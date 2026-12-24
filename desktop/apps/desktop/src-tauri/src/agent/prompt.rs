@@ -54,6 +54,8 @@ pub struct PromptContext<'a> {
     /// 本会话运行中 / parked 的子代理（B-07：`SubagentHub::running_lines` 预格式化），
     /// 模型跨轮可 send_to_subagent 续接
     pub running_subagents: &'a [String],
+    /// 会话控制工具面（B-15）：开启时稳定段宣告 list / send / wait 流程与边界
+    pub session_control_enabled: bool,
     /// 上一轮任务清单快照（跨轮延续；后置附件里宣告当前进度）
     pub todos: &'a [PlanTodo],
     /// 子代理提示词上下文（Some = 本轮是子代理轮：身份 / 纪律段按子代理口径）
@@ -236,6 +238,14 @@ pub fn build_system_prompt(ctx: &PromptContext<'_>) -> SystemPrompt {
         lines.push("- prompt 必须自包含：子代理看不到你们的对话历史，把背景、目标、期望产出写清楚；完成后把报告要点转述给用户（完整报告也展示在右侧子代理面板里，你的转述聚焦结论与对用户下一步有用的要点，不要整段复述）。".to_string());
         lines.push("- 结果未到达前不要预测或假设；用户问起就如实说仍在运行。需要继续对话时用 send_to_subagent（带 agentId，上下文保留）。".to_string());
         stable.push(format!("# 子代理\n{}", lines.join("\n")));
+    }
+
+    // 会话控制（B-15）：跨会话列清单 / 投递 / 等待（稳定段；能力开关轮首读取）
+    if ctx.session_control_enabled {
+        stable.push(
+            "# 会话控制\n- 你可以用 list_sessions 查看其它会话（标题子串匹配），用 send_to_session 向目标会话投递一条用户消息并让它在后台生成，用 wait_sessions 按投递回执的 operation 等待完成。\n- 不知道 session_id 就先 list_sessions；绝不从标题或路径推断会话身份。只有用户明确授权或既有委派才投递，不要用它绕过用户或反复打扰其它会话。\n- 投递回执 accepted / queued 只表示已接纳；需要结果就 wait_sessions（mode 按需要选 any / all），不要把「已投递」说成「已完成」。\n- 目标会话以无人值守方式运行：需要审批的命令 / 写入会被跳过，wait 结果会标记 attention；跨会话同步适合结论、摘要与只读分析，不要把需要用户逐次确认的工作丢过去。\n- 不要等待自己会话的后续轮次（self_wait）；wait 超时或取消不会停止目标会话。"
+                .to_string(),
+        );
     }
 
     // 完成工作（对标 ZCode # Finishing work）
@@ -440,6 +450,7 @@ mod tests {
             background_tasks: &[],
             subagent_types: &[],
             running_subagents: &[],
+            session_control_enabled: false,
             todos: &[],
             subagent: None,
         }
@@ -515,6 +526,20 @@ mod tests {
         let again = build_system_prompt(&second);
         assert_eq!(again.stable, prompt.stable, "稳定段不得随运行态变化");
         assert_ne!(again.attachment, prompt.attachment);
+    }
+
+    #[test]
+    fn session_control_section_toggles_with_gate() {
+        let roots = vec!["D:/proj".to_string()];
+        let off = ctx(&roots, &[], &[], false, false);
+        assert!(!build_system_prompt(&off).stable.contains("# 会话控制"));
+        let mut on = ctx(&roots, &[], &[], false, false);
+        on.session_control_enabled = true;
+        let prompt = build_system_prompt(&on);
+        assert!(prompt.stable.contains("# 会话控制"), "{}", prompt.stable);
+        assert!(prompt.stable.contains("self_wait"), "{}", prompt.stable);
+        assert!(!prompt.dynamic.contains("# 会话控制"), "{}", prompt.dynamic);
+        assert_eq!(prompt.stable, build_system_prompt(&on).stable);
     }
 
     #[test]

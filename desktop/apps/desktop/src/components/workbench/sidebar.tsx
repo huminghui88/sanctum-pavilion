@@ -1,11 +1,17 @@
 import { useMemo, useState, type ReactNode } from "react"
 import { cn } from "cn"
 import {
+  Archive,
+  ArchiveRestore,
   ChevronRight,
   Ellipsis,
   Folder,
+  Mail,
+  MailOpen,
   MessageSquarePlus,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   Search,
   Settings,
@@ -30,23 +36,87 @@ import {
 import { useToast } from "@/components/toast"
 import { useWorkbench } from "@/lib/store"
 import { formatRelativeTime } from "@/lib/format"
+import {
+  orphanSessions as deriveOrphanSessions,
+  partitionSessions,
+  sessionsForProject,
+} from "@/lib/session-list"
 import type { Project, Session } from "@/lib/types"
 
 /** 任务行文字的左缩进：与项目行的项目名对齐 */
 const TASK_INDENT = "pl-12"
+/** 「已归档」折叠态的 localStorage 键（默认隐藏） */
+const SHOW_ARCHIVED_KEY = "fangcun-show-archived"
 
-/** 任务行：选中 / 双击重命名 + 行尾重命名·删除操作，互不嵌套 */
+/** 任务行：选中 / 双击重命名 + 行尾「⋯」操作菜单，互不嵌套 */
 function SessionRow({ session }: { session: Session }) {
-  const { selectedSessionId, selectSession, deleteSession } = useWorkbench()
+  const {
+    selectedSessionId,
+    selectSession,
+    deleteSession,
+    pinSession,
+    archiveSession,
+    markSessionUnread,
+    markSessionRead,
+  } = useWorkbench()
   const { toast } = useToast()
-  const [confirmOpen, setConfirmOpen] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const [renameOpen, setRenameOpen] = useState(false)
   const selected = selectedSessionId === session.id
+  const running = session.status === "running"
+  const unread = !session.archived && session.unreadAt !== undefined
+
+  const closeMenu = () => {
+    setMenuOpen(false)
+    setConfirmDelete(false)
+  }
+
+  /** 先收起菜单再执行；打开弹窗的动作要等弹层退场、焦点归还后再触发 */
+  const run = (action: () => void) => {
+    closeMenu()
+    action()
+  }
+  const runAfterClose = (action: () => void) => {
+    closeMenu()
+    window.setTimeout(action, 240)
+  }
 
   const remove = () => {
     deleteSession(session.id)
     toast("info", "任务已删除", `「${session.title}」已从任务列表移除`)
   }
+
+  const togglePin = () =>
+    run(() => {
+      const next = !session.pinned
+      pinSession(session.id, next)
+      toast("info", next ? "已置顶任务" : "已取消置顶", `「${session.title}」`)
+    })
+
+  const toggleArchive = () =>
+    run(() => {
+      const next = !session.archived
+      archiveSession(session.id, next)
+      toast(
+        "info",
+        next ? "任务已归档" : "已取消归档",
+        next
+          ? `可在侧栏「已归档」中查看「${session.title}」`
+          : `「${session.title}」已回到任务列表`
+      )
+    })
+
+  const toggleUnread = () =>
+    run(() => {
+      if (session.unreadAt !== undefined) {
+        markSessionRead(session.id)
+        toast("info", "已标记为已读", `「${session.title}」`)
+      } else {
+        markSessionUnread(session.id)
+        toast("info", "已标记为未读", `「${session.title}」`)
+      }
+    })
 
   return (
     // 行容器不带交互语义；选中态 = 左侧朱砂线 + 轻底
@@ -62,7 +132,15 @@ function SessionRow({ session }: { session: Session }) {
           className="absolute inset-y-1 left-0 w-[3px] rounded-full bg-accent"
         />
       ) : null}
-      {session.status === "running" ? (
+      {/* 状态点（B-17）：未读优先于运行中（ZCode error > unread > loading 的无 error 版）；
+          归档行不显示未读点 */}
+      {unread ? (
+        <span
+          aria-hidden="true"
+          title="未读"
+          className="absolute left-[1.875rem] size-1.5 shrink-0 rounded-full bg-status-info"
+        />
+      ) : running ? (
         <span className="breathe-dot absolute left-[1.875rem] size-1.5 shrink-0 rounded-full bg-status-info" />
       ) : null}
       <button
@@ -87,65 +165,115 @@ function SessionRow({ session }: { session: Session }) {
           {session.title}
         </span>
       </button>
-      {/* 行尾槽位：固定两个按钮宽度（时间在下方，悬停淡出）；重命名 / 删除绝对定位覆盖，
-          行宽与标题宽度都不变 */}
+      {/* 行尾槽位：时间 + 「⋯」操作菜单（时间在悬停 / 聚焦时淡出，槽位宽度不变） */}
       <div className="group/tail relative flex h-6 w-12 shrink-0 items-center">
         <span className="ml-auto pr-1.5 text-label text-text-3 transition-opacity duration-(--duration-instant) ease-glass group-hover/row:opacity-0 group-focus-within/row:opacity-0">
           {formatRelativeTime(session.updatedAt)}
         </span>
-        <button
-          type="button"
-          aria-label={`重命名任务 ${session.title}`}
-          title="重命名任务"
-          onClick={() => setRenameOpen(true)}
-          className={cn(
-            "absolute top-1/2 right-6 grid size-6 -translate-y-1/2 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-[opacity,color,background-color] duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1",
-            "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100"
-          )}
+        <Popover
+          open={menuOpen}
+          onOpenChange={(open) => {
+            setMenuOpen(open)
+            if (!open) {
+              setConfirmDelete(false)
+            }
+          }}
         >
-          <Pencil className="size-3.5" />
-        </button>
-        <Popover open={confirmOpen} onOpenChange={setConfirmOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
-              aria-label={`删除任务 ${session.title}`}
+              aria-label={`${session.title} 的任务操作`}
               className={cn(
-                "absolute top-1/2 right-0 grid size-6 -translate-y-1/2 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-[opacity,color,background-color] duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-status-danger",
-                "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 aria-expanded:text-status-danger"
+                "absolute top-1/2 right-0 grid size-6 -translate-y-1/2 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-[opacity,color,background-color] duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1",
+                "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 aria-expanded:bg-surface-selected aria-expanded:text-text-1 aria-expanded:opacity-100"
               )}
             >
-              <Trash2 className="size-3.5" />
+              <Ellipsis className="size-4" />
             </button>
           </PopoverTrigger>
-          <PopoverContent align="start" className="w-52">
-            <div className="flex flex-col gap-2.5">
-              <p className="text-body-sm font-semibold text-text-1">
-                删除该任务？
-              </p>
-              <p className="text-label leading-relaxed text-text-2">
-                「{session.title}」及其全部对话记录将被删除，操作不可恢复。
-              </p>
-              <div className="flex justify-end gap-1.5">
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => setConfirmOpen(false)}
-                >
-                  取消
-                </Button>
-                <Button
-                  variant="destructive"
-                  size="xs"
-                  onClick={() => {
-                    setConfirmOpen(false)
-                    remove()
-                  }}
-                >
-                  删除
-                </Button>
+          <PopoverContent align="end" className="w-52">
+            {confirmDelete ? (
+              <div className="flex flex-col gap-2.5 px-1.5 py-1">
+                <p className="text-body-sm font-semibold text-text-1">
+                  删除该任务？
+                </p>
+                <p className="text-label leading-relaxed text-text-2">
+                  「{session.title}」及其全部对话记录将被删除，操作不可恢复。
+                </p>
+                <div className="flex justify-end gap-1.5">
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setConfirmDelete(false)}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    variant="destructive"
+                    size="xs"
+                    onClick={() => {
+                      closeMenu()
+                      remove()
+                    }}
+                  >
+                    删除
+                  </Button>
+                </div>
               </div>
-            </div>
+            ) : (
+              <>
+                {!session.archived ? (
+                  <PopoverItem onClick={togglePin}>
+                    {session.pinned ? (
+                      <PinOff className="size-4" />
+                    ) : (
+                      <Pin className="size-4" />
+                    )}
+                    {session.pinned ? "取消置顶" : "置顶"}
+                  </PopoverItem>
+                ) : null}
+                <PopoverItem onClick={() => runAfterClose(() => setRenameOpen(true))}>
+                  <Pencil className="size-4" />
+                  重命名
+                </PopoverItem>
+                <PopoverItem
+                  disabled={!session.archived && running}
+                  title={
+                    !session.archived && running
+                      ? "运行中的任务不能归档，请先停止"
+                      : undefined
+                  }
+                  onClick={toggleArchive}
+                >
+                  {session.archived ? (
+                    <ArchiveRestore className="size-4" />
+                  ) : (
+                    <Archive className="size-4" />
+                  )}
+                  {session.archived ? "取消归档" : "归档"}
+                </PopoverItem>
+                {!session.archived ? (
+                  <PopoverItem onClick={toggleUnread}>
+                    {session.unreadAt !== undefined ? (
+                      <MailOpen className="size-4" />
+                    ) : (
+                      <Mail className="size-4" />
+                    )}
+                    {session.unreadAt !== undefined
+                      ? "标记为已读"
+                      : "标记为未读"}
+                  </PopoverItem>
+                ) : null}
+                <PopoverSeparator />
+                <PopoverItem
+                  className="text-status-danger hover:text-status-danger"
+                  onClick={() => setConfirmDelete(true)}
+                >
+                  <Trash2 className="size-4" />
+                  删除
+                </PopoverItem>
+              </>
+            )}
           </PopoverContent>
         </Popover>
       </div>
@@ -160,12 +288,15 @@ function SessionRow({ session }: { session: Session }) {
 function ProjectGroup({
   project,
   sessions,
+  hasPinnedOnly,
   onNewSession,
   onShowFiles,
   onEditProject,
 }: {
   project: Project
   sessions: Session[]
+  /** 任务全部被置顶（项目分组为空但置顶区还有本项目任务） */
+  hasPinnedOnly: boolean
   onNewSession: (projectId: string) => void
   onShowFiles: (projectId: string) => void
   onEditProject: (projectId: string) => void
@@ -248,14 +379,20 @@ function ProjectGroup({
               TASK_INDENT
             )}
           >
-            暂无任务
-            <button
-              type="button"
-              onClick={() => onNewSession(project.id)}
-              className="cursor-pointer rounded-sm text-text-2 outline-none hover:text-text-1 hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              新建
-            </button>
+            {hasPinnedOnly ? (
+              "任务已置顶"
+            ) : (
+              <>
+                暂无任务
+                <button
+                  type="button"
+                  onClick={() => onNewSession(project.id)}
+                  className="cursor-pointer rounded-sm text-text-2 outline-none hover:text-text-1 hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  新建
+                </button>
+              </>
+            )}
           </p>
         ) : (
           <div className="flex flex-col">
@@ -269,14 +406,16 @@ function ProjectGroup({
   )
 }
 
-/** 分区标题（「项目」/「任务」）：可折叠，行尾带新建按钮（悬停 / 聚焦时出现） */
+/** 分区标题（「置顶」/「项目」/「任务」）：可折叠，行尾带操作按钮 */
 function SectionHeader({
   label,
+  icon,
   open,
   onToggle,
   action,
 }: {
   label: string
+  icon?: ReactNode
   open: boolean
   onToggle: () => void
   action?: ReactNode
@@ -295,6 +434,11 @@ function SectionHeader({
             open && "rotate-90"
           )}
         />
+        {icon ? (
+          <span aria-hidden="true" className="text-text-3">
+            {icon}
+          </span>
+        ) : null}
         <span>{label}</span>
       </button>
       {action ? (
@@ -330,32 +474,59 @@ export function Sidebar({
   onShowProjectFiles: (project: Project) => void
 }) {
   const { projects, sessions } = useWorkbench()
+  const [pinnedOpen, setPinnedOpen] = useState(true)
   const [projectsOpen, setProjectsOpen] = useState(true)
   const [tasksOpen, setTasksOpen] = useState(true)
+  // 「已归档」默认隐藏（B-17）；折叠态持久化在 localStorage
+  const [showArchived, setShowArchived] = useState(
+    () => localStorage.getItem(SHOW_ARCHIVED_KEY) === "1"
+  )
 
-  const projectGroups = useMemo<{ project: Project; items: Session[] }[]>(
+  const { pinned, active, archived } = useMemo(
+    () => partitionSessions(sessions),
+    [sessions]
+  )
+
+  const projectGroups = useMemo<
+    { project: Project; items: Session[]; hasPinnedOnly: boolean }[]
+  >(
     () =>
-      projects.map((project) => ({
-        project,
-        items: sessions
-          .filter((session) => session.projectId === project.id)
-          .sort((a, b) => b.updatedAt - a.updatedAt),
-      })),
-    [projects, sessions]
+      projects.map((project) => {
+        const items = sessionsForProject(active, project.id)
+        return {
+          project,
+          items,
+          hasPinnedOnly:
+            items.length === 0 &&
+            pinned.some((session) => session.projectId === project.id),
+        }
+      }),
+    [projects, active, pinned]
   )
 
   // 不在项目中的任务（含项目已被删除的任务），挂到「任务」分区
-  const orphanSessions = useMemo(
-    () =>
-      sessions
-        .filter(
-          (session) =>
-            session.projectId === null ||
-            !projects.some((project) => project.id === session.projectId)
-        )
-        .sort((a, b) => b.updatedAt - a.updatedAt),
-    [projects, sessions]
+  const orphanActive = useMemo(
+    () => deriveOrphanSessions(active, projects),
+    [active, projects]
   )
+  const orphanHasPinnedOnly = useMemo(
+    () =>
+      orphanActive.length === 0 &&
+      pinned.some(
+        (session) =>
+          session.projectId === null ||
+          !projects.some((project) => project.id === session.projectId)
+      ),
+    [orphanActive.length, pinned, projects]
+  )
+
+  const toggleArchived = () => {
+    setShowArchived((current) => {
+      const next = !current
+      localStorage.setItem(SHOW_ARCHIVED_KEY, next ? "1" : "0")
+      return next
+    })
+  }
 
   // 查看源文件夹：交给工作台在右侧边栏打开（文件树 + 页签预览）
   const handleShowFiles = (projectId: string) => {
@@ -393,18 +564,36 @@ export function Sidebar({
           className="group/nav flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover focus-visible:bg-surface-hover"
         >
           <Search className="size-4 shrink-0 text-text-2 transition-colors duration-(--duration-instant) ease-glass group-hover/nav:text-text-1" />
-          <span className="flex-1 text-body-sm font-medium text-text-2 group-hover/nav:text-text-1">
+          <span className="flex-1 text-body-sm text-text-2 group-hover/nav:text-text-1">
             搜索任务
           </span>
           <kbd className="kbd">Ctrl F</kbd>
         </button>
       </div>
 
-      {/* 两级分区：项目（含新建项目）/ 任务（不在项目中的任务） */}
+      {/* 置顶区（B-17）→ 项目分组 → 任务（孤儿）→ 已归档（默认隐藏） */}
       <nav
         aria-label="任务列表"
         className="min-h-0 flex-1 overflow-y-auto px-2 pb-2"
       >
+        {pinned.length > 0 ? (
+          <>
+            <SectionHeader
+              label="置顶"
+              icon={<Pin className="size-3" />}
+              open={pinnedOpen}
+              onToggle={() => setPinnedOpen((open) => !open)}
+            />
+            {pinnedOpen ? (
+              <div className="flex flex-col">
+                {pinned.map((session) => (
+                  <SessionRow key={session.id} session={session} />
+                ))}
+              </div>
+            ) : null}
+          </>
+        ) : null}
+
         <SectionHeader
           label="项目"
           open={projectsOpen}
@@ -438,11 +627,12 @@ export function Sidebar({
               </button>
             </p>
           ) : (
-            projectGroups.map(({ project, items }) => (
+            projectGroups.map(({ project, items, hasPinnedOnly }) => (
               <ProjectGroup
                 key={project.id}
                 project={project}
                 sessions={items}
+                hasPinnedOnly={hasPinnedOnly}
                 onNewSession={onNewSession}
                 onShowFiles={handleShowFiles}
                 onEditProject={onEditProject}
@@ -472,19 +662,43 @@ export function Sidebar({
           }
         />
         {tasksOpen ? (
-          orphanSessions.length === 0 ? (
+          orphanActive.length === 0 ? (
             <p className="flex h-7 items-center gap-1.5 pl-[1.125rem] text-label text-text-3">
-              暂无任务，按
-              <kbd className="kbd">Ctrl N</kbd>
-              新建
+              {orphanHasPinnedOnly ? (
+                "任务已置顶"
+              ) : (
+                <>
+                  暂无任务，按
+                  <kbd className="kbd">Ctrl N</kbd>
+                  新建
+                </>
+              )}
             </p>
           ) : (
             <div className="flex flex-col">
-              {orphanSessions.map((session) => (
+              {orphanActive.map((session) => (
                 <SessionRow key={session.id} session={session} />
               ))}
             </div>
           )
+        ) : null}
+
+        {archived.length > 0 ? (
+          <>
+            <SectionHeader
+              label={`已归档 · ${archived.length}`}
+              icon={<Archive className="size-3" />}
+              open={showArchived}
+              onToggle={toggleArchived}
+            />
+            {showArchived ? (
+              <div className="flex flex-col">
+                {archived.map((session) => (
+                  <SessionRow key={session.id} session={session} />
+                ))}
+              </div>
+            ) : null}
+          </>
         ) : null}
       </nav>
 

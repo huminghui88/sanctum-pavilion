@@ -168,6 +168,23 @@ describe("searchSessions", () => {
     ])
   })
 
+  it("跳过归档会话（B-17）", () => {
+    const archived: Session = {
+      ...session("s1", "归档任务", [message("m1", "assistant", "命中内容")]),
+      archived: true,
+    }
+    const active = session("s2", "常规任务", [
+      message("m2", "assistant", "命中内容"),
+    ])
+
+    expect(
+      searchSessions([archived, active], "命中").map((hit) => hit.sessionId)
+    ).toEqual(["s2"])
+    expect(recentSessions([archived, active]).map((hit) => hit.sessionId)).toEqual([
+      "s2",
+    ])
+  })
+
   it("跳过 compaction 摘要", () => {
     const compacted = session("s1", "任务", [
       message("m1", "assistant", "命中内容", { compaction }),

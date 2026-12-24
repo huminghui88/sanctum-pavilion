@@ -190,7 +190,10 @@ export function searchSessions(
   }
   const needle = query.toLowerCase()
   const hits: SessionSearchHit[] = []
-  const ordered = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt)
+  // 归档会话默认在侧栏隐藏（B-17），搜索不返回幽灵结果
+  const ordered = sessions
+    .filter((session) => !session.archived)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
 
   for (const session of ordered) {
     const titleRanges = searchRanges(session.title, query)
@@ -246,7 +249,8 @@ export function recentSessions(
   if (limit <= 0) {
     return []
   }
-  return [...sessions]
+  return sessions
+    .filter((session) => !session.archived)
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, limit)
     .map((session) => ({

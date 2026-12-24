@@ -87,6 +87,19 @@ export type ChatMessage = {
    * 请求上下文（buildTurns / 上下文估算 / 压缩均跳过）。
    */
   subagent?: SubagentRunMeta
+  /**
+   * 消息来源（B-15）：会话控制投递的 user 消息标记来源会话；只影响展示层
+   * （目标模型看到的仍是正文），不改变请求历史回放口径。
+   */
+  source?: SessionMessageSource
+}
+
+/** 跨会话投递的来源元数据（B-15，对标 ZCode App `source: {kind:"session"}`） */
+export type SessionMessageSource = {
+  kind: "session"
+  sessionId: string
+  /** 来源会话标题（展示用；标题后续改名不回写历史消息） */
+  title: string
 }
 
 /* ============ 子代理（B-07：父智能体经 agent 工具委派的后台子任务） ============ */
@@ -152,6 +165,12 @@ export type SubagentSettings = {
   version: 2
   enabled: boolean
   models: Record<string, SubagentModelRule>
+}
+
+/** 会话控制能力门控（B-15）：kv `fangcun-session-control`；默认关闭 */
+export type SessionControlSettings = {
+  version: 1
+  enabled: boolean
 }
 
 /**
@@ -294,6 +313,21 @@ export type Session = {
   autoStart?: boolean
   /** 运行中追加的排队输入（B-04）：随会话镜像落库，刷新 / 切换后仍在 */
   queue?: QueuedInput[]
+  /**
+   * 置顶（B-17）：侧栏最上方「置顶」分区；不改变 updatedAt（排序时间只由对话活动决定）。
+   * 归档状态优先于置顶：archived 为 true 时只出现在「已归档」区。
+   */
+  pinned?: boolean
+  /**
+   * 归档（B-17）：默认从项目 /「任务」区隐藏，「已归档」折叠区可查看并取消归档。
+   * 归档不清 pinned，也不清 unreadAt（对齐 ZCode：取消归档后恢复原置顶与未读）。
+   */
+  archived?: boolean
+  /**
+   * 未读 marker（B-17）：非当前选中会话走到轮次终态（完成 / 失败，用户中断不算）时写入；
+   * 打开该会话即清除。用时间戳而非布尔值，便于后续追溯与手动标记。
+   */
+  unreadAt?: number
 }
 
 /** 权限模式（三档；计划模式独立于权限模式，可与任一档并存） */

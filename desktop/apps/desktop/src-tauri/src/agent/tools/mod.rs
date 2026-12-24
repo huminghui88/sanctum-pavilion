@@ -179,8 +179,9 @@ fn grep_spec() -> ToolSpec {
 /// 让无工作区根的会话也能用 read_file / grep 读取附件库；kb_enabled 决定知识库
 /// 工具；plan_mode 决定是否暴露 exit_plan_mode；has_skills 决定 load_skill；
 /// web_fetch_enabled / web_search_enabled 为联网门控（A-29：总开关默认关闭；
-/// 搜索还需至少一个引擎开启）；mcp_specs 为已启用 MCP 服务器的外部工具面
-/// （A-01，命名空间 mcp__ 前缀）。
+/// 搜索还需至少一个引擎开启）；subagents_enabled 决定子代理工具；
+/// session_control_enabled 决定会话控制三件（B-15：默认关闭）；
+/// mcp_specs 为已启用 MCP 服务器的外部工具面（A-01，命名空间 mcp__ 前缀）。
 pub fn registry(
     has_workspace: bool,
     has_attachments: bool,
@@ -190,6 +191,7 @@ pub fn registry(
     web_fetch_enabled: bool,
     web_search_enabled: bool,
     subagents_enabled: bool,
+    session_control_enabled: bool,
     mcp_specs: &[ToolSpec],
 ) -> Vec<ToolSpec> {
     let mut specs = Vec::new();
@@ -478,6 +480,61 @@ pub fn registry(
             }),
         ));
     }
+    // 会话控制（B-15）：跨会话列清单 / 投递消息 / 按 operation 等待
+    if session_control_enabled {
+        specs.push(tool(
+            "list_sessions",
+            "列出本地会话（标题子串匹配，不是全文检索），返回 session_id / 标题 / 项目 / 最近更新 / 状态与当前会话标记。入参：query（可选，标题子串）、limit（可选，默认 50，最大 200）、cursor（可选，上一页返回的 nextCursor）。先用它拿 session_id；绝不从标题或路径推断会话身份。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "标题子串（大小写不敏感；不传则列出最近会话）" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "本页条数（默认 50，最大 200）" },
+                    "cursor": { "type": "string", "description": "上一页的 nextCursor（不透明字符串，原样回传）" }
+                },
+                "required": []
+            }),
+        ));
+        specs.push(tool(
+            "send_to_session",
+            "向指定会话投递一条用户消息并让它在后台开始生成；投递立即返回 operation 回执，accepted / queued 只表示已接纳，不代表完成。入参：session_id（必填，来自 list_sessions）、prompt（必填，自包含的完整消息——目标会话看不到你的对话历史）、retry_of（可选，仅在结果不确定时传上一次回执里的 command_id）。目标会话保留自己的模型，但以无人值守方式运行：低风险与项目已允许规则放行，需要审批的命令 / 写入会被跳过并在 wait 结果标记 attention；适合传递结论、摘要与只读分析。只有用户明确授权或既有委派才投递，不要用它绕过用户或反复打扰其它会话。需要结果就调用 wait_sessions。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "session_id": { "type": "string", "description": "目标会话 id（来自 list_sessions；不要从标题推断）" },
+                    "prompt": { "type": "string", "description": "发给目标会话的完整消息（目标看不到你的对话历史，请把背景、目标与期望写清楚）" },
+                    "retry_of": { "type": "string", "description": "可选：上一次投递回执里的 command_id（重试同一投递时使用，避免重复发送）" }
+                },
+                "required": ["session_id", "prompt"]
+            }),
+        ));
+        specs.push(tool(
+            "wait_sessions",
+            "等待 send_to_session 产生的 operation 结束（不是泛等会话空闲）。入参：operations（必填，1-100 个 {session_id, command_id}，可把投递回执的 operation 原样传入）、mode（必填 any / all：任一结束即返回 / 全部结束才返回）、timeout_ms（可选 0-300000，默认 30000；0 只查询当前状态）。返回每个 operation 的状态与已完成会话的最后回复；accepted / queued / running 都不算完成。绝不能等待当前会话自己（self_wait）；取消等待不会停止目标会话。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "operations": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 100,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "session_id": { "type": "string", "description": "目标会话 id" },
+                                "command_id": { "type": "string", "description": "投递回执里的 command_id" }
+                            },
+                            "required": ["session_id", "command_id"]
+                        },
+                        "description": "要等待的 operation 列表（来自 send_to_session 回执）"
+                    },
+                    "mode": { "type": "string", "enum": ["any", "all"], "description": "any = 任一结束即返回；all = 全部结束才返回" },
+                    "timeout_ms": { "type": "integer", "minimum": 0, "maximum": 300000, "description": "等待上限（毫秒，默认 30000；0 只查询当前状态）" }
+                },
+                "required": ["operations", "mode"]
+            }),
+        ));
+    }
     if plan_mode {
         specs.push(tool(
             "exit_plan_mode",
@@ -672,6 +729,50 @@ pub fn describe(
                 control: Control::None,
                 // 同一子代理同时只能有一个活动循环
                 concurrency: Concurrency::Serial,
+            }
+        }
+        // 会话控制（B-15）：列表 / 等待只读低风险；投递为写操作（ZCode 同口径
+        // needsApproval），confirm 档逐次询问，步骤串行避免同批竞态
+        "list_sessions" => Descriptor {
+            kind: crate::agent::protocol::step_kind::TOOL_CALL,
+            title: "列出会话".to_string(),
+            payload: json!({ "args": "list_sessions" }),
+            risk: Risk::Low,
+            control: Control::None,
+            concurrency: Concurrency::Parallel,
+        },
+        "send_to_session" => {
+            let session_id = args
+                .get("session_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let prompt = args.get("prompt").and_then(Value::as_str).unwrap_or("");
+            let preview: String = prompt.chars().take(120).collect();
+            Descriptor {
+                kind: crate::agent::protocol::step_kind::TOOL_CALL,
+                title: format!("向会话 {session_id} 发送消息"),
+                payload: json!({
+                    "args": "send_to_session",
+                    "sessionId": session_id,
+                    "preview": preview,
+                }),
+                risk: Risk::Medium,
+                control: Control::None,
+                concurrency: Concurrency::Serial,
+            }
+        }
+        "wait_sessions" => {
+            let count = args
+                .get("operations")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            Descriptor {
+                kind: crate::agent::protocol::step_kind::TOOL_CALL,
+                title: format!("等待 {count} 个会话操作"),
+                payload: json!({ "args": "wait_sessions", "count": count }),
+                risk: Risk::Low,
+                control: Control::None,
+                concurrency: Concurrency::Parallel,
             }
         }
         "kb_list" => Descriptor {
@@ -964,6 +1065,16 @@ pub async fn execute(
         // 子代理（B-07）：后台启动独立子循环 / 给已产出报告的子代理续接新指令
         "agent" => crate::agent::subagent::spawn_tool(state, input, args, &call.id),
         "send_to_subagent" => crate::agent::subagent::send_to_subagent_tool(state, input, args),
+        // 会话控制（B-15）：配置 / 参数在执行入口二次校验（防幻觉调用）
+        "list_sessions" => {
+            crate::agent::session_control::list_sessions_tool(state, input, args).await
+        }
+        "send_to_session" => {
+            crate::agent::session_control::send_to_session_tool(state, input, args).await
+        }
+        "wait_sessions" => {
+            crate::agent::session_control::wait_sessions_tool(state, input, args).await
+        }
         "task_output" => crate::agent::background::task_output_tool(state, input, args).await,
         "task_stop" => crate::agent::background::task_stop_tool(state, input, args).await,
         "kb_list" => kb::kb_list(state, &input.workspace_roots),
@@ -1374,7 +1485,7 @@ mod tests {
 
     #[test]
     fn registry_respects_capabilities() {
-        let full = registry(true, true, true, true, true, true, true, false, &[]);
+        let full = registry(true, true, true, true, true, true, true, false, true, &[]);
         let names: Vec<&str> = full.iter().map(|t| t.name.as_str()).collect();
         for expected in [
             "list_files", "glob", "grep", "read_file", "write_file", "edit_file",
@@ -1382,11 +1493,13 @@ mod tests {
             "run_command", "task_output", "task_stop",
             "kb_list", "kb_search", "load_skill", "exit_plan_mode",
             "web_fetch", "web_search", "browser_snapshot",
+            "list_sessions", "send_to_session", "wait_sessions",
         ] {
             assert!(names.contains(&expected), "缺工具 {expected}：{names:?}");
         }
-        // 无工作区 → 无文件 / 命令工具；联网总开关关闭 → 无 web_fetch / web_search
-        let bare = registry(false, false, false, false, false, false, false, false, &[]);
+        // 无工作区 → 无文件 / 命令工具；联网总开关关闭 → 无 web_fetch / web_search；
+        // 会话控制默认关闭 → 三件工具都不出现
+        let bare = registry(false, false, false, false, false, false, false, false, false, &[]);
         let bare_names: Vec<&str> = bare.iter().map(|t| t.name.as_str()).collect();
         assert!(!bare_names.contains(&"run_command"));
         assert!(!bare_names.contains(&"task_output"));
@@ -1397,20 +1510,29 @@ mod tests {
         assert!(!bare_names.contains(&"web_fetch"));
         assert!(!bare_names.contains(&"web_search"));
         assert!(!bare_names.contains(&"browser_snapshot"));
+        assert!(!bare_names.contains(&"list_sessions"));
+        assert!(!bare_names.contains(&"send_to_session"));
+        assert!(!bare_names.contains(&"wait_sessions"));
+        // 会话控制门控独立于工作区 / 联网：开启即出现三件
+        let control = registry(false, false, false, false, false, false, false, false, true, &[]);
+        let control_names: Vec<&str> = control.iter().map(|t| t.name.as_str()).collect();
+        for expected in ["list_sessions", "send_to_session", "wait_sessions"] {
+            assert!(control_names.contains(&expected), "缺工具 {expected}：{control_names:?}");
+        }
         // 联网门控：仅抓取
-        let fetch_only = registry(false, false, false, false, false, true, false, false, &[]);
+        let fetch_only = registry(false, false, false, false, false, true, false, false, false, &[]);
         let fetch_names: Vec<&str> = fetch_only.iter().map(|t| t.name.as_str()).collect();
         assert!(fetch_names.contains(&"web_fetch"), "{fetch_names:?}");
         assert!(fetch_names.contains(&"browser_snapshot"), "{fetch_names:?}");
         assert!(!fetch_names.contains(&"web_search"), "{fetch_names:?}");
         // 联网门控：仅搜索（总开关开 + 至少一个引擎开，未开抓取不会出现此组合，
         // 但注册表按两个独立门控组装，单测锚定解耦）
-        let search_only = registry(false, false, false, false, false, false, true, false, &[]);
+        let search_only = registry(false, false, false, false, false, false, true, false, false, &[]);
         let search_names: Vec<&str> = search_only.iter().map(|t| t.name.as_str()).collect();
         assert!(search_names.contains(&"web_search"), "{search_names:?}");
         assert!(!search_names.contains(&"web_fetch"), "{search_names:?}");
         // 无工作区但有附件 → read_file / grep 仍可用（附件库只读附加根）
-        let attach_only = registry(false, true, false, false, false, false, false, false, &[]);
+        let attach_only = registry(false, true, false, false, false, false, false, false, false, &[]);
         let attach_names: Vec<&str> = attach_only.iter().map(|t| t.name.as_str()).collect();
         assert!(attach_names.contains(&"read_file"), "{attach_names:?}");
         assert!(attach_names.contains(&"grep"), "{attach_names:?}");
@@ -1422,7 +1544,7 @@ mod tests {
             description: "d".into(),
             input_schema: json!({ "type": "object" }),
         }];
-        let with_mcp = registry(false, false, false, false, false, false, false, false, &external);
+        let with_mcp = registry(false, false, false, false, false, false, false, false, false, &external);
         assert!(with_mcp.iter().any(|t| t.name == "mcp__fs__read"));
     }
 

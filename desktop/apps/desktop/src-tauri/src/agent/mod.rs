@@ -16,6 +16,7 @@
 //! - `tools`：工具注册表（schema / 步骤描述 / 风险分类 / 真实执行）；
 //! - `background`：后台命令注册表（B-06）；
 //! - `subagent`：子代理注册表与 profile（B-07）；
+//! - `session_control`：会话控制工具面（B-15：list / send / wait + 请求桥）；
 //! - `loop`（raw identifier）：轮次循环（模型步 + 工具批次 + 审批闸门 + 中断收敛）。
 
 pub mod background;
@@ -26,6 +27,7 @@ pub mod produced;
 pub mod prompt;
 pub mod protocol;
 pub mod r#loop;
+pub mod session_control;
 pub mod subagent;
 pub mod title;
 pub mod tools;
@@ -100,4 +102,6 @@ pub struct TurnRuntime {
     pub mcp: Arc<crate::mcp::McpPool>,
     /// 子代理注册表（B-07）
     pub subagents: Arc<subagent::SubagentHub>,
+    /// 会话控制请求桥（B-15：Rust 工具 → 渲染层执行）
+    pub session_control: Arc<session_control::SessionControlBridge>,
 }

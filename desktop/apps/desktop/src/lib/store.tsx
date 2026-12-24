@@ -3,6 +3,8 @@ import * as React from "react"
 import { nextId } from "./local-store"
 import { appendBootLog } from "./boot-log"
 import { defaultComposer } from "./mock"
+import { shouldMarkUnread } from "./session-unread"
+import { pruneUsageStats, type UsagePruneResult } from "./usage-stats"
 import {
   attachDelete,
   dbDeleteSession,
@@ -197,7 +199,14 @@ function normalizeSession(raw: Session): Session {
         : {}),
     }
   })
-  const { queue: rawQueue, titleSource: rawTitleSource, ...rest } = raw
+  const {
+    queue: rawQueue,
+    titleSource: rawTitleSource,
+    pinned: rawPinned,
+    archived: rawArchived,
+    unreadAt: rawUnreadAt,
+    ...rest
+  } = raw
   const queue = normalizeQueue(rawQueue)
   // 标题来源（B-12）：旧数据没有该字段 → 视为首条消息截断（可被模型标题覆盖）；
   // 非法值一并丢弃，避免持久化脏数据让自动标题永久失效。
@@ -207,10 +216,20 @@ function normalizeSession(raw: Session): Session {
     rawTitleSource === "custom"
       ? rawTitleSource
       : undefined
+  // 列表组织态（B-17）：只认显式 true / 正数时间戳，丢弃旧数据或手工编辑产生的脏值。
+  const pinned = rawPinned === true ? true : undefined
+  const archived = rawArchived === true ? true : undefined
+  const unreadAt =
+    typeof rawUnreadAt === "number" && rawUnreadAt > 0
+      ? rawUnreadAt
+      : undefined
   return {
     ...rest,
     messages,
     ...(titleSource ? { titleSource } : {}),
+    ...(pinned ? { pinned } : {}),
+    ...(archived ? { archived } : {}),
+    ...(unreadAt ? { unreadAt } : {}),
     status: deriveSessionStatus(messages),
     autoStart: false,
     ...(queue ? { queue } : {}),
@@ -351,6 +370,19 @@ type WorkbenchActions = {
   applyGeneratedTitle: (sessionId: string, title: string, messageId: string) => void
   /** 编辑首条（唯一）提问后重置标题来源，允许 B-12 按新首条重新生成（custom 保留） */
   resetSessionTitleForEdit: (sessionId: string, title: string) => void
+  /** 置顶 / 取消置顶（B-17）：不改 updatedAt；归档会话不可置顶 */
+  pinSession: (sessionId: string, pinned: boolean) => void
+  /** 归档 / 取消归档（B-17）：运行中禁止归档；归档不清置顶 / 未读 */
+  archiveSession: (sessionId: string, archived: boolean) => void
+  /** 手动标记未读（B-17）：归档会话 no-op；打开会话时自动清除 */
+  markSessionUnread: (sessionId: string) => void
+  /** 手动清除未读（菜单「标记为已读」；打开会话走 selectSession 自动清除） */
+  markSessionRead: (sessionId: string) => void
+  /**
+   * 清理 cutoff 之前的用量统计（B-19）：移除旧消息 stats / compaction.usage，
+   * 正文与历史保留；返回移除计数与新的 sessions（设置页刷新快照用）。
+   */
+  pruneUsageBefore: (cutoff: number) => UsagePruneResult
   /** 新增自定义供应商并返回其 id */
   addProvider: () => string
   updateProvider: (id: string, patch: Partial<Omit<Provider, "id">>) => void
@@ -384,6 +416,7 @@ export type SettingsSectionId =
   | "general"
   | "appearance"
   | "models"
+  | "usage"
   | "knowledge-bases"
   | "knowledge-docs"
   | "chunk-policies"
@@ -393,6 +426,7 @@ export type SettingsSectionId =
   | "permissions"
   | "automations"
   | "subagents"
+  | "session-control"
   | "about"
 
 export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
@@ -407,6 +441,24 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [providers, setProviders] = React.useState<Provider[]>(boot.providers)
   const [selectedSessionId, setSelectedSessionId] =
     React.useState<string | null>(null)
+  // 选中态镜像（B-17）：ChatView 卸载后异步轮次仍会回写消息，闭包里的
+  // selectedSessionId 可能过期；未读判定必须读最新值（是否正在查看）。
+  const selectedSessionIdRef = React.useRef<string | null>(null)
+  const setSelected = React.useCallback(
+    (next: string | null | ((current: string | null) => string | null)) => {
+      // 直接值先同步镜像，避免同一事件里紧随其后的异步轮次回调读到旧选中态；
+      // 函数式更新只能在 updater 内拿到最新值（删除会话时用）。
+      if (typeof next !== "function") {
+        selectedSessionIdRef.current = next
+      }
+      setSelectedSessionId((current) => {
+        const value = typeof next === "function" ? next(current) : next
+        selectedSessionIdRef.current = value
+        return value
+      })
+    },
+    []
+  )
   const [composer, setComposerState] = React.useState<ComposerState>(() => {
     const initial = { ...defaultComposer, ...(boot.composer ?? {}) }
     composerPrefsSnapshot = initial
@@ -579,11 +631,11 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       markSessionDirty(session.id)
       setSessions((current) => [session, ...current])
       if (input.select !== false) {
-        setSelectedSessionId(session.id)
+        setSelected(session.id)
       }
       return session
     },
-    []
+    [setSelected]
   )
 
   /** 最新会话快照（异步轮次 / 队列泵不依赖渲染闭包） */
@@ -627,14 +679,14 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       }
       markSessionDirty(id)
       setSessions((current) => [session, ...current])
-      setSelectedSessionId(id)
+      setSelected(id)
       // 立即落库：fork 消息引用的附件先登记，避免随后删除源会话时被引用计数误回收
       void dbSaveSessions([session]).catch((error) => {
         console.error("[sanctum] 分叉会话落库失败", error)
       })
       return session
     },
-    []
+    [setSelected]
   )
 
   /** 入队（B-04）：上限 20 条与 normalizeQueue 同口径 */
@@ -708,11 +760,30 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
           if (session.id !== sessionId) {
             return session
           }
+          const previous = session.messages.find(
+            (message) => message.id === messageId
+          )
           const messages = session.messages.map((message) =>
             message.id === messageId ? { ...message, ...patch } : message
           )
+          // 未读（B-17）：非选中会话从生成态走到终态时写入；用户中断 / 正在
+          // 查看 / 已有未读均不写。所有轮次入口最终都经过这里。
+          const markUnread =
+            previous !== undefined &&
+            shouldMarkUnread({
+              fromStatus: previous.status,
+              toStatus: patch.status,
+              interrupted: patch.stats?.interrupted === true,
+              viewed: selectedSessionIdRef.current === session.id,
+              alreadyUnread: session.unreadAt !== undefined,
+            })
           // 消息状态变化即重算会话运行态：生成结束（完成 / 出错 / 中断）后回到 idle
-          return { ...session, messages, status: deriveSessionStatus(messages) }
+          return {
+            ...session,
+            messages,
+            status: deriveSessionStatus(messages),
+            ...(markUnread ? { unreadAt: Date.now() } : {}),
+          }
         })
       )
     },
@@ -929,8 +1000,104 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     []
   )
 
-  const selectSession = React.useCallback((id: string | null) => {
-    setSelectedSessionId(id)
+  /** 置顶 / 取消置顶（B-17）：归档会话不可置顶；不改变 updatedAt */
+  const pinSession = React.useCallback((sessionId: string, pinned: boolean) => {
+    const target = sessionsRef.current.find((session) => session.id === sessionId)
+    if (!target || target.archived || Boolean(target.pinned) === pinned) {
+      return
+    }
+    markSessionDirty(sessionId)
+    setSessions((current) =>
+      current.map((session) =>
+        session.id === sessionId
+          ? { ...session, pinned: pinned ? true : undefined }
+          : session
+      )
+    )
+  }, [])
+
+  /** 归档 / 取消归档（B-17）：运行中禁止归档；归档不清置顶 / 未读（ZCode 口径） */
+  const archiveSession = React.useCallback(
+    (sessionId: string, archived: boolean) => {
+      const target = sessionsRef.current.find((session) => session.id === sessionId)
+      if (!target || Boolean(target.archived) === archived) {
+        return
+      }
+      if (archived && target.status === "running") {
+        return
+      }
+      markSessionDirty(sessionId)
+      setSessions((current) =>
+        current.map((session) =>
+          session.id === sessionId
+            ? { ...session, archived: archived ? true : undefined }
+            : session
+        )
+      )
+      // 归档当前正在看的会话：回到主页（会话从列表隐藏后不应继续占着主视图）
+      if (archived && selectedSessionIdRef.current === sessionId) {
+        setSelected(null)
+      }
+    },
+    [setSelected]
+  )
+
+  /** 手动标记未读（B-17）：归档会话 no-op */
+  const markSessionUnread = React.useCallback((sessionId: string) => {
+    const target = sessionsRef.current.find((session) => session.id === sessionId)
+    if (!target || target.archived) {
+      return
+    }
+    markSessionDirty(sessionId)
+    setSessions((current) =>
+      current.map((session) =>
+        session.id === sessionId
+          ? { ...session, unreadAt: Date.now() }
+          : session
+      )
+    )
+  }, [])
+
+  /** 清除未读（B-17）：打开会话 / 菜单「标记为已读」共用 */
+  const markSessionRead = React.useCallback((sessionId: string) => {
+    const target = sessionsRef.current.find((session) => session.id === sessionId)
+    if (!target || target.unreadAt === undefined) {
+      return
+    }
+    markSessionDirty(sessionId)
+    setSessions((current) =>
+      current.map((session) =>
+        session.id === sessionId
+          ? { ...session, unreadAt: undefined }
+          : session
+      )
+    )
+  }, [])
+
+  const selectSession = React.useCallback(
+    (id: string | null) => {
+      setSelected(id)
+      if (id !== null) {
+        // 打开会话即清未读（B-17，对标 ZCode 查看任务后的已读清除）
+        markSessionRead(id)
+      }
+    },
+    [markSessionRead, setSelected]
+  )
+
+  /** 清理 30 天前的用量统计（B-19）：只移除 stats / compaction.usage，正文保留 */
+  const pruneUsageBefore = React.useCallback((cutoff: number) => {
+    const current = sessionsRef.current
+    const result = pruneUsageStats(current, cutoff)
+    if (result.messages > 0 || result.compactions > 0) {
+      result.sessions.forEach((session, index) => {
+        if (session !== current[index]) {
+          markSessionDirty(session.id)
+        }
+      })
+      setSessions(result.sessions)
+    }
+    return result
   }, [])
 
   const deleteSession = React.useCallback((id: string) => {
@@ -951,8 +1118,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       })
     setSessions((current) => current.filter((session) => session.id !== id))
     // 删除的是当前选中任务时，回到草稿态
-    setSelectedSessionId((selected) => (selected === id ? null : selected))
-  }, [])
+    setSelected((selected) => (selected === id ? null : selected))
+  }, [setSelected])
 
   const setComposer = React.useCallback((patch: Partial<ComposerState>) => {
     setComposerState((current) => ({ ...current, ...patch }))
@@ -1122,6 +1289,11 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       renameSession,
       applyGeneratedTitle,
       resetSessionTitleForEdit,
+      pinSession,
+      archiveSession,
+      markSessionUnread,
+      markSessionRead,
+      pruneUsageBefore,
       addProvider,
       getSession,
       enqueueInput,
@@ -1170,6 +1342,11 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       renameSession,
       applyGeneratedTitle,
       resetSessionTitleForEdit,
+      pinSession,
+      archiveSession,
+      markSessionUnread,
+      markSessionRead,
+      pruneUsageBefore,
       addProvider,
       getSession,
       enqueueInput,

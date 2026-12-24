@@ -2,6 +2,71 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-24 · 第六十五轮：B-19 用量统计看板（消息 stats 聚合 + 设置「用量」分区，含 GUI 验收）
+
+**目标**：把消息级 token chip 扩展为跨会话的用量视角：按日 / 按模型聚合、7 / 30 天切换、指标卡 + 每日柱状 + 模型分布；30 天外统计可手动清理。口径对照 ZCode App Usage（`usage-stats-builder.ts` / `usage.ts`）：`cacheHitRate = cacheRead / inputTokens`（input 已含 cache）、7d/30d 是查询范围；核实当前 HEAD 已取消 30 天自动清理、用量事实永久保留，因此方寸阁不自动删除，只提供显式减负入口。
+
+### 变更
+
+1. **聚合纯函数（新 `lib/usage-stats.ts`）**：数据源为 assistant 消息 `stats`。7 / 30 天窗口按**本地日历日**（今天 + 前 N-1 天）生成连续日桶，缺失日补 0；单条输入与消息 chip 同口径 `roundInputTokens ?? inputTokens`，输出直接累计；汇总 total / input / output / requests / activeDays / approxRequests / interruptedRequests / contextTokens / cacheRead / cacheWrite / cacheHitRate；模型按 `modelProvider + modelLabel` 展示名分组并计算 share（Top 6 + 其他在 UI 聚合）。
+2. **清理纯函数**：`countPrunableUsage` / `pruneUsageStats` 移除 `createdAt < cutoff` 的 assistant `stats` 与 `compaction.at < cutoff` 的 `compaction.usage`，只克隆变更会话 / 消息、保留正文与历史；store 新增 `pruneUsageBefore(cutoff)`，仅对变更会话 `markSessionDirty`（payload 仍为完整 Session，不触发消息差异删除）。
+3. **设置 → 基础设置 →「用量」**（新 `components/settings/usage-panel.tsx`）：7 / 30 天 pill 切换 + 刷新；打开面板时取 sessions 快照（避免后台流式 token 每个都重扫全部历史），刷新重新取快照并显示统计时间；6 张指标卡（总 Tokens / 输入本轮 / 输出 / 请求数 / 缓存命中率 / 活跃天数）；每日输入 / 输出堆叠柱状（纯 CSS，无图表依赖）；模型分布水平条形 Top 6 + 其他；无数据空态；脚注标注压缩 / 回退 / 删除历史不计入、fork 重复计入、旧消息无 roundInput 回退偏大、估算轮次。
+4. **数据维护**：显示 30 天前可清理的消息统计 / 压缩摘要条数与 tokens；确认 Dialog 说明只移除统计字段、正文保留、旧消息 chip 不再显示、不可撤销；清理后刷新面板快照。
+5. **设置分区接入**：`SettingsSectionId` 新增 `usage`；导航「基础设置」模型后加入口（`ChartColumn`）；`settings-layout` 宽列映射与测试同步（15 分区 / 10 宽列）。
+
+### 验证
+
+- 前端：`npm test` **28 files / 222 passed**（新增 `usage-stats` 8 项：本地日 key / 7 天窗口边界 / roundInput 回退 / 模型分组与 share / 缓存分母 / approx·interrupted / 30 天桶数 / 清理保留正文）；`npm run typecheck` 0 错误；`npm run lint` 0/0；`npm run build` 通过。
+- 后端：无 Rust 改动，`cargo test --lib` 回归。
+- **GUI 实测（2026-12-24 用户实测通过）**：看板数字与消息 chip 抽样一致；7 / 30 天切换桶数正确；模型分布与消息 model 标签一致；刷新 / 空态正常；清理 30 天外统计后旧消息 chip 消失、正文保留、当前范围数字不变。
+
+### 待办
+
+- 已知边界：无独立 usage 账本，压缩 / 回退 / 删除会丢历史用量、fork 复制会重复计入；如需严格审计账本另立任务（ZCode `model_usage` 口径）。
+
+## 2026-12-24 · 第六十四轮：B-17 置顶 / 归档 / 未读（侧栏组织态 + 后台终态未读，含 GUI 验收）
+
+**目标**：会话列表从「仅按时间排序 + 删除」升级为置顶 / 归档 / 未读三态。口径对照 ZCode tasks-index：`pinned` / `archived` 是列表 membership，置顶为独立分区（项目 / 时间线集合排除 pinned，避免重复出现），归档任务（ZCode 在设置「归档管理」）不清 pin、运行中禁止归档；未读只在后台 `completedSuccess` / `error` 终态产生、用户中断不产生，打开任务清除；指示器优先级 `error > unread > loading`。方寸阁为本地单写者、无多端并发，未读简化为 `unreadAt` 时间戳（不做 `last_unread_at` CAS）。
+
+### 变更
+
+1. **数据模型（`Session`）**：新增可选 `pinned` / `archived` / `unreadAt`，随 `sessions.data` JSON 自动落库（`db_save_sessions` 只剔除 messages），无 SQLite 迁移；`normalizeSession` 只保留显式 true / 正数时间戳，置顶 / 归档 / 未读均不修改 `updatedAt`。
+2. **store 行为**：新增 `pinSession` / `archiveSession` / `markSessionUnread` / `markSessionRead`；归档运行中会话 no-op、不清置顶 / 未读（取消归档恢复原状态）、归档当前选中会话回主页；`selectSession` 打开即清未读。新增 `selectedSessionIdRef` + `setSelected` 同步镜像，保证 ChatView 卸载后的异步轮次仍能判断「当前是否在看」。`updateMessage` 在非选中会话 `pending|streaming → done|error`（`stats.interrupted` 除外、已未读不重复）时写 `unreadAt`，覆盖主会话 / 定时任务 / 会话控制 / 子代理续轮全部入口。
+3. **侧栏（`sidebar.tsx` + 新 `lib/session-list.ts`）**：顶部新增全局「置顶」分区；项目分组与「任务」区只渲染非置顶、非归档会话，只有置顶任务的项目 / 孤儿区显示「任务已置顶」；nav 底部新增「已归档 · N」默认收起（localStorage `fangcun-show-archived`），展开为扁平列表可取消归档。任务行行尾「铅笔 + 垃圾桶」收口为「⋯」操作菜单（置顶 / 重命名 / 归档 / 标记未读·已读 / 删除二次确认），双击重命名保留；状态点未读优先于运行中、归档行不显示未读点。
+4. **联动**：任务搜索 `searchSessions` / `recentSessions` 跳过归档（不返回侧栏不可见的幽灵结果）；会话控制 `buildSessionPage` 的 `list_sessions` 过滤归档。
+
+### 验证
+
+- 前端：`npm test` **28 files / 222 passed**（新增 `session-list` 4 项：三态互斥 / 归档优先 / 分区排序 / 项目与孤儿派生；`session-unread` 5 项：终态、中断、正在看、已未读、非终态；`session-search` 与 `session-control` 各增归档过滤）；`npm run typecheck` 0 错误；`npm run lint` 0/0；`npm run build` 通过。
+- 后端：无 Rust 改动，`cargo test --lib` 回归。
+- **GUI 实测（2026-12-24 用户实测通过）**：并行生成切走后完成出现未读点、打开清除；手动标记未读 / 已读；置顶固定顶部且重启保留；归档隐藏 / 已归档区展开 / 取消归档恢复置顶；运行中归档置灰；搜索不返回归档会话。
+
+### 待办
+
+- 不做自动归档、置顶项目、未读筛选视图、项目级未读点（todo 未要求）；未读只看「是否当前选中」，不区分窗口失焦 / 设置页遮挡（ZCode 的离开补写 / 回来自动清除未移植）。
+
+## 2026-12-23 · 第六十三轮：B-15 会话控制工具面（起步三件 + 默认关闭门控，含 GUI 验收）
+
+**目标**：让模型能跨会话列清单 / 投递消息 / 等待结果。口径对照 ZCode `packages/session-control`：send 异步回执 `accepted/queued + operation {sessionId, commandId}`，wait 按 operation 有界等待（any / all、默认 30s / 上限 300s、self_wait 硬拒绝），写工具需审批、子代理不注入。架构沿用 B-24 裁决：会话 / 消息权威在前端 store，Rust 只做配置、工具面与请求桥。
+
+### 变更
+
+1. **Rust 会话控制模块（新 `agent/session_control.rs`）**：kv `fangcun-session-control` v1 `{version:1, enabled:false}`（缺省 / 坏值一律关闭）；`SessionControlBridge` 仿 `browser.rs`（AppHandle + oneshot + 请求 id + 超时 + 本轮取消通道），事件 `session-control-request`；三件工具 `list_sessions`（query / limit 1..200 / cursor，默认 50）、`send_to_session`（session_id / prompt 1..1,000,000 / retry_of 幂等，回执打印可原样回传的 operation）、`wait_sessions`（operations 1..100 去重 + camelCase 兼容、mode any/all 必填、timeout_ms 0..300000、self_wait 双重拒绝；完成快照带目标最后回复，每会话 8K / 整体约 30K 字符）。执行入口二次读配置。新增 IPC `session_control_reply`。
+2. **Rust 接线**：`TurnRuntime.session_control`；setup 注入 AppHandle；`tools::registry` 新增 `session_control_enabled` 与三个 spec；`describe` 列表 / 等待 Low + Parallel、投递 Medium + Serial；`plan_mode_allowed` 仅放行 list / wait；`approval_detail` 显示目标会话 + 消息预览 + 无人值守说明；`PromptContext.session_control_enabled` 控制稳定段「# 会话控制」；`is_disallowed_in_child` 剔除三件，防子代理跨会话递归。
+3. **前端执行器（新 `components/workbench/session-control-runner.tsx`）**：AppShell 级 `listen("session-control-request")`，经 `session_control_reply` 回包。list 走内存标题过滤 / updatedAt 倒序 / `offset:N` 分页；send 校验目标与模型、`retry_of` 幂等、每目标排队上限 8，目标忙或 A-18 全局 3 并发满时排队、1s 泵空闲后启动；目标轮次复用 `runAgentFlow`（目标模型 / 思考档位 / 项目工作区，固定 confirm + `requestConfirm` 返回 skipped 并记录 attention，`requestConfirm` 不弹卡），流式正文 / 思考 / 过程 / stats 与定时任务同口径；wait 200ms 轮询 any/all，unknown 优先收口，`timeoutMs=0` 只查快照；终态 operation 内存保留 30 分钟 / 200 条。
+4. **来源与设置**：`ChatMessage.source` 记录跨会话来源，目标 user 气泡显示「来自会话「X」」（模型只见正文）；`lib/session-control.ts` 放契约与纯函数；新增 `lib/skills.ts::loadEnabledSkills` 供三个后台执行器复用；设置 → 扩展管理 →「会话控制」单开关（`SettingsSectionId` 新增 `session-control`，14 分区口径与布局测试同步）。
+5. **测试**：Rust 新增 12 项（配置、桥回包幂等、wire camelCase、list/send/wait 渲染、self_wait / 重复 operation、timeout 归一化、截断、子代理禁用）；前端新增 `lib/session-control.test.ts` 9 项（设置装载、过滤分页、wait 状态机、队列槽位、截断）。
+
+### 验证
+
+- 后端：`cargo check --lib` 0 警告；`cargo test --lib` **383 passed / 4 ignored**。
+- 前端：`npm test` **28 files / 222 passed**（B-15 新增 9 项；其余为 B-17/B-19 新增）；`npm run typecheck` / `npm run lint`（0/0）/ `npm run build` 通过。
+- **GUI 实测（2026-12-24 用户实测通过）**：设置开启门控 → A 会话要求「把结论同步到 B」→ list / send 审批 / B 来源徽标与后台生成 / A wait 返回 completed + 回复；关闭后工具消失；B 生成中投递返回 queued 并在空闲后自动开始。
+
+### 待办
+
+- 起步三件之外的 ReadSession / CreateSession / ForkSession / InterruptSession 等按需再排期；目标轮次目前固定无人值守，若需要“目标会话打开时真实审批”另立任务。
+
 ## 2026-12-23 · 第六十二轮：B-08 system prompt 稳定段缓存锚点（双 system 段 + 后置 user 附件，含 GUI 验收）
 
 **目标**：让供应商 prompt 缓存真正命中——此前每轮把日期 / 运行中后台任务 / 子代理运行时长 / 知识库范围 / 计划模式全量拼进同一条 system，任何一处变化都会改写前缀，成本与 TTFT 白付。口径对照 ZCode `context/builder.ts`（稳定段打 ephemeral、环境 / 日期走 meta_user）、`runtime/helpers/provider-request-messages.ts`（最后一条非 system 消息挂滚动缓存断点）与 `system-reminder/source.ts`（`<system-reminder>` 包裹的后置 user 附件）。

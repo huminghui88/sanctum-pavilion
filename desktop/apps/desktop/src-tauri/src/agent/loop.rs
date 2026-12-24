@@ -494,6 +494,8 @@ fn plan_mode_allowed(name: &str, risk: tools::Risk) -> bool {
             // 子代理（B-07，ZCode Plan 模式 Agent 可用同口径）：委派只读调研；
             // 子代理自身的改动仍受其继承的权限模式与审批约束
             | "agent" | "send_to_subagent"
+            // 会话控制（B-15）：列表 / 等待只读；send 属跨会话写操作，不在此列
+            | "list_sessions" | "wait_sessions"
     ) || (name == "run_command" && risk == tools::Risk::Low)
         // 外部 MCP 工具：服务器声明 readOnlyHint 的按只读放行（A-01）
         || (name.starts_with("mcp__") && risk == tools::Risk::Low)
@@ -1262,6 +1264,19 @@ fn approval_detail(name: &str, args: &Value, title: &str, roots: &[String]) -> S
                 "{url}\n本次抓取会把请求发送到本地网络之外（中风险：外发查询知情）；需要登录或内网地址不可抓取。"
             )
         }
+        // 会话控制投递（B-15）：目标会话 + 消息预览 + 无人值守说明
+        "send_to_session" => {
+            let session_id = args
+                .get("session_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let prompt = args.get("prompt").and_then(Value::as_str).unwrap_or("");
+            let preview: String = prompt.chars().take(200).collect();
+            let suffix = if prompt.chars().count() > 200 { "…" } else { "" };
+            format!(
+                "目标会话：{session_id}\n消息预览：{preview}{suffix}\n目标会话将以无人值守方式运行一轮：低风险与项目已允许规则放行，需要审批的命令 / 写入会被跳过（结果会标记 attention）。"
+            )
+        }
         _ => title.to_string(),
     }
 }
@@ -1866,6 +1881,13 @@ pub(crate) async fn run_turn_with_sink(
     } else {
         Vec::new()
     };
+    // 会话控制（B-15）：kv 为权威、轮首现读；子代理轮不注册（防跨会话递归）
+    let session_control_enabled = if is_child {
+        false
+    } else {
+        let conn = state.db.lock();
+        crate::agent::session_control::load_config(&conn).enabled
+    };
     // 后台任务（B-06）与运行中子代理（B-07）：列出本会话的活动条目，模型跨轮
     // 可直接 task_output / task_stop / send_to_subagent；子代理轮不列（它的
     // 提示词由子代理变体接管）
@@ -1902,6 +1924,7 @@ pub(crate) async fn run_turn_with_sink(
         background_tasks: &background_tasks,
         subagent_types: &subagent_types,
         running_subagents: &running_subagents,
+        session_control_enabled,
         todos: &input.todos,
         subagent: subagent_prompt,
     });
@@ -2129,6 +2152,7 @@ pub(crate) async fn run_turn_with_sink(
                 web_fetch_enabled,
                 web_search_enabled,
                 subagents_enabled,
+                session_control_enabled,
                 &ctx.mcp_specs,
             );
             // 子代理工具面裁剪（B-07）：剔除递归启动与计划审批；
