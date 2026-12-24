@@ -211,7 +211,12 @@ pub fn reveal_main_window(app: &AppHandle) {
 
 /// `CloseRequested` 的唯一处理入口：决定放行 / 隐藏 / 询问。
 pub fn handle_close_requested(window: &tauri::Window, api: &tauri::CloseRequestApi) {
-    match window.state::<ShellState>().close_decision() {
+    // 启动极早期（数据层还在工作线程里初始化）ShellState 可能尚未 manage：
+    // 此时没有托盘 / 前端监听可依赖，直接放行退出，避免 state() panic。
+    let Some(state) = window.try_state::<ShellState>() else {
+        return;
+    };
+    match state.close_decision() {
         CloseDecision::Exit => {}
         CloseDecision::Hide => {
             api.prevent_close();

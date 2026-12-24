@@ -21,7 +21,11 @@ pub const TOKENIZER_NAME: &str = "cjk";
 
 /// 索引口径版本：分词规则 / 字段语义变更时递增，启动时按库里切片自动重建
 /// （v2：数字字面量 1.4 / V1.0 / UC-05 保留整词；此前被拆成散词）
-pub const INDEX_VERSION: &str = "2";
+/// （v3：新增 doc_name / context 字段——文档名恒入索引（G2），上下文卡按
+/// `fangcun-kb-contextual` 配置在 on 模式写入；并修复拉丁/数字词吞并后续
+/// CJK 的边界缺陷（「2024服务器维保合同」此前是单个整词，双元查询永远
+/// 命不中文档名）；旧索引按启用切片自动重建）
+pub const INDEX_VERSION: &str = "3";
 
 /// 高频词判定阈值：词出现在索引文档中的占比 ≥ 此值时视为「无区分度词」，
 /// OR 召回时剔除（求和型 BM25 的高频词累加会淹没稀有词命中）
@@ -29,8 +33,12 @@ const DISCRIMINATIVE_DF_RATIO: f32 = 0.3;
 
 /// 字段权重（对齐 eBot FtsConstants 的 `heading^3 / content^1` 口径）——
 /// 标题（含章节父链）是高权重信号：命中标题的分段几乎必然比正文顺带
-/// 提及的相关；短语轮不走此加权（整串命中本身即最强信号）
+/// 提及的相关；短语轮不走此加权（整串命中本身即最强信号）。
+/// 文档名同权（问「某文档里怎么说」时文档名命中是决定性信号）；
+/// 上下文卡次权（卡片主题 / 实体是检索信号，但不应压过标题与正文字面命中）。
 const TITLE_FIELD_BOOST: f32 = 3.0;
+const DOC_NAME_FIELD_BOOST: f32 = 3.0;
+const CONTEXT_FIELD_BOOST: f32 = 2.0;
 const CONTENT_FIELD_BOOST: f32 = 1.0;
 
 /// 短语匹配前剥离的疑问 / 口语功能词：它们被插在意图片段中间
@@ -240,13 +248,15 @@ pub fn tokenize(text: &str) -> Vec<Token> {
         } else if is_word(c) {
             // 连续拉丁 / 数字整词（小写化）；数字字面量（1.4 / V1.0 / UC-05）
             // 保留 . 或 - 连接为整词——否则「1.4 节」被拆成 1、4 散词，
-            // 既无法在标题「1.4 范围与边界」中定位，也让短语信号消失
+            // 既无法在标题「1.4 范围与边界」中定位，也让短语信号消失。
+            // CJK 必须终结拉丁词：is_word 对汉字也为真，不显式断开时
+            // 「2024服务器维保合同」会被吞成单个整词，双元查询永远命不中
             let run_start = start;
             let mut end = start;
             let mut word = String::new();
             while index < chars.len() {
                 let (offset, ch) = chars[index];
-                if is_word(ch) {
+                if is_word(ch) && !is_cjk(ch) {
                     end = offset + ch.len_utf8();
                     word.push(ch);
                     index += 1;
@@ -329,6 +339,11 @@ pub struct FtsDoc {
     pub doc_id: String,
     pub title: String,
     pub content: String,
+    /// 文档名（doc_nodes.name）：来源信息参与检索（G2）——问「某文档里怎么说」
+    /// 不再依赖正文碰巧出现文档名
+    pub doc_name: String,
+    /// 上下文卡（所属分段的 context_text；未启用 / 未生成为空串）
+    pub context: String,
 }
 
 pub struct FtsIndex {
@@ -341,6 +356,12 @@ pub struct FtsIndex {
     doc_id_field: Field,
     title_field: Field,
     content_field: Field,
+    doc_name_field: Field,
+    context_field: Field,
+    /// 打开时发现磁盘索引 schema 与当前代码不一致，已删除并重建为空索引。
+    /// 调用方（`kb::ensure_index_version`）据此强制回填，避免 kv 版本号恰好
+    /// 相同但字段结构已变时留下空索引。
+    recreated: bool,
 }
 
 impl FtsIndex {
@@ -375,14 +396,29 @@ impl FtsIndex {
                     .set_index_option(IndexRecordOption::WithFreqsAndPositions),
             );
         let title_field = schema_builder.add_text_field("title", cjk_options.clone());
+        let doc_name_field = schema_builder.add_text_field("doc_name", cjk_options.clone());
+        let context_field = schema_builder.add_text_field("context", cjk_options.clone());
         let content_field = schema_builder.add_text_field("content", cjk_options);
         let schema = schema_builder.build();
 
         let empty = dir.read_dir()?.next().is_none();
-        let index = if empty {
-            Index::create_in_dir(dir, schema.clone())?
+        let (index, recreated) = if empty {
+            (Index::create_in_dir(dir, schema.clone())?, false)
         } else {
-            Index::open_in_dir(dir)?
+            let existing = Index::open_in_dir(dir)?;
+            if existing.schema() == schema {
+                (existing, false)
+            } else {
+                // tantivy 的 Field 句柄是 schema 中的位置索引：继续用旧索引 +
+                // 新代码的字段句柄会在写入线程越界 panic（新增字段即触发）。
+                // 索引是派生数据，直接删目录按新 schema 重建，文档由
+                // ensure_index_version 全量回填。
+                eprintln!("[fts] 索引 schema 与当前版本不一致，重建索引目录");
+                drop(existing);
+                std::fs::remove_dir_all(dir)?;
+                std::fs::create_dir_all(dir)?;
+                (Index::create_in_dir(dir, schema.clone())?, true)
+            }
         };
         index.tokenizers().register(TOKENIZER_NAME, CjkTokenizer);
         let writer = index.writer(15_000_000)?;
@@ -390,7 +426,6 @@ impl FtsIndex {
             .reader_builder()
             .reload_policy(ReloadPolicy::Manual)
             .try_into()?;
-        let _ = schema;
         Ok(FtsIndex {
             index,
             writer,
@@ -399,7 +434,15 @@ impl FtsIndex {
             doc_id_field,
             title_field,
             content_field,
+            doc_name_field,
+            context_field,
+            recreated,
         })
+    }
+
+    /// 本次打开是否因 schema 不一致重建了索引目录（需要全量回填）。
+    pub fn was_recreated(&self) -> bool {
+        self.recreated
     }
 
     fn make_doc(&self, item: &FtsDoc) -> TantivyDocument {
@@ -407,6 +450,8 @@ impl FtsIndex {
             self.chunk_id_field => item.chunk_id.as_str(),
             self.doc_id_field => item.doc_id.as_str(),
             self.title_field => item.title.as_str(),
+            self.doc_name_field => item.doc_name.as_str(),
+            self.context_field => item.context.as_str(),
             self.content_field => item.content.as_str(),
         )
     }
@@ -580,31 +625,36 @@ impl FtsIndex {
 
     /// 剔除文档频率过高（≥ DISCRIMINATIVE_DF_RATIO × 索引文档数）的查询词，
     /// 返回保留的「区分词」；全部被剔时返回空（调用方回退全词）。
-    /// df 统计覆盖标题 + 内容：只在标题出现的词（如章节编号 1.4、父链「边界」）
-    /// 同样具有区分度，不能因 content df 为 0 就被当成稀有词（其实应算高价值词）
+    /// df 统计覆盖标题 + 文档名 + 上下文卡 + 内容：只在标题 / 文档名出现的词
+    /// （如章节编号 1.4、父链「边界」、文档主题词）同样具有区分度，
+    /// 不能因 content df 为 0 就被当成稀有词（其实应算高价值词）
     fn discriminative_terms(&self, terms: &[String]) -> Vec<String> {
         let searcher = self.reader.searcher();
         let total = searcher.num_docs().max(1) as f32;
         terms
             .iter()
             .filter(|term| {
-                let title_df = searcher
-                    .doc_freq(&Term::from_field_text(self.title_field, term))
-                    .unwrap_or(0) as f32;
-                let content_df = searcher
-                    .doc_freq(&Term::from_field_text(self.content_field, term))
-                    .unwrap_or(0) as f32;
-                let df = (title_df + content_df).min(total);
+                let field_df = |field: Field| -> f32 {
+                    searcher
+                        .doc_freq(&Term::from_field_text(field, term))
+                        .unwrap_or(0) as f32
+                };
+                let df = (field_df(self.title_field)
+                    + field_df(self.doc_name_field)
+                    + field_df(self.context_field)
+                    + field_df(self.content_field))
+                .min(total);
                 df / total < DISCRIMINATIVE_DF_RATIO
             })
             .cloned()
             .collect()
     }
 
-    /// 短语查询（标题 ^3 + 内容；均带位置索引）：短语词序连续出现才命中，
+    /// 短语查询（标题 ^3 + 文档名 ^3 + 内容；均带位置索引）：短语词序连续出现才命中，
     /// ∧ 切片白名单，按 BM25 取前 top_k 条。
     /// 标题字段必须参与：章节路径标题里的「不涵盖范围 / 1.4 范围与边界」
-    /// 若只查内容永远短语不中
+    /// 若只查内容永远短语不中；文档名同样参与（问「XX报告里关于YY的部分」
+    /// 时「XX报告」整串命中文档名是决定性信号）
     fn search_phrase(
         &self,
         phrase: &[String],
@@ -612,7 +662,7 @@ impl FtsIndex {
         top_k: usize,
     ) -> AppResult<Vec<(String, f32)>> {
         // 单 token 短语（字面量 1.4 / V1.0）：PhraseQuery 要求 ≥2 个 term，
-        // 退化为字段加权的单 term 精确查询（标题^3 / 内容^1）
+        // 退化为字段加权的单 term 精确查询（见 search_with）
         if phrase.len() == 1 {
             return self.search_with(
                 tantivy::query::Occur::Must,
@@ -625,6 +675,10 @@ impl FtsIndex {
             .iter()
             .map(|term| Term::from_field_text(self.title_field, term))
             .collect();
+        let doc_name_terms: Vec<Term> = phrase
+            .iter()
+            .map(|term| Term::from_field_text(self.doc_name_field, term))
+            .collect();
         let content_terms: Vec<Term> = phrase
             .iter()
             .map(|term| Term::from_field_text(self.content_field, term))
@@ -635,6 +689,13 @@ impl FtsIndex {
                 Box::new(BoostQuery::new(
                     Box::new(PhraseQuery::new(title_terms)) as Box<dyn Query>,
                     TITLE_FIELD_BOOST,
+                )) as Box<dyn Query>,
+            ),
+            (
+                tantivy::query::Occur::Should,
+                Box::new(BoostQuery::new(
+                    Box::new(PhraseQuery::new(doc_name_terms)) as Box<dyn Query>,
+                    DOC_NAME_FIELD_BOOST,
                 )) as Box<dyn Query>,
             ),
             (
@@ -676,34 +737,28 @@ impl FtsIndex {
         allowlist: &[String],
         top_k: usize,
     ) -> AppResult<Vec<(String, f32)>> {
-        // 每个词 = 「标题 ∨ 内容」的子布尔查询（字段加权：标题^3 / 内容^1，
-        // 对齐 eBot FtsConstants 的 heading^3/content^1 口径——标题命中
-        // 是高权重信号）；词间按 occur 组合
+        // 每个词 = 「标题 ∨ 文档名 ∨ 上下文卡 ∨ 内容」的子布尔查询
+        //（字段加权：标题^3 / 文档名^3 / 上下文卡^2 / 内容^1——标题 / 文档名命中
+        // 是高权重信号，卡片主题与实体是中权检索信号）；词间按 occur 组合。
+        // 空字段（未启用卡片 / 旧数据）不影响查询：对应 term 索引为空自然不命中。
         let mut text_clauses: Vec<(tantivy::query::Occur, Box<dyn Query>)> = Vec::new();
         for term in terms {
+            let field_clause = |field: Field, boost: f32| -> Box<dyn Query> {
+                Box::new(BoostQuery::new(
+                    Box::new(tantivy::query::TermQuery::new(
+                        Term::from_field_text(field, term),
+                        IndexRecordOption::WithFreqsAndPositions,
+                    )) as Box<dyn Query>,
+                    boost,
+                )) as Box<dyn Query>
+            };
             text_clauses.push((
                 occur,
                 Box::new(BooleanQuery::new(vec![
-                    (
-                        tantivy::query::Occur::Should,
-                        Box::new(BoostQuery::new(
-                            Box::new(tantivy::query::TermQuery::new(
-                                Term::from_field_text(self.title_field, term),
-                                IndexRecordOption::WithFreqsAndPositions,
-                            )) as Box<dyn Query>,
-                            TITLE_FIELD_BOOST,
-                        )) as Box<dyn Query>,
-                    ),
-                    (
-                        tantivy::query::Occur::Should,
-                        Box::new(BoostQuery::new(
-                            Box::new(tantivy::query::TermQuery::new(
-                                Term::from_field_text(self.content_field, term),
-                                IndexRecordOption::WithFreqsAndPositions,
-                            )) as Box<dyn Query>,
-                            CONTENT_FIELD_BOOST,
-                        )) as Box<dyn Query>,
-                    ),
+                    (tantivy::query::Occur::Should, field_clause(self.title_field, TITLE_FIELD_BOOST)),
+                    (tantivy::query::Occur::Should, field_clause(self.doc_name_field, DOC_NAME_FIELD_BOOST)),
+                    (tantivy::query::Occur::Should, field_clause(self.context_field, CONTEXT_FIELD_BOOST)),
+                    (tantivy::query::Occur::Should, field_clause(self.content_field, CONTENT_FIELD_BOOST)),
                 ])),
             ));
         }
@@ -793,12 +848,16 @@ mod tests {
                     doc_id: "d1".into(),
                     title: "产品白皮书".into(),
                     content: "方寸阁支持知识检索与向量化入库".into(),
+                    doc_name: "产品白皮书.pdf".into(),
+                    context: String::new(),
                 },
                 FtsDoc {
                     chunk_id: "c2".into(),
                     doc_id: "d2".into(),
                     title: "研发流程".into(),
                     content: "主干分支保护与评审要点".into(),
+                    doc_name: String::new(),
+                    context: String::new(),
                 },
             ])
             .unwrap();
@@ -823,6 +882,59 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 旧 schema（4 字段，无 doc_name / context）留下的索引目录必须自动重建：
+    /// 继续沿用旧索引 + 新字段句柄会在 tantivy 写入线程越界 panic。
+    #[test]
+    fn reopens_legacy_schema_by_rebuilding_index() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("sanctum-fts-schema-test-{stamp}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            let raw = TextOptions::default().set_stored().set_indexing_options(
+                TextFieldIndexing::default()
+                    .set_tokenizer("raw")
+                    .set_index_option(IndexRecordOption::Basic),
+            );
+            let cjk = TextOptions::default().set_stored().set_indexing_options(
+                TextFieldIndexing::default()
+                    .set_tokenizer(TOKENIZER_NAME)
+                    .set_index_option(IndexRecordOption::WithFreqsAndPositions),
+            );
+            let mut builder = Schema::builder();
+            builder.add_text_field("chunk_id", raw.clone());
+            builder.add_text_field("doc_id", raw);
+            builder.add_text_field("title", cjk.clone());
+            builder.add_text_field("content", cjk);
+            let legacy = Index::create_in_dir(&dir, builder.build()).unwrap();
+            legacy.writer::<TantivyDocument>(15_000_000).unwrap().commit().unwrap();
+        }
+
+        let mut index = FtsIndex::open(&dir).unwrap();
+        assert!(index.was_recreated());
+        index
+            .upsert_chunks(&[FtsDoc {
+                chunk_id: "c1".into(),
+                doc_id: "d1".into(),
+                title: "产品白皮书".into(),
+                content: "方寸阁支持知识检索".into(),
+                doc_name: "产品白皮书.pdf".into(),
+                context: String::new(),
+            }])
+            .unwrap();
+        let hits = index.search("知识检索", &["c1".to_string()], 5).unwrap();
+        assert_eq!(hits.first().map(|hit| hit.0.as_str()), Some("c1"));
+
+        // 结构一致时再次打开不重建
+        drop(index);
+        let reopened = FtsIndex::open(&dir).unwrap();
+        assert!(!reopened.was_recreated());
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn long_query_falls_back_to_or_when_and_misses() {
         // 整句提问分词后 AND 必然落空（“节点有哪”等 bigram 不在库文中），
@@ -841,12 +953,16 @@ mod tests {
                     doc_id: "d1".into(),
                     title: "报销制度".into(),
                     content: "员工提交报销单需附发票原件".into(),
+                    doc_name: String::new(),
+                    context: String::new(),
                 },
                 FtsDoc {
                     chunk_id: "c2".into(),
                     doc_id: "d2".into(),
                     title: "会议纪要".into(),
                     content: "周三讨论了季度目标与人员安排".into(),
+                    doc_name: String::new(),
+                    context: String::new(),
                 },
             ])
             .unwrap();
@@ -897,6 +1013,8 @@ mod tests {
                 doc_id: "d1".into(),
                 title: (*title).into(),
                 content: (*content).into(),
+                doc_name: String::new(),
+                context: String::new(),
             })
             .collect();
         index.upsert_chunks(&fts_docs).unwrap();
@@ -950,6 +1068,8 @@ mod tests {
                 doc_id: "d1".into(),
                 title: "服务端兜底".into(),
                 content: "权限判定全部在服务端完成，前端菜单与按钮仅做展示控制。本设计不涵盖范围：数据导出权限、外部系统对接权限，由专项规范另行约束。".into(),
+                doc_name: String::new(),
+                context: String::new(),
             }])
             .unwrap();
         let allow = vec!["c3".to_string()];
@@ -979,12 +1099,16 @@ mod tests {
                     doc_id: "d1".into(),
                     title: "目录".into(),
                     content: "1.4 范围与边界：1.4.1 覆盖范围、1.4.2 不涵盖范围、1.4.3 关于数据源重构的界定。".into(),
+                    doc_name: String::new(),
+                    context: String::new(),
                 },
                 FtsDoc {
                     chunk_id: "c-body".into(),
                     doc_id: "d1".into(),
                     title: "范围与边界 · 覆盖范围".into(),
                     content: "平台级功能权限与数据权限的配置化改造，包括菜单、权限点、授权关系、用户直配。".into(),
+                    doc_name: String::new(),
+                    context: String::new(),
                 },
             ])
             .unwrap();
@@ -1027,6 +1151,8 @@ mod tests {
                 doc_id: "d1".into(),
                 title: (*title).into(),
                 content: (*content).into(),
+                doc_name: String::new(),
+                context: String::new(),
             })
             .collect();
         index.upsert_chunks(&fts_docs).unwrap();
@@ -1068,12 +1194,16 @@ mod tests {
                     doc_id: "d1".into(),
                     title: "权限判定规则".into(),
                     content: "菜单展示。".into(),
+                    doc_name: String::new(),
+                    context: String::new(),
                 },
                 FtsDoc {
                     chunk_id: "c-content".into(),
                     doc_id: "d1".into(),
                     title: "会议纪要".into(),
                     content: "本段正文顺带讨论了权限的展示逻辑，篇幅较长用于稀释字段权重差异，权限一词出现在正文中部，另外还记录了权限相关的其他事项与补充说明，让内容字段明显更长以压低单词条目权重。".into(),
+                    doc_name: String::new(),
+                    context: String::new(),
                 },
             ])
             .unwrap();
@@ -1140,6 +1270,8 @@ mod tests {
                 doc_id: "d1".into(),
                 title: (*title).into(),
                 content: (*content).into(),
+                doc_name: String::new(),
+                context: String::new(),
             })
             .collect();
         index.upsert_chunks(&fts_docs).unwrap();
@@ -1174,6 +1306,71 @@ mod tests {
             phrase_ids.contains(&"c-cover") && phrase_ids.contains(&"c-exclude"),
             "1.4 短语应命中标题字段的分段，实际 {phrase_ids:?}"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn doc_name_and_context_fields_participate_in_retrieval() {
+        // 检索增强（G1/G2）：文档名与上下文卡参与全文检索——
+        // ① 问「维保合同 服务期限」：目标分段正文不含「维保」「合同」字样，
+        //    只能靠 doc_name 字段命中「维保合同」；无文档名的干扰段不被误抬；
+        // ② 卡片独有词（「付款方式」只在 context 字段）也能召回目标分段；
+        // ③ 短语「维保合同」整串命中 doc_name 字段（短语轮覆盖文档名的验证）
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("sanctum-fts-ctx-{stamp}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut index = FtsIndex::open(&dir).unwrap();
+        index
+            .upsert_chunks(&[
+                FtsDoc {
+                    chunk_id: "c-target".into(),
+                    doc_id: "d1".into(),
+                    title: "三、服务期限与费用".into(),
+                    content: "乙方为甲方提供原厂服务，期限自2024年1月1日起至2024年12月31日止。".into(),
+                    doc_name: "2024服务器维保合同.pdf".into(),
+                    context: "出自《2024服务器维保合同》第三章。约定服务期限与付款方式。关键实体：华为技术有限公司、12万元。".into(),
+                },
+                FtsDoc {
+                    chunk_id: "c-other".into(),
+                    doc_id: "d2".into(),
+                    title: "会议纪要".into(),
+                    content: "周三例会讨论了季度目标与人员安排。".into(),
+                    doc_name: String::new(),
+                    context: String::new(),
+                },
+            ])
+            .unwrap();
+        let allow = vec!["c-target".to_string(), "c-other".to_string()];
+
+        // ① 文档名信号：目标段正文不含「维保」「合同」，只能靠 doc_name 命中
+        let hits = index.search("维保合同 服务期限", &allow, 5).unwrap();
+        assert_eq!(hits.first().map(|hit| hit.0.as_str()), Some("c-target"), "{hits:?}");
+
+        // ② 上下文卡信号：「付款方式」只出现在 context 字段
+        let hits = index.search("付款方式", &allow, 5).unwrap();
+        assert!(
+            hits.iter().any(|hit| hit.0 == "c-target"),
+            "卡片独有词应经 context 字段召回，实际 {hits:?}"
+        );
+
+        // ③ 文档名短语：整串「维保合同」在 doc_name 字段连续出现
+        let hits = index.search_phrase(
+            &["维保".to_string(), "保合".to_string(), "合同".to_string()],
+            &allow,
+            5,
+        ).unwrap();
+        assert!(
+            hits.iter().any(|hit| hit.0 == "c-target"),
+            "文档名短语应命中 doc_name 字段，实际 {hits:?}"
+        );
+
+        // 无关查询不因字段增多而放水：两文档都不含「慢阻肺」时应零命中
+        let hits = index.search("慢阻肺", &allow, 5).unwrap();
+        assert!(hits.is_empty(), "无关查询不应命中，实际 {hits:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

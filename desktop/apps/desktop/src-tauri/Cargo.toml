@@ -59,11 +59,22 @@ grep-searcher = "0.1.17"
 grep-printer = "0.3.1"
 grep-matcher = "0.1.9"
 portable-pty = "0.9"
+# 上下文卡输入指纹（context_hash）：幂等生成与跨版本复用的缓存键
+sha2 = "0.10"
 
 # B-26：主 WebView2 截图（CDP Page.captureScreenshot + 面板几何回传）
+# B-27：原生启动窗（GDI+ 绘制 + 窗口子类化 + 系统主题注册表）。
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
-windows = "0.62"
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Graphics_GdiPlus",
+  "Win32_System_Registry",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.release]
 codegen-units = 1

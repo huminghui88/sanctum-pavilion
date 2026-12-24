@@ -88,7 +88,9 @@ export async function bootWorkbench(): Promise<void> {
     await appendBootLog("db_load_all.failed", String(error))
     throw error
   })
-  await appendBootLog("db_load_all.ok", { providers: payload.providers?.length })
+  // 诊断面包屑不在关键路径上等：它内部是串行的 kv_get + kv_set，
+  // 挡住 onBooted 会直接推迟工作台首帧
+  void appendBootLog("db_load_all.ok", { providers: payload.providers?.length })
   bootData = {
     projects: (payload.projects as Project[]) ?? [],
     sessions: ((payload.sessions as Session[]) ?? []).map(normalizeSession),
@@ -98,6 +100,15 @@ export async function bootWorkbench(): Promise<void> {
         ? (payload.composer as Partial<ComposerState>)
         : null,
   }
+}
+
+/** 幂等启动：React StrictMode 在 dev 下会把 BootGate 的 effect 跑两遍，
+ *  没有这层缓存时 db_load_all（全量会话 + 消息）会重复执行一次。 */
+let bootWorkbenchPromise: Promise<void> | null = null
+
+export function bootWorkbenchOnce(): Promise<void> {
+  bootWorkbenchPromise ??= bootWorkbench()
+  return bootWorkbenchPromise
 }
 
 /** 兼容旧版本持久化数据：剥离已废弃字段，为缺失的类别字段补默认值 */

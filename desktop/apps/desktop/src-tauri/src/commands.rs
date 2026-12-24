@@ -729,7 +729,13 @@ async fn run_doc_steps_inner(
     let embedded = if at(kb::STEP_EMBED) {
         if job.embedding.is_some() {
             send(kb::STEP_EMBED, "running", None);
-            let result = kb::embed_doc(&state.client, job, &segments).await;
+            // 嵌入文本上下文（文档名 + 已生成的上下文卡）：短锁读出，向量化无锁。
+            // 卡片缺失时 embed_doc 回退旧口径「标题 + 正文」，不增加失败面。
+            let (doc_name, cards) = {
+                let conn = state.db.lock();
+                kb::load_embed_context(&conn, &doc_id)?
+            };
+            let result = kb::embed_doc(&state.client, job, &segments, &doc_name, &cards).await;
             if result.is_some() {
                 send(kb::STEP_EMBED, "done", Some("向量已写入索引".to_string()));
             } else {
@@ -914,6 +920,14 @@ pub fn kb_process_history(
 ) -> AppResult<Vec<kb::ProcessRun>> {
     let conn = state.db.lock();
     kb::load_process_runs(&conn, &doc_id)
+}
+
+/// 上下文卡生成进度（运维观测）：配置回显 + 分段生成状态计数。
+/// shadow 模式评估成本 / 失败率、灰度回填进度都用它。
+#[tauri::command]
+pub fn kb_context_stats(state: State<'_, AppState>) -> AppResult<Value> {
+    let conn = state.db.lock();
+    crate::context::context_stats(&conn)
 }
 
 /// 切片列表（按文档）：分段（父级，注入单元）+ 子切片（检索单元，带 segmentId 归属）

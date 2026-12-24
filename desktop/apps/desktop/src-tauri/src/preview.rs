@@ -381,7 +381,9 @@ mod tests {
             );
         }
         assert!(
-            !frame_src.split_whitespace().any(|token| token == "https:" || token == "http:"),
+            !frame_src
+                .split_whitespace()
+                .any(|token| token == "https:" || token == "http:"),
             "浏览器面板已改为原生子 WebView，frame-src 不应再放行任意网页：{frame_src}"
         );
         assert_eq!(directive("object-src"), "object-src 'none'");
@@ -395,5 +397,38 @@ mod tests {
             security.get("devCsp").is_none(),
             "desktop dev 由 Vite 提供内容，devCsp 无效，不配置以免误导"
         );
+    }
+
+    /// 启动层（index.html）不得使用内联脚本：发布包 CSP `script-src 'self'` 会拦掉
+    /// 它，而 dev（Vite）不注入 CSP——这类错误只在打包后暴露，用测试守住。
+    #[test]
+    fn boot_splash_html_has_no_inline_script() {
+        let html = include_str!("../../index.html");
+        assert!(
+            html.contains("id=\"app-splash\""),
+            "启动层缺失（白屏期没有覆盖）"
+        );
+        assert!(
+            html.contains("src=\"/boot.js\""),
+            "启动预置脚本缺失（主题 / 启动层控制器）"
+        );
+
+        let mut rest = html;
+        let mut scripts = 0;
+        while let Some(start) = rest.find("<script") {
+            let after = &rest[start..];
+            let end = after
+                .find("</script>")
+                .map(|index| index + "</script>".len())
+                .unwrap_or(after.len());
+            let tag = &after[..end];
+            assert!(
+                tag.contains("src="),
+                "index.html 不允许内联脚本（CSP script-src 'self'）：{tag}"
+            );
+            scripts += 1;
+            rest = &after[end..];
+        }
+        assert!(scripts >= 1, "index.html 至少要有入口脚本");
     }
 }

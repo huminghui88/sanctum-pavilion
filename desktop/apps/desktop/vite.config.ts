@@ -11,6 +11,30 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 5183,
     strictPort: true,
+    // dev 冷启动：服务起来时就把首屏模块图转译一遍（与 cargo 编译并行），
+    // 避免窗口加载时再逐个请求、逐层发现依赖
+    warmup: {
+      clientFiles: [
+        "./index.html",
+        "./src/main.tsx",
+        "./src/App.tsx",
+        "./src/lib/store.tsx",
+        "./src/components/workbench/workbench.tsx",
+      ],
+    },
+  },
+  optimizeDeps: {
+    // 首屏必需依赖提前预打包，不吃「首个请求才发现」的瀑布。
+    // 注意不要把 mermaid 加进 exclude：它依赖 cytoscape 等 CJS 包，绕过预打包
+    // 会在首次渲染图时现转译、触发页面重载（dev 体验回归）。
+    include: [
+      "react",
+      "react-dom",
+      "react-dom/client",
+      "@tauri-apps/api/core",
+      "@tauri-apps/api/event",
+      "@tauri-apps/api/window",
+    ],
   },
   envPrefix: ["VITE_", "TAURI_ENV_"],
   plugins: [react(), tailwindcss()],

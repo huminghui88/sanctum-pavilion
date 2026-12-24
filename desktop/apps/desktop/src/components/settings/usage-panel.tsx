@@ -94,7 +94,7 @@ function DailyBars({
           </span>
         </div>
       </div>
-      <div className="flex h-40 items-end gap-1 overflow-x-auto">
+      <div className="flex h-40 items-end gap-1 overflow-x-auto overflow-y-hidden">
         {buckets.map((bucket, index) => {
           const totalPercent = (bucket.totalTokens / max) * 100
           const inputPercent =
@@ -107,9 +107,9 @@ function DailyBars({
               className="flex h-full min-w-[6px] flex-1 flex-col items-center justify-end gap-1"
               title={`${bucket.dateKey}：输入 ${formatTokensCompact(bucket.inputTokens)} / 输出 ${formatTokensCompact(bucket.outputTokens)}（${bucket.requests} 次请求）`}
             >
-              <div className="flex w-full flex-1 items-end">
+              <div className="flex w-full flex-1 items-end justify-center">
                 <div
-                  className="flex w-full flex-col-reverse overflow-hidden rounded-t-sm opacity-90 transition-opacity hover:opacity-100"
+                  className="flex w-full max-w-3 flex-col-reverse overflow-hidden rounded-t-sm opacity-90 transition-opacity hover:opacity-100"
                   style={{ height: `${totalPercent}%` }}
                 >
                   <div
@@ -122,7 +122,7 @@ function DailyBars({
                   />
                 </div>
               </div>
-              <span className="h-3 text-[10px] whitespace-nowrap text-text-3">
+              <span className="h-3 text-[10px] leading-none whitespace-nowrap text-text-3">
                 {showLabel ? bucket.label : ""}
               </span>
             </div>

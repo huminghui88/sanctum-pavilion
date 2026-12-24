@@ -19,9 +19,23 @@ pub fn open(path: &Path) -> AppResult<Connection> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
-         PRAGMA foreign_keys = ON;",
+         PRAGMA foreign_keys = ON;
+         PRAGMA busy_timeout = 5000;",
     )?;
     init_schema(&conn)?;
+    Ok(conn)
+}
+
+/// 后台维护连接：启动快照这类只读任务走独立连接，避免与主连接争锁时立刻失败。
+/// 只设 PRAGMA，不跑 `init_schema`（主连接已建好表）。
+pub fn open_for_maintenance(path: &Path) -> AppResult<Connection> {
+    let conn = Connection::open(path)
+        .map_err(|error| AppError::msg(format!("无法打开数据库 {}：{error}", path.display())))?;
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA busy_timeout = 5000;",
+    )?;
     Ok(conn)
 }
 
@@ -197,9 +211,40 @@ pub(crate) fn init_schema(conn: &Connection) -> AppResult<()> {
     // 幂等迁移：doc_chunks 补 segment_id 列（分段功能上线前的旧库升级）
     let has_segment_id: bool = conn
         .prepare("SELECT COUNT(*) FROM pragma_table_info('doc_chunks') WHERE name = 'segment_id'")?
-        .query_row([], |row| row.get::<_, i64>(0))? > 0;
+        .query_row([], |row| row.get::<_, i64>(0))?
+        > 0;
     if !has_segment_id {
         conn.execute_batch("ALTER TABLE doc_chunks ADD COLUMN segment_id TEXT;")?;
+    }
+
+    // 幂等迁移：doc_segments 补上下文卡四列（检索增强：卡片按分段粒度生成，
+    // 子切片在索引 / 嵌入时继承所属分段的卡）。context_status：0=未生成 1=已生成 2=失败。
+    let segment_columns: Vec<String> = {
+        let mut stmt =
+            conn.prepare("SELECT name FROM pragma_table_info('doc_segments')")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        rows.filter_map(Result::ok).collect()
+    };
+    let missing = |name: &str| !segment_columns.iter().any(|column| column == name);
+    let mut migration = String::new();
+    if missing("context_text") {
+        migration.push_str("ALTER TABLE doc_segments ADD COLUMN context_text TEXT;\n");
+    }
+    if missing("context_hash") {
+        migration.push_str("ALTER TABLE doc_segments ADD COLUMN context_hash TEXT;\n");
+    }
+    if missing("context_prompt_version") {
+        migration.push_str(
+            "ALTER TABLE doc_segments ADD COLUMN context_prompt_version TEXT;\n",
+        );
+    }
+    if missing("context_status") {
+        migration.push_str(
+            "ALTER TABLE doc_segments ADD COLUMN context_status INTEGER NOT NULL DEFAULT 0;\n",
+        );
+    }
+    if !migration.is_empty() {
+        conn.execute_batch(&migration)?;
     }
     Ok(())
 }
@@ -281,15 +326,18 @@ pub fn backup_snapshot(
 ) -> Option<std::path::PathBuf> {
     std::fs::create_dir_all(dir).ok()?;
     let stamp: String = conn
-        .query_row("SELECT strftime('%Y%m%d-%H%M%S','now','localtime')", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT strftime('%Y%m%d-%H%M%S','now','localtime')",
+            [],
+            |row| row.get(0),
+        )
         .ok()?;
     let target = dir.join(format!("{prefix}-{stamp}.db"));
     // 同一秒内重复触发（开发环境连续重启）：复用已生成的同名快照
     if !target.exists() {
         let escaped = target.to_string_lossy().replace('\'', "''");
-        conn.execute_batch(&format!("VACUUM INTO '{escaped}'")).ok()?;
+        conn.execute_batch(&format!("VACUUM INTO '{escaped}'"))
+            .ok()?;
     }
     prune_backups(dir, prefix, keep);
     Some(target)
