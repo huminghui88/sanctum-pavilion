@@ -8,6 +8,7 @@ import {
   ImageOff,
   Maximize2,
   PanelRightOpen,
+  RotateCcw,
   ZoomIn,
   ZoomOut,
 } from "lucide-react"
@@ -25,6 +26,11 @@ import {
 import { useToast } from "@/components/toast"
 import { attachmentIdFromToken } from "@/lib/attach-policy"
 import { fileRefPath } from "@/lib/file-ref"
+import {
+  enqueueMermaidRender,
+  loadMermaid,
+  nextMermaidRenderId,
+} from "@/lib/mermaid-render"
 import { useCopyToClipboard } from "@/lib/use-clipboard"
 
 /**
@@ -582,110 +588,167 @@ type PreparedMermaidSvg = { html: string; width: number; height: number }
 /**
  * Mermaid 渲染（懒加载 + 防抖），会话卡片与侧边栏查看器共用：
  * - 流式期间 800ms 防抖并保留上一帧，避免卡片在「占位 / 成品」之间跳动；
- * - 围栏闭合后立即渲染；失败时清空旧图并展示错误。
+ * - 围栏闭合（或整条消息已结束）后立即渲染；
+ * - 渲染 id 全局唯一、initialize + render 串行：历史会话一次挂载多张图时，
+ *   mermaid 按 id 删除 / 选择 DOM 才不会碰掉别的块（否则会整块空白）；
+ * - 失败先自动重试一次，仍失败才暴露错误，且可手动重试。
  */
-function useMermaidSvg(code: string, closed: boolean) {
+function useMermaidSvg(code: string, settled: boolean) {
   const [svg, setSvg] = React.useState("")
   const [error, setError] = React.useState("")
-  const seedRef = React.useRef(0)
+  /** 手动重试通过递增 attempt 重新跑 effect（自动重试在 effect 内完成） */
+  const [attempt, setAttempt] = React.useState(0)
 
   React.useEffect(() => {
     if (!code.trim()) {
-      return
+      // effect 体内不直接 setState（会触发级联渲染）；下一 tick 清掉上一张图
+      const resetTimer = window.setTimeout(() => {
+        setSvg("")
+        setError("")
+      }, 0)
+      return () => window.clearTimeout(resetTimer)
     }
     let cancelled = false
-    seedRef.current += 1
-    const renderId = `mermaid-${Date.now().toString(36)}-${seedRef.current}`
+    let retryTimer = 0
+
     const timer = window.setTimeout(
       () => {
-        // mermaid 体积大：按需动态加载，加载期间显示占位
-        void import("mermaid").then(async (mermaid) => {
+        setError("")
+        const run = async (attemptIndex: number) => {
           if (cancelled) {
             return
           }
-          setError("")
-          const rootStyle = getComputedStyle(document.documentElement)
-          const token = (name: string, fallback: string) =>
-            rootStyle.getPropertyValue(name).trim() || fallback
-          const dark = document.documentElement.classList.contains("dark")
-          // 关键：顶层 htmlLabels: false（v12 中 flowchart.htmlLabels 已弃用且被忽略）。
-          // v12 的 HTML 标签路径会把 foreignObject 初始的 10×宽度 高度（1200px）当作
-          // 节点高度参与排版，导致每个节点被撑成 1200px 高、整图拉成上万像素的稀疏巨图
-          // ——这正是「节点七零八落」的根因。改用 SVG <text> 标签后布局恢复正常。
-          // flowchart 段同时覆盖 v12 的大尺寸默认值（minNodeWidth 120 / wrappingWidth 120）。
-          mermaid.default.initialize({
-            startOnLoad: false,
-            securityLevel: "strict",
-            htmlLabels: false,
-            // 渲染失败时让 mermaid 自行清理临时元素再抛出：默认行为会把错误图
-            // 渲染进挂在 body 下的临时 div 后直接 throw（removeTempElements 不执行），
-            // 残留元素会撑高页面并在底部露出 mermaid 的错误图
-            suppressErrorRendering: true,
-            theme: "base",
-            themeVariables: {
-              darkMode: dark,
-              background: "transparent",
-              primaryColor: token("--surface-2", "#221e1a"),
-              primaryTextColor: token("--text-1", "#ece4d8"),
-              primaryBorderColor: token("--border-strong", "#948b7e"),
-              lineColor: token("--text-3", "#948b7e"),
-              textColor: token("--text-1", "#ece4d8"),
-              secondaryColor: token("--surface-tint", "#2a2520"),
-              tertiaryColor: token("--surface-tint", "#2a2520"),
-              edgeLabelBackground: token("--surface-2", "#221e1a"),
-              clusterBkg: token("--surface-tint", "#2a2520"),
-              clusterBorder: token("--border", "#948b7e"),
-            },
-            flowchart: {
-              minNodeWidth: 0,
-              wrappingWidth: 200,
-              nodeSpacing: 50,
-              rankSpacing: 50,
-              padding: 15,
-            },
-          })
+          const renderId = nextMermaidRenderId()
           try {
-            const { svg: rendered } = await mermaid.default.render(renderId, code)
-            if (!cancelled) {
-              setSvg(fitMermaidViewBox(rendered))
+            // initialize 与 render 必须在同一个串行任务里执行：mermaid 的
+            // theme/config 是全局状态，同批图表在别的图 render 途中初始化会
+            // 让当前图拿到另一份配置。
+            const rendered = await enqueueMermaidRender(async () => {
+              if (cancelled) {
+                return ""
+              }
+              const mermaid = await loadMermaid()
+              if (cancelled) {
+                return ""
+              }
+              const rootStyle = getComputedStyle(document.documentElement)
+              const token = (name: string, fallback: string) =>
+                rootStyle.getPropertyValue(name).trim() || fallback
+              const dark = document.documentElement.classList.contains("dark")
+              // 关键：顶层 htmlLabels: false（v12 中 flowchart.htmlLabels 已弃用且被忽略）。
+              // v12 的 HTML 标签路径会把 foreignObject 初始的 10×宽度 高度（1200px）当作
+              // 节点高度参与排版，导致每个节点被撑成 1200px 高、整图拉成上万像素的稀疏巨图
+              // ——这正是「节点七零八落」的根因。改用 SVG <text> 标签后布局恢复正常。
+              // flowchart 段同时覆盖 v12 的大尺寸默认值（minNodeWidth 120 / wrappingWidth 120）。
+              mermaid.default.initialize({
+                startOnLoad: false,
+                securityLevel: "strict",
+                htmlLabels: false,
+                // 渲染失败时让 mermaid 自行清理临时元素再抛出：默认行为会把错误图
+                // 渲染进挂在 body 下的临时 div 后直接 throw（removeTempElements 不执行），
+                // 残留元素会撑高页面并在底部露出 mermaid 的错误图
+                suppressErrorRendering: true,
+                theme: "base",
+                themeVariables: {
+                  darkMode: dark,
+                  background: "transparent",
+                  primaryColor: token("--surface-2", "#221e1a"),
+                  primaryTextColor: token("--text-1", "#ece4d8"),
+                  primaryBorderColor: token("--border-strong", "#948b7e"),
+                  lineColor: token("--text-3", "#948b7e"),
+                  textColor: token("--text-1", "#ece4d8"),
+                  secondaryColor: token("--surface-tint", "#2a2520"),
+                  tertiaryColor: token("--surface-tint", "#2a2520"),
+                  edgeLabelBackground: token("--surface-2", "#221e1a"),
+                  clusterBkg: token("--surface-tint", "#2a2520"),
+                  clusterBorder: token("--border", "#948b7e"),
+                },
+                flowchart: {
+                  minNodeWidth: 0,
+                  wrappingWidth: 200,
+                  nodeSpacing: 50,
+                  rankSpacing: 50,
+                  padding: 15,
+                },
+              })
+              const { svg: next } = await mermaid.default.render(renderId, code)
+              return next
+            })
+            if (cancelled) {
+              return
             }
+            if (!rendered) {
+              throw new Error("Mermaid 未返回 SVG")
+            }
+            let fitted = rendered
+            try {
+              fitted = fitMermaidViewBox(rendered)
+            } catch {
+              // 离屏测量失败时退回原始 SVG：图本身已经渲染成功，不能误报语法错误
+            }
+            setSvg(fitted)
+            setError("")
           } catch (cause) {
-            // 流式生成中渲染失败属正常（语法未写完）：保持上一帧，完成后自然重试
-            if (!cancelled && closed) {
-              setSvg("")
-              setError(cause instanceof Error ? cause.message : String(cause))
+            if (cancelled) {
+              return
             }
             // 兜底清理 mermaid 的临时渲染元素（id 为 d{renderId}）：suppressErrorRendering
             // 已让库自行清理，这里防不同版本 / 异常路径的残留
             document.getElementById(`d${renderId}`)?.remove()
+            const message = cause instanceof Error ? cause.message : String(cause)
+            // 流式生成中渲染失败属正常（语法未写完）：保持上一帧，完成后自然重试
+            if (!settled) {
+              return
+            }
+            if (attemptIndex === 0) {
+              // 冷启动加载 chunk / 初始化偶发失败：自动重试一次再暴露错误
+              retryTimer = window.setTimeout(() => {
+                void run(1)
+              }, 600)
+              return
+            }
+            console.warn("[mermaid] 渲染失败", {
+              renderId,
+              message,
+              code: code.slice(0, 500),
+            })
+            setSvg("")
+            setError(message)
           }
-        })
+        }
+        void run(0)
       },
-      closed ? 0 : 800
+      settled ? 0 : 800
     )
     return () => {
       cancelled = true
       window.clearTimeout(timer)
+      window.clearTimeout(retryTimer)
     }
-  }, [code, closed])
+  }, [code, settled, attempt])
 
-  return { svg, error, streaming: !closed && !svg && !error }
+  const retry = React.useCallback(() => {
+    setAttempt((current) => current + 1)
+  }, [])
+
+  return { svg, error, retry, streaming: !settled && !svg && !error }
 }
 
 /** Mermaid 卡片：限高视口内拖拽平移；「展开」交由会话右侧侧边栏 */
 function MermaidBlock({
   code,
-  closed,
+  settled,
   blockKey,
   onOpenInDrawer,
 }: {
   code: string
-  closed: boolean
+  /** 围栏已闭合或整条消息已结束（中断留下的未闭合围栏也按完成处理） */
+  settled: boolean
   blockKey: string
   /** 宿主提供的侧边栏展开入口；文档预览场景缺省 */
   onOpenInDrawer?: (mermaid: MermaidBlockRef) => void
 }) {
-  const { svg, error, streaming } = useMermaidSvg(code, closed)
+  const { svg, error, retry, streaming } = useMermaidSvg(code, settled)
   const prepared = React.useMemo<PreparedMermaidSvg | null>(
     () => (svg ? prepareMermaidSvg(svg) : null),
     [svg]
@@ -823,22 +886,25 @@ function MermaidBlock({
                 >
                   <ZoomIn className="size-3.5" />
                 </button>
-                {onOpenInDrawer ? (
-                  <>
-                    <span className="mx-0.5 h-3.5 w-px bg-border" aria-hidden="true" />
-                    <button
-                      type="button"
-                      aria-label="在侧边栏展开图表"
-                      title="在侧边栏展开"
-                      onClick={() => onOpenInDrawer({ key: blockKey, code })}
-                      className="flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-caption font-medium text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      <PanelRightOpen className="size-3" />
-                      展开
-                    </button>
-                    <span className="mx-0.5 h-3.5 w-px bg-border" aria-hidden="true" />
-                  </>
+              </>
+            ) : null}
+            {/* 展开不依赖渲染成功：失败时也能去侧边栏用独立渲染器查看 / 导出 */}
+            {onOpenInDrawer ? (
+              <>
+                {prepared ? (
+                  <span className="mx-0.5 h-3.5 w-px bg-border" aria-hidden="true" />
                 ) : null}
+                <button
+                  type="button"
+                  aria-label="在侧边栏展开图表"
+                  title="在侧边栏展开"
+                  onClick={() => onOpenInDrawer({ key: blockKey, code })}
+                  className="flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-caption font-medium text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <PanelRightOpen className="size-3" />
+                  展开
+                </button>
+                <span className="mx-0.5 h-3.5 w-px bg-border" aria-hidden="true" />
               </>
             ) : null}
             <CopyAction code={code} />
@@ -916,12 +982,36 @@ function MermaidBlock({
             </span>
           ) : (
             <div className="flex flex-col gap-1.5">
-              <span className="text-body-sm text-status-warning">
-                图表语法暂不可渲染{!closed ? "（可能仍在生成中）" : ""}
-              </span>
+              <span className="text-body-sm text-status-warning">图表语法暂不可渲染</span>
               <pre className="max-h-60 overflow-auto text-left font-mono text-body-sm leading-relaxed text-text-3">
                 <code>{code}</code>
               </pre>
+              <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={retry}
+                  className="flex cursor-pointer items-center gap-1 rounded-md border border-border px-2 py-1 text-caption font-medium text-text-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <RotateCcw className="size-3" />
+                  重试
+                </button>
+                {onOpenInDrawer ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenInDrawer({ key: blockKey, code })}
+                    className="flex cursor-pointer items-center gap-1 rounded-md border border-border px-2 py-1 text-caption font-medium text-text-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <PanelRightOpen className="size-3" />
+                    在侧边栏展开
+                  </button>
+                ) : null}
+              </div>
+              <details className="mt-1 text-left">
+                <summary className="cursor-pointer text-caption text-text-3">错误详情</summary>
+                <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap text-caption leading-relaxed text-text-3">
+                  {error}
+                </pre>
+              </details>
             </div>
           )}
         </div>
@@ -1300,7 +1390,7 @@ function MermaidCanvas({ prepared }: { prepared: PreparedMermaidSvg }) {
  */
 export function MermaidPanel({ mermaid }: { mermaid: MermaidBlockRef }) {
   const [view, setView] = React.useState<"preview" | "source">("preview")
-  const { svg, error } = useMermaidSvg(mermaid.code, true)
+  const { svg, error, retry } = useMermaidSvg(mermaid.code, true)
   const prepared = React.useMemo<PreparedMermaidSvg | null>(
     () => (svg ? prepareMermaidSvg(svg) : null),
     [svg]
@@ -1348,14 +1438,38 @@ export function MermaidPanel({ mermaid }: { mermaid: MermaidBlockRef }) {
         <pre className="min-h-0 flex-1 overflow-auto bg-surface-sunken/40 p-4 font-mono text-body-sm leading-relaxed whitespace-pre text-text-1">
           <code>{mermaid.code}</code>
         </pre>
-      ) : prepared ? (
-        <MermaidCanvas prepared={prepared} />
+      ) : svg ? (
+        prepared ? (
+          <MermaidCanvas prepared={prepared} />
+        ) : (
+          // 极少数取不到 viewBox 的输出：原样渲染，避免永久停在「图表渲染中…」
+          <div
+            className="min-h-0 flex-1 overflow-auto bg-surface-sunken/40 p-4"
+            dangerouslySetInnerHTML={{ __html: svg }}
+          />
+        )
       ) : error ? (
         <div className="min-h-0 flex-1 overflow-auto p-4">
           <p className="text-body-sm text-status-warning">图表语法暂不可渲染</p>
           <pre className="mt-2 overflow-x-auto font-mono text-body-sm leading-relaxed text-text-3">
             <code>{mermaid.code}</code>
           </pre>
+          <div className="mt-3 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={retry}
+              className="flex cursor-pointer items-center gap-1 rounded-md border border-border px-2 py-1 text-caption font-medium text-text-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <RotateCcw className="size-3" />
+              重试
+            </button>
+          </div>
+          <details className="mt-2">
+            <summary className="cursor-pointer text-caption text-text-3">错误详情</summary>
+            <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap text-caption leading-relaxed text-text-3">
+              {error}
+            </pre>
+          </details>
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 items-center justify-center text-body-sm text-text-3">
@@ -1514,7 +1628,7 @@ function FenceBlock({
     return (
       <MermaidBlock
         code={code}
-        closed={closed}
+        settled={closed || final}
         blockKey={blockKey}
         onOpenInDrawer={onPreviewMermaid}
       />

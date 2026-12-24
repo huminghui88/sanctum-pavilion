@@ -166,6 +166,14 @@ export type StepPayload = {
   permissionRule?: string
   /** 「始终允许」落盘失败（B-13）：本次操作未执行的原因 */
   permissionRuleError?: string
+  /** 同批重复调用（B-09）：被拦截未执行（当前固定 "duplicate"） */
+  blocked?: string
+  /** 同批重复调用（B-09）：与首个相同调用合并，未重复执行 */
+  deduplicated?: boolean
+  /** 同批第几次相同调用（B-09 归因；含被拦截 / 合并的那次） */
+  duplicateCount?: number
+  /** 首个相同调用的 tool_call_id（B-09 归因） */
+  duplicateOf?: string
   /** 压缩触发方式（compact 步骤）：microcompact 清旧工具结果 / reactive 超窗恢复 */
   trigger?: string
   /** 压缩前后的上下文 tokens 估算（compact 步骤） */

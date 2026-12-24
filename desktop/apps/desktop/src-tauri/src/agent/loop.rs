@@ -54,8 +54,21 @@ const SUBAGENT_SOFT_STEP_CAP: u32 = 26;
 const SUBAGENT_HARD_STEP_CAP: u32 = 30;
 /// 输出续写（finish_reason=length 且无工具调用）的最大次数
 const MAX_CONTINUATIONS: u32 = 3;
-/// 连续相同调用（同工具同入参）达到该次数时注入提醒
+/// 连续相同调用（同工具同入参）达到该次数时注入提醒（只在刚好达到时提醒一次）
 const SAME_CALL_REMIND_AT: usize = 3;
+/// 同批重复调用（同工具同入参）达到该次数后不再执行（B-09）。
+/// 对标本 ZCode `repetition-loop.ts::DUPLICATE_TOOL_CALLS_IN_ONE_RESPONSE`：
+/// 同一模型步内按签名**累计**（中间插别的调用不清零）。ZCode 在流式接收时就
+/// 抛错整条重发；方寸阁在整步返回后执行，因此降级为「第 5 个起不执行，并把
+/// 拦截原因作为工具结果回给模型」——同样达到「重复调用被拦截且提示换路径」。
+const SAME_BATCH_CALL_BLOCK_AT: usize = 5;
+/// 单轮累计 token 预算（输入 + 输出之和；B-09 `<total_tokens>` 提醒口径）。
+/// 与上下文窗口无关：这是「一轮总共消耗多少」的软预算，让模型在长循环里
+/// 意识到成本并主动收尾（对标 ZCode total-tokens 预算的适配版，量级按本地
+/// 个人工作台重新取值；ZCode 用的是 15,000,000 / 会话）。
+const TURN_TOKEN_BUDGET: i64 = 2_000_000;
+/// 预算剩余低于该比例时，提醒语追加「优先收尾」
+const TOKEN_BUDGET_TIGHT_RATIO: f64 = 0.2;
 
 /* ============ 事件出口 ============ */
 
@@ -188,6 +201,8 @@ struct TurnCtx<'a> {
     // 用量
     last_prompt_tokens: i64,
     total_output_tokens: i64,
+    /// 本轮各模型步 input 之和（B-09 token 预算提醒：与 output 合计为本轮消耗）
+    total_input_tokens: i64,
     /// 最后一步的缓存命中 / 写入输入 tokens（B-08：随 TurnUsage 上报呈现）
     last_cache_read_tokens: i64,
     last_cache_write_tokens: i64,
@@ -585,6 +600,181 @@ enum CallFlow {
     PlanRejected,
 }
 
+/* ============ 同批重复调用守卫（B-09） ============ */
+
+/// 同批重复调用计划：该调用在「本步内同签名」里的序号与首次出现位置。
+/// 判定口径对标 ZCode `repetition-loop.ts`——同一次回复内按签名**累计**
+/// （中间插别的调用不清零），不是连续计数。
+#[derive(Debug, Clone)]
+struct DuplicatePlan {
+    /// 同签名的第几次（1 起）
+    ordinal: usize,
+    /// 同签名首次出现的索引
+    first_index: usize,
+    /// 轮询 / 控制类工具豁免（对它们重复调用是合法用法）
+    exempt: bool,
+    /// 两次相同调用之间是否全是只读并行工具（有写 / 命令穿插时首个结果可能已失效，
+    /// 不能复用：`[read X, write X, read X]` 的第二次 read 必须真实执行）
+    clean_between: bool,
+}
+
+/// 同批重复调用处理方式
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DuplicateAction {
+    /// 正常执行
+    None,
+    /// 只读重复且首个结果已结算：不再执行，让模型回看首个结果
+    Reuse,
+    /// 达到拦截阈值：不执行，回拦截说明
+    Block,
+}
+
+/// 豁免工具：控制类（todo / plan / ask）与轮询类（task_output / task_stop /
+/// wait_sessions / list_sessions / kb_list）。ZCode §4.3 同样豁免 TaskOutput /
+/// TaskStop / TodoRead 等轮询工具；todo_write 是全量替换语义，重复提交无害。
+fn duplicate_exempt(name: &str, control: tools::Control) -> bool {
+    if control != tools::Control::None {
+        return true;
+    }
+    matches!(
+        name,
+        "todo_read" | "task_output" | "task_stop" | "wait_sessions" | "list_sessions" | "kb_list"
+    )
+}
+
+fn tool_signature(call: &ToolCall) -> String {
+    format!("{}:{}", call.name, canonical_args(&call.arguments))
+}
+
+/// 预计算同批重复计划（按模型调用顺序；未知工具不豁免，走后续未知工具错误）
+fn plan_batch_duplicates(
+    calls: &[ToolCall],
+    descriptors: &[Option<tools::Descriptor>],
+) -> Vec<DuplicatePlan> {
+    let mut plans = Vec::with_capacity(calls.len());
+    let mut seen: HashMap<String, (usize, usize)> = HashMap::new();
+    for (index, call) in calls.iter().enumerate() {
+        let control = descriptors
+            .get(index)
+            .and_then(|descriptor| descriptor.as_ref())
+            .map(|descriptor| descriptor.control)
+            .unwrap_or(tools::Control::None);
+        let entry = seen.entry(tool_signature(call)).or_insert((index, 0));
+        entry.1 += 1;
+        let first_index = entry.0;
+        // 两次相同调用之间只要夹着一个串行（写 / 命令 / 控制）工具，首个结果
+        // 就可能已被改写，合并会返回过期内容——此时只统计不合并
+        let clean_between = first_index == index
+            || descriptors[first_index + 1..index].iter().all(|descriptor| {
+                descriptor
+                    .as_ref()
+                    .map(|descriptor| descriptor.concurrency == tools::Concurrency::Parallel)
+                    .unwrap_or(false)
+            });
+        plans.push(DuplicatePlan {
+            ordinal: entry.1,
+            first_index,
+            exempt: duplicate_exempt(&call.name, control),
+            clean_between,
+        });
+    }
+    plans
+}
+
+/// 单次调用的处理方式（纯函数，单测锚定）：
+/// - 豁免 → 正常执行；
+/// - 同批第 5 次起 → 拦截（对标 ZCode §5 的阈值 5）；
+/// - 只读并行工具 + 首个结果已结算 + 中间没有写 / 命令 → 合并（不重复执行，
+///   也不重复占上下文）。
+fn duplicate_action(
+    plan: &DuplicatePlan,
+    concurrency: tools::Concurrency,
+    first_settled: bool,
+) -> DuplicateAction {
+    if plan.exempt {
+        return DuplicateAction::None;
+    }
+    if plan.ordinal >= SAME_BATCH_CALL_BLOCK_AT {
+        return DuplicateAction::Block;
+    }
+    if plan.ordinal >= 2
+        && plan.clean_between
+        && concurrency == tools::Concurrency::Parallel
+        && first_settled
+    {
+        return DuplicateAction::Reuse;
+    }
+    DuplicateAction::None
+}
+
+/// 首个相同调用是否已有 tool result（同批前序组已结算）
+fn tool_result_settled(ctx: &TurnCtx<'_>, tool_call_id: &str) -> bool {
+    ctx.history.iter().any(|message| {
+        matches!(message, ModelMessage::Tool { tool_call_id: id, .. } if id == tool_call_id)
+    })
+}
+
+/// 拦截文案（模型可见）：明确「不再执行 + 换路径」，与 ZCode 提醒同旨
+fn duplicate_block_text(name: &str, ordinal: usize) -> String {
+    format!(
+        "<tool_use_error>重复调用已被拦截：同一模型步内第 {ordinal} 次以完全相同的入参调用 {name}，本次没有执行。不要再次原样调用；请调整参数、换一种工具或基于已有结果继续，必要时向用户说明阻塞点。</tool_use_error>"
+    )
+}
+
+/// 合并文案（模型可见）：只回指首个结果，不重复粘贴正文（省上下文）
+fn duplicate_reuse_text(name: &str, ordinal: usize, first_call_id: &str) -> String {
+    format!(
+        "[重复调用已合并] 这是同一模型步内第 {ordinal} 次以完全相同的入参调用 {name}，系统没有重复执行；结果见上文第 1 次相同调用（tool_call_id: {first_call_id}）。不要再次原样调用；需要更多内容请调整参数或换一种做法。"
+    )
+}
+
+/// 拦截 / 合并的步骤卡与工具结果（B-09）：与普通执行同一套建卡 / 收口 / 入史
+/// 口径，payload 携带 `blocked` / `deduplicated` 供时间线展示徽标。
+fn settle_batch_duplicate(
+    ctx: &mut TurnCtx<'_>,
+    call: &ToolCall,
+    descriptor: &tools::Descriptor,
+    plan: &DuplicatePlan,
+    action: DuplicateAction,
+    first_call: &ToolCall,
+) {
+    let mut payload = merge_risk(&descriptor.payload, descriptor.risk);
+    if payload.is_null() {
+        payload = json!({});
+    }
+    payload["duplicateOf"] = json!(first_call.id);
+    payload["duplicateCount"] = json!(plan.ordinal);
+    let (body, model_text, is_error) = match action {
+        DuplicateAction::Block => {
+            payload["blocked"] = json!("duplicate");
+            (
+                format!(
+                    "同一模型步内第 {} 次完全相同的调用，已拦截未执行。",
+                    plan.ordinal
+                ),
+                duplicate_block_text(&call.name, plan.ordinal),
+                true,
+            )
+        }
+        _ => {
+            payload["deduplicated"] = json!(true);
+            (
+                "与首个相同调用合并（结果已在上文，未重复执行）。".to_string(),
+                duplicate_reuse_text(&call.name, plan.ordinal, &first_call.id),
+                false,
+            )
+        }
+    };
+    let step_id = ctx.create_step(descriptor.kind, &descriptor.title, Some(payload));
+    ctx.emit(event::STEP_DELTA, json!({ "stepId": step_id, "text": body }));
+    ctx.finish_step_with_duration(&step_id, false, 1, None, None);
+    ctx.history.push(ModelMessage::Tool {
+        tool_call_id: call.id.clone(),
+        content: model_text,
+        is_error,
+    });
+}
+
 /// 执行一次模型步返回的全部工具调用（组间串行、组内并发；每个调用必有结果）。
 /// 计划模式闸门 + 权限矩阵 + 审批前置在此层判定。
 async fn execute_batch(
@@ -609,6 +799,9 @@ async fn execute_batch(
     // 「新建 / 重写」按文件当前是否存在判定，同批前序写入可能改变它
     let mcp_index = ctx.mcp_index.clone();
     let mut completed = vec![false; calls.len()];
+    // 同批重复调用守卫（B-09）：按模型调用顺序预计算序号（拦截 / 合并在
+    // 建卡与审批之前判定——被拦下的调用不执行，也不该弹审批）
+    let duplicate_plans = plan_batch_duplicates(calls, &descriptors);
 
     for group in plan_tool_groups(&descriptors) {
         if ctx.cancelled() {
@@ -624,6 +817,7 @@ async fn execute_batch(
                     index,
                     plan_mode,
                     &mcp_index,
+                    &duplicate_plans,
                     &mut completed,
                     &mut outcome,
                 )
@@ -636,6 +830,7 @@ async fn execute_batch(
                     &indices,
                     plan_mode,
                     &mcp_index,
+                    &duplicate_plans,
                     &mut completed,
                 )
                 .await
@@ -664,6 +859,7 @@ async fn execute_serial_call(
     index: usize,
     plan_mode: bool,
     mcp_index: &HashMap<String, McpToolRef>,
+    duplicate_plans: &[DuplicatePlan],
     completed: &mut [bool],
     outcome: &mut BatchOutcome,
 ) -> CallFlow {
@@ -692,6 +888,24 @@ async fn execute_serial_call(
         completed[index] = true;
         return CallFlow::Next;
     };
+
+    // 同批重复调用守卫（B-09）：拦截 / 合并都在控制类分发与审批之前完成
+    if let Some(plan) = duplicate_plans.get(index) {
+        let first_settled = tool_result_settled(ctx, &calls[plan.first_index].id);
+        let action = duplicate_action(plan, descriptor.concurrency, first_settled);
+        if action != DuplicateAction::None {
+            settle_batch_duplicate(
+                ctx,
+                call,
+                &descriptor,
+                plan,
+                action,
+                &calls[plan.first_index],
+            );
+            completed[index] = true;
+            return CallFlow::Next;
+        }
+    }
 
     match descriptor.control {
         tools::Control::TodoWrite => {
@@ -915,6 +1129,7 @@ async fn execute_parallel_group(
     indices: &[usize],
     plan_mode: bool,
     mcp_index: &HashMap<String, McpToolRef>,
+    duplicate_plans: &[DuplicatePlan],
     completed: &mut [bool],
 ) -> CallFlow {
     // future 只借用这些与 ctx 无关的引用（state / input 是轮级共享引用）
@@ -942,6 +1157,24 @@ async fn execute_parallel_group(
             mcp_index,
         )
         .expect("parallel group must carry a descriptor");
+        // 同批重复调用守卫（B-09）：组内成员在审批前先判定——同一并行组内的
+        // 重复（首个尚未结算）正常执行；跨组 / 串行前序已结算的只读重复合并。
+        if let Some(plan) = duplicate_plans.get(index) {
+            let first_settled = tool_result_settled(ctx, &calls[plan.first_index].id);
+            let action = duplicate_action(plan, descriptor.concurrency, first_settled);
+            if action != DuplicateAction::None {
+                settle_batch_duplicate(
+                    ctx,
+                    call,
+                    &descriptor,
+                    plan,
+                    action,
+                    &calls[plan.first_index],
+                );
+                completed[index] = true;
+                continue;
+            }
+        }
         let mut payload = merge_risk(&descriptor.payload, descriptor.risk);
         payload["parallel"] = json!(true);
         payload["batchId"] = json!(batch_id);
@@ -1155,20 +1388,18 @@ fn settle_tool_execution(
         error_text.as_deref(),
     );
 
-    // 连续相同调用提醒（安全阀：提醒而非硬停，对标 ZCode anomaly 提醒）
+    // 连续相同调用提醒（安全阀：提醒而非硬停，对标 ZCode §4.1——只在刚好
+    // 达到阈值的当次注入一次，后续相同调用不重复刷屏）
     let mut result_text = execution.model_text;
-    let signature = format!("{}:{}", call.name, canonical_args(&call.arguments));
+    let signature = tool_signature(call);
     if ctx.last_call.as_deref() == Some(signature.as_str()) {
         ctx.same_call_count += 1;
     } else {
         ctx.last_call = Some(signature);
         ctx.same_call_count = 1;
     }
-    if ctx.same_call_count >= SAME_CALL_REMIND_AT {
-        result_text.push_str(&format!(
-            "\n\n[提醒：你已经连续 {} 次以完全相同的入参调用 {}。不要原样重复；换一种做法，或基于已有结果继续推进。]",
-            ctx.same_call_count, call.name
-        ));
+    if let Some(reminder) = same_call_reminder(&call.name, ctx.same_call_count) {
+        result_text.push_str(&reminder);
     }
     ctx.history.push(ModelMessage::Tool {
         tool_call_id: call.id.clone(),
@@ -1176,6 +1407,16 @@ fn settle_tool_execution(
         is_error: execution.is_error,
     });
     false
+}
+
+/// 连续相同调用提醒（B-09）：只在刚好达到阈值时返回一次，避免后续每次
+/// 重复调用都往工具结果里塞同一句提醒（对标 ZCode §4.1 的单次注入）。
+fn same_call_reminder(name: &str, count: usize) -> Option<String> {
+    (count == SAME_CALL_REMIND_AT).then(|| {
+        format!(
+            "\n\n[提醒：你已经连续 {count} 次以完全相同的入参调用 {name}。不要原样重复；换一种做法，或基于已有结果继续推进。]"
+        )
+    })
 }
 
 /// 中断 / 异常收尾：给所有尚未落结果的调用补合成结果（严格配对，永无 dangling）。
@@ -1283,8 +1524,25 @@ fn approval_detail(name: &str, args: &Value, title: &str, roots: &[String]) -> S
     }
 }
 
+/// 规范化入参（对象键递归排序）：重复调用签名与用量估算共用。模型两次「相同
+/// 调用」的字段顺序可能不同，签名必须与顺序无关（对标 ZCode `stableJson`）。
 fn canonical_args(args: &Value) -> String {
-    serde_json::to_string(args).unwrap_or_default()
+    fn sorted(value: &Value) -> Value {
+        match value {
+            Value::Object(map) => {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                let mut out = serde_json::Map::new();
+                for key in keys {
+                    out.insert(key.clone(), sorted(&map[key]));
+                }
+                Value::Object(out)
+            }
+            Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
+            other => other.clone(),
+        }
+    }
+    serde_json::to_string(&sorted(args)).unwrap_or_default()
 }
 
 /// 真实写入登记（同路径覆盖：保留最新一次的状态）
@@ -1890,6 +2148,20 @@ pub(crate) async fn run_turn_with_sink(
         let conn = state.db.lock();
         crate::agent::session_control::load_config(&conn).enabled
     };
+    // 记忆（B-14）：kv 为权威、轮首现读；条目按项目过滤（全局 + 本项目）。
+    // 子代理轮不注入也不注册 remember（它的上下文由启动方给，写记忆归父会话）
+    let (memory_enabled, memory_entries, memory_skipped) = if is_child {
+        (false, Vec::new(), 0usize)
+    } else {
+        let conn = state.db.lock();
+        let config = super::memory::load(&conn);
+        if config.enabled {
+            let (lines, skipped) = super::memory::prompt_lines(&config, input.project_id.as_deref());
+            (true, lines, skipped)
+        } else {
+            (false, Vec::new(), 0)
+        }
+    };
     // 后台任务（B-06）与运行中子代理（B-07）：列出本会话的活动条目，模型跨轮
     // 可直接 task_output / task_stop / send_to_subagent；子代理轮不列（它的
     // 提示词由子代理变体接管）
@@ -1927,6 +2199,9 @@ pub(crate) async fn run_turn_with_sink(
         subagent_types: &subagent_types,
         running_subagents: &running_subagents,
         session_control_enabled,
+        memory_enabled,
+        memory_entries: &memory_entries,
+        memory_skipped,
         todos: &input.todos,
         subagent: subagent_prompt,
     });
@@ -1964,6 +2239,7 @@ pub(crate) async fn run_turn_with_sink(
         plan_step_id: None,
         last_prompt_tokens: 0,
         total_output_tokens: 0,
+        total_input_tokens: 0,
         last_cache_read_tokens: 0,
         last_cache_write_tokens: 0,
         // 真实 usage 优先：首个带 usage 的模型步即把它置 false（见下）
@@ -2150,6 +2426,10 @@ pub(crate) async fn run_turn_with_sink(
                 emit_compact_step(&mut ctx, "microcompact", before, after, cleared);
             }
         }
+        // token 预算提醒（B-09）：每次请求前把本轮累计消耗写成 `<total_tokens>`
+        // 行放在历史末尾（只保留一条，替换上一版，不随步数累积）；首步尚无
+        // 真实用量时不注入，避免无信息的噪声
+        upsert_token_budget_notice(&mut ctx);
         let specs = if tools_enabled && model_steps < soft_step_cap {
             let registered = tools::registry(
                 has_workspace,
@@ -2161,6 +2441,7 @@ pub(crate) async fn run_turn_with_sink(
                 web_search_enabled,
                 subagents_enabled,
                 session_control_enabled,
+                memory_enabled,
                 &ctx.mcp_specs,
             );
             // 子代理工具面裁剪（B-07）：剔除递归启动与计划审批；
@@ -2280,9 +2561,18 @@ pub(crate) async fn run_turn_with_sink(
         match step.usage {
             Some((input_tokens, output_tokens)) => {
                 ctx.last_prompt_tokens = input_tokens;
+                // B-09：预算提醒按轮累计消耗（各步 input 是完整请求上下文，
+                // 累加即真实计费口径；output 为全轮各步之和）
+                ctx.total_input_tokens += input_tokens;
                 ctx.total_output_tokens += output_tokens;
             }
-            None => ctx.approx_usage = true,
+            None => {
+                ctx.approx_usage = true;
+                // 端点不报 usage：按本步请求历史与输出正文估算，保证提醒不中断
+                ctx.total_input_tokens += estimate_history_tokens(&ctx.history);
+                ctx.total_output_tokens += crate::net::estimate_tokens(&step.text)
+                    + crate::net::estimate_tokens(&step.reasoning);
+            }
         }
         // 缓存命中 / 写入明细（B-08）：随 TurnUsage 上报，UI 用量明细可见
         ctx.last_cache_read_tokens = step.cache_read_tokens.unwrap_or(0);
@@ -2494,6 +2784,43 @@ fn steer_prompt(text: &str) -> String {
     format!(
         "用户在你工作期间发来一条新消息：\n{text}\n\n这是方寸阁对用户中途追加输入的呈现方式——在同一轮内送达（通常紧随下一次工具结果），而不是独立的新轮次。请在继续完成当前任务的同时处理这条消息。"
     )
+}
+
+/* ============ 轮内 token 预算提醒（B-09） ============ */
+
+/// `<total_tokens>` 行的判定（替换历史末尾的上一版提醒）
+fn is_token_budget_notice(message: &ModelMessage) -> bool {
+    matches!(message, ModelMessage::User { content } if content.trim_start().starts_with("<total_tokens>"))
+}
+
+/// 预算提醒正文（模型可见）：累计已用 / 预算 / 剩余；紧张时追加收尾要求。
+/// 对标本 ZCode `formatTotalTokensReminder` 的 `<total_tokens>` 行，但按轮
+/// 累计消耗（ZCode 是会话级、按上下文增长锚定的 15M 固定预算）。
+fn token_budget_line(used: i64) -> String {
+    let used = used.max(0);
+    let remaining = (TURN_TOKEN_BUDGET - used).max(0);
+    let tight = (remaining as f64) <= TURN_TOKEN_BUDGET as f64 * TOKEN_BUDGET_TIGHT_RATIO;
+    let suffix = if tight {
+        "预算紧张：优先收尾并如实说明当前进度，不要开启新的探索方向。"
+    } else {
+        "预算为本轮消耗软上限；接近耗尽时优先收尾。"
+    };
+    format!(
+        "<total_tokens>本轮累计已用 {used} / {TURN_TOKEN_BUDGET} tokens，剩余 {remaining} tokens。{suffix}</total_tokens>"
+    )
+}
+
+/// 每次模型请求前刷新预算提醒：删除上一版（只保留一条，不随步数累积）后
+/// 把最新累计写入历史末尾；首步尚无真实用量（used ≤ 0）时不注入，避免噪声。
+fn upsert_token_budget_notice(ctx: &mut TurnCtx<'_>) {
+    ctx.history.retain(|message| !is_token_budget_notice(message));
+    let used = ctx.total_input_tokens + ctx.total_output_tokens;
+    if used <= 0 {
+        return;
+    }
+    ctx.history.push(ModelMessage::User {
+        content: token_budget_line(used),
+    });
 }
 
 /* ============ 用量估算与检索合并 ============ */
@@ -2852,5 +3179,188 @@ mod tests {
         assert!(tokens > 0);
         let empty: Vec<ModelMessage> = Vec::new();
         assert_eq!(estimate_history_tokens(&empty), 0);
+    }
+
+    /* ---------- B-09 重复循环守卫 / token 预算 ---------- */
+
+    fn read_call(id: &str, path: &str) -> ToolCall {
+        ToolCall {
+            id: id.into(),
+            name: "read_file".into(),
+            arguments: json!({ "path": path }),
+        }
+    }
+
+    fn write_call(id: &str, path: &str) -> ToolCall {
+        ToolCall {
+            id: id.into(),
+            name: "write_file".into(),
+            arguments: json!({ "path": path, "content": "x" }),
+        }
+    }
+
+    #[test]
+    fn canonical_args_sorts_object_keys_recursively() {
+        let left = json!({ "b": 1, "a": { "d": 2, "c": [3, { "f": 4, "e": 5 }] } });
+        let right = json!({ "a": { "c": [3, { "e": 5, "f": 4 }], "d": 2 }, "b": 1 });
+        assert_eq!(canonical_args(&left), canonical_args(&right), "字段顺序不影响签名");
+        // 数组顺序有语义：不排序
+        assert_ne!(canonical_args(&json!({ "x": [1, 2] })), canonical_args(&json!({ "x": [2, 1] })));
+    }
+
+    #[test]
+    fn batch_duplicate_plan_counts_accumulated_not_consecutive() {
+        // 对标 ZCode：4 次相同 + 中间插一个别的 + 再 1 次相同 → 第 5 次命中拦截
+        let calls = vec![
+            read_call("c1", "a.md"),
+            read_call("c2", "a.md"),
+            read_call("c3", "b.md"),
+            read_call("c4", "a.md"),
+        ];
+        let descriptors: Vec<_> = (0..4).map(|_| test_descriptor(tools::Concurrency::Parallel)).collect();
+        let plans = plan_batch_duplicates(&calls, &descriptors);
+        let ordinals: Vec<usize> = plans.iter().map(|plan| plan.ordinal).collect();
+        assert_eq!(ordinals, vec![1, 2, 1, 3], "同签名累计，中间插别的调用不清零");
+        assert_eq!(plans[3].first_index, 0, "首次出现位置稳定指向第 0 个");
+        assert!(plans.iter().all(|plan| !plan.exempt));
+
+        // 第 5 次相同调用到达拦截阈值
+        let five = vec![
+            read_call("c1", "a.md"),
+            read_call("c2", "a.md"),
+            read_call("c3", "a.md"),
+            read_call("c4", "a.md"),
+            read_call("c5", "a.md"),
+        ];
+        let descriptors: Vec<_> = (0..5).map(|_| test_descriptor(tools::Concurrency::Parallel)).collect();
+        let plans = plan_batch_duplicates(&five, &descriptors);
+        assert_eq!(plans[4].ordinal, 5);
+        assert_eq!(
+            duplicate_action(&plans[4], tools::Concurrency::Parallel, true),
+            DuplicateAction::Block,
+            "第 5 个相同调用不再执行"
+        );
+    }
+
+    #[test]
+    fn duplicate_action_reuses_only_settled_parallel_reads() {
+        let plan = |ordinal: usize, exempt: bool, clean_between: bool| DuplicatePlan {
+            ordinal,
+            first_index: 0,
+            exempt,
+            clean_between,
+        };
+        // 首次调用正常执行
+        assert_eq!(
+            duplicate_action(&plan(1, false, true), tools::Concurrency::Parallel, false),
+            DuplicateAction::None
+        );
+        // 只读并行 + 首个已结算 + 中间无写 → 合并（不重复执行）
+        assert_eq!(
+            duplicate_action(&plan(2, false, true), tools::Concurrency::Parallel, true),
+            DuplicateAction::Reuse
+        );
+        // 同一并行组内首个尚未结算 → 正常执行（没有结果可回指）
+        assert_eq!(
+            duplicate_action(&plan(2, false, true), tools::Concurrency::Parallel, false),
+            DuplicateAction::None
+        );
+        // 中间夹了写 / 命令：首个结果可能已过期，不能合并
+        assert_eq!(
+            duplicate_action(&plan(2, false, false), tools::Concurrency::Parallel, true),
+            DuplicateAction::None
+        );
+        // 有副作用工具不做合并（可能是有意重试）
+        assert_eq!(
+            duplicate_action(&plan(2, false, true), tools::Concurrency::Serial, true),
+            DuplicateAction::None
+        );
+        // 第 5 次起即使串行也拦截
+        assert_eq!(
+            duplicate_action(&plan(5, false, true), tools::Concurrency::Serial, true),
+            DuplicateAction::Block
+        );
+        // 豁免工具不拦不合并
+        assert_eq!(
+            duplicate_action(&plan(9, true, true), tools::Concurrency::Serial, true),
+            DuplicateAction::None
+        );
+    }
+
+    #[test]
+    fn batch_duplicate_plan_marks_write_barrier_between_reads() {
+        // [read, write, read]：第二次 read 不能复用写之前的旧结果
+        let calls = vec![read_call("c1", "a.md"), write_call("c2", "a.md"), read_call("c3", "a.md")];
+        let descriptors: Vec<_> = vec![
+            test_descriptor(tools::Concurrency::Parallel),
+            test_descriptor(tools::Concurrency::Serial),
+            test_descriptor(tools::Concurrency::Parallel),
+        ];
+        let plans = plan_batch_duplicates(&calls, &descriptors);
+        assert_eq!(plans[2].ordinal, 2);
+        assert!(!plans[2].clean_between, "中间有写操作");
+        assert_eq!(
+            duplicate_action(&plans[2], tools::Concurrency::Parallel, true),
+            DuplicateAction::None,
+            "写后重复读必须真实执行"
+        );
+        // 连续只读（无 barrier）：可合并
+        let calls = vec![read_call("c1", "a.md"), read_call("c2", "a.md")];
+        let descriptors: Vec<_> = (0..2)
+            .map(|_| test_descriptor(tools::Concurrency::Parallel))
+            .collect();
+        let plans = plan_batch_duplicates(&calls, &descriptors);
+        assert!(plans[1].clean_between);
+    }
+
+    #[test]
+    fn duplicate_exemption_covers_polling_and_control_tools() {
+        use tools::Control;
+        assert!(duplicate_exempt("task_output", Control::None), "轮询后台任务是合法用法");
+        assert!(duplicate_exempt("task_stop", Control::None));
+        assert!(duplicate_exempt("wait_sessions", Control::None));
+        assert!(duplicate_exempt("list_sessions", Control::None));
+        assert!(duplicate_exempt("kb_list", Control::None));
+        assert!(duplicate_exempt("todo_read", Control::None));
+        assert!(duplicate_exempt("todo_write", Control::TodoWrite), "控制类一律豁免");
+        assert!(!duplicate_exempt("read_file", Control::None));
+        assert!(!duplicate_exempt("write_file", Control::None));
+        assert!(!duplicate_exempt("run_command", Control::None));
+    }
+
+    #[test]
+    fn same_call_reminder_fires_once_at_threshold() {
+        assert!(same_call_reminder("read_file", 2).is_none());
+        let reminder = same_call_reminder("read_file", SAME_CALL_REMIND_AT).expect("阈值当次应提醒");
+        assert!(reminder.contains("连续 3 次"), "{reminder}");
+        assert!(reminder.contains("read_file"), "{reminder}");
+        assert!(same_call_reminder("read_file", 4).is_none(), "后续重复不再刷屏");
+    }
+
+    #[test]
+    fn token_budget_line_reports_remaining_and_tight_hint() {
+        let line = token_budget_line(0);
+        assert!(line.starts_with("<total_tokens>"), "{line}");
+        assert!(line.ends_with("</total_tokens>"), "{line}");
+        assert!(line.contains(&TURN_TOKEN_BUDGET.to_string()), "{line}");
+        assert!(line.contains("预算紧张") == false, "预算充足时不催促收尾");
+
+        let tight = token_budget_line(TURN_TOKEN_BUDGET - TURN_TOKEN_BUDGET / 10);
+        assert!(tight.contains("预算紧张"), "{tight}");
+        // 超预算：剩余钳到 0，不出现负数
+        let over = token_budget_line(TURN_TOKEN_BUDGET + 1_000);
+        assert!(over.contains("剩余 0 tokens"), "{over}");
+    }
+
+    #[test]
+    fn token_budget_notice_detection_and_replacement() {
+        let notice = ModelMessage::User { content: token_budget_line(100) };
+        assert!(is_token_budget_notice(&notice));
+        assert!(!is_token_budget_notice(&ModelMessage::User { content: "普通消息".into() }));
+        assert!(!is_token_budget_notice(&ModelMessage::Assistant {
+            text: Some("<total_tokens>".into()),
+            thinking: None,
+            tool_calls: Vec::new(),
+        }));
     }
 }

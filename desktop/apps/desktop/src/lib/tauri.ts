@@ -2,13 +2,21 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core"
 import { Channel } from "@tauri-apps/api/core"
 import type { PreviewPayload } from "./doc-view"
 import type {
+  MemoryAddOutcome,
+  MemoryKind,
+  MemoryMergeOutcome,
+  MemorySnapshot,
+} from "./memory"
+import type {
   AttachmentImportResult,
   BackupOverview,
   ConfigAuditEntry,
   DocFile,
   DocProcessEvent,
   DocProcessRun,
+  ModelConfig,
   PermissionRule,
+  Provider,
   WebEngineInfo,
 } from "./types"
 
@@ -66,6 +74,67 @@ export function kvGet(key: string): Promise<string | null> {
 
 export function kvSet(key: string, value: string | null): Promise<void> {
   return invoke("kv_set", { key, value })
+}
+
+/* ============ 记忆（B-14：kv 条目 + 键控注入 + 辅模型自动提取） ============ */
+
+/** 记忆快照（开关 + 全部条目） */
+export function memorySnapshot(): Promise<MemorySnapshot> {
+  return invoke<MemorySnapshot>("memory_snapshot")
+}
+
+/** 手动新增一条记忆（设置页 / 消息「记住这一点」）；重复时 duplicate=true */
+export function memoryAdd(input: {
+  text: string
+  kind?: MemoryKind
+  projectId?: string | null
+}): Promise<MemoryAddOutcome> {
+  return invoke<MemoryAddOutcome>("memory_add", {
+    text: input.text,
+    kind: input.kind ?? null,
+    projectId: input.projectId ?? null,
+  })
+}
+
+/** 删除一条记忆（不可恢复） */
+export function memoryDelete(id: string): Promise<boolean> {
+  return invoke<boolean>("memory_delete", { id })
+}
+
+/** 清空全部记忆（开关保持不变） */
+export function memoryClear(): Promise<void> {
+  return invoke<void>("memory_clear")
+}
+
+/** 保存开关（注入总开关 / 自动提取） */
+export function memorySaveSettings(input: {
+  enabled: boolean
+  autoExtract: boolean
+}): Promise<MemorySnapshot> {
+  return invoke<MemorySnapshot>("memory_save_settings", {
+    enabled: input.enabled,
+    autoExtract: input.autoExtract,
+  })
+}
+
+/**
+ * 自动提取（B-14 后置）：辅模型分析一轮成功问答，产出新记忆并原子落库。
+ * 开关关闭时后端直接返回空结果（不发起模型请求）。
+ */
+export function memoryExtract(input: {
+  provider: Provider
+  model: ModelConfig
+  userText: string
+  assistantText: string
+  projectId?: string | null
+}): Promise<MemoryMergeOutcome> {
+  return invoke<MemoryMergeOutcome>("memory_extract", {
+    provider: input.provider,
+    model: input.model,
+    userText: input.userText,
+    assistantText: input.assistantText,
+    projectId: input.projectId ?? null,
+  })
 }
 
 /** 桌面壳（B-21）：三态关闭策略与托盘可用状态 */

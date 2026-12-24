@@ -18,6 +18,7 @@
 //! - `background`：后台命令注册表（B-06）；
 //! - `subagent`：子代理注册表与 profile（B-07）；
 //! - `session_control`：会话控制工具面（B-15：list / send / wait + 请求桥）；
+//! - `memory`：跨会话记忆（B-14：kv 条目 + 动态段注入 + 辅模型自动提取）；
 //! - `loop`（raw identifier）：轮次循环（模型步 + 工具批次 + 审批闸门 + 中断收敛）。
 
 pub mod background;
@@ -25,6 +26,7 @@ pub mod breakdown;
 pub mod commands;
 pub mod compact;
 pub mod history;
+pub mod memory;
 pub mod produced;
 pub mod prompt;
 pub mod protocol;
