@@ -372,19 +372,18 @@ mod tests {
             "Tauri IPC 走 http://ipc.localhost 的 fetch"
         );
         let frame_src = directive("frame-src");
-        for source in [
-            "'self'",
-            "blob:",
-            "https:",
-            "http:",
-            "preview:",
-            "http://preview.localhost",
-        ] {
+        // B-26：浏览器面板改用原生子 WebView 后，主文档不再需要放行任意 http(s)
+        // iframe；frame-src 只保留 PDF blob、HTML 预览独立来源与自身
+        for source in ["'self'", "blob:", "preview:", "http://preview.localhost"] {
             assert!(
                 frame_src.contains(source),
                 "frame-src 缺少 {source}：{frame_src}"
             );
         }
+        assert!(
+            !frame_src.split_whitespace().any(|token| token == "https:" || token == "http:"),
+            "浏览器面板已改为原生子 WebView，frame-src 不应再放行任意网页：{frame_src}"
+        );
         assert_eq!(directive("object-src"), "object-src 'none'");
         assert_eq!(directive("base-uri"), "base-uri 'self'");
         assert_eq!(

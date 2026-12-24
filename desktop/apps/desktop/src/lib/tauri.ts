@@ -635,23 +635,89 @@ export function htmlPreviewPublish(key: string, html: string): Promise<string> {
   return invoke<string>("html_preview_publish", { key, html })
 }
 
-/** 浏览器面板就绪回传（B-26）：iframe 加载并量好几何后交给后端截图 */
+/** 浏览器面板就绪回传（B-26）：页面加载完成 / 兜底超时后交给后端截图或取文本 */
 export type BrowserPanelReadyPayload = {
   requestId: string
   url: string
-  x: number
-  y: number
-  width: number
-  height: number
-  scrollX: number
-  scrollY: number
-  viewportWidth: number
-  viewportHeight: number
-  devicePixelRatio: number
 }
 
 export function browserPanelReady(ready: BrowserPanelReadyPayload): Promise<void> {
   return invoke("browser_panel_ready", { ready })
+}
+
+/** 浏览器面板几何（相对主窗口客户区的 CSS / 逻辑像素） */
+export type BrowserPanelBounds = {
+  x: number
+  y: number
+  width: number
+  height: number
+  visible: boolean
+}
+
+/** 创建或复用原生子 WebView（可同时导航）；attached=false 表示尚无页面 */
+export type BrowserPanelAttachPayload = BrowserPanelBounds & {
+  url?: string
+}
+
+export type BrowserPanelAttachResult = {
+  attached: boolean
+  url?: string
+}
+
+export function browserPanelAttach(
+  panel: BrowserPanelAttachPayload
+): Promise<BrowserPanelAttachResult> {
+  return invoke("browser_panel_attach", { panel })
+}
+
+export function browserPanelBounds(bounds: BrowserPanelBounds): Promise<void> {
+  return invoke("browser_panel_bounds", { bounds })
+}
+
+export function browserPanelNavigate(url: string): Promise<void> {
+  return invoke("browser_panel_navigate", { url })
+}
+
+export function browserPanelReload(): Promise<void> {
+  return invoke("browser_panel_reload")
+}
+
+/** 渲染进程失败后的重建（关闭并清空子 WebView，随后重新 attach） */
+export function browserPanelReset(): Promise<void> {
+  return invoke("browser_panel_reset")
+}
+
+export function browserPanelHistory(direction: "back" | "forward"): Promise<void> {
+  return invoke("browser_panel_history", { direction })
+}
+
+/* ============ 崩溃捕获与恢复（B-23） ============ */
+
+/** Rust panic 记录（epoch 毫秒；backtrace 已裁剪） */
+export type CrashPanicRecord = {
+  atMs: number
+  thread: string
+  message: string
+  location?: string
+  backtrace?: string[]
+}
+
+/** 上次运行报告：unclean = 没走干净退出或留下 panic 记录 */
+export type CrashPreviousRun = {
+  unclean: boolean
+  startedAtMs: number
+  finishedAtMs?: number
+  panics: CrashPanicRecord[]
+}
+
+export type CrashStatusPayload = {
+  previous?: CrashPreviousRun
+  panics: CrashPanicRecord[]
+}
+
+/** 读取上次运行报告与最近 panic（启动横幅 / 诊断日志共用） */
+export function crashStatus(): Promise<CrashStatusPayload> {
+  return invoke("crash_status")
 }
 
 /** MCP 工具同步（A-01 真实握手）：后端 initialize → tools/list；

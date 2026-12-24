@@ -163,6 +163,14 @@ pub fn webview_dir() -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// 浏览器面板原生子 WebView 的用户数据目录（B-26）：与主 WebView 隔离，
+/// 网页 Cookie / 缓存不污染应用 localStorage；属于可重建缓存区，迁移不复制。
+pub fn browser_dir() -> std::io::Result<PathBuf> {
+    let dir = cache_root().join("browser");
+    ensure_dir(&dir)?;
+    Ok(dir)
+}
+
 /// 无项目会话的临时工作区根（A-26）：`cache/agent-scratch`。
 /// 每个会话一个子目录，随会话删除清理；属于可重建缓存区。
 pub fn agent_scratch_dir(session_id: &str) -> std::io::Result<PathBuf> {

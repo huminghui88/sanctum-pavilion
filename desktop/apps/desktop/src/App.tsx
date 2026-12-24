@@ -6,9 +6,11 @@ import { TitleBar } from "@/components/title-bar"
 import { TooltipProvider } from "@workspace/ui/components/tooltip"
 import { bootKb } from "@/lib/kb-store"
 import { appendBootLog } from "@/lib/boot-log"
+import { loadCrashStatus } from "@/lib/crash-status"
 import { ProcessFlowProvider } from "@/lib/process-flow/store"
 import { bootWorkbench, WorkbenchProvider } from "@/lib/store"
 import { AutomationRunner } from "@/components/workbench/automation-runner"
+import { CrashNotice } from "@/components/workbench/crash-notice"
 import { SubagentRunner } from "@/components/workbench/subagent-runner"
 import { Workbench } from "@/components/workbench/workbench"
 
@@ -35,11 +37,20 @@ function BootGate({ onBooted }: { onBooted: () => void }) {
     const breadcrumb = (stage: string, detail?: unknown) => {
       void appendBootLog(stage, detail)
     }
-    const onWindowError = (event: ErrorEvent) => {
-      breadcrumb("window.error", String(event.message))
-    }
-    window.addEventListener("error", onWindowError)
     breadcrumb("boot.begin")
+    // B-23：上次异常退出检测与主装载并行，失败静默（不阻断启动）；
+    // panic 详情写进诊断日志，横幅由 CrashNotice 读取同一份模块状态
+    void loadCrashStatus().then((status) => {
+      const previous = status?.previous
+      if (!previous?.unclean) {
+        return
+      }
+      breadcrumb("crash.previous_exit", {
+        startedAtMs: previous.startedAtMs,
+        finishedAtMs: previous.finishedAtMs,
+        panics: previous.panics,
+      })
+    })
     Promise.all([bootWorkbench(), bootKb()])
       .then(() => {
         breadcrumb("boot.done")
@@ -60,7 +71,6 @@ function BootGate({ onBooted }: { onBooted: () => void }) {
       })
     return () => {
       cancelled = true
-      window.removeEventListener("error", onWindowError)
     }
   }, [onBooted])
 
@@ -103,6 +113,8 @@ function AppShell() {
           <TooltipProvider>
             <div className="flex h-dvh flex-col overflow-hidden">
               <TitleBar />
+              {/* B-23：上次异常退出提示（有报告时显示，关闭后本次运行不再出现） */}
+              <CrashNotice />
               <div className="relative min-h-0 flex-1">
                 <Scene />
                 <div className="relative z-1 h-full">

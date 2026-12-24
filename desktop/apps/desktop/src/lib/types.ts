@@ -1,5 +1,8 @@
 import type { BrandIconId } from "@/components/brand"
-import type { MessageProcess } from "@/lib/process-flow/types"
+import type {
+  ContextBreakdownItem,
+  MessageProcess,
+} from "@/lib/process-flow/types"
 
 /** 项目（工作目录集合） */
 export type ProjectFolder = {
@@ -45,6 +48,8 @@ export type MessageStats = {
   approx: boolean
   /** 生成被用户中断 */
   interrupted?: boolean
+  /** 上下文构成分解（B-20；锚点轮的最后一个模型步） */
+  breakdown?: ContextBreakdownItem[]
 }
 
 export type ChatMessage = {
@@ -468,6 +473,8 @@ export type ContextUsageInfo = {
   total: number
   /** 对话消息本身的 tokens（估算值；用于明细展示） */
   messageTokens: number
+  /** 上下文构成分解（B-20；锚点轮的真实请求分类 + 尾随消息，缺省 = 旧会话） */
+  breakdown?: ContextBreakdownItem[]
 }
 
 /* ============ 扩展（设置页：技能 / 工具） ============ */

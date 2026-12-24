@@ -106,7 +106,7 @@ pub fn build_system_prompt(ctx: &PromptContext<'_>) -> String {
             "；当前没有可用的搜索引擎，只能直接抓取已知 URL".to_string()
         };
         Some(format!(
-            "- 联网：web_fetch 可抓取公开网页正文（转 Markdown）{search_note}引用网络内容时必须以 Markdown 链接标注来源 URL；需要登录或内网的地址不可抓取。需要查看页面实际渲染效果 / 截图内容时用 browser_snapshot（在应用内浏览器面板打开并截图识别，只用当前会话模型；会话模型是文本模型时面板仍会打开，但工具自动改为网页抓取正文并标注「非视觉模式」，此时要把这一点明确告知用户；禁止内嵌的站点会失败，改用 web_fetch）。"
+            "- 联网：web_fetch 可抓取公开网页正文（转 Markdown）{search_note}引用网络内容时必须以 Markdown 链接标注来源 URL；需要登录或内网的地址不可抓取。需要查看页面实际渲染效果 / 截图内容时用 browser_snapshot（在应用内浏览器面板的原生 WebView 中打开，只用当前会话模型；会话模型是文本模型时自动改为读取渲染后的页面文本并标注「非视觉模式」，此时要把这一点明确告知用户；页面无文本或面板不可用时自动回退 web_fetch）。"
         ))
     } else {
         None
@@ -523,10 +523,10 @@ mod tests {
         assert!(prompt.contains("当前没有可用的搜索引擎"), "{prompt}");
         assert!(prompt.contains("必须以 Markdown 链接标注来源 URL"), "{prompt}");
         assert!(
-            prompt.contains("browser_snapshot（在应用内浏览器面板打开并截图识别"),
+            prompt.contains("browser_snapshot（在应用内浏览器面板的原生 WebView 中打开"),
             "{prompt}"
         );
-        // 文本模型下 browser_snapshot 自动降级为网页抓取，提示词要求明确告知用户
+        // 文本模型下 browser_snapshot 自动改为读取渲染文本，提示词要求明确告知用户
         assert!(prompt.contains("非视觉模式"), "{prompt}");
         assert!(prompt.contains("只用当前会话模型"), "{prompt}");
         assert!(prompt.contains("技能需要联网查询时，按技能说明用 web_fetch"), "{prompt}");

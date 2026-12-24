@@ -190,6 +190,8 @@ struct TurnCtx<'a> {
     total_output_tokens: i64,
     approx_usage: bool,
     latency_ms: i64,
+    /// 上下文构成分解（B-20）：最近一个模型步请求的分类估算
+    last_breakdown: Vec<super::breakdown::ContextBreakdownItem>,
     // 产出
     retrieval_records: Vec<RetrievalRecord>,
     written: Vec<WrittenFile>,
@@ -1928,8 +1930,10 @@ pub(crate) async fn run_turn_with_sink(
         plan_step_id: None,
         last_prompt_tokens: 0,
         total_output_tokens: 0,
-        approx_usage: true,
+        // 真实 usage 优先：首个带 usage 的模型步即把它置 false（见下）
+        approx_usage: false,
         latency_ms: 0,
+        last_breakdown: Vec::new(),
         retrieval_records: Vec::new(),
         written: Vec::new(),
         last_call: None,
@@ -1942,7 +1946,9 @@ pub(crate) async fn run_turn_with_sink(
     // 本轮 user；投影时 system 消息统一合并进 system 字段）。
     // 子代理续接轮（B-07）：最新 system + 上轮保存的完整历史（含工具往返）+
     // 新指令（单条 user，不经附件投影）。
-    ctx.history.push(ModelMessage::System { content: system });
+    ctx.history.push(ModelMessage::System {
+        content: system.clone(),
+    });
     if let Some(resume_history) = input.resume_history.as_ref() {
         ctx.history.extend(resume_history.iter().cloned());
         for turn in &input.turns {
@@ -2116,6 +2122,9 @@ pub(crate) async fn run_turn_with_sink(
         } else {
             Vec::new()
         };
+        // 上下文构成分解（B-20）：按本步即将发送的真实请求分类估算。
+        // 放在工具面组装之后，技能 / 知识库工具结果按 tool_call_id 归因。
+        ctx.last_breakdown = super::breakdown::compute(&system, &specs, &ctx.history);
         let request = ModelStepRequest {
             provider: input.provider.clone().unwrap_or_else(|| json!({})),
             model: input.model.clone().unwrap_or_else(|| json!({})),
@@ -2320,8 +2329,10 @@ pub(crate) async fn run_turn_with_sink(
             estimate_history_tokens(&ctx.history)
         },
         output_tokens: ctx.total_output_tokens,
-        approx: ctx.approx_usage,
+        // 任一步缺 usage（或全程无真实 usage）即标估算
+        approx: ctx.approx_usage || ctx.last_prompt_tokens <= 0,
         latency_ms: ctx.latency_ms,
+        breakdown: ctx.last_breakdown,
     };
     let result = TurnResult {
         ran: model_steps > 0,

@@ -298,6 +298,10 @@ pub struct TurnUsage {
     pub approx: bool,
     /// 首步首 token 延迟（毫秒）
     pub latency_ms: i64,
+    /// 上下文构成分解（B-20）：按最后一个模型步的真实请求估算；
+    /// 旧端点 / 空轮次为空数组（前端回退两行展示）
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub breakdown: Vec<super::breakdown::ContextBreakdownItem>,
 }
 
 /// 智能体轮次执行结果（agent_run 的返回值）
@@ -343,6 +347,7 @@ pub fn idle_turn_result() -> TurnResult {
             output_tokens: 0,
             approx: true,
             latency_ms: 0,
+            breakdown: Vec::new(),
         },
         retrieval: None,
         written: Vec::new(),
@@ -528,6 +533,11 @@ mod tests {
                 output_tokens: 340,
                 approx: false,
                 latency_ms: 800,
+                breakdown: vec![crate::agent::breakdown::ContextBreakdownItem {
+                    source: crate::agent::breakdown::SOURCE_SYSTEM,
+                    chars: 400,
+                    tokens: 120,
+                }],
             },
             retrieval: None,
             written: vec![WrittenFile {
@@ -544,6 +554,8 @@ mod tests {
         assert_eq!(value["todos"][0]["status"], "completed");
         assert_eq!(value["usage"]["inputTokens"], 1200);
         assert_eq!(value["usage"]["approx"], false);
+        assert_eq!(value["usage"]["breakdown"][0]["source"], "system");
+        assert_eq!(value["usage"]["breakdown"][0]["chars"], 400);
         assert_eq!(value["written"][0]["lineDelta"], "+938");
         assert_eq!(value["written"][0]["temporary"], false);
         assert!(value.get("planRejected").is_none());

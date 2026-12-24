@@ -429,6 +429,22 @@ export type WrittenFile = {
   temporary?: boolean
 }
 
+/** 上下文构成分类（B-20；与 Rust `agent::breakdown::SOURCES` 一一对应） */
+export type ContextBreakdownSource =
+  | "system"
+  | "skills"
+  | "tool_schema"
+  | "mcp_schema"
+  | "messages"
+  | "kb"
+
+/** 单个分类的字符数 / 估算 tokens（后端按真实请求计算） */
+export type ContextBreakdownItem = {
+  source: ContextBreakdownSource
+  chars: number
+  tokens: number
+}
+
 /** 本轮 tokens 用量 */
 export type TurnUsage = {
   /** 最后一步的 prompt tokens ≈ 最终上下文；缺失时为估算并标 approx */
@@ -438,6 +454,8 @@ export type TurnUsage = {
   approx: boolean
   /** 首 token 延迟（毫秒） */
   latencyMs: number
+  /** 上下文构成分解（最后一个模型步；旧端点 / 空轮次缺省） */
+  breakdown?: ContextBreakdownItem[]
 }
 
 /**

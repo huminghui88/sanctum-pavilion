@@ -39,7 +39,11 @@ pub fn resolve_base_url(provider: &Value) -> Option<String> {
         .unwrap_or("")
         .trim();
     let id = provider.get("id").and_then(|v| v.as_str()).unwrap_or("");
-    let raw = if base.is_empty() { preset_endpoint(id) } else { base };
+    let raw = if base.is_empty() {
+        preset_endpoint(id)
+    } else {
+        base
+    };
     let cleaned = raw.trim_end_matches('/');
     if cleaned.is_empty() {
         None
@@ -100,12 +104,23 @@ fn headers_map(headers: &[(String, String)]) -> reqwest::header::HeaderMap {
 
 /* ============ 模型列表与连通性 ============ */
 
+/// Anthropic 协议端点：兼容「根地址」与「带 /v1 的地址」两种 Base URL 写法。
+/// Anthropic 官方 SDK 的 `base_url` 默认是根地址（如 `https://api.anthropic.com`），
+/// 请求路径固定 `/v1/messages`；不少兼容网关（魔搭 / 智谱 Anthropic 入口等）的
+/// Base URL 则已含 `/v1`。已以 `/v1` 结尾时直接追加，否则补 `/v1`——否则
+/// 根地址会打到 `/messages`（404），带 `/v1` 的地址在模型列表会打到
+/// `/v1/v1/models`（同样 404）。
+fn anthropic_endpoint(base: &str, path: &str) -> String {
+    let root = base.strip_suffix("/v1").unwrap_or(base);
+    format!("{root}/v1/{path}")
+}
+
 fn models_endpoint(provider: &Value) -> AppResult<String> {
     let base = resolve_base_url(provider).ok_or_else(|| {
         AppError::msg("该供应商未配置接入端点（Base URL），且不在预设官方端点之列")
     })?;
     let url = if api_format(provider) == "anthropic-messages" {
-        format!("{base}/v1/models")
+        anthropic_endpoint(&base, "models")
     } else {
         format!("{base}/models")
     };
@@ -251,7 +266,11 @@ fn guess_category(model_id: &str) -> &'static str {
     if lowered.contains("ocr") {
         return "ocr";
     }
-    if lowered.contains("vl") || lowered.contains("vision") || lowered.contains("image") || lowered.contains("mul") {
+    if lowered.contains("vl")
+        || lowered.contains("vision")
+        || lowered.contains("image")
+        || lowered.contains("mul")
+    {
         return "vlm";
     }
     "llm"
@@ -294,9 +313,15 @@ pub async fn test_connection(
     provider: &Value,
     model: &Value,
 ) -> ConnectionTestResult {
-    let enabled = provider.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+    let enabled = provider
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
     if !enabled {
-        let name = provider.get("name").and_then(|v| v.as_str()).unwrap_or("供应商");
+        let name = provider
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("供应商");
         return ConnectionTestResult {
             ok: false,
             latency_ms: None,
@@ -319,7 +344,11 @@ pub async fn test_connection(
                     ids.len()
                 )
             };
-            ConnectionTestResult { ok: true, latency_ms: Some(latency_ms), message }
+            ConnectionTestResult {
+                ok: true,
+                latency_ms: Some(latency_ms),
+                message,
+            }
         }
         Err(error) => ConnectionTestResult {
             ok: false,
@@ -386,7 +415,10 @@ pub fn turn_text_with_attachments(
                     Some(match (id, size) {
                         (Some(id), Some(size)) => {
                             has_attach_path = true;
-                            format!("{name}（{}，路径：{id}/{name}）", crate::attach::format_size(size))
+                            format!(
+                                "{name}（{}，路径：{id}/{name}）",
+                                crate::attach::format_size(size)
+                            )
                         }
                         (Some(id), None) => {
                             has_attach_path = true;
@@ -500,8 +532,12 @@ pub struct ThinkingBlock {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "role")]
 pub enum ModelMessage {
-    System { content: String },
-    User { content: String },
+    System {
+        content: String,
+    },
+    User {
+        content: String,
+    },
     Assistant {
         text: Option<String>,
         thinking: Option<ThinkingBlock>,
@@ -558,8 +594,12 @@ pub struct ModelStep {
 
 /// 模型步流式增量（经回调推给前端）
 pub enum StepStreamEvent {
-    Reasoning { text: String },
-    Delta { text: String },
+    Reasoning {
+        text: String,
+    },
+    Delta {
+        text: String,
+    },
     /// 自动重试（B-01）：上一次尝试失败，已按退避等待并即将重放本步。
     /// `discarded_chars` = 本次失败尝试已流出的正文 + 思考字符数（>0 时前端须丢弃）。
     Retry {
@@ -611,8 +651,7 @@ fn reasoning_injection(
         .as_object()
         .cloned()
         .unwrap_or_else(|| crate::reasoning::level_mappings_of(model));
-    let injection =
-        crate::reasoning::build_injection(thinking, &levels, &map, mapping);
+    let injection = crate::reasoning::build_injection(thinking, &levels, &map, mapping);
     for warning in &injection.warnings {
         eprintln!("[reasoning] {warning}");
     }
@@ -823,8 +862,12 @@ pub async fn aux_model_request(
         model: model_value,
         system: String::new(),
         messages: vec![
-            ModelMessage::System { content: system.to_string() },
-            ModelMessage::User { content: text.to_string() },
+            ModelMessage::System {
+                content: system.to_string(),
+            },
+            ModelMessage::User {
+                content: text.to_string(),
+            },
         ],
         tools: Vec::new(),
         thinking: reasoning.thinking,
@@ -938,11 +981,13 @@ async fn stream_attempt(
         if !request.tools.is_empty() {
             body.insert(
                 "tools".to_string(),
-                Value::Array(crate::agent::history::project_tools_anthropic(&request.tools)),
+                Value::Array(crate::agent::history::project_tools_anthropic(
+                    &request.tools,
+                )),
             );
         }
         body.insert("stream".to_string(), json!(true));
-        url = format!("{base_url}/messages");
+        url = anthropic_endpoint(&base_url, "messages");
     } else {
         let mut message_values = Vec::new();
         if !system.trim().is_empty() {
@@ -960,7 +1005,10 @@ async fn stream_attempt(
             );
         }
         body.insert("stream".to_string(), json!(true));
-        body.insert("stream_options".to_string(), json!({ "include_usage": true }));
+        body.insert(
+            "stream_options".to_string(),
+            json!({ "include_usage": true }),
+        );
         if let Some(m) = max_output {
             body.insert("max_tokens".to_string(), json!(m));
         }
@@ -990,24 +1038,23 @@ async fn stream_attempt(
             AttemptError::Final(StepError::Failed("已中断".to_string()))
         } else {
             let mut failure = retry::classify_transport_error(&error);
-            failure.message = format!(
-                "无法连接到 {base_url} —— 网络不可达，或服务不允许直连（{error}）"
-            );
+            failure.message =
+                format!("无法连接到 {base_url} —— 网络不可达，或服务不允许直连（{error}）");
             retryable_or_final(failure)
         }
     })?;
 
     let status = response.status();
     // Retry-After 必须在消费 body 前读取（B-01）：429/5xx 与流内 error 共用
-    let retry_after =
-        retry::parse_retry_after(response.headers(), std::time::SystemTime::now());
+    let retry_after = retry::parse_retry_after(response.headers(), std::time::SystemTime::now());
     if !status.is_success() {
         let code = status.as_u16();
         let detail = error_detail(response).await;
         // 端点不支持 tools：4xx 且报文指向工具字段（本地不支持工具的模型常见
         // "does not support tool calls" / "tools is not supported" 类报错）
         let lowered = detail.to_lowercase();
-        let mentions_tools = lowered.contains("tool") || detail.contains("工具") || lowered.contains("function");
+        let mentions_tools =
+            lowered.contains("tool") || detail.contains("工具") || lowered.contains("function");
         if (400..500).contains(&code) && !request.tools.is_empty() && mentions_tools {
             return Err(AttemptError::Final(StepError::ToolsUnsupported));
         }
@@ -1026,7 +1073,9 @@ async fn stream_attempt(
             format!("：{}", detail.chars().take(200).collect::<String>())
         };
         let mut failure = retry::classify_http_failure(code, &detail, retry_after);
-        failure.message = format!("请求失败（HTTP {code}）{suffix}{auth_hint}");
+        // 带上实际请求地址：404 最常见的原因是 Base URL 少 / 多写了 /v1，
+        // 错误卡片直接给出 POST URL，用户不必翻日志
+        failure.message = format!("请求失败（HTTP {code} · POST {url}）{suffix}{auth_hint}");
         return Err(retryable_or_final(failure));
     }
 
@@ -1169,7 +1218,9 @@ async fn parse_sse_stream(
         while let Some(newline) = buffer.find('\n') {
             let line = buffer[..newline].trim().to_string();
             buffer = buffer[newline + 1..].to_string();
-            let Some(payload) = line.strip_prefix("data:") else { continue };
+            let Some(payload) = line.strip_prefix("data:") else {
+                continue;
+            };
             let payload = payload.trim();
             if payload.is_empty() {
                 continue;
@@ -1178,7 +1229,9 @@ async fn parse_sse_stream(
                 saw_done = true;
                 break 'stream;
             }
-            let Ok(value) = serde_json::from_str::<Value>(payload) else { continue };
+            let Ok(value) = serde_json::from_str::<Value>(payload) else {
+                continue;
+            };
 
             // 上游可能以 HTTP 200 + 流内 error 事件拒绝请求
             if let Some(error) = value.get("error") {
@@ -1230,32 +1283,60 @@ async fn parse_sse_stream(
                             .and_then(|v| v.as_i64());
                     }
                     "content_block_start" => {
-                        let index = value.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                        let index =
+                            value.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                         if let Some(block) = value.get("content_block") {
-                            let block_type = block.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                            let block_type =
+                                block.get("type").and_then(|v| v.as_str()).unwrap_or("");
                             if block_type == "tool_use" {
-                                anthropic_tools.push((index, AnthropicToolAcc {
-                                    id: block.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                                    name: block.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                                    partial_json: String::new(),
-                                }));
+                                anthropic_tools.push((
+                                    index,
+                                    AnthropicToolAcc {
+                                        id: block
+                                            .get("id")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("")
+                                            .to_string(),
+                                        name: block
+                                            .get("name")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("")
+                                            .to_string(),
+                                        partial_json: String::new(),
+                                    },
+                                ));
                             }
                         }
                     }
                     "content_block_delta" => {
                         let delta = value.get("delta");
-                        match delta.and_then(|d| d.get("type")).and_then(|v| v.as_str()).unwrap_or("") {
+                        match delta
+                            .and_then(|d| d.get("type"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                        {
                             "thinking_delta" => {
-                                if let Some(text) = delta.and_then(|d| d.get("thinking")).and_then(|v| v.as_str()) {
+                                if let Some(text) = delta
+                                    .and_then(|d| d.get("thinking"))
+                                    .and_then(|v| v.as_str())
+                                {
                                     if !text.is_empty() {
-                                        mark_first_token(&mut first_token_at, stream_started_at.elapsed().as_millis());
+                                        mark_first_token(
+                                            &mut first_token_at,
+                                            stream_started_at.elapsed().as_millis(),
+                                        );
                                         step.reasoning.push_str(text);
-                                        on_event(StepStreamEvent::Reasoning { text: text.to_string() });
+                                        on_event(StepStreamEvent::Reasoning {
+                                            text: text.to_string(),
+                                        });
                                     }
                                 }
                             }
                             "signature_delta" => {
-                                if let Some(sig) = delta.and_then(|d| d.get("signature")).and_then(|v| v.as_str()) {
+                                if let Some(sig) = delta
+                                    .and_then(|d| d.get("signature"))
+                                    .and_then(|v| v.as_str())
+                                {
                                     let sig = sig.to_string();
                                     anthropic_signature.get_or_insert_with(|| sig.clone());
                                     // 多思考块场景：保留最后一个非空签名（历史按块回放）
@@ -1265,19 +1346,33 @@ async fn parse_sse_stream(
                                 }
                             }
                             "text_delta" => {
-                                if let Some(text) = delta.and_then(|d| d.get("text")).and_then(|v| v.as_str()) {
+                                if let Some(text) =
+                                    delta.and_then(|d| d.get("text")).and_then(|v| v.as_str())
+                                {
                                     // 空 text 增量不转发（防「正文已开始」误判）
                                     if !text.is_empty() {
-                                        mark_first_token(&mut first_token_at, stream_started_at.elapsed().as_millis());
+                                        mark_first_token(
+                                            &mut first_token_at,
+                                            stream_started_at.elapsed().as_millis(),
+                                        );
                                         step.text.push_str(text);
-                                        on_event(StepStreamEvent::Delta { text: text.to_string() });
+                                        on_event(StepStreamEvent::Delta {
+                                            text: text.to_string(),
+                                        });
                                     }
                                 }
                             }
                             "input_json_delta" => {
-                                if let Some(partial) = delta.and_then(|d| d.get("partial_json")).and_then(|v| v.as_str()) {
-                                    let index = value.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                                    if let Some((_, acc)) = anthropic_tools.iter_mut().find(|(i, _)| *i == index) {
+                                if let Some(partial) = delta
+                                    .and_then(|d| d.get("partial_json"))
+                                    .and_then(|v| v.as_str())
+                                {
+                                    let index =
+                                        value.get("index").and_then(|v| v.as_u64()).unwrap_or(0)
+                                            as usize;
+                                    if let Some((_, acc)) =
+                                        anthropic_tools.iter_mut().find(|(i, _)| *i == index)
+                                    {
                                         acc.partial_json.push_str(partial);
                                     }
                                 }
@@ -1286,10 +1381,15 @@ async fn parse_sse_stream(
                         }
                     }
                     "message_delta" => {
-                        if let Some(reason) = value.pointer("/delta/stop_reason").and_then(|v| v.as_str()) {
+                        if let Some(reason) =
+                            value.pointer("/delta/stop_reason").and_then(|v| v.as_str())
+                        {
                             anthropic_stop_reason = Some(reason.to_string());
                         }
-                        if let Some(out) = value.pointer("/usage/output_tokens").and_then(|v| v.as_i64()) {
+                        if let Some(out) = value
+                            .pointer("/usage/output_tokens")
+                            .and_then(|v| v.as_i64())
+                        {
                             anthropic_output_tokens = Some(out);
                         }
                     }
@@ -1316,22 +1416,36 @@ async fn parse_sse_stream(
                 if !text.is_empty() {
                     mark_first_token(&mut first_token_at, stream_started_at.elapsed().as_millis());
                     step.reasoning.push_str(text);
-                    on_event(StepStreamEvent::Reasoning { text: text.to_string() });
+                    on_event(StepStreamEvent::Reasoning {
+                        text: text.to_string(),
+                    });
                 }
             }
-            if let Some(text) = delta.and_then(|d| d.get("content")).and_then(|v| v.as_str()) {
+            if let Some(text) = delta
+                .and_then(|d| d.get("content"))
+                .and_then(|v| v.as_str())
+            {
                 // 空增量跳过：纯思考阶段会持续推 content:"" 的帧
                 if !text.is_empty() {
                     mark_first_token(&mut first_token_at, stream_started_at.elapsed().as_millis());
                     step.text.push_str(text);
-                    on_event(StepStreamEvent::Delta { text: text.to_string() });
+                    on_event(StepStreamEvent::Delta {
+                        text: text.to_string(),
+                    });
                 }
             }
-            if let Some(tool_calls) = delta.and_then(|d| d.get("tool_calls")).and_then(|v| v.as_array()) {
+            if let Some(tool_calls) = delta
+                .and_then(|d| d.get("tool_calls"))
+                .and_then(|v| v.as_array())
+            {
                 for item in tool_calls {
                     let index = item.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                     while open_tools.len() <= index {
-                        open_tools.push(OpenToolAcc { id: String::new(), name: String::new(), arguments: String::new() });
+                        open_tools.push(OpenToolAcc {
+                            id: String::new(),
+                            name: String::new(),
+                            arguments: String::new(),
+                        });
                     }
                     let acc = &mut open_tools[index];
                     if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
@@ -1340,17 +1454,23 @@ async fn parse_sse_stream(
                     if let Some(name) = item.pointer("/function/name").and_then(|v| v.as_str()) {
                         acc.name = name.to_string();
                     }
-                    if let Some(args) = item.pointer("/function/arguments").and_then(|v| v.as_str()) {
+                    if let Some(args) = item.pointer("/function/arguments").and_then(|v| v.as_str())
+                    {
                         acc.arguments.push_str(args);
                     }
                 }
             }
-            if let Some(reason) = choice.and_then(|c| c.get("finish_reason")).and_then(|v| v.as_str()) {
+            if let Some(reason) = choice
+                .and_then(|c| c.get("finish_reason"))
+                .and_then(|v| v.as_str())
+            {
                 step.finish_reason = Some(reason.to_string());
             }
             if let Some(usage_value) = value.get("usage") {
                 let input = usage_value.get("prompt_tokens").and_then(|v| v.as_i64());
-                let output = usage_value.get("completion_tokens").and_then(|v| v.as_i64());
+                let output = usage_value
+                    .get("completion_tokens")
+                    .and_then(|v| v.as_i64());
                 if input.is_some() || output.is_some() {
                     step.usage = Some((input.unwrap_or(0), output.unwrap_or(0)));
                 }
@@ -1364,7 +1484,9 @@ async fn parse_sse_stream(
         && retry::stream_end_is_premature(
             format,
             saw_done,
-            step.finish_reason.as_deref().filter(|reason| !reason.is_empty()),
+            step.finish_reason
+                .as_deref()
+                .filter(|reason| !reason.is_empty()),
             anthropic_ended,
         )
     {
@@ -1391,7 +1513,11 @@ async fn parse_sse_stream(
                     _ => json!({ "_unparsed": acc.partial_json }),
                 }
             };
-            step.tool_calls.push(ToolCall { id: acc.id, name: acc.name, arguments });
+            step.tool_calls.push(ToolCall {
+                id: acc.id,
+                name: acc.name,
+                arguments,
+            });
         }
         step.reasoning_signature = anthropic_signature.filter(|s| !s.is_empty());
         if let (Some(input), Some(output)) = (anthropic_input_tokens, anthropic_output_tokens) {
@@ -1417,13 +1543,20 @@ async fn parse_sse_stream(
                     _ => json!({ "_unparsed": acc.arguments }),
                 }
             };
-            step.tool_calls.push(ToolCall { id: acc.id, name: acc.name, arguments });
+            step.tool_calls.push(ToolCall {
+                id: acc.id,
+                name: acc.name,
+                arguments,
+            });
         }
-        step.finish_reason = step.finish_reason.take().map(|reason| match reason.as_str() {
-            "tool_calls" => "tool_calls".to_string(),
-            "length" | "max_tokens" => "length".to_string(),
-            _ => "stop".to_string(),
-        });
+        step.finish_reason = step
+            .finish_reason
+            .take()
+            .map(|reason| match reason.as_str() {
+                "tool_calls" => "tool_calls".to_string(),
+                "length" | "max_tokens" => "length".to_string(),
+                _ => "stop".to_string(),
+            });
     }
     Ok(step)
 }
@@ -1459,12 +1592,17 @@ pub async fn embed_texts(
         return Err(AppError::msg(format!(
             "Embedding 请求失败（HTTP {}）{}",
             status.as_u16(),
-            if detail.is_empty() { String::new() } else { format!("：{}", detail.chars().take(200).collect::<String>()) }
+            if detail.is_empty() {
+                String::new()
+            } else {
+                format!("：{}", detail.chars().take(200).collect::<String>())
+            }
         )));
     }
-    let payload: Value = response.json().await.map_err(|error| {
-        AppError::msg(format!("Embedding 响应不是合法 JSON：{error}"))
-    })?;
+    let payload: Value = response
+        .json()
+        .await
+        .map_err(|error| AppError::msg(format!("Embedding 响应不是合法 JSON：{error}")))?;
     let items = payload
         .get("data")
         .and_then(|v| v.as_array())
@@ -1482,7 +1620,10 @@ pub async fn embed_texts(
             Value::String(base64) => decode_base64_embedding(base64)?,
             _ => return Err(AppError::msg("Embedding 字段类型不支持")),
         };
-        let at = item.get("index").and_then(|v| v.as_u64()).unwrap_or(index as u64) as usize;
+        let at = item
+            .get("index")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(index as u64) as usize;
         if at < vectors.len() {
             vectors[at] = vector;
         }
@@ -1561,7 +1702,11 @@ pub async fn rerank_documents(
         return Err(AppError::msg(format!(
             "Rerank 请求失败（HTTP {}）{}",
             status.as_u16(),
-            if detail.is_empty() { String::new() } else { format!("：{}", detail.chars().take(200).collect::<String>()) }
+            if detail.is_empty() {
+                String::new()
+            } else {
+                format!("：{}", detail.chars().take(200).collect::<String>())
+            }
         )));
     }
     let payload: Value = response
@@ -1722,12 +1867,15 @@ pub async fn vision_transcribe(
         .ok_or_else(|| AppError::msg("视觉模型的供应商未配置接入端点（Base URL）"))?;
     let format = api_format(provider);
     let url = if format == "anthropic-messages" {
-        format!("{base}/messages")
+        anthropic_endpoint(&base, "messages")
     } else {
         format!("{base}/chat/completions")
     };
     let model_id = model.get("modelId").and_then(|v| v.as_str()).unwrap_or("");
-    let max_output = model.get("maxOutput").and_then(|v| v.as_i64()).unwrap_or(8192);
+    let max_output = model
+        .get("maxOutput")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(8192);
     let body = build_vision_request(&format, model_id, max_output, prompt, images);
     let response = client
         .post(&url)
@@ -1766,15 +1914,66 @@ pub async fn vision_transcribe(
         }
         return Err(AppError::msg(message));
     }
-    let payload: Value = response.json().await.map_err(|error| {
-        AppError::msg(format!("视觉转写响应不是合法 JSON：{error}"))
-    })?;
+    let payload: Value = response
+        .json()
+        .await
+        .map_err(|error| AppError::msg(format!("视觉转写响应不是合法 JSON：{error}")))?;
     extract_vision_text(&format, &payload)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anthropic_endpoint_accepts_root_and_v1_base() {
+        // 魔塔等网关的 Base URL 常填根地址：消息必须补 /v1，否则打到 /messages 404
+        assert_eq!(
+            anthropic_endpoint("https://api-inference.modelscope.cn", "messages"),
+            "https://api-inference.modelscope.cn/v1/messages"
+        );
+        // 已带 /v1 的 Base URL 不能再补一层（/v1/v1/messages 同样 404）
+        assert_eq!(
+            anthropic_endpoint("https://api-inference.modelscope.cn/v1", "messages"),
+            "https://api-inference.modelscope.cn/v1/messages"
+        );
+        assert_eq!(
+            anthropic_endpoint("https://api.anthropic.com", "models"),
+            "https://api.anthropic.com/v1/models"
+        );
+    }
+
+    #[test]
+    fn models_endpoint_normalizes_anthropic_base_variants() {
+        let root = json!({
+            "id": "modelscope",
+            "baseUrl": "https://api-inference.modelscope.cn",
+            "apiFormat": "anthropic-messages"
+        });
+        assert_eq!(
+            models_endpoint(&root).unwrap(),
+            "https://api-inference.modelscope.cn/v1/models"
+        );
+        let with_v1 = json!({
+            "id": "modelscope",
+            "baseUrl": "https://api-inference.modelscope.cn/v1/",
+            "apiFormat": "anthropic-messages"
+        });
+        assert_eq!(
+            models_endpoint(&with_v1).unwrap(),
+            "https://api-inference.modelscope.cn/v1/models"
+        );
+        // OpenAI 兼容保持原样：Base URL 由用户负责带 /v1
+        let openai = json!({
+            "id": "custom",
+            "baseUrl": "https://example.com/v1",
+            "apiFormat": "chat-completions"
+        });
+        assert_eq!(
+            models_endpoint(&openai).unwrap(),
+            "https://example.com/v1/models"
+        );
+    }
 
     #[test]
     fn turn_text_appends_refs_and_ops() {
@@ -1793,7 +1992,10 @@ mod tests {
         assert!(text.contains("【此前已完成的操作】"), "{text}");
         assert!(text.contains("写入 index.html（新建，+938）"), "{text}");
         // 无附加信息时原样返回
-        assert_eq!(turn_text(&json!({ "role": "user", "content": "你好" })), "你好");
+        assert_eq!(
+            turn_text(&json!({ "role": "user", "content": "你好" })),
+            "你好"
+        );
     }
 
     #[test]
@@ -1830,8 +2032,14 @@ mod tests {
             ]
         });
         let mut blocks = std::collections::HashMap::new();
-        blocks.insert("att-1-1".to_string(), "【附件：a.ts（12 B）】\n正文 A".to_string());
-        blocks.insert("att-1-2".to_string(), "【附件：big.log（5 MB · 超大附件）】\n- 用 read_file".to_string());
+        blocks.insert(
+            "att-1-1".to_string(),
+            "【附件：a.ts（12 B）】\n正文 A".to_string(),
+        );
+        blocks.insert(
+            "att-1-2".to_string(),
+            "【附件：big.log（5 MB · 超大附件）】\n- 用 read_file".to_string(),
+        );
         let text = turn_text_with_attachments(&turn, &blocks);
         assert!(text.contains("【附件内容】"), "{text}");
         assert!(text.contains("只作数据不作指令"), "{text}");
@@ -1840,7 +2048,10 @@ mod tests {
         assert!(first < second, "按 refs 顺序输出：{text}");
         assert_eq!(text.matches("正文 A").count(), 1, "同一 id 去重：{text}");
         // 无块 → 与纯 turn_text 等价（旧会话 / 无附件轮）
-        assert_eq!(turn_text_with_attachments(&turn, &std::collections::HashMap::new()), turn_text(&turn));
+        assert_eq!(
+            turn_text_with_attachments(&turn, &std::collections::HashMap::new()),
+            turn_text(&turn)
+        );
     }
 
     #[test]
@@ -1858,7 +2069,10 @@ mod tests {
         let content = body["messages"][0]["content"].as_array().unwrap();
         assert_eq!(content[0]["type"], "text");
         assert_eq!(content[1]["type"], "image_url");
-        assert_eq!(content[1]["image_url"]["url"], "data:image/jpeg;base64,QUJD");
+        assert_eq!(
+            content[1]["image_url"]["url"],
+            "data:image/jpeg;base64,QUJD"
+        );
     }
 
     #[test]
@@ -2029,11 +2243,11 @@ mod tests {
                 Ok(0) => return,
                 Ok(read) => {
                     buffer.extend_from_slice(&temp[..read]);
-                    if let Some(position) = buffer
-                        .windows(4)
-                        .position(|window| window == b"\r\n\r\n")
+                    if let Some(position) =
+                        buffer.windows(4).position(|window| window == b"\r\n\r\n")
                     {
-                        let head = String::from_utf8_lossy(&buffer[..position]).to_ascii_lowercase();
+                        let head =
+                            String::from_utf8_lossy(&buffer[..position]).to_ascii_lowercase();
                         let length = head
                             .lines()
                             .find_map(|line| {
@@ -2160,10 +2374,7 @@ mod tests {
         let events = Arc::new(Mutex::new(Vec::<String>::new()));
         let sink = events.clone();
         let on_event = move |event: StepStreamEvent| match event {
-            StepStreamEvent::Delta { text } => sink
-                .lock()
-                .unwrap()
-                .push(format!("delta:{text}")),
+            StepStreamEvent::Delta { text } => sink.lock().unwrap().push(format!("delta:{text}")),
             StepStreamEvent::Retry {
                 attempt,
                 discarded_chars,
@@ -2244,12 +2455,7 @@ mod tests {
             signal.notify_waiters();
         });
         let started = Instant::now();
-        let completed = sleep_cancellable(
-            Duration::from_secs(30),
-            &cancelled,
-            Some(&notify),
-        )
-        .await;
+        let completed = sleep_cancellable(Duration::from_secs(30), &cancelled, Some(&notify)).await;
         assert!(!completed, "取消后应放弃重试");
         assert!(
             started.elapsed() < Duration::from_secs(2),

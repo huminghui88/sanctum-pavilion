@@ -1,5 +1,9 @@
 import { isInlineTextAttachment } from "./attach-limits"
 import { estimateTokens, turnText, type ChatTurn } from "./chat-service"
+import {
+  applyTrailingToBreakdown,
+  normalizeBreakdown,
+} from "./context-breakdown"
 import type { MessageProcess } from "./process-flow/types"
 import type { ChatMessage, ContextUsageInfo, MessageContextRef } from "./types"
 
@@ -333,12 +337,21 @@ export function computeContextUsage(
       (sum, message) => (countsTowardContext(message) ? sum + messageTokens(message) : sum),
       0
     )
+  // 构成分解（B-20）：锚点轮最后一个模型步的真实请求分类；锚点回复与尾随
+  // 消息尚未进入任何请求，按估算并入「消息与工具往返」
+  const breakdown = anchor.stats?.breakdown?.length
+    ? applyTrailingToBreakdown(
+        normalizeBreakdown(anchor.stats.breakdown),
+        anchorReply + trailing
+      )
+    : undefined
   return {
     used: stats.inputTokens + anchorReply + trailing,
     // 后端 usage 为估算，或锚点之后还有新增消息（估算增量）时标 ~
     approx: Boolean(stats.approx) || trailing > 0,
     total: contextWindow,
     messageTokens: estimated,
+    ...(breakdown && breakdown.length > 0 ? { breakdown } : {}),
   }
 }
 

@@ -12,7 +12,7 @@
 | 1 | 补齐已承诺能力 | A-01 → A-02 → A-03 → A-05 → A-04+B-03 | ✅ 全部完成（A-01/02/03 2026-12-17；A-05、A-04+B-03 2026-12-18，含 GUI 验收；数据守护 A-25 于 2026-12-23 补齐备份 / 恢复入口与配置变更审计，含 GUI 验收） |
 | 2 | 智能体循环强化 | B-01 → B-02 → B-04 → A-26 → A-27 | ✅ 2026-12-21 阶段收尾：五项全部完成且含 GUI 验收（B-01 / B-02 / B-04；A-26 无项目会话临时工作区；A-27 过程时间线空白 + 交付文件契约/引用预览；均 2026-12-18） |
 | 3 | 体验扩展 | B-10 → B-05 → B-12 → B-13 → A-06~A-08、A-11、A-12、A-18 → B-16/B-18 | ✅ A-19（2026-12-17，处理步骤持久化 + 进度弹窗）、A-20（2026-12-17，预览原文/解析双视图）、A-21（2026-12-17，Office 版式原文）、A-22（2026-12-17，表格切片红线修复）、A-23（2026-12-17，全格式表格语义保护）、A-24（2026-12-17，索引冻结：锁重入死锁修复）、A-18（2026-12-17 实现，2026-12-22 含 GUI 验收）、B-10（2026-12-18 实现 WebFetch/WebSearch；2026-12-21 两次修订：移除付费搜索源 → 联网检索改由技能驱动 → 再改为应用原生多引擎搜索）、A-28（2026-12-21，技能包 scripts/references 全量落盘 + base directory ✅ 含 GUI 验收）、A-29（2026-12-21，原生多引擎搜索 + 联网总开关默认关闭 + 联网页重做 ✅ 含 GUI 验收）、A-30（2026-12-21，工具结果全部即时呈现 + 技能步摘要 + 串行耗时实测 ✅ 含 GUI 验收）、A-31（2026-12-21，产出卡行数修复 + 命令/脚本生成交付文件轮末登记 ✅ 含 GUI 验收）、B-05（2026-12-21，文件检查点 / 回退 / 会话 fork ✅ 含 GUI 验收）、B-12（2026-12-21，会话标题模型生成 + 标题来源 CAS + 手动改名入口 ✅ 含 GUI 验收）、B-13（2026-12-21，项目级权限规则持久化 + 始终允许 + 设置页管理 ✅ 含 GUI 验收）、A-06（2026-12-21，执行指令语义化：11 条后端模板 + compact 本地 + 指令表文档 ✅ 含 GUI 验收）、A-07 轻量档（2026-12-21，真实终端 IPC + 流式输出 + 进程树终止 + Ctrl + 反引号；完整 PTY 未做 ✅ 含 GUI 验收）、A-08（2026-12-21，PDF 换页分页 + lopdf 书签目录 + 「章节 · 第 N 页」切片标题 + 7MB 预览卡死修复 ✅ 含 GUI 验收）、A-11（2026-12-22，前端 Vitest 从 0 到 1：6 个纯函数测试文件 / 52 项断言 + CI 接入 ✅ 含 GUI 验收）、A-12（2026-12-22，根 / ChatView / 设置内容 ErrorBoundary + 有界 boot-log 诊断日志 + 关于页查看入口 ✅ 含 GUI 验收）、B-16（2026-12-22，侧栏任务搜索 + Ctrl+F + 命中片段高亮 + 结果定位命中消息；纯内存零后端改动 ✅ 含 GUI 验收）、B-18（2026-12-22，消息编辑重发：仅最后一条真实用户消息，确认后截断本轮 + 检查点删除，composer 回填含附件元数据，首条编辑标题重置；复用 session_rewind 零后端改动 ✅ 含 GUI 验收）；A-32（2026-12-23，设置页大屏适配：分档列宽 + 宽屏多栏 + 高度伸缩 + 弹窗档位，✅ 含 GUI 验收）；阶段 3 全部完成（阶段 4 进展见下行） |
-| 4 | 平台化（按需） | B-21/B-22 → B-24 → B-06 → 其余 P3 | B-21（2026-12-22 托盘 + 关闭三态（每次询问 / 隐藏 / 退出）✅ 含 GUI 验收）；B-22（2026-12-22 系统通知：Rust `tauri-plugin-notification` + 前端文案 / 偏好，轮次终态 / 审批等待 / 队列出队轮次触发，点击唤起并定位会话 ✅ 含 GUI 验收）；B-24（2026-12-22 实现 + 可视化修订：前端单源调度 + Rust 20s `automation-tick`、kv v2 可视化频率 / 锚点间隔 / 仅一次 / 高级 cron（v1 自动迁移）、5 分钟错过跳过、一次性派发即终结与手动运行消耗、20 条任务 / 200 条历史、后台会话复用 `runAgentFlow` + 无人值守审批、可视化编辑器 / 推理强度 / 立即运行确认 / 运行历史 ✅ 含 GUI 验收）；B-06（2026-12-22 实现：显式 `run_in_background` + 内存注册表 / 256 KiB 环形缓冲、`task_output`（block 等待）/ `task_stop` 进程树、终态通知下一轮注入、每会话 4 / 全局 8 上限、Unix 进程组 ✅ 含 GUI 验收）；B-07（2026-12-22 实现：后台子代理 + 审批透传 + parked / 续接 / 抽屉面板 + 类型专属模型（默认跟随会话）+ 主会话等待期间「工作中」；2026-12-23 呈现重构（单行摘要 + 抽屉 + 活动条）与缺陷修复（时长 / 叙述归位 / 过程步骤补全），✅ 含 GUI 验收；2026-12-23 呈现二次优化（每子代理独立会话页签、无总览页签 + 底部浮动胶囊 + 摘要行下折叠回写 + 会话 / 输入框宽度分档与窄态），✅ 含 GUI 验收）；A-14（2026-12-23，生产白名单 CSP + HTML 预览独立来源，✅ 含 GUI 验收）；其余按需 |
+| 4 | 平台化（按需） | B-21/B-22 → B-24 → B-06 → 其余 P3 | B-21（2026-12-22 托盘 + 关闭三态（每次询问 / 隐藏 / 退出）✅ 含 GUI 验收）；B-22（2026-12-22 系统通知：Rust `tauri-plugin-notification` + 前端文案 / 偏好，轮次终态 / 审批等待 / 队列出队轮次触发，点击唤起并定位会话 ✅ 含 GUI 验收）；B-24（2026-12-22 实现 + 可视化修订：前端单源调度 + Rust 20s `automation-tick`、kv v2 可视化频率 / 锚点间隔 / 仅一次 / 高级 cron（v1 自动迁移）、5 分钟错过跳过、一次性派发即终结与手动运行消耗、20 条任务 / 200 条历史、后台会话复用 `runAgentFlow` + 无人值守审批、可视化编辑器 / 推理强度 / 立即运行确认 / 运行历史 ✅ 含 GUI 验收）；B-06（2026-12-22 实现：显式 `run_in_background` + 内存注册表 / 256 KiB 环形缓冲、`task_output`（block 等待）/ `task_stop` 进程树、终态通知下一轮注入、每会话 4 / 全局 8 上限、Unix 进程组 ✅ 含 GUI 验收）；B-07（2026-12-22 实现：后台子代理 + 审批透传 + parked / 续接 / 抽屉面板 + 类型专属模型（默认跟随会话）+ 主会话等待期间「工作中」；2026-12-23 呈现重构（单行摘要 + 抽屉 + 活动条）与缺陷修复（时长 / 叙述归位 / 过程步骤补全），✅ 含 GUI 验收；2026-12-23 呈现二次优化（每子代理独立会话页签、无总览页签 + 底部浮动胶囊 + 摘要行下折叠回写 + 会话 / 输入框宽度分档与窄态），✅ 含 GUI 验收）；A-14（2026-12-23，生产白名单 CSP + HTML 预览独立来源，✅ 含 GUI 验收）；B-20（2026-12-24 实现：后端 6 类上下文构成分解 + 前端分段条 / 图例 + approx 口径修复，待 GUI 验收）；B-23（2026-12-24 实现：Rust panic hook + 异常退出标记 + 启动横幅 + 运行期错误面包屑，待 GUI 验收）；B-26 后置（2026-12-24 实现：Tauri unstable 原生子 WebView + CDP 截图 / 渲染文本 + 遮挡守卫 + CSP 收紧，待 GUI 验收）；其余按需 |
 
 优先级标记：`P1` 尽快做 · `P2` 排期做 · `P3` 有需要再做。
 
@@ -709,16 +709,19 @@
 **验收**：
 - [ ] 看板数字与消息 chip 抽样一致；30 天外的数据可清理
 
-#### B-20 上下文构成分解 `P3`·阶段 4
+#### B-20 上下文构成分解 `P3`·阶段 4（2026-12-24 实现，待 GUI 验收）
 
 **现状**：仅环形进度总数。
 **ZCode 依据**：按 7 类 contributor（System prompt / Skills / 工具 schema / Messages 等）明细分解。
+**口径（2026-12-24 用户确认）**：方寸阁按现有注入结构拆 6 类——系统提示词 / 技能 / 内置工具 schema / MCP 工具 schema / 消息与工具往返 / 知识库注入；ZCode 的「元上下文 / 工具提示」与现有结构不对应，不硬套。
 
 **动作**：
-- [ ] 上下文 popover 增分类明细（按投影前的构成估算：系统提示词 / 技能 / 工具面 / 消息 / 知识库注入）
+- [x] 后端新增 `agent/breakdown.rs`：每个模型步按真实请求分类估算（`system` / `skills`（load_skill 结果）/ `tool_schema` / `mcp_schema` / `messages` / `kb`（kb_search / kb_list 结果）），随 `TurnUsage.breakdown` 回传；顺带修复 `approx_usage` 恒为 true 的既有缺陷（`loop.rs`）
+- [x] 上下文 popover 增分类明细：`lib/context-breakdown.ts` 纯函数（归一化 / 尾随消息并入 / 最大余数分摊到真实已用量）+ `components/workbench/context-breakdown.tsx` 分段条与 6 行图例；旧会话 / 无锚点时回退原「消息正文 / 工作过程与系统提示」两行（2026-12-24）
 
 **验收**：
-- [ ] 各分类之和 ≈ 总数；载入大技能后对应分类明显增长
+- [x] 自动化（2026-12-24）：`cargo test --lib` 369 passed / 4 ignored（breakdown 7 项 + wire 形状）；`npm test` 26 files / 208 passed（新增 `context-breakdown` 12 项）；typecheck / lint 0/0 / build 通过
+- [ ] GUI 验收：长会话 popover 6 类明细齐全、各分类之和 = 已用；载入大技能后「技能」明显增长；旧会话回退两行；真实 usage 下环形不再带 `~`
 
 ### B4 桌面壳与平台
 
@@ -754,16 +757,18 @@
 - [x] 自动化：`cargo test --lib` **301 passed / 4 ignored**（新增 notifications 3 项：去重窗口 / wire 形状 / dedupe 键）；`cargo check` 0 警告；`npm test` **9 files / 85 passed**（新增 notification-copy 11 项）；`npm run typecheck` / `npm run lint`（0/0）/ `npm run build` 通过（2026-12-22）
 - [x] GUI 实测（2026-12-22 用户实测通过）：托盘化后轮次完成弹系统通知，点击聚焦对应窗口并定位会话；审批等待通知点击后审批卡可见；队列出队轮次弹「排队任务已完成」；窗口聚焦时无通知；关闭开关后不再弹；托盘退出 / 新建任务无回归（开发模式 toast 可能显示 PowerShell 来源；点击仅在 toast 仍显示时有效——进入操作中心后点击不会再回到本进程）
 
-#### B-23 崩溃捕获与恢复 `P3`·阶段 4
+#### B-23 崩溃捕获与恢复 `P3`·阶段 4（2026-12-24 实现，待 GUI 验收）
 
 **现状**：仅启动期 boot-log 面包屑（kv），运行期无捕获。
-**ZCode 依据**：crash capture + 重启恢复。
+**ZCode 依据**：crash capture + 重启恢复。ZCode 自身只有 Crashpad dump 归档、renderer 崩溃弹框 + relaunch 与 ARMS 上报，**没有**「上次异常退出」标记与启动提示——该项的启动提示属方寸阁增量，按本项验收口径实现。
 
 **动作**：
-- [ ] Rust panic hook + 前端 window.onerror → kv 面包屑；启动时检测上次异常退出并提示
+- [x] Rust 新 `crash.rs`：`std::panic::set_hook` 写 `cache/crash/panic-*.json`（时间 / 线程 / message / location / 裁剪 backtrace，保留 10 份，hook 内不碰 SQLite 且包 catch_unwind）；`setup` 第一行写本次运行标记，`RunEvent::Exit` 与恢复 / 迁移重启前落 `cleanExit`；下次启动按「未清理退出或退出后 panic」判定上次异常
+- [x] IPC `crash_status`（上次运行报告 + 最近 panic）、调试构建 `debug_crash`（真实 panic 后 abort，供验收）；前端 `lib/crash-status.ts` 模块状态 + `CrashNotice` 启动横幅（查看诊断日志 / 关闭）+ `lib/runtime-errors.ts` 全局 `window.error` / `unhandledrejection` 面包屑（5s 去重 / 20 条上限 / 忽略 ResizeObserver 等噪声）；panic 详情经 `crash.previous_exit` 写入现有 boot-log（2026-12-24）
 
 **验收**：
-- [ ] 人为 panic 后重启，启动页提示上次异常退出并可见面包屑
+- [x] 自动化（2026-12-24）：`cargo test --lib` 369 passed / 4 ignored（crash 4 项：标记往返 / wire 形状 / 裁剪 / 截断）；`npm test` 26 files / 208 passed（新增 `runtime-errors` 8 项）；typecheck / lint 0/0 / build 通过
+- [ ] GUI 验收：`debug_crash` 后重启出现「上次运行异常退出」横幅；设置 → 关于 → 诊断日志可见 panic 详情；干净退出 / 恢复重启不再提示
 
 ### B5 自动化（可选）
 
@@ -793,20 +798,22 @@
 - [x] GUI 实测（间隔 + 回归）：每 1 分钟 / 每 2 小时第 30 分 / 每 2 天 09:00 下次运行正确；只改提示词不改节奏，改间隔后锚点重置；周期任务「立即运行」→ 侧栏出现新会话且不切当前视图、流式完成后过程 / 统计正常、历史 completed 且「打开会话」可跳转、托盘隐藏时弹「定时任务已完成」并可点击定位
 - [x] GUI 实测（边界）：停用后不再触发；运行中再次到期记 skipped「上一次运行尚未结束」；退出应用 >6 分钟重启 → 该次触发记 skipped「已错过」（不补跑），≤5 分钟短暂重启仍执行一次；提示词要求执行命令 / 写文件 → 需审批操作被跳过并告知模型；给项目加「始终允许」规则后可执行；无项目任务走 scratch；模型 / 项目被停用、删除 → 历史给明确失败原因；3 个会话生成中触发 → 等待槽位后执行；托盘退出 / 新建任务回归
 
-#### B-26 浏览器面板真实化 `P3`·阶段 4
+#### B-26 浏览器面板真实化 `P3`·阶段 4（后置项 2026-12-24 实现，待 GUI 验收）
 
-**现状**：面板仍用沙箱 iframe 展示；模型侧已接入主 WebView2 截图 + 会话模型视觉识别（2026-12-22）。X-Frame-Options 站点仍空白，原生多 webview 后置。
-**ZCode 依据**：内嵌 WebContentsView + CDP 控制 + 截图给模型（Browser Use）。
+**现状**：轻量路线（iframe + 主 WebView2 合成截图 + 会话模型视觉识别）已于 2026-12-22 验收；2026-12-24 完成「后置：Tauri 多 webview / CDP 深度集成」——面板改为原生子 WebView，X-Frame-Options 站点可正常显示。
+**ZCode 依据**：内嵌 webview + CDP 控制 + 截图给模型（Browser Use）。ZCode 用 Electron `<webview>` guest + 主进程 `guest.debugger`；方寸阁对应 Tauri `unstable` 的 `Window::add_child` + 子 WebView `with_webview` 的 CoreWebView2。
 
-**动作**（轻量路线优先）：
+**动作**：
 - [x] 截图路线：系统 WebView 截图 → 会话视觉模型描述 → 作为工具结果（2026-12-22：新 `src-tauri/src/browser.rs` + `browser_snapshot` 工具；`browser-navigate` 事件驱动前端打开 / 导航 iframe，前端 `browser_panel_ready` 回传几何，主 WebView2 以 CDP `Page.captureScreenshot` 的 `clip` 只截面板区域，再交 `vision_transcribe`；**视觉只认当前会话模型**（`session_vision_plan`，不依赖知识库文档模型）：文本模型下面板照常打开、正文改走 web_fetch 并标注「非视觉模式」，read_file 读图直接报「当前会话模型是文本模型」；文本模型下 Composer 拒收图片 / PDF 附件；仅 Windows / 需主窗口可见；XFO 站点由模型识别为空白并提示改用 web_fetch）
 - [x] 验收反馈补齐（2026-12-22）：会话内外链点击在内置浏览器打开；侧边栏图片预览（过程步骤附件路径 chip 改走附件预览、正文 `![](本地路径)` 内联 + 点击放大、1:1 切换 / 保存原图）
-- [ ] 后置：Tauri 多 webview / CDP 深度集成
+- [x] 后置：Tauri 多 webview / CDP 深度集成（2026-12-24）：启用 `tauri` `unstable`，`browser-panel` 原生子 WebView（`Window::add_child`，独立 `cache/browser` 数据目录 + 公网导航守卫 + `window.open` 拦截 + WebView2 新窗口 / 权限 / 下载 / 渲染进程失败守卫）；新 IPC `browser_panel_attach / bounds / navigate / reload / history / reset`，前端占位容器 + `ResizeObserver` 持续同步几何，弹层 / 设置页打开时隐藏（`lib/native-overlay.ts`）；截图改为对子 WebView 自身 CDP（无 clip），文本模型改走 CDP `Runtime.evaluate` 读取渲染文本、失败再回退 `web_fetch`；主文档 `frame-src` 收紧移除任意 http(s)
 
 **验收**：
 - [x] 会话内「打开 example.com 并总结页面内容」返回真实摘要；面板内可看到页面（2026-12-22）
 - [x] 文本模型下同一请求：面板打开 + 非视觉模式抓取正文并明确告知；图片 / PDF 附件被拒收并提示切换模型（2026-12-22）
 - [x] 回复外链在内置浏览器打开；图片附件 / 工作区图片可在侧边栏预览（2026-12-22）
+- [x] 自动化（2026-12-24）：`cargo test --lib` 369 passed / 4 ignored（browser 9 项：导航白名单 / 几何校验 / waiter / 截图 JSON / 页面文本解析 / 提示词与结果文案 / 事件序列化；`preview` CSP 断言同步收紧）；`npm test` 26 files / 208 passed（新增 `browser-panel` 4 项）；typecheck / lint 0/0 / build 通过
+- [ ] GUI 验收：X-Frame-Options 站点（如 github.com）面板正常显示、视觉截图识别成功；文本模型拿到渲染后文本；弹窗 / 设置页打开时原生层不外露；抽屉拖拽 / 窗口缩放 / 页签切换不错位；930×600 与 50%/125% 缩放正常；后台会话文本模式仍兜底 web_fetch
 
 #### B-27 i18n `P3`·阶段 4
 

@@ -7,6 +7,7 @@
 //!
 //! 模块分层：
 //! - `protocol`：事件信封与 IPC 契约类型（serde 形状单测守护）；
+//! - `breakdown`：上下文构成分解（B-20：系统 / 技能 / 工具面 / 消息 / 知识库）；
 //! - `history`：provider 无关历史 → 双协议线上格式的纯投影；
 //! - `prompt`：会话系统提示词构建；
 //! - `commands`：执行指令（`/review` 等）→ 本轮系统提示词工作方式模板（A-06）；
@@ -19,6 +20,7 @@
 //! - `loop`（raw identifier）：轮次循环（模型步 + 工具批次 + 审批闸门 + 中断收敛）。
 
 pub mod background;
+pub mod breakdown;
 pub mod commands;
 pub mod compact;
 pub mod history;

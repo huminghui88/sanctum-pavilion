@@ -2138,6 +2138,7 @@ mod tests {
             output_tokens: 5,
             approx: false,
             latency_ms: 1,
+            breakdown: Vec::new(),
         };
         assert!(
             hub.suspend_parked("sub-4", "中间报告", &usage, 2, &history),
@@ -2195,6 +2196,7 @@ mod tests {
             output_tokens: 0,
             approx: true,
             latency_ms: 0,
+            breakdown: Vec::new(),
         };
         let history = vec![
             crate::net::ModelMessage::System {

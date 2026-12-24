@@ -156,11 +156,7 @@ impl Failure {
 }
 
 /// HTTP 非 2xx 分类（顺序对齐 ZCode `classifyModelFailure`）
-pub fn classify_http_failure(
-    status: u16,
-    detail: &str,
-    retry_after: Option<Duration>,
-) -> Failure {
+pub fn classify_http_failure(status: u16, detail: &str, retry_after: Option<Duration>) -> Failure {
     let kind = if status == 408 {
         FailureKind::Timeout
     } else if status == 429 {
@@ -218,23 +214,70 @@ pub fn classify_stream_failure(message: &str, code: Option<&str>) -> Failure {
         || code.map(is_context_exceeded_text).unwrap_or(false)
     {
         FailureKind::ContextExceeded
-    } else if code_matches(code, &["rate_limit", "rate_limit_reached", "too_many_requests", "429"])
-        || contains_any(message, &["rate limit", "rate_limit", "ratelimit", "too many requests", "限流", "频率限制"])
-    {
+    } else if code_matches(
+        code,
+        &[
+            "rate_limit",
+            "rate_limit_reached",
+            "too_many_requests",
+            "429",
+        ],
+    ) || contains_any(
+        message,
+        &[
+            "rate limit",
+            "rate_limit",
+            "ratelimit",
+            "too many requests",
+            "限流",
+            "频率限制",
+        ],
+    ) {
         FailureKind::RateLimited
     } else if code_matches(code, &["overloaded", "engine_overloaded", "529"])
-        || contains_any(message, &["overloaded", "server is overloaded", "服务过载", "过载"])
+        || contains_any(
+            message,
+            &["overloaded", "server is overloaded", "服务过载", "过载"],
+        )
     {
         FailureKind::Overloaded
-    } else if is_auth_text(message) || code_matches(code, &["invalid_api_key", "authentication", "auth_failed"]) {
+    } else if is_auth_text(message)
+        || code_matches(code, &["invalid_api_key", "authentication", "auth_failed"])
+    {
         FailureKind::Auth
-    } else if is_content_policy_text(message) || code_matches(code, &["content_filter", "content_policy", "sensitive"]) {
+    } else if is_content_policy_text(message)
+        || code_matches(code, &["content_filter", "content_policy", "sensitive"])
+    {
         FailureKind::ContentPolicy
-    } else if is_server_text(message) || code_matches(code, &["api_error", "server_error", "internal_error"]) {
+    } else if is_server_text(message)
+        || code_matches(code, &["api_error", "server_error", "internal_error"])
+    {
         FailureKind::ServerError
-    } else if is_timeout_text(message) || code_matches(code, &["timeout", "etimedout", "und_err_headers_timeout", "und_err_body_timeout"]) {
+    } else if is_timeout_text(message)
+        || code_matches(
+            code,
+            &[
+                "timeout",
+                "etimedout",
+                "und_err_headers_timeout",
+                "und_err_body_timeout",
+            ],
+        )
+    {
         FailureKind::Timeout
-    } else if is_network_text(message) || code_matches(code, &["econnreset", "econnrefused", "epipe", "enotfound", "eai_again", "und_err_socket"]) {
+    } else if is_network_text(message)
+        || code_matches(
+            code,
+            &[
+                "econnreset",
+                "econnrefused",
+                "epipe",
+                "enotfound",
+                "eai_again",
+                "und_err_socket",
+            ],
+        )
+    {
         FailureKind::Network
     } else {
         FailureKind::Unknown
@@ -264,7 +307,7 @@ pub fn parse_retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Duratio
     if let Ok(seconds) = raw.parse::<f64>() {
         if seconds.is_finite() {
             return Some(Duration::from_millis(
-                (seconds.max(0.0) * 1000.0).round() as u64,
+                (seconds.max(0.0) * 1000.0).round() as u64
             ));
         }
     }
@@ -292,8 +335,8 @@ pub fn retry_delay(
             if !policy.jitter {
                 return retry_after;
             }
-            let spread = (retry_after_ms * RETRY_AFTER_JITTER_RATIO)
-                .min(RETRY_AFTER_JITTER_MAX_MS as f64);
+            let spread =
+                (retry_after_ms * RETRY_AFTER_JITTER_RATIO).min(RETRY_AFTER_JITTER_MAX_MS as f64);
             return Duration::from_millis((retry_after_ms + sample * spread).round() as u64);
         }
     }
@@ -320,8 +363,7 @@ pub fn jitter_sample() -> f64 {
 /// 第 `retry_number` 次重试的流空闲超时（首次 600s，每次 +30s）
 pub fn resolve_stream_idle_timeout(retry_number: u32) -> Duration {
     Duration::from_millis(
-        STREAM_IDLE_TIMEOUT_MS
-            + STREAM_IDLE_TIMEOUT_RETRY_INCREMENT_MS * retry_number as u64,
+        STREAM_IDLE_TIMEOUT_MS + STREAM_IDLE_TIMEOUT_RETRY_INCREMENT_MS * retry_number as u64,
     )
 }
 
@@ -365,9 +407,7 @@ fn parse_millis(value: &str) -> Option<Duration> {
     if !milliseconds.is_finite() {
         return None;
     }
-    Some(Duration::from_millis(
-        milliseconds.max(0.0).round() as u64,
-    ))
+    Some(Duration::from_millis(milliseconds.max(0.0).round() as u64))
 }
 
 fn contains_any(haystack: &str, needles: &[&str]) -> bool {
@@ -530,14 +570,8 @@ mod tests {
             classify_http_failure(503, "", None).kind,
             FailureKind::ServerError
         );
-        assert_eq!(
-            classify_http_failure(401, "", None).kind,
-            FailureKind::Auth
-        );
-        assert_eq!(
-            classify_http_failure(403, "", None).kind,
-            FailureKind::Auth
-        );
+        assert_eq!(classify_http_failure(401, "", None).kind, FailureKind::Auth);
+        assert_eq!(classify_http_failure(403, "", None).kind, FailureKind::Auth);
         assert_eq!(
             classify_http_failure(404, "", None).kind,
             FailureKind::InvalidRequest
@@ -611,7 +645,10 @@ mod tests {
             .map(|attempt| retry_delay(&policy, attempt, None, 0.5).as_millis() as u64)
             .collect();
         // 无抖动：2s→4s→8s→16s→32s→60s 封顶
-        assert_eq!(delays, vec![2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000, 60_000]);
+        assert_eq!(
+            delays,
+            vec![2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000, 60_000]
+        );
         // equal jitter：50%~100%（下界 / 上界）
         let jittered = RetryPolicy {
             jitter: true,
@@ -654,8 +691,13 @@ mod tests {
         );
         // 5 分钟整仍被接受
         assert_eq!(
-            retry_delay(&test_policy(), 1, Some(Duration::from_millis(RETRY_AFTER_MAX_MS)), 0.0)
-                .as_millis(),
+            retry_delay(
+                &test_policy(),
+                1,
+                Some(Duration::from_millis(RETRY_AFTER_MAX_MS)),
+                0.0
+            )
+            .as_millis(),
             RETRY_AFTER_MAX_MS as u128
         );
         // 超过 5 分钟且大于未封顶退避 → 退回本地 2s
@@ -739,7 +781,12 @@ mod tests {
     #[test]
     fn premature_stream_end_detection() {
         // OpenAI：无 [DONE]、无 finish_reason 即提前结束
-        assert!(stream_end_is_premature("chat-completions", false, None, false));
+        assert!(stream_end_is_premature(
+            "chat-completions",
+            false,
+            None,
+            false
+        ));
         assert!(!stream_end_is_premature(
             "chat-completions",
             true,
@@ -753,7 +800,12 @@ mod tests {
             false
         ));
         // Anthropic：必须收到 message_stop
-        assert!(stream_end_is_premature("anthropic-messages", false, None, false));
+        assert!(stream_end_is_premature(
+            "anthropic-messages",
+            false,
+            None,
+            false
+        ));
         assert!(!stream_end_is_premature(
             "anthropic-messages",
             false,

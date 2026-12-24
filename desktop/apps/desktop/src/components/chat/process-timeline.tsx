@@ -34,6 +34,7 @@ import {
   type StepKind,
 } from "@/lib/process-flow/types"
 import { formatBytes, formatDuration, formatTokensCompact } from "@/lib/format"
+import { CompactionDivider } from "./compaction-divider"
 
 const KIND_ICON: Record<StepKind, LucideIcon> = {
   thinking: Brain,
@@ -686,10 +687,6 @@ function inlineLabel(step: ProcessStep, running: boolean): string {
   if (step.status === "failed") {
     return step.kind === "skill" ? "技能装载失败" : `${step.title}失败`
   }
-  if (step.kind === "compact" && step.payload.tokensBefore !== undefined && step.payload.tokensAfter !== undefined) {
-    // 压缩步骤：标题 + 前后 tokens（清理条数来自 payload.cleared，正文展开可见）
-    return `${step.title} ${formatTokensCompact(step.payload.tokensBefore)}→${formatTokensCompact(step.payload.tokensAfter)} tok`
-  }
   if (step.kind === "retry" && step.payload.reason) {
     // 自动重试：标题含第 N/M 次，行内再附失败原因（等待 / HTTP 状态展开可见）
     return `${step.title} · ${step.payload.reason}`
@@ -839,6 +836,8 @@ function InlineStepCard({ step, last }: { step: ProcessStep; last: boolean }) {
 /** 时间线条目：单步骤，或连续同类工具 / 自动重试步骤聚合的分组 */
 type TimelineEntry =
   | { type: "step"; step: ProcessStep }
+  /** 轮内压缩（A-04）：按步骤真实顺序渲染为分割线，不参与工具分组聚合 */
+  | { type: "compact"; step: ProcessStep }
   | {
       type: "group"
       kind: "read" | "command" | "write" | "retry"
@@ -856,13 +855,19 @@ const GROUP_META: Record<
   retry: { icon: RotateCw, label: (count) => `已自动重试 ${count} 次` },
 }
 
-/** 连续同类步骤聚合：tool_call/file_read → 查阅组；command → 命令组；file_write → 写入组；retry → 重试组 */
-function buildEntries(steps: ProcessStep[]): TimelineEntry[] {
+/** 连续同类步骤聚合：tool_call/file_read → 查阅组；command → 命令组；file_write → 写入组；retry → 重试组。
+ *  compact 步骤独立成条（压缩线切段），前后同类工具组不会被它合并。
+ *  导出供单测：压缩线的插入位置是「何时压缩、线在何处」的核心行为。 */
+export function buildEntries(steps: ProcessStep[]): TimelineEntry[] {
   const entries: TimelineEntry[] = []
   for (const step of steps) {
     // B-07：子代理的启动 / 续接 / 终态步骤不进工作过程流——会话内摘要行
     // 承载状态，结果在行下折叠块，完整过程在右侧独立页签。
     if (step.kind === "subagent") {
+      continue
+    }
+    if (step.kind === "compact") {
+      entries.push({ type: "compact", step })
       continue
     }
     const last = entries[entries.length - 1]
@@ -936,6 +941,31 @@ function writeGroupStats(
 /** 重试等待毫秒 → 行内短文案（1 秒以下显示 ms） */
 function formatRetryDelay(ms: number): string {
   return ms >= 1000 ? `${Math.round(ms / 1000)}s` : `${ms}ms`
+}
+
+/**
+ * 轮内压缩分割线（A-04：microcompact / reactive）：按步骤真实顺序嵌入过程流，
+ * 位置即压缩发生处——压缩发生在两次工具批次之间，线就画在那两次之间；
+ * 不再提前到消息块头部（对齐 ZCode timeline「上下文已自动压缩」的位置语义）。
+ */
+function CompactStepDivider({ step }: { step: ProcessStep }) {
+  const payload = step.payload
+  const title =
+    payload.trigger === "microcompact"
+      ? "上下文已自动压缩（清理旧工具结果）"
+      : payload.trigger === "reactive"
+        ? "上下文已自动压缩（超窗恢复）"
+        : "上下文已自动压缩"
+  const parts: string[] = []
+  if (payload.tokensBefore !== undefined && payload.tokensAfter !== undefined) {
+    parts.push(
+      `${formatTokensCompact(payload.tokensBefore)} → ${formatTokensCompact(payload.tokensAfter)} tok`
+    )
+  }
+  if (payload.cleared) {
+    parts.push(`清理 ${payload.cleared} 条工具结果`)
+  }
+  return <CompactionDivider title={title} detail={parts.join(" · ") || undefined} />
 }
 
 /** 分组行：默认收起为一行；有步骤在运行时强制展开 */
@@ -1224,7 +1254,9 @@ export function ProcessTimeline({
       />
       <div className="flex flex-col gap-2.5">
         {entries.map((entry, i) =>
-          entry.type === "group" ? (
+          entry.type === "compact" ? (
+            <CompactStepDivider key={entry.step.stepId} step={entry.step} />
+          ) : entry.type === "group" ? (
             <GroupRow
               key={`group-${entry.kind}-${i}`}
               entry={entry}

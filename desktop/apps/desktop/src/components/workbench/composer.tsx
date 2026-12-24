@@ -42,6 +42,7 @@ import {
   type ComposerTrigger,
 } from "@/lib/composer-context"
 import { DEFAULT_COMPACT_THRESHOLD } from "@/lib/context-usage"
+import { breakdownRows } from "@/lib/context-breakdown"
 import { formatTokensCompact } from "@/lib/format"
 import { CONVERSATION_COLUMN_CLASS } from "@/lib/layout"
 import { readStored } from "@/lib/local-store"
@@ -53,6 +54,10 @@ import {
 import { useSelectedModel, useWorkbench } from "@/lib/store"
 import { attachImport, pickAttachments } from "@/lib/tauri"
 import { useKnowledgeBases } from "@/lib/use-knowledge"
+import {
+  ContextBreakdownBar,
+  ContextBreakdownLegend,
+} from "./context-breakdown"
 import {
   supportsImageInput,
   type AttachmentMeta,
@@ -126,6 +131,8 @@ function ContextUsageChip({
   const approxMark = contextInfo.approx ? "~" : ""
   const thresholdPercent = Math.round(thresholdRatio * 100)
   const remaining = Math.max(0, contextInfo.total - contextInfo.used)
+  // 构成分解（B-20）：后端按真实请求给出 6 类；旧会话 / 锚点缺失时回退两行
+  const breakdown = breakdownRows(contextInfo.breakdown ?? [], contextInfo.used)
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -153,19 +160,25 @@ function ContextUsageChip({
             {formatTokensCompact(contextInfo.used)} / {formatTokensCompact(contextInfo.total)}
           </span>
         </div>
-        {/* 进度条：末尾的竖线标记自动压缩阈值 */}
-        <div className="relative mx-1 mt-2 h-1.5 rounded-full bg-surface-tint">
-          <div
-            className={cn(
-              "h-full rounded-full transition-[width] duration-500",
-              ratio > thresholdRatio
-                ? "bg-status-danger"
-                : ratio > 0.7
-                  ? "bg-status-warning"
-                  : "bg-text-2"
-            )}
-            style={{ width: `${percent}%` }}
-          />
+        {/* 进度条：末尾的竖线标记自动压缩阈值；有构成分解时内部分段按 6 类占比 */}
+        <div className="relative mx-1 mt-2">
+          {breakdown.length > 0 ? (
+            <ContextBreakdownBar rows={breakdown} ratio={ratio} />
+          ) : (
+            <div className="h-1.5 overflow-hidden rounded-full bg-surface-tint">
+              <div
+                className={cn(
+                  "h-full rounded-full transition-[width] duration-500",
+                  ratio > thresholdRatio
+                    ? "bg-status-danger"
+                    : ratio > 0.7
+                      ? "bg-status-warning"
+                      : "bg-text-2"
+                )}
+                style={{ width: `${percent}%` }}
+              />
+            </div>
+          )}
           <span
             aria-hidden="true"
             className="absolute -inset-y-1 w-px bg-text-3 opacity-70"
@@ -179,23 +192,29 @@ function ContextUsageChip({
           </span>
         </div>
         <div className="mt-2 flex flex-col gap-0.5 px-1 text-label">
-          <div className="flex items-center justify-between py-0.5">
-            <span className="text-text-3">消息正文</span>
-            <span className="font-medium text-text-1">
-              {formatTokensCompact(contextInfo.messageTokens)} tok
-            </span>
-          </div>
-          <div className="flex items-center justify-between py-0.5">
-            {/* 总量与消息正文之差：系统提示、工具定义与工作过程中的工具往返
-                （读入的文件内容 / 写入的完整内容 / 命令输出都在后端请求历史里） */}
-            <span className="text-text-3">工作过程与系统提示</span>
-            <span className="font-medium text-text-1">
-              {formatTokensCompact(
-                Math.max(0, contextInfo.used - contextInfo.messageTokens)
-              )}{" "}
-              tok
-            </span>
-          </div>
+          {breakdown.length > 0 ? (
+            <ContextBreakdownLegend rows={breakdown} />
+          ) : (
+            <>
+              <div className="flex items-center justify-between py-0.5">
+                <span className="text-text-3">消息正文</span>
+                <span className="font-medium text-text-1">
+                  {formatTokensCompact(contextInfo.messageTokens)} tok
+                </span>
+              </div>
+              <div className="flex items-center justify-between py-0.5">
+                {/* 总量与消息正文之差：系统提示、工具定义与工作过程中的工具往返
+                    （读入的文件内容 / 写入的完整内容 / 命令输出都在后端请求历史里） */}
+                <span className="text-text-3">工作过程与系统提示</span>
+                <span className="font-medium text-text-1">
+                  {formatTokensCompact(
+                    Math.max(0, contextInfo.used - contextInfo.messageTokens)
+                  )}{" "}
+                  tok
+                </span>
+              </div>
+            </>
+          )}
           <div className="flex items-center justify-between py-0.5">
             <span className="text-text-3">上下文窗口</span>
             <span className="font-medium text-text-1">
@@ -209,6 +228,11 @@ function ContextUsageChip({
             </span>
           </div>
         </div>
+        {breakdown.length > 0 ? (
+          <p className="mt-1 px-1 text-caption text-text-3">
+            分项按字符占比折算到最近一次真实用量
+          </p>
+        ) : null}
         {onCompact || onAutoCompactChange ? <PopoverSeparator /> : null}
         {onCompact ? (
           <PopoverItem onClick={onCompact} aria-label="压缩上下文">

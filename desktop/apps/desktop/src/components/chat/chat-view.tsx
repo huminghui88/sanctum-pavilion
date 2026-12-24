@@ -2,7 +2,6 @@ import * as React from "react"
 import { listen } from "@tauri-apps/api/event"
 import {
   AlertTriangle,
-  Archive,
   ArrowDown,
   BookMarked,
   Bot,
@@ -61,6 +60,7 @@ import {
   PopoverTrigger,
 } from "@workspace/ui/components/popover"
 import { MdLite, type HtmlBlockRef, type MermaidBlockRef } from "./md-lite"
+import { CompactionDivider } from "./compaction-divider"
 import {
   SessionDrawer,
   FILE_KIND_LABEL,
@@ -138,7 +138,6 @@ import type {
   MessageProcess,
   ProcessEnvelope,
   ProcessState,
-  ProcessStep,
   SkillRef,
   TurnResult,
 } from "@/lib/process-flow/types"
@@ -755,14 +754,6 @@ function MessageRow({
         ) : null}
       </div>
 
-      {/* 轮内上下文压缩（A-04）：microcompact / reactive 压缩步骤提到消息块级常显——
-          过程块默认收起时也可见；持久化（process.steps）与活工作流同一取数口径 */}
-      {(message.process?.steps ?? liveProcess?.state.steps ?? [])
-        .filter((step) => step.kind === "compact")
-        .map((step) => (
-          <InlineCompactionDivider key={step.stepId} step={step} />
-        ))}
-
       {/* 工作过程内联在本轮消息中（持久化优先，其次活工作流；旧消息回退思考折叠块） */}
       {message.process ? (
         <ProcessBlock process={message.process} onOpenFile={onOpenFile} />
@@ -875,58 +866,9 @@ function roundsSinceLastCompaction(messages: ChatMessage[]): number | null {
 }
 
 /**
- * 上下文压缩分隔线（对标 ZCode timeline 的 `---- 上下文已压缩 ----`）：
- * 两侧横线 + 居中图标与文本；可点击展开详情（前端摘要展开正文，轮内压缩展开说明）。
- * 常显于消息流，压缩发生时用户一眼可见。
+ * 上下文压缩摘要分隔线：点击展开摘要正文（摘要以 system 轮参与后续请求）。
+ * 位置由调用方按压缩时刻定位——压缩发生在哪一轮之后，线就画在哪一轮之后。
  */
-function CompactionDivider({
-  title,
-  detail,
-  open = false,
-  onToggle,
-  children,
-}: {
-  title: string
-  detail?: string
-  open?: boolean
-  onToggle?: () => void
-  children?: React.ReactNode
-}) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex items-center gap-2.5 py-1 text-label text-text-3">
-        <span className="h-px flex-1 bg-border" aria-hidden="true" />
-        <Archive className="size-3.5 shrink-0 text-text-3" aria-hidden="true" />
-        {onToggle ? (
-          <button
-            type="button"
-            onClick={onToggle}
-            aria-expanded={open}
-            className="flex cursor-pointer items-center gap-1 rounded-md px-1 py-0.5 font-medium outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-2 focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <span>{title}</span>
-            {detail ? <span className="font-normal opacity-80">· {detail}</span> : null}
-            <ChevronDown
-              className={cn(
-                "size-3 transition-transform duration-(--duration-shift) ease-spring",
-                open && "rotate-180"
-              )}
-            />
-          </button>
-        ) : (
-          <span className="flex items-center gap-1">
-            <span>{title}</span>
-            {detail ? <span className="opacity-80">· {detail}</span> : null}
-          </span>
-        )}
-        <span className="h-px flex-1 bg-border" aria-hidden="true" />
-      </div>
-      {open ? children : null}
-    </div>
-  )
-}
-
-/** 上下文压缩摘要分隔线：点击展开摘要正文（摘要以 system 轮参与后续请求） */
 function CompactionCard({ message }: { message: ChatMessage }) {
   const info = message.compaction
   const [open, setOpen] = React.useState(false)
@@ -957,27 +899,6 @@ function CompactionCard({ message }: { message: ChatMessage }) {
       </div>
     </CompactionDivider>
   )
-}
-
-/** 轮内压缩分隔线（A-04：microcompact / reactive 压缩步骤 → 消息块级常显，过程块收起也可见） */
-function InlineCompactionDivider({ step }: { step: ProcessStep }) {
-  const payload = step.payload
-  const title =
-    payload.trigger === "microcompact"
-      ? "上下文已自动压缩（清理旧工具结果）"
-      : payload.trigger === "reactive"
-        ? "上下文已自动压缩（超窗恢复）"
-        : "上下文已自动压缩"
-  const parts: string[] = []
-  if (payload.tokensBefore !== undefined && payload.tokensAfter !== undefined) {
-    parts.push(
-      `${formatTokensCompact(payload.tokensBefore)} → ${formatTokensCompact(payload.tokensAfter)} tok`
-    )
-  }
-  if (payload.cleared) {
-    parts.push(`清理 ${payload.cleared} 条工具结果`)
-  }
-  return <CompactionDivider title={title} detail={parts.join(" · ") || undefined} />
 }
 
 /** 审批通道中的一条待确认请求（resolve 动作由 ChatView 注入） */
@@ -2568,7 +2489,7 @@ export function ChatView({
         const kind = created.kind
         if (kind === "compact") {
           // 轮内压缩（A-04 microcompact / reactive）：用户无预期，即时 toast 提示
-          // （消息块级分隔线由 InlineCompactionDivider 常显；此处只做即时反馈）
+          // （过程流内按压缩实际发生的步骤位置渲染分割线；此处只做即时反馈）
           const payload = created.payload ?? {}
           const title =
             payload.trigger === "reactive" ? "上下文已自动压缩（超窗恢复）" : "上下文已自动压缩"
@@ -2897,6 +2818,9 @@ export function ChatView({
                   ? Math.round((turn.usage.outputTokens / (turn.durationMs / 1000)) * 10) / 10
                   : undefined,
               approx: turn.usage.approx,
+              ...(turn.usage.breakdown && turn.usage.breakdown.length > 0
+                ? { breakdown: turn.usage.breakdown }
+                : {}),
             },
       })
     } catch (error) {

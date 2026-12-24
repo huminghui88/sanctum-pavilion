@@ -1338,7 +1338,9 @@ pub async fn storage_migrate(
     crate::paths::write_storage_anchor(&new_path)?;
     crate::paths::write_just_migrated(&old_root)?;
 
-    // 切换到新位置的唯一可靠方式是重启（重新以新路径打开全部句柄）
+    // 切换到新位置的唯一可靠方式是重启（重新以新路径打开全部句柄）。
+    // B-23：主动重启前落干净标记，避免下次启动误报「异常退出」
+    crate::crash::mark_clean_exit();
     app.restart()
 }
 

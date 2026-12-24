@@ -166,6 +166,7 @@
     --chart-3: #1b6f4d;
     --chart-4: #8a5900;
     --chart-5: #176f6a;
+    --chart-6: #8c3f6e;
 
     /* 边框与交互底色 */
     --border: rgba(35, 31, 27, 0.11);
@@ -258,6 +259,7 @@
     --chart-3: #6fbf9a;
     --chart-4: #e0a545;
     --chart-5: #6fc2bd;
+    --chart-6: #d79bc0;
 
     /* 边框与交互底色 */
     --border: rgba(236, 228, 216, 0.09);
@@ -415,6 +417,7 @@
     --chart-3: #1b6f4d;
     --chart-4: #8a5900;
     --chart-5: #176f6a;
+    --chart-6: #8c3f6e;
     --border: rgba(27, 44, 33, 0.11);
     --border-strong: rgba(27, 44, 33, 0.22);
     --surface-hover: rgba(27, 44, 33, 0.06);
@@ -463,6 +466,7 @@
     --chart-3: #6fbf9a;
     --chart-4: #e0a545;
     --chart-5: #6fc2bd;
+    --chart-6: #d79bc0;
     --border: rgba(230, 236, 231, 0.09);
     --border-strong: rgba(230, 236, 231, 0.18);
     --surface-hover: rgba(230, 236, 231, 0.06);

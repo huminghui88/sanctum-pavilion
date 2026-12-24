@@ -12,6 +12,7 @@ mod backup;
 mod browser;
 mod checkpoints;
 mod commands;
+mod crash;
 mod db;
 mod doc;
 mod error;
@@ -159,6 +160,9 @@ fn bootstrap_state() -> (AppState, std::path::PathBuf) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // B-23：panic hook 必须先于任何启动副作用（数据层 / 窗口构建）安装，
+    // bootstrap 里的 `.expect` 才能被捕获成崩溃记录
+    crash::install_hooks();
     let app = tauri::Builder::default()
         // 单实例锁必须最先注册：第二实例在插件初始化阶段即退出（不建窗口、不跑
         // setup 里的数据层副作用），并把请求转给首实例回调——唤起并聚焦已有主窗口
@@ -240,7 +244,15 @@ pub fn run() {
             shell::resolve_close_request,
             notifications::show_task_notification,
             browser::browser_panel_ready,
+            browser::browser_panel_attach,
+            browser::browser_panel_bounds,
+            browser::browser_panel_navigate,
+            browser::browser_panel_reload,
+            browser::browser_panel_history,
+            browser::browser_panel_reset,
             preview::html_preview_publish,
+            crash::crash_status,
+            crash::debug_crash,
         ])
         // B-21：按三态策略放行 / 隐藏 / 通知前端弹确认框
         .on_window_event(|window, event| {
@@ -249,6 +261,9 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            // B-23：本次运行标记（检测上次异常退出）必须在任何数据层副作用
+            // 之前写入；setup 只会在单实例插件放行首实例后执行
+            let _ = crash::begin_session();
             // 数据层副作用（storage 根折叠 / 迁移 / SQLite / Tantivy / MonaVec）
             // 全部在本钩子执行——插件初始化已在此之前完成单实例拦截
             let (state, webview_dir) = bootstrap_state();
@@ -291,6 +306,12 @@ pub fn run() {
             builder = builder.data_directory(webview_dir);
             builder.build()?;
 
+            // B-26 调试探针（默认关闭）：验证 unstable 多 webview 可在主窗口创建
+            #[cfg(debug_assertions)]
+            if std::env::var("FANGCUN_BROWSER_PROBE").ok().as_deref() == Some("1") {
+                browser::probe_child_webview(app.handle().clone());
+            }
+
             // B-21：托盘常驻；创建失败只记录日志，tray_ready=false 时关窗走默认退出
             let shell_state = app.state::<shell::ShellState>();
             if let Err(error) = shell::build_tray(app.handle(), shell_state.inner()) {
@@ -306,6 +327,8 @@ pub fn run() {
     // B-07：子代理注册表同步清空（活动子循环在下个检查点退出）。
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
+            // B-23：正常退出（含托盘「退出」）落干净标记；强杀 / 崩溃不会走到这里
+            crash::mark_clean_exit();
             let state = app_handle.state::<AppState>();
             state.background.shutdown_all();
             state.subagents.shutdown_all();

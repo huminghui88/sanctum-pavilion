@@ -62,7 +62,25 @@ import { WorkspaceFileBrowser } from "@/components/workbench/workspace-tree"
 import { SubagentSessionPanel } from "./subagent-session-panel"
 import { useResponsiveMode } from "./panel-header"
 import { useToast } from "@/components/toast"
-import { browserPanelReady, fsRevealFile, terminalKill, terminalRun } from "@/lib/tauri"
+import { listen } from "@tauri-apps/api/event"
+import {
+  browserPanelAttach,
+  browserPanelBounds,
+  browserPanelHistory,
+  browserPanelNavigate,
+  browserPanelReady,
+  browserPanelReload,
+  browserPanelReset,
+  fsRevealFile,
+  terminalKill,
+  terminalRun,
+} from "@/lib/tauri"
+import {
+  overlayOcclusionSnapshot,
+  subscribeOverlayOcclusion,
+} from "@/lib/native-overlay"
+import { panelBounds, panelRect, panelVisible } from "@/lib/browser-panel"
+import { useWorkbench } from "@/lib/store"
 import type { ChatMessage, Project } from "@/lib/types"
 
 /** 会话右侧抽屉侧边栏：工具页签容器。
@@ -849,8 +867,10 @@ function TerminalPanel({
   )
 }
 
-/** 浏览器面板：地址栏（前进/后退/刷新/外链）+ 内嵌预览。
- *  B-26：模型请求导航时用 initialUrl 初始化，iframe 加载后把几何回传给后端截图。 */
+/** 浏览器面板：地址栏（前进/后退/刷新/外链）+ 原生子 WebView 占位区。
+ *  B-26 后置：页面在独立原生 WebView（`browser-panel`）中渲染，不受
+ *  X-Frame-Options 限制；本组件只负责地址栏、历史与几何 / 可见性同步。
+ *  原生层永远盖在 HTML 之上，弹层打开 / 设置页 / 页签切走时隐藏。 */
 function BrowserPanel({
   initialUrl,
   requestId,
@@ -859,74 +879,205 @@ function BrowserPanel({
   requestId?: string
 }) {
   const initial = initialUrl?.trim() ?? ""
+  const { settingsSection } = useWorkbench()
+  const settingsOpen = settingsSection !== null
+  const occluded =
+    React.useSyncExternalStore(
+      subscribeOverlayOcclusion,
+      overlayOcclusionSnapshot,
+      overlayOcclusionSnapshot
+    ) === 1
   const [draft, setDraft] = React.useState(initial)
   const [history, setHistory] = React.useState<{ items: string[]; index: number }>(() =>
     initial ? { items: [initial], index: 0 } : { items: [], index: -1 }
   )
-  const [reloadSeed, setReloadSeed] = React.useState(0)
-  const [loaded, setLoaded] = React.useState(false)
-  const iframeRef = React.useRef<HTMLIFrameElement>(null)
+  const [attached, setAttached] = React.useState(false)
+  const [failed, setFailed] = React.useState<string | null>(null)
+  const containerRef = React.useRef<HTMLDivElement>(null)
+  const attachedRef = React.useRef(false)
   const readySentRef = React.useRef(false)
+  const lastBoundsRef = React.useRef("")
   const current = history.index >= 0 ? history.items[history.index] : ""
 
-  // B-26：模型导航就绪回传。onLoad 后留 500ms 给首屏绘制；onLoad 不触发
-  // （部分被 X-Frame-Options 拦截的站点）时 6s 兜底量一次几何，让后端能截到
-  // 空白 / 错误页并交给 VLM 判断。仅在地址未被用户手动改过时回传。
-  React.useEffect(() => {
-    if (!requestId || !initial || readySentRef.current || current !== initial) {
+  const nextHistory = (url: string) => {
+    setHistory((state) => {
+      const active = state.index >= 0 ? state.items[state.index] : ""
+      if (url === active) {
+        return state
+      }
+      return {
+        items: [...state.items.slice(0, state.index + 1), url],
+        index: state.index + 1,
+      }
+    })
+  }
+
+  /** 读取占位容器几何并同步给原生层（rAF 节流由 ResizeObserver 回调保证）。 */
+  const syncBounds = React.useCallback(() => {
+    const element = containerRef.current
+    if (!element) {
       return
     }
-    let disposed = false
-    let attempts = 0
-    let timer = 0
-    const send = () => {
-      if (disposed || readySentRef.current) {
-        return
-      }
-      const frame = iframeRef.current
-      const rect = frame?.getBoundingClientRect()
-      if (!rect || rect.width < 80 || rect.height < 80) {
-        attempts += 1
-        if (attempts <= 5) {
-          timer = window.setTimeout(send, 400)
-        }
-        return
-      }
-      // 面板可能被设置页 / 弹层遮住：此时截图会截到遮挡物，继续等而不是误报就绪
-      const hit = document.elementFromPoint(
-        rect.x + rect.width / 2,
-        rect.y + rect.height / 2
-      )
-      if (hit !== frame && !frame?.contains(hit)) {
-        attempts += 1
-        if (attempts <= 5) {
-          timer = window.setTimeout(send, 400)
-        }
-        return
-      }
-      readySentRef.current = true
-      void browserPanelReady({
-        requestId,
-        url: current,
-        x: rect.x,
-        y: rect.y,
-        width: rect.width,
-        height: rect.height,
-        scrollX: window.scrollX,
-        scrollY: window.scrollY,
-        viewportWidth: window.innerWidth,
-        viewportHeight: window.innerHeight,
-        devicePixelRatio: window.devicePixelRatio,
-      }).catch(() => {
-        // 后端已超时 / 非 Tauri 环境：面板保持可用，不打扰用户
+    const rect = panelRect(element.getBoundingClientRect())
+    const visible =
+      !failed &&
+      panelVisible({
+        attached: attachedRef.current,
+        rect,
+        settingsOpen,
+        overlayOccluded: occluded,
+        documentHidden: document.visibilityState === "hidden",
       })
+    const bounds = panelBounds(rect, visible)
+    const key = `${bounds.x},${bounds.y},${bounds.width},${bounds.height},${bounds.visible}`
+    if (key === lastBoundsRef.current) {
+      return
     }
-    timer = window.setTimeout(send, loaded ? 500 : 6000)
+    lastBoundsRef.current = key
+    void browserPanelBounds(bounds).catch(() => undefined)
+  }, [settingsOpen, occluded, failed])
+
+  // 挂载 / 初始导航：创建或复用原生子 WebView（几何未展开时短暂重试）。
+  React.useEffect(() => {
+    let disposed = false
+    let timer = 0
+    let attempts = 0
+    const node = containerRef.current
+    const attach = () => {
+      if (disposed) {
+        return
+      }
+      const rect = node ? panelRect(node.getBoundingClientRect()) : null
+      if (!rect || rect.width < 64 || rect.height < 64) {
+        attempts += 1
+        if (attempts <= 10) {
+          timer = window.setTimeout(attach, 100)
+        }
+        return
+      }
+      void browserPanelAttach({
+        ...panelBounds(rect, false),
+        ...(initial ? { url: initial } : {}),
+      })
+        .then((result) => {
+          if (disposed) {
+            return
+          }
+          attachedRef.current = result.attached
+          setAttached(result.attached)
+          if (result.url) {
+            nextHistory(result.url)
+            setDraft(result.url)
+          }
+          // 挂载后统一由 ResizeObserver / 本 effect 触发一次可见性同步
+          syncBounds()
+        })
+        .catch(() => undefined)
+    }
+    timer = window.setTimeout(attach, 0)
     return () => {
       disposed = true
       window.clearTimeout(timer)
+      attachedRef.current = false
+      if (node) {
+        const rect = panelRect(node.getBoundingClientRect())
+        void browserPanelBounds(panelBounds(rect, false)).catch(() => undefined)
+      }
     }
-  }, [current, initial, loaded, requestId])
+    // 每个 browserNav.seq 重新挂载一次（父级 key），此处只需处理本次初始值
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initial])
+
+  // 几何 / 遮挡 / 设置页变化 → 同步原生层位置与显隐
+  React.useEffect(() => {
+    syncBounds()
+    const element = containerRef.current
+    if (!element) {
+      return
+    }
+    let frame = 0
+    const schedule = () => {
+      if (frame) {
+        return
+      }
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        syncBounds()
+      })
+    }
+    const observer = new ResizeObserver(schedule)
+    observer.observe(element)
+    window.addEventListener("resize", schedule)
+    document.addEventListener("visibilitychange", schedule)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener("resize", schedule)
+      document.removeEventListener("visibilitychange", schedule)
+      if (frame) {
+        cancelAnimationFrame(frame)
+      }
+    }
+  }, [syncBounds])
+
+  // 页面加载状态：同步地址栏 / 历史；加载完成（或兜底 6s）回传就绪
+  React.useEffect(() => {
+    let disposed = false
+    const unlistenState = listen<{ url: string; loading: boolean }>(
+      "browser-panel-state",
+      (event) => {
+        if (disposed) {
+          return
+        }
+        const { url, loading } = event.payload
+        if (!url) {
+          return
+        }
+        attachedRef.current = true
+        setAttached(true)
+        setDraft(url)
+        if (!loading) {
+          // 只在加载完成时入历史（重定向链的 Started 不重复累积）
+          nextHistory(url)
+          const target = readySentRef.current ? null : requestId
+          if (target) {
+            readySentRef.current = true
+            void browserPanelReady({ requestId: target, url }).catch(() => undefined)
+          }
+        }
+      }
+    )
+    const unlistenFailed = listen<{ reason?: string }>(
+      "browser-panel-failed",
+      (event) => {
+        if (disposed) {
+          return
+        }
+        setFailed(event.payload?.reason || "渲染进程异常退出")
+      }
+    )
+    return () => {
+      disposed = true
+      void unlistenState.then((stop) => stop())
+      void unlistenFailed.then((stop) => stop())
+    }
+    // requestId 随 key 固定；监听只注册一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // 就绪兜底：页面在 6s 内没有触发 Finished 也回传，后端按当前画面截图
+  React.useEffect(() => {
+    if (!requestId) {
+      return
+    }
+    const timer = window.setTimeout(() => {
+      if (readySentRef.current) {
+        return
+      }
+      readySentRef.current = true
+      void browserPanelReady({ requestId, url: initial }).catch(() => undefined)
+    }, 6000)
+    return () => window.clearTimeout(timer)
+  }, [initial, requestId])
 
   const normalize = (raw: string) => {
     const trimmed = raw.trim()
@@ -941,11 +1092,49 @@ function BrowserPanel({
     if (!url) {
       return
     }
-    setHistory((state) => ({
-      items: [...state.items.slice(0, state.index + 1), url],
-      index: state.index + 1,
-    }))
     setDraft(url)
+    if (!attachedRef.current) {
+      const element = containerRef.current
+      const rect = element ? panelRect(element.getBoundingClientRect()) : null
+      if (!rect) {
+        return
+      }
+      const visible = panelVisible({
+        attached: true,
+        rect,
+        settingsOpen,
+        overlayOccluded: occluded,
+        documentHidden: document.visibilityState === "hidden",
+      })
+      void browserPanelAttach({ ...panelBounds(rect, visible), url })
+        .then((result) => {
+          attachedRef.current = result.attached
+          setAttached(result.attached)
+          if (result.url) {
+            nextHistory(result.url)
+          }
+        })
+        .catch(() => undefined)
+      nextHistory(url)
+      return
+    }
+    nextHistory(url)
+    void browserPanelNavigate(url).catch(() => undefined)
+  }
+
+  /** 渲染进程失败后的重建：清空原生句柄，再按当前地址重新创建。 */
+  const reopen = () => {
+    const target = current || initial
+    void browserPanelReset()
+      .then(() => {
+        attachedRef.current = false
+        setAttached(false)
+        setFailed(null)
+        if (target) {
+          navigate(target)
+        }
+      })
+      .catch(() => undefined)
   }
 
   return (
@@ -956,9 +1145,9 @@ function BrowserPanel({
           size="icon-xs"
           aria-label="后退"
           disabled={history.index <= 0}
-          onClick={() =>
-            setHistory((state) => ({ ...state, index: Math.max(0, state.index - 1) }))
-          }
+          onClick={() => {
+            void browserPanelHistory("back").catch(() => undefined)
+          }}
           className="text-text-3"
         >
           <ArrowLeft className="size-3.5" />
@@ -968,12 +1157,9 @@ function BrowserPanel({
           size="icon-xs"
           aria-label="前进"
           disabled={history.index >= history.items.length - 1}
-          onClick={() =>
-            setHistory((state) => ({
-              ...state,
-              index: Math.min(state.items.length - 1, state.index + 1),
-            }))
-          }
+          onClick={() => {
+            void browserPanelHistory("forward").catch(() => undefined)
+          }}
           className="text-text-3"
         >
           <ArrowRight className="size-3.5" />
@@ -982,8 +1168,10 @@ function BrowserPanel({
           variant="ghost"
           size="icon-xs"
           aria-label="重新加载"
-          disabled={!current}
-          onClick={() => setReloadSeed((seed) => seed + 1)}
+          disabled={!attached}
+          onClick={() => {
+            void browserPanelReload().catch(() => undefined)
+          }}
           className="text-text-3"
         >
           <RefreshCw className="size-3.5" />
@@ -1005,7 +1193,7 @@ function BrowserPanel({
             className="h-[1.75rem] w-full rounded-md border border-border bg-surface-sunken px-3 text-body-sm text-text-1 outline-none transition-colors placeholder:text-text-3 focus-visible:border-border-strong"
           />
         </form>
-        {current ? (
+        {current && /^https?:\/\//i.test(current) ? (
           <a
             href={current}
             target="_blank"
@@ -1017,28 +1205,27 @@ function BrowserPanel({
           </a>
         ) : null}
       </div>
-      <div className="flex min-h-0 flex-1 flex-col">
-        {current ? (
-          <>
-            <iframe
-              ref={iframeRef}
-              key={`${current}-${reloadSeed}`}
-              title="浏览器预览"
-              src={current}
-              sandbox="allow-scripts allow-same-origin allow-forms"
-              onLoad={() => setLoaded(true)}
-              className="min-h-0 w-full flex-1 border-none bg-white"
-            />
-            <p className="shrink-0 px-3 py-1.5 text-center text-caption text-text-3">
-              部分站点禁止内嵌显示，若空白请使用右上按钮在外部浏览器打开。
-            </p>
-          </>
-        ) : (
-          <p className="flex h-full items-center justify-center text-body-sm text-text-3">
+      <div className="relative flex min-h-0 flex-1 flex-col bg-white">
+        {/* 原生子 WebView 覆盖此占位区；未创建页面时显示空态 */}
+        <div ref={containerRef} className="min-h-0 w-full flex-1" />
+        {!attached ? (
+          <p className="pointer-events-none absolute inset-0 flex items-center justify-center bg-surface-1 text-body-sm text-text-3">
             输入 HTTP(S) 地址开始浏览
           </p>
-        )}
+        ) : null}
+        {failed ? (
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-surface-1 px-4 text-center">
+            <p className="text-body-sm font-medium text-status-danger">浏览器页面进程异常</p>
+            <p className="max-w-[22rem] text-caption text-text-3">{failed}</p>
+            <Button variant="ghost" size="xs" onClick={reopen}>
+              重新打开
+            </Button>
+          </div>
+        ) : null}
       </div>
+      <p className="shrink-0 px-3 py-1.5 text-center text-caption text-text-3">
+        网页在独立原生视图中运行（只读）；设置页或弹层打开时页面会暂时隐藏。
+      </p>
     </div>
   )
 }

@@ -434,6 +434,8 @@ pub async fn backup_restore(
     })
     .await
     .map_err(|error| AppError::msg(format!("恢复准备失败：{error}")))??;
+    // B-23：恢复触发的重启是预期行为，先落干净标记再重启
+    crate::crash::mark_clean_exit();
     app.restart()
 }
 

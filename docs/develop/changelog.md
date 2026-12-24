@@ -2,6 +2,110 @@
 
 > 格式：日期 → 目标 → 变更清单 → 验证 → 待办。
 
+## 2026-12-24 · 第六十五轮：轮内压缩分割线回到压缩发生的位置（对齐 ZCode）
+
+**现象**（用户实测反馈）：会话进行中的轮内压缩（microcompact / reactive）会把「上下文已自动压缩」分割线画在助手消息块顶部。压缩实际发生在某两次工具批次之间，线却提前到过程块之上（用户描述为「往上提」），展开过程块后还能在中间看到一个重复的压缩步骤卡片；与 ZCode 在工具流中间落线（截图）不一致。
+
+**根因**：A-04 为让「过程块收起时压缩也可见」，把 compact 步骤从过程流中 `filter` 出来统一渲染在消息块级（`ChatView` 助手消息头部），位置信息因此丢失；过程流展开时 compact 又按普通步骤卡渲染一次，形成重复。
+
+**变更**：
+1. 新增 `components/chat/compaction-divider.tsx`：把 `CompactionDivider`（两翼横线 + 图标 + 可展开详情）从 `chat-view.tsx` 抽出共用，跨轮摘要卡与轮内压缩线使用同一样式与交互。
+2. `process-timeline.tsx`：`buildEntries` 将 `compact` 步骤独立成 timeline entry（`{ type: "compact" }`，不参与相邻工具组聚合），渲染为 `CompactStepDivider`——分割线按步骤真实顺序落位：microcompact 落在两次模型步（工具批次）之间，reactive 落在超窗恢复点；压缩线同时把前后同类工具组切段，不跨线合并。
+3. `chat-view.tsx`：删除消息块级 compact 常显过滤与 `InlineCompactionDivider`（位置前移 + 重复的根因）；折叠态与 ZCode 一致——随过程块收起（展开后可见），压缩发生时的即时反馈仍由 toast 承担。
+4. 新增 `components/chat/process-timeline.test.ts` 3 项：压缩线切段（前后同类工具组不被合并）/ 多次压缩按真实顺序保留 / 无压缩时既有聚合行为不变。
+
+**验证**：
+- `npm run typecheck` 0 错误；`npm run lint` 0/0；`npm test` **27 files / 211 passed**（新增 3 项）。
+- GUI 验收（待用户实测）：长会话触发轮内压缩后展开过程块，压缩线应位于压缩发生的那次工具批次之间（不再出现在消息顶部）；折叠态与压缩前一致。
+
+**待办**：GUI 复测；若希望折叠态也显示压缩线，需要另行设计折叠摘要分段（本轮按 ZCode 行为随过程块收起）。
+
+## 2026-12-24 · 第六十四轮：魔塔社区 Anthropic 端点 404 修复（会话发起失败）
+
+**现象**（用户实测反馈）：使用「魔塔社区」供应商的 `Qwen/Qwen3.8-27B` 发起会话再次 404。该供应商配置为 Base URL `https://api-inference.modelscope.cn`（根地址）+ `apiFormat: anthropic-messages`。
+
+**根因**：Anthropic 协议的会话请求在 `net.rs` 里拼 `{base}/messages`，根地址会打到 `https://api-inference.modelscope.cn/messages` → 404；而模型列表拼 `{base}/v1/models` 恰好正确，所以「测试连接 / 同步模型」正常、只有发起会话失败。反向写法（Base URL 已带 `/v1`）则会让模型列表打到 `/v1/v1/models` 同样 404。B-08 曾在另一分支加过 `anthropic_endpoint` 归一化，但未合入 main。
+
+**变更**：
+1. `net.rs` 新增 `anthropic_endpoint(base, path)`：剥掉末尾 `/v1` 后统一拼 `{root}/v1/{path}`；会话（`/v1/messages`）、视觉转写（`/v1/messages`）与模型列表（`/v1/models`）三处共用。
+2. HTTP 失败信息补实际请求地址：`请求失败（HTTP 404 · POST https://…/v1/messages）：…`，Base URL 写法问题可直接从错误卡定位。
+3. 新增 2 组单测：根地址 / 带 `/v1` 两种 Base URL 的消息与模型列表路径；OpenAI 兼容保持原样。
+
+**验证**：
+- `cargo test --lib` **371 passed / 4 ignored**（新增 2 项端点归一化测试）；`cargo check` 0 警告；前端零改动。
+- 直连实测（本地开发库中的魔塔 Key）：`POST https://api-inference.modelscope.cn/v1/messages` → 200（Qwen/Qwen3.8-27B 正常返回）；`POST https://api-inference.modelscope.cn/messages` → 404；`GET /v1/models` → 200 且目录含 `Qwen/Qwen3.8-27B`。
+- GUI 验收（待用户实测）：同一会话重新发送不再 404。
+
+**待办**：GUI 复测；若仍失败，错误卡现在会给出实际 POST URL 便于继续定位。
+
+## 2026-12-24 · 第六十三轮：B-26 后置——原生子 WebView + CDP 只读
+
+**目标**：收口 todo B-26 的「后置：Tauri 多 webview / CDP 深度集成」。轻量路线（沙箱 iframe + 主 WebView2 合成截图）在 X-Frame-Options / `frame-ancestors` 站点只能显示空白；本轮按用户确认的范围（原生子 WebView + CDP 只读，不做点击 / 输入）替换展示载体，并让文本模型读取渲染后的页面文本。
+
+### 变更
+
+1. **Tauri `unstable`**：`Cargo.toml` 的 `tauri` features 增加 `unstable`；`paths::browser_dir()`（`cache/browser`）隔离网页 Cookie / 缓存。先以环境变量探针验证 `app.get_window("main") + Window::add_child` 可在现有 `WebviewWindow` 主窗口上创建子 WebView（实测输出 `add_child 成功，当前 URL：https://example.com/`），无需把主窗口迁移到 `WindowBuilder`。
+2. **`browser.rs` 重构**：`BrowserBridge` 持有 `browser-panel` 子 WebView 句柄 + 几何 + 显隐；`WebviewBuilder` 注入独立数据目录、`on_navigation` 公网守卫（复用 `web::validate_url`）、`window.open` → 同页导航的初始化脚本、`on_page_load` → `browser-panel-state {url,loading}`。新 IPC：`browser_panel_attach`（创建 / 复用 + 定位 + 导航；async 避免 Windows UI 线程死锁）、`browser_panel_bounds`（几何 / 显隐）、`browser_panel_navigate`、`browser_panel_reload`、`browser_panel_history`（CDP `Runtime.evaluate` 的 `history.back/forward`）；`browser_panel_ready` 简化为 `{requestId,url}`。
+3. **截图与文本**：视觉模型等待就绪后对子 WebView 自身 CDP `Page.captureScreenshot`（无 clip / 坐标换算，保留 8 MiB、15s 与轮内中断语义）再交 `vision_transcribe`；文本模型改走 CDP `Runtime.evaluate` 读取 `title + location.href + body.innerText`（20KB 钳制），面板不可用 / 空文本 / 提取失败才回退 `web_fetch`；XFO 站点不再空白。
+4. **WebView2 事件守卫**：子 WebView 创建后注册 `NewWindowRequested`（取消）、`PermissionRequested`（一律拒绝）、`DownloadStarting`（取消，避免静默落盘）、`ProcessFailed`（发 `browser-panel-failed`，前端显示「页面进程异常」并提供「重新打开」——`browser_panel_reset` 关闭并清空句柄后重新 attach）。
+4. **前端面板**：`session-drawer.tsx::BrowserPanel` 改为地址栏 + 占位容器；`ResizeObserver` + rAF 节流持续上报几何（窗口 resize / 抽屉拖拽 / 全屏 / 界面缩放），监听 `browser-panel-state` 同步地址栏与历史，前进 / 后退 / 刷新走新 IPC；卸载与页签切换隐藏原生层。新 `lib/native-overlay.ts` 以 MutationObserver 观察 Radix 门户（`data-slot=dialog-content / popover-content`），弹层打开即隐藏（原生层永远盖在 HTML 之上）；设置页打开同样隐藏。新 `lib/browser-panel.ts` 纯函数负责几何归一化与可见性判定。
+5. **CSP 收紧**：主文档 `frame-src` 移除任意 `https:` / `http:`（浏览器面板不再走 iframe），保留 `'self' blob: preview: http://preview.localhost`；`preview.rs::tauri_conf_keeps_strict_main_csp` 同步断言「不得出现独立 `http:` / `https:` token」。工具描述与系统提示词按实况更新（原生 WebView、不受内嵌限制、文本模型返回渲染文本）。
+6. **调试探针**：`FANGCUN_BROWSER_PROBE=1` 启动调试构建时创建一次隐藏子 WebView 并打印 URL（`#[cfg(debug_assertions)]`，发布构建不编译），供后续升级快速验证多 webview 路径。
+
+### 验证
+
+- 后端：`cargo test --lib` **369 passed / 4 ignored**（browser 9 项：导航白名单 / 几何校验 / waiter / 截图 JSON / 页面文本解析 / 提示词与结果文案 / 事件序列化；preview CSP 测试同步更新）；`cargo check` 0 警告。
+- 前端：`npm test` **26 files / 208 passed**（新增 `browser-panel` 4 项）；`npm run typecheck` 0 错误；`npm run lint` 0/0；`npm run build` 通过。
+- 运行时探针：`FANGCUN_BROWSER_PROBE=1 npm run tauri:dev` 输出「add_child 成功，当前 URL：https://example.com/」，确认 `unstable` 多 webview 可用且不死锁；同一探针安装 WebView2 新窗口 / 权限 / 下载 / 进程失败守卫，无安装错误日志。
+- GUI 验收（待用户实测）：XFO 站点显示 / 视觉截图 / 文本模式渲染文本 / 弹层遮挡隐藏 / 拖拽与缩放跟随 / 930×600 与 50%·125% 缩放 / 后台会话回退。
+
+### 待办
+
+- GUI 验收通过后勾选 todo B-26 最后一条；若 `unstable` API 在后续 Tauri minor 变化，先跑探针再升级。
+
+## 2026-12-24 · 第六十二轮：B-23 崩溃捕获与恢复
+
+**目标**：Rust 无 panic hook、前端运行期无全局错误监听、没有「上次异常退出」提示。按 todo 口径补齐：panic hook + 前端 `window.onerror` 面包屑 + 启动检测与提示。ZCode 自身没有 unclean-exit 标记（只有 Crashpad dump 与 renderer 崩溃弹框），启动提示属方寸阁增量。
+
+### 变更
+
+1. **Rust `crash.rs`**：`std::panic::set_hook` 写 `cache/crash/panic-<epoch-ms>-<pid>.json`（时间 / 线程 / message / location / 裁剪 backtrace，保留 10 份）；hook 内不碰 SQLite、路径与写文件包 `catch_unwind` + 重入保护，最后仍调用默认 hook。`begin_session()` 在 `setup` 第一行写 `session.json`（放 setup 而非 run 开头，避免第二实例覆盖首实例标记）；`mark_clean_exit()` 挂在 `RunEvent::Exit` 与 `backup_restore` / `storage_migrate` 的 `app.restart()` 之前。检测规则：上次 `cleanExit != true` 或存在晚于 `finishedAt` 的 panic 文件即「上次异常退出」；无标记但有 panic 文件同样报告。
+2. **IPC**：`crash_status` 返回 `{previous?, panics}`（camelCase / epoch 毫秒）；调试构建 `debug_crash` 在后台线程 panic 后 abort（发布构建返回错误），用于 GUI 验收。
+3. **前端**：新 `lib/crash-status.ts`（模块级单次拉取 + `useSyncExternalStore`）；BootGate 与主装载并行拉取，异常报告写 `crash.previous_exit` 进 boot-log（设置 → 关于 → 诊断日志可查）；新 `CrashNotice` 在标题栏下方显示「上次运行异常退出（时间）· panic message」，可查看诊断日志或关闭。新 `lib/runtime-errors.ts` 在 `createRoot` 前安装 `window.error` + `unhandledrejection`，5s 去重 / 每次运行 20 条上限 / 忽略 ResizeObserver 等噪声；删除 BootGate 原有只覆盖启动期的 `window.error` 监听。
+4. **验证辅助**：`debug_crash` 仅调试构建生效；干净退出与恢复 / 迁移重启不误报。
+
+### 验证
+
+- 后端：`cargo test --lib` **369 passed / 4 ignored**（crash 4 项：标记往返 / wire 形状 / 保留裁剪 / 文本截断）；`cargo check` 0 警告。
+- 前端：`npm test` **26 files / 208 passed**（新增 `runtime-errors` 8 项）；`npm run typecheck` 0 错误；`npm run lint` 0/0；`npm run build` 通过。
+- GUI 验收（待用户实测）：`debug_crash` → 重启横幅 → 诊断日志含 panic 详情；干净退出 / 恢复重启不提示。
+
+### 待办
+
+- GUI 验收通过后勾选 todo B-23 最后一条。
+
+## 2026-12-24 · 第六十一轮：B-20 上下文构成分解
+
+**目标**：上下文 popover 只有环形总数，用户无法判断 45K 里系统提示、工具 schema、技能、知识库与消息各占多少。按用户确认的 6 类口径（系统提示词 / 技能 / 内置工具 schema / MCP 工具 schema / 消息与工具往返 / 知识库注入）在后端按真实请求计算，前端只做占比展示。
+
+### 变更
+
+1. **后端 `agent/breakdown.rs`**：每个模型步构造请求前，按「系统提示词 + 本步工具面 + 完整历史」分类估算；工具结果按 assistant `tool_calls` 的 `tool_call_id → name` 归因（`load_skill` → skills、`kb_search` / `kb_list` → kb、其余 → messages），MCP 工具按 `mcp__` 前缀拆出；压缩占位行保留 tool_call_id，归因不因 microcompact 丢失；恒输出 6 项。字符数用 `chars().count()`，tokens 复用 `net::estimate_tokens`。
+2. **协议**：`TurnUsage` 增加 `breakdown`（`#[serde(skip_serializing_if = "Vec::is_empty")]`）；wire 形状单测覆盖。
+3. **近似口径修复**：`loop.rs` 的 `approx_usage` 原初始化为 true 且从不置回，真实 usage 也永远带 `~`；改为初始 false、某步缺 usage 才置 true，轮末 `approx = approx_usage || last_prompt_tokens <= 0`。
+4. **前端**：`lib/context-breakdown.ts`（归一化 / 尾随消息并入 / 最大余数法把 6 类按字符占比分摊到真实 `used`，分项之和严格等于 used）；新 `components/workbench/context-breakdown.tsx` 分段条 + 6 行图例；`composer.tsx` 在 `ContextUsageChip` popover 中按有无 breakdown 切换；`globals.css` 四套主题补 `--chart-6`；`MessageStats` / `ContextUsageInfo` / `TurnUsage` 类型与 stats 映射同步。
+5. **旧会话回退**：无 breakdown 时保留原「消息正文 / 工作过程与系统提示」两行与单色进度条。
+
+### 验证
+
+- 后端：`cargo test --lib` **369 passed / 4 ignored**（breakdown 7 项 + protocol wire）；`cargo check` 0 警告。
+- 前端：`npm test` **26 files / 208 passed**（新增 `context-breakdown` 12 项）；`npm run typecheck` 0 错误；`npm run lint` 0/0；`npm run build` 通过。
+- GUI 验收（待用户实测）：6 类之和 = 已用；载入大技能后「技能」增长；旧会话两行回退；真实 usage 不再带 `~`。
+
+### 待办
+
+- GUI 验收通过后勾选 todo B-20 最后一条。
+
 ## 2026-12-23 · 第六十轮：设置页大屏适配（分档列宽 / 宽屏多栏 / 高度伸缩 / 弹窗档位）
 
 **目标**（用户实测反馈）：设置页各分区只按小高度 / 小宽度适配——内容列硬性封顶 45rem（知识文档 62rem），模型双栏 18~26rem、知识文档资源管理器 14~27rem，列表几乎全部单列；1920×1080 / 2560×1440 / 3440×1440 下大面积空置且内部区域局促。本轮把会话主区已验证的容器查询分档范式（`CONVERSATION_COLUMN_CLASS`）搬到设置页，纯前端改动、不改 Rust / IPC。
