@@ -25,7 +25,12 @@ import {
 } from "@workspace/ui/components/popover"
 import { useToast } from "@/components/toast"
 import { attachmentIdFromToken } from "@/lib/attach-policy"
-import { fileRefPath } from "@/lib/file-ref"
+import { absoluteFileTarget, fileRefFromCode, fileRefPath } from "@/lib/file-ref"
+import {
+  findInlineLinkStart,
+  parseInlineLinkAt,
+  type ParsedInlineLink,
+} from "@/lib/md-link"
 import {
   enqueueMermaidRender,
   loadMermaid,
@@ -49,8 +54,9 @@ const INLINE_CODE_MARK = String.fromCharCode(96) // 行内代码定界符（反�
 /* ============ 行内渲染 ============ */
 
 /**
- * 行内标记统一词法：行内公式 / 图片 / 链接 / 删除线 / 加粗 / 行内代码。
- * 交替段 split 在多标记下会互相干扰，这里用一个正则做单一遍扫描。
+ * 行内基础标记：行内公式 / 删除线 / 加粗 / 行内代码。
+ * 链接与图片由 renderInline 先行扫描（支持全角括号、含空格文件名、title 等
+ * 变体），这里不再处理，避免两套词法互相干扰。
  */
 const INLINE_PATTERN = new RegExp(
   [
@@ -58,10 +64,6 @@ const INLINE_PATTERN = new RegExp(
     String.raw`(?<!\$)\$(?!\$)((?:\\.|[^$\n])+?)(?<!\s)\$(?!\$)`,
     // 行内公式：\(...\)（LaTeX 括号定界符，模型输出的常见形式）
     String.raw`\\\(((?:\\.|[^\\\n])+?)\\\)`,
-    // 图片 ![alt](url)
-    String.raw`!\[([^\]]*)\]\(([^)\s]+)\)`,
-    // 链接 [text](url)
-    String.raw`\[([^\]]+)\]\(([^)\s]+)\)`,
     // 删除线 ~~text~~
     String.raw`~~([^~\n]+)~~`,
     // 加粗 **text**
@@ -78,6 +80,40 @@ const INLINE_PATTERN = new RegExp(
  * 行为与之前完全一致。
  */
 const FileRefContext = React.createContext<((path: string) => void) | null>(null)
+
+/**
+ * 当前 Markdown 文档的工作区相对路径（文档预览场景）：相对链接 / 图片以
+ * 文件所在目录为基准解析；会话正文不传，保持「相对工作区根」语义。
+ */
+const LinkBaseContext = React.createContext<string | null>(null)
+
+/** 本地文件目标：相对路径按 baseDir 归一；绝对路径原样（由宿主换算工作区归属） */
+function localFileTarget(url: string, baseDir: string | null): string | null {
+  return fileRefPath(url, { allowSpaces: true, lenient: true, baseDir })
+}
+
+/**
+ * 链接目标是否值得渲染为可点击元素。
+ * 标准半角紧邻写法（无空白）维持原有行为；全角括号、`] (` 空白、含空格
+ * 文件名等放宽语法必须先命中文件 / 外链 / 附件，避免把中文
+ * `[说明]（注释）` 这类正文误判成链接。
+ */
+function isRenderableInlineLink(link: ParsedInlineLink, basePath: string | null): boolean {
+  if (link.image) {
+    return true
+  }
+  const href = link.href
+  if (EXTERNAL_URL_RE.test(href) || INLINE_DATA_URL_RE.test(href)) {
+    return true
+  }
+  if (attachmentIdFromToken(href)) {
+    return true
+  }
+  if (localFileTarget(href, basePath) || absoluteFileTarget(href)) {
+    return true
+  }
+  return !link.fullWidth && !link.spaced && !/\s/.test(href)
+}
 
 /**
  * 宿主提供的会话内跳转入口（会话消息注入；知识库文档预览等场景不传，
@@ -98,11 +134,25 @@ const EXTERNAL_URL_RE = /^https?:\/\//i
 const INLINE_DATA_URL_RE = /^(data|blob):/i
 
 /** 行内代码：命中文件引用且宿主提供回调时渲染为可点击的文件 chip */
-function InlineCodeToken({ code }: { code: string }) {
+function InlineCodeToken({
+  code,
+  preserveMarks = false,
+}: {
+  code: string
+  /** 非 Markdown 排版场景（过程说明）：未命中文件时保留原样反引号 */
+  preserveMarks?: boolean
+}) {
   const onOpenFile = React.useContext(FileRefContext)
-  const path = onOpenFile ? fileRefPath(code) : null
+  const baseDir = React.useContext(LinkBaseContext)
+  const path = onOpenFile ? fileRefFromCode(code, baseDir) : null
   if (!onOpenFile || !path) {
-    return (
+    return preserveMarks ? (
+      <React.Fragment>
+        {INLINE_CODE_MARK}
+        {code}
+        {INLINE_CODE_MARK}
+      </React.Fragment>
+    ) : (
       <code className="rounded-sm border border-border bg-surface-tint px-1 py-0.5 font-mono text-[0.875em] text-text-1">
         {code}
       </code>
@@ -132,19 +182,46 @@ const LINK_CLASS_NAME =
   "text-accent underline decoration-accent/45 underline-offset-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:decoration-accent focus-visible:ring-2 focus-visible:ring-ring"
 
 /** Markdown 链接：本地文件引用走预览，附件引用走侧边栏，外部链接走宿主提供的浏览器（缺省新窗口） */
-function InlineLink({ text, url }: { text: string; url: string }) {
+function InlineLink({
+  text,
+  url,
+  title,
+}: {
+  text: string
+  url: string
+  /** Markdown title（`[x](url "标题")`） */
+  title?: string
+}) {
   const onOpenFile = React.useContext(FileRefContext)
   const host = React.useContext(LinkHostContext)
-  const path = onOpenFile ? fileRefPath(url) : null
+  const baseDir = React.useContext(LinkBaseContext)
+  const path = localFileTarget(url, baseDir)
+  // 绝对路径交给宿主换算工作区归属（根外由宿主提示，不直接读任意路径）
+  const absolute = path ? null : absoluteFileTarget(url)
   const attachmentId = host?.openAttachment ? attachmentIdFromToken(url) : null
   if (onOpenFile && path) {
     return (
       <a
         href={url}
-        title={`点击预览文件：${path}`}
+        title={title ?? `点击预览文件：${path}`}
         onClick={(event) => {
           event.preventDefault()
           onOpenFile(path)
+        }}
+        className={LINK_CLASS_NAME}
+      >
+        {text}
+      </a>
+    )
+  }
+  if (onOpenFile && absolute) {
+    return (
+      <a
+        href={url}
+        title={title ?? `点击预览文件：${absolute}`}
+        onClick={(event) => {
+          event.preventDefault()
+          onOpenFile(absolute)
         }}
         className={LINK_CLASS_NAME}
       >
@@ -156,7 +233,7 @@ function InlineLink({ text, url }: { text: string; url: string }) {
     return (
       <a
         href={url}
-        title="点击预览附件"
+        title={title ?? "点击预览附件"}
         onClick={(event) => {
           event.preventDefault()
           host.openAttachment?.(attachmentId, text)
@@ -171,7 +248,7 @@ function InlineLink({ text, url }: { text: string; url: string }) {
     return (
       <a
         href={url}
-        title={`在应用内浏览器打开：${url}`}
+        title={title ?? `在应用内浏览器打开：${url}`}
         onClick={(event) => {
           event.preventDefault()
           host.openUrl?.(url)
@@ -182,8 +259,22 @@ function InlineLink({ text, url }: { text: string; url: string }) {
       </a>
     )
   }
+  if (path || absolute) {
+    // 宿主没有「打开工作区文件」通道（知识库预览等）：保持链接样式，
+    // 但阻止 WebView 把相对 / file: 地址当成页面导航。
+    return (
+      <a
+        href={url}
+        title={title ?? "当前场景无法打开本地文件"}
+        onClick={(event) => event.preventDefault()}
+        className={LINK_CLASS_NAME}
+      >
+        {text}
+      </a>
+    )
+  }
   return (
-    <a href={url} target="_blank" rel="noreferrer" className={LINK_CLASS_NAME}>
+    <a href={url} title={title} target="_blank" rel="noreferrer" className={LINK_CLASS_NAME}>
       {text}
     </a>
   )
@@ -218,61 +309,80 @@ function InlineMath({ tex }: { tex: string }) {
  * 经宿主解析成 data URL 内联（WebView 不能直接读工作区文件）；加载失败显示占位。
  * 点击按来源打开：本地 → 侧边栏图片预览，外链 → 宿主浏览器（无宿主时保持新窗口）。
  */
-function InlineImage({ src, alt }: { src: string; alt: string }) {
+function InlineImage({
+  src,
+  alt,
+  title,
+}: {
+  src: string
+  alt: string
+  title?: string
+}) {
   const onOpenFile = React.useContext(FileRefContext)
   const host = React.useContext(LinkHostContext)
+  const baseDir = React.useContext(LinkBaseContext)
   const remote = EXTERNAL_URL_RE.test(src) || INLINE_DATA_URL_RE.test(src)
   const attachId = host?.resolveImage ? attachmentIdFromToken(src) : null
-  const localPath = !remote && !attachId ? fileRefPath(src) : null
-  const resolvable = !remote && Boolean(host?.resolveImage) && Boolean(attachId || localPath)
-  // 解析结果按 src 键控：流式输出中 src 截断变化时自然失效，effect 内不做同步 setState
-  const [state, setState] = React.useState<{ src: string; dataUrl: string | null; failed: boolean }>(
-    { src, dataUrl: null, failed: false }
-  )
-  const fresh = state.src === src
+  const localPath = !remote && !attachId ? localFileTarget(src, baseDir) : null
+  const absolutePath = !remote && !attachId && !localPath ? absoluteFileTarget(src) : null
+  // 宿主只按工作区相对路径解析内联图片；绝对路径点击可预览，但不做内联
+  const resolveTarget = localPath ?? (attachId ? src : null)
+  const resolvable = Boolean(resolveTarget) && Boolean(host?.resolveImage)
+  // 解析结果按目标键控：流式输出中 src 截断变化时自然失效，effect 内不做同步 setState
+  const [state, setState] = React.useState<{
+    target: string | null
+    dataUrl: string | null
+    failed: boolean
+  }>({ target: resolveTarget, dataUrl: null, failed: false })
+  const fresh = state.target === resolveTarget
   const failed = fresh && state.failed
   const dataUrl = fresh ? state.dataUrl : null
   React.useEffect(() => {
     const resolve = host?.resolveImage
-    if (!resolvable || !resolve) {
+    if (!resolvable || !resolve || !resolveTarget) {
       return
     }
     let disposed = false
-    void resolve(src).then(
+    void resolve(resolveTarget).then(
       (url) => {
         if (!disposed) {
-          setState({ src, dataUrl: url, failed: url === null })
+          setState({ target: resolveTarget, dataUrl: url, failed: url === null })
         }
       },
       () => {
         if (!disposed) {
-          setState({ src, dataUrl: null, failed: true })
+          setState({ target: resolveTarget, dataUrl: null, failed: true })
         }
       }
     )
     return () => {
       disposed = true
     }
-  }, [src, resolvable, host])
+  }, [resolveTarget, resolvable, host])
   if (failed) {
     return (
       <span className="inline-flex items-center gap-1 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 text-label text-text-3">
         <ImageOff className="size-3" />
-        {alt || (localPath ? "图片无法预览" : "图片加载失败")}
+        {alt || (localPath || absolutePath ? "图片无法预览" : "图片加载失败")}
       </span>
     )
   }
   const interactive =
     Boolean(attachId && host?.openAttachment) ||
     Boolean(localPath && onOpenFile) ||
+    Boolean(absolutePath && onOpenFile) ||
     Boolean(remote && host?.openUrl && EXTERNAL_URL_RE.test(src))
-  const title = attachId
-    ? "点击预览附件"
-    : localPath
-      ? `点击在侧边栏预览：${localPath}`
-      : host?.openUrl && remote
-        ? `在应用内浏览器打开：${src}`
-        : `${alt || "查看图片"}（点击在新窗口打开）`
+  const displayTitle =
+    title ||
+    (attachId
+      ? "点击预览附件"
+      : localPath
+        ? `点击在侧边栏预览：${localPath}`
+        : absolutePath
+          ? `点击在侧边栏预览：${absolutePath}`
+          : host?.openUrl && remote
+            ? `在应用内浏览器打开：${src}`
+            : `${alt || "查看图片"}（点击在新窗口打开）`)
   return (
     <a
       href={src}
@@ -284,6 +394,8 @@ function InlineImage({ src, alt }: { src: string; alt: string }) {
                 host?.openAttachment?.(attachId, alt || "附件图片")
               } else if (localPath && onOpenFile) {
                 onOpenFile(localPath)
+              } else if (absolutePath && onOpenFile) {
+                onOpenFile(absolutePath)
               } else if (remote) {
                 host?.openUrl?.(src)
               }
@@ -291,7 +403,7 @@ function InlineImage({ src, alt }: { src: string; alt: string }) {
           }
         : { target: "_blank", rel: "noreferrer" })}
       className="inline-block align-middle outline-none"
-      title={title}
+      title={displayTitle}
     >
       {!remote && !dataUrl ? (
         // 本地图片源在解析完成前 / 无法解析（流式截断、非图片扩展名、超限）时
@@ -304,7 +416,7 @@ function InlineImage({ src, alt }: { src: string; alt: string }) {
           src={dataUrl ?? src}
           alt={alt}
           loading="lazy"
-          onError={() => setState({ src, dataUrl: null, failed: true })}
+          onError={() => setState({ target: resolveTarget, dataUrl: null, failed: true })}
           className="inline-block max-h-72 max-w-full rounded-lg border border-border"
         />
       )}
@@ -312,49 +424,195 @@ function InlineImage({ src, alt }: { src: string; alt: string }) {
   )
 }
 
-/** 行内格式：公式 / 图片 / 链接 / 删除线 / 加粗 / 行内代码（单遍正则扫描） */
-function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
+/**
+ * 行内渲染：基础标记（公式 / 删除线 / 加粗 / 行内代码）与链接候选按出现
+ * 位置交错处理——
+ * - 粗体 / 删除线内部递归解析，`**[文件](路径)**` 既保留粗体、链接也可点；
+ * - 公式与行内代码内部不解析链接（反引号里的整条链接由文件 chip 接管）；
+ * - 链接在标记之前时整体成链（`[**x**](url)` 的 label 不做二次排版）。
+ */
+function renderInline(
+  text: string,
+  keyPrefix: string,
+  basePath: string | null
+): React.ReactNode[] {
   const nodes: React.ReactNode[] = []
-  let lastIndex = 0
+  const base = [...text.matchAll(INLINE_PATTERN)]
+  let baseCursor = 0
+  let textStart = 0
+  let cursor = 0
   let index = 0
-  for (const match of text.matchAll(INLINE_PATTERN)) {
-    const start = match.index
-    if (start > lastIndex) {
-      nodes.push(text.slice(lastIndex, start))
+
+  const pushText = (until: number) => {
+    if (until > textStart) {
+      nodes.push(text.slice(textStart, until))
     }
+    textStart = until
+  }
+
+  while (cursor < text.length) {
+    const linkStart = findInlineLinkStart(text, cursor)
+    const baseMatch = baseCursor < base.length ? base[baseCursor] : null
+    const baseStart = baseMatch ? baseMatch.index : Number.POSITIVE_INFINITY
+    if (baseMatch && baseStart < cursor) {
+      // 已被前一个链接 / 标记覆盖（防御重复扫描）
+      baseCursor += 1
+      continue
+    }
+
+    if (baseMatch && (linkStart === -1 || baseStart < linkStart)) {
+      pushText(baseStart)
+      const key = `${keyPrefix}-${index++}`
+      const [raw, math, parenMath, del, bold, code] = baseMatch
+      if (math !== undefined) {
+        nodes.push(<InlineMath key={key} tex={math} />)
+      } else if (parenMath !== undefined) {
+        nodes.push(<InlineMath key={key} tex={parenMath} />)
+      } else if (del !== undefined) {
+        nodes.push(
+          <del key={key} className="text-text-3">
+            {renderInline(del, `${key}-del`, basePath)}
+          </del>
+        )
+      } else if (bold !== undefined) {
+        nodes.push(
+          <strong key={key} className="font-semibold text-text-1">
+            {renderInline(bold, `${key}-b`, basePath)}
+          </strong>
+        )
+      } else if (code !== undefined) {
+        nodes.push(<InlineCodeToken key={key} code={code} />)
+      } else {
+        nodes.push(raw)
+      }
+      const end = baseStart + raw.length
+      textStart = end
+      cursor = end
+      baseCursor += 1
+      continue
+    }
+
+    if (linkStart === -1) {
+      break
+    }
+    const link = parseInlineLinkAt(text, linkStart)
+    if (!link || !isRenderableInlineLink(link, basePath)) {
+      cursor = linkStart + 1
+      continue
+    }
+    pushText(linkStart)
     const key = `${keyPrefix}-${index++}`
-    const [raw, math, parenMath, imgAlt, imgUrl, linkText, linkUrl, del, bold, code] = match
-    if (math !== undefined) {
-      nodes.push(<InlineMath key={key} tex={math} />)
-    } else if (parenMath !== undefined) {
-      nodes.push(<InlineMath key={key} tex={parenMath} />)
-    } else if (imgUrl !== undefined) {
-      nodes.push(<InlineImage key={key} src={imgUrl} alt={imgAlt ?? ""} />)
-    } else if (linkUrl !== undefined) {
-      nodes.push(<InlineLink key={key} text={linkText} url={linkUrl} />)
-    } else if (del !== undefined) {
-      nodes.push(
-        <del key={key} className="text-text-3">
-          {del}
-        </del>
+    nodes.push(
+      link.image ? (
+        <InlineImage key={key} src={link.href} alt={link.label} title={link.title} />
+      ) : (
+        <InlineLink key={key} text={link.label} url={link.href} title={link.title} />
       )
-    } else if (bold !== undefined) {
-      nodes.push(
-        <strong key={key} className="font-semibold text-text-1">
-          {bold}
-        </strong>
-      )
-    } else if (code !== undefined) {
-      nodes.push(<InlineCodeToken key={key} code={code} />)
-    } else {
-      nodes.push(raw)
+    )
+    textStart = link.end
+    cursor = link.end
+    // label 内部的基础标记已整体作为链接文字，不再单独排版
+    while (baseCursor < base.length && base[baseCursor].index < link.end) {
+      baseCursor += 1
     }
-    lastIndex = start + raw.length
   }
-  if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex))
-  }
+  pushText(text.length)
   return nodes
+}
+
+/**
+ * 纯文本承载面（过程「说明」/思考等）的行内链接：只提升链接与文件 chip，
+ * 其余排版保持原样（不引入标题 / 列表等块级语义）。反引号代码按出现位置
+ * 与链接交错处理——`` `[文件](路径)` `` 整体走文件 chip，不残留孤立反引号。
+ */
+function renderInlineLinksPlain(text: string, keyPrefix: string): React.ReactNode[] {
+  const nodes: React.ReactNode[] = []
+  const codes = [...text.matchAll(/`([^`\n]+)`/g)]
+  let codeCursor = 0
+  let textStart = 0
+  let cursor = 0
+  let index = 0
+
+  const pushText = (until: number) => {
+    if (until > textStart) {
+      nodes.push(text.slice(textStart, until))
+    }
+    textStart = until
+  }
+
+  while (cursor < text.length) {
+    const linkStart = findInlineLinkStart(text, cursor)
+    const codeMatch = codeCursor < codes.length ? codes[codeCursor] : null
+    const codeStart = codeMatch ? codeMatch.index : Number.POSITIVE_INFINITY
+    if (codeMatch && codeStart < cursor) {
+      codeCursor += 1
+      continue
+    }
+
+    if (codeMatch && (linkStart === -1 || codeStart < linkStart)) {
+      pushText(codeStart)
+      nodes.push(
+        <InlineCodeToken
+          key={`${keyPrefix}-c${index++}`}
+          code={codeMatch[1]}
+          preserveMarks
+        />
+      )
+      const end = codeStart + codeMatch[0].length
+      textStart = end
+      cursor = end
+      codeCursor += 1
+      continue
+    }
+
+    if (linkStart === -1) {
+      break
+    }
+    const link = parseInlineLinkAt(text, linkStart)
+    if (!link || !isRenderableInlineLink(link, null)) {
+      cursor = linkStart + 1
+      continue
+    }
+    pushText(linkStart)
+    const key = `${keyPrefix}-${index++}`
+    nodes.push(
+      link.image ? (
+        <InlineImage key={key} src={link.href} alt={link.label} title={link.title} />
+      ) : (
+        <InlineLink key={key} text={link.label} url={link.href} title={link.title} />
+      )
+    )
+    textStart = link.end
+    cursor = link.end
+    while (codeCursor < codes.length && codes[codeCursor].index < link.end) {
+      codeCursor += 1
+    }
+  }
+  pushText(text.length)
+  return nodes
+}
+
+/**
+ * 纯文本承载面的行内链接渲染（过程「说明」/思考等）：链接与文件引用可点击，
+ * 其余字符保持原样，避免改变过程条目的阅读形态。
+ */
+export function MdLinkText({
+  text,
+  onOpenFile,
+  linkHost,
+}: {
+  text: string
+  onOpenFile?: (path: string) => void
+  linkHost?: MdLinkHost
+}) {
+  const nodes = React.useMemo(() => renderInlineLinksPlain(text, "lt"), [text])
+  return (
+    <FileRefContext.Provider value={onOpenFile ?? null}>
+      <LinkHostContext.Provider value={linkHost ?? null}>
+        {nodes}
+      </LinkHostContext.Provider>
+    </FileRefContext.Provider>
+  )
 }
 
 /* ============ 块级渲染：代码 / Mermaid / HTML / 公式 ============ */
@@ -1741,7 +1999,7 @@ function parseTable(lines: string[]): ParsedTable | null {
 }
 
 /** 表格（流式时分隔行已出现即渲染，尾行未完整也按已有单元格展示） */
-function TableView({ table }: { table: ParsedTable }) {
+function TableView({ table, basePath }: { table: ParsedTable; basePath: string | null }) {
   const alignClass = (align: "left" | "center" | "right") =>
     align === "center" ? "text-center" : align === "right" ? "text-right" : "text-left"
   return (
@@ -1757,7 +2015,7 @@ function TableView({ table }: { table: ParsedTable }) {
                   alignClass(table.align[i] ?? "left")
                 )}
               >
-                {renderInline(cell, `th-${i}`)}
+                {renderInline(cell, `th-${i}`, basePath)}
               </th>
             ))}
           </tr>
@@ -1773,7 +2031,7 @@ function TableView({ table }: { table: ParsedTable }) {
                     alignClass(table.align[c] ?? "left")
                   )}
                 >
-                  {renderInline(row[c] ?? "", `td-${r}-${c}`)}
+                  {renderInline(row[c] ?? "", `td-${r}-${c}`, basePath)}
                 </td>
               ))}
             </tr>
@@ -1831,7 +2089,8 @@ export function renderListLevel(
   items: MdListItem[],
   start: number,
   depth: number,
-  keyBase: string
+  keyBase: string,
+  basePath: string | null = null
 ): { nodes: React.ReactNode[]; next: number } {
   const nodes: React.ReactNode[] = []
   const isOl = (kind: MdListItem["kind"]) => kind === "ol"
@@ -1852,7 +2111,7 @@ export function renderListLevel(
       i += 1
       let children: React.ReactNode[] = []
       if (i < items.length && items[i].depth > depth) {
-        const sub = renderListLevel(items, i, depth + 1, `${keyBase}-${entries.length}`)
+        const sub = renderListLevel(items, i, depth + 1, `${keyBase}-${entries.length}`, basePath)
         children = sub.nodes
         i = sub.next
       }
@@ -1883,7 +2142,7 @@ export function renderListLevel(
                 {item.checked ? "✓" : ""}
               </span>
               <span className={cn(item.checked && "text-text-3 line-through")}>
-                {renderInline(item.text, liKey)}
+                {renderInline(item.text, liKey, basePath)}
               </span>
             </span>
             {children}
@@ -1892,7 +2151,7 @@ export function renderListLevel(
       }
       return (
         <li key={liKey} className="pl-0.5 leading-relaxed marker:text-text-3">
-          {renderInline(item.text, liKey)}
+          {renderInline(item.text, liKey, basePath)}
           {children}
         </li>
       )
@@ -1913,7 +2172,15 @@ export function renderListLevel(
 }
 
 /** 非代码块的普通文本：标题 / 嵌套列表 / 任务列表 / 表格 / 引用 / 分隔线 / 段落（块级公式由外层拆出） */
-function TextBlock({ text, segKey }: { text: string; segKey: string }) {
+function TextBlock({
+  text,
+  segKey,
+  basePath,
+}: {
+  text: string
+  segKey: string
+  basePath: string | null
+}) {
   const blocks: React.ReactNode[] = []
   const lines = text.split("\n")
   /** 当前聚合中的列表条目（含层级）与缩进栈（栈深即层级） */
@@ -1925,7 +2192,7 @@ function TextBlock({ text, segKey }: { text: string; segKey: string }) {
     if (listItems.length > 0) {
       blocks.push(
         <div key={`${segKey}-ul${blocks.length}`} className="flex flex-col gap-1.5">
-          {renderListLevel(listItems, 0, 0, `${segKey}-ul${blocks.length}`).nodes}
+          {renderListLevel(listItems, 0, 0, `${segKey}-ul${blocks.length}`, basePath).nodes}
         </div>
       )
     }
@@ -1937,7 +2204,7 @@ function TextBlock({ text, segKey }: { text: string; segKey: string }) {
           className="my-1 border-l-2 border-accent bg-surface-tint py-2 pr-3 pl-3 leading-relaxed text-text-2"
         >
           {quoteLines.map((line, i) => (
-            <p key={`${key}-${i}`}>{renderInline(line, `${key}-${i}`)}</p>
+            <p key={`${key}-${i}`}>{renderInline(line, `${key}-${i}`, basePath)}</p>
           ))}
         </blockquote>
       )
@@ -1987,7 +2254,7 @@ function TextBlock({ text, segKey }: { text: string; segKey: string }) {
       const table = parseTable(tableLines)
       if (table) {
         blocks.push(
-          <TableView key={`${segKey}-tb-${blocks.length}`} table={table} />
+          <TableView key={`${segKey}-tb-${blocks.length}`} table={table} basePath={basePath} />
         )
         lineIndex = cursor - 1
         continue
@@ -2016,7 +2283,7 @@ function TextBlock({ text, segKey }: { text: string; segKey: string }) {
                   : "mt-1.5 text-body-sm"
           )}
         >
-          {renderInline(headingMatch[2], `${segKey}-h${blocks.length}`)}
+          {renderInline(headingMatch[2], `${segKey}-h${blocks.length}`, basePath)}
         </Heading>
       )
       continue
@@ -2054,7 +2321,7 @@ function TextBlock({ text, segKey }: { text: string; segKey: string }) {
     flush()
     blocks.push(
       <p key={`${segKey}-${blocks.length}`} className="leading-relaxed">
-        {renderInline(trimmed, `${segKey}-p${blocks.length}`)}
+        {renderInline(trimmed, `${segKey}-p${blocks.length}`, basePath)}
       </p>
     )
   }
@@ -2072,6 +2339,7 @@ export function MdLite({
   onPreviewMermaid,
   onOpenFile,
   linkHost,
+  basePath,
 }: {
   text: string
   /** 整条消息已生成结束（中断的未闭合 HTML 围栏也按完成处理） */
@@ -2084,6 +2352,8 @@ export function MdLite({
   onOpenFile?: (path: string) => void
   /** 会话内跳转入口：外链 → 内置浏览器、附件引用 → 侧边栏预览、本地图片 → 内联预览；缺省保持新窗口 */
   linkHost?: MdLinkHost
+  /** 当前文档的工作区相对路径（文档预览）：相对链接 / 图片按所在目录解析 */
+  basePath?: string | null
 }) {
   const segments = React.useMemo(() => {
     const parts = text.split("```")
@@ -2141,22 +2411,29 @@ export function MdLite({
             )
           } else if (sub.text.trim()) {
             nodes.push(
-              <TextBlock key={`text-${i}-${j}-${k}`} text={sub.text} segKey={`s${i}-${j}-${k}`} />
+              <TextBlock
+                key={`text-${i}-${j}-${k}`}
+                text={sub.text}
+                segKey={`s${i}-${j}-${k}`}
+                basePath={basePath ?? null}
+              />
             )
           }
         })
       })
     })
     return nodes
-  }, [text, final, onPreviewHtml, onPreviewMermaid])
+  }, [text, final, onPreviewHtml, onPreviewMermaid, basePath])
 
   return (
-    <FileRefContext.Provider value={onOpenFile ?? null}>
-      <LinkHostContext.Provider value={linkHost ?? null}>
-        <div className="flex flex-col gap-2 text-body leading-relaxed text-text-2">
-          {segments}
-        </div>
-      </LinkHostContext.Provider>
-    </FileRefContext.Provider>
+    <LinkBaseContext.Provider value={basePath ?? null}>
+      <FileRefContext.Provider value={onOpenFile ?? null}>
+        <LinkHostContext.Provider value={linkHost ?? null}>
+          <div className="flex flex-col gap-2 text-body leading-relaxed text-text-2">
+            {segments}
+          </div>
+        </LinkHostContext.Provider>
+      </FileRefContext.Provider>
+    </LinkBaseContext.Provider>
   )
 }

@@ -26,6 +26,7 @@ import {
   TRAY_NEW_TASK_EVENT,
 } from "@/lib/shell-events"
 import type { SessionSearchHit } from "@/lib/session-search"
+import { absoluteFileTarget, workspaceRelFromAbsolute } from "@/lib/file-ref"
 import { fsPreviewFile, shellFrontendReady } from "@/lib/tauri"
 import type { Project } from "@/lib/types"
 
@@ -464,9 +465,18 @@ export function Workbench() {
    * 文件点击 = 新开 / 聚焦「文件」页签（分页预览，对标 ZCode 顶部页签条）：
    * 先开 pending 占位页签，fs_preview_file 解析完成后原位刷新内容。
    */
-  const openWorkspaceFile = (relPath: string) => {
+  const openWorkspaceFile = (rawPath: string) => {
     if (filesRoots.length === 0) {
       return
+    }
+    let relPath = rawPath
+    // 绝对路径（file:// / 盘符）：只接受工作区根内，换算成相对路径后走同一预览通道
+    if (absoluteFileTarget(rawPath)) {
+      const relative = workspaceRelFromAbsolute(rawPath, filesRoots)
+      if (!relative) {
+        return
+      }
+      relPath = relative
     }
     const normalized = relPath.replace(/\\/g, "/")
     const key = `fs:${normalized}`

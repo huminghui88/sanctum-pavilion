@@ -37,6 +37,7 @@ import {
 } from "@/lib/process-flow/types"
 import { formatBytes, formatDuration, formatTokensCompact } from "@/lib/format"
 import { CompactionDivider } from "./compaction-divider"
+import { MdLinkText } from "./md-lite"
 
 const KIND_ICON: Record<StepKind, LucideIcon> = {
   thinking: Brain,
@@ -583,14 +584,14 @@ const StepCard = React.memo(function StepCard({
 }) {
   // 说明（answer.retract 折回的模型中间叙述）:连续读物,不折叠、直接以正文展示
   if (step.kind === "thinking" && step.title === "说明") {
-    return <NarrationText step={step} />
+    return <NarrationText step={step} onOpenFile={onOpenFile} />
   }
   // 运行中追加（B-04 guide）：按注入时刻嵌在工作过程里，直接展示原文
   if (step.kind === "steer") {
     return <SteerNote step={step} last={last} />
   }
   if (INLINE_KINDS.includes(step.kind)) {
-    return <InlineStepCard step={step} last={last} />
+    return <InlineStepCard step={step} last={last} onOpenFile={onOpenFile} />
   }
   return <StepCardInner step={step} last={last} onOpenFile={onOpenFile} />
 })
@@ -647,7 +648,13 @@ function StepCardInner({
  * 阅读连贯。左侧细线 + 「说明」小标把它与回复正文区分开（B-07 反馈收口：
  * 没有标题时与正文肉眼难辨，用户误以为处理叙述混进了正文输出）。
  */
-function NarrationText({ step }: { step: ProcessStep }) {
+function NarrationText({
+  step,
+  onOpenFile,
+}: {
+  step: ProcessStep
+  onOpenFile?: (path: string) => void
+}) {
   const running = step.status === "streaming" || step.status === "created"
   const text = cleanStepText(step.text, running)
   if (!text) {
@@ -659,7 +666,8 @@ function NarrationText({ step }: { step: ProcessStep }) {
     <div className="flex animate-in min-w-0 flex-col gap-0.5 border-l-2 border-border-strong/50 py-0.5 pl-2.5 text-body-sm leading-relaxed text-text-2 duration-(--duration-fast) ease-glass fade-in slide-in-from-bottom-1">
       <span className="text-caption font-medium text-text-3">说明</span>
       <span className="whitespace-pre-wrap">
-        {text}
+        {/* 叙述里的 Markdown 链接 / 文件引用可点击预览，其余排版保持纯文本 */}
+        <MdLinkText text={text} onOpenFile={onOpenFile} />
         {running ? <StreamCursor /> : null}
       </span>
     </div>
@@ -719,9 +727,11 @@ function inlineLabel(step: ProcessStep, running: boolean): string {
 function InlineStepBody({
   step,
   streaming,
+  onOpenFile,
 }: {
   step: ProcessStep
   streaming: boolean
+  onOpenFile?: (path: string) => void
 }) {
   if (step.kind === "thinking") {
     const text = cleanStepText(step.text, streaming)
@@ -732,7 +742,7 @@ function InlineStepBody({
     }
     return (
       <ScrollFollowBox streaming={streaming} className="text-body-sm">
-        {text}
+        <MdLinkText text={text} onOpenFile={onOpenFile} />
         {streaming ? <StreamCursor /> : null}
       </ScrollFollowBox>
     )
@@ -793,7 +803,15 @@ function InlineStepBody({
  * 工作中与完成后都默认收起为「标题 + 用时 + 箭头」一行，点击展开限高内滚
  * 正文——技能 SKILL.md 原文、工具长输出都不再把条目无限撑高。
  */
-function InlineStepCard({ step, last }: { step: ProcessStep; last: boolean }) {
+function InlineStepCard({
+  step,
+  last,
+  onOpenFile,
+}: {
+  step: ProcessStep
+  last: boolean
+  onOpenFile?: (path: string) => void
+}) {
   const running = step.status === "streaming" || step.status === "created"
   const [open, setOpen] = React.useState(false)
   const Icon = KIND_ICON[step.kind]
@@ -846,7 +864,9 @@ function InlineStepCard({ step, last }: { step: ProcessStep; last: boolean }) {
             )}
           />
         </button>
-        {open ? <InlineStepBody step={step} streaming={running} /> : null}
+        {open ? (
+          <InlineStepBody step={step} streaming={running} onOpenFile={onOpenFile} />
+        ) : null}
       </div>
     </div>
   )

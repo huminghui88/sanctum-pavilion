@@ -11,7 +11,7 @@ import { cn } from "cn"
 
 import { Button } from "@workspace/ui/components/button"
 import { useSubagentActions, useSubagentFlow } from "@/components/workbench/subagent-runner"
-import { MdLite } from "./md-lite"
+import { MdLite, type MdLinkHost } from "./md-lite"
 import { ProcessTimeline } from "./process-timeline"
 import {
   SUBAGENT_STATUS_META,
@@ -52,12 +52,18 @@ export function SubagentSessionPanel({
   sessionId,
   messages,
   agentId,
+  onOpenFile,
+  linkHost,
 }: {
   sessionId: string
   /** 本会话全部子代理运行消息（随会话持久化） */
   messages: ChatMessage[]
   /** 页签对应的子代理 id */
   agentId: string
+  /** 报告 / 过程里的文件链接 → 右侧预览 */
+  onOpenFile?: (path: string) => void
+  /** 外链 / 附件 / 本地图片的会话内跳转 */
+  linkHost?: MdLinkHost
 }) {
   const message = messages.find((item) => item.subagent?.agentId === agentId)
   if (!message) {
@@ -71,16 +77,28 @@ export function SubagentSessionPanel({
       </div>
     )
   }
-  return <SubagentSession key={message.id} sessionId={sessionId} message={message} />
+  return (
+    <SubagentSession
+      key={message.id}
+      sessionId={sessionId}
+      message={message}
+      onOpenFile={onOpenFile}
+      linkHost={linkHost}
+    />
+  )
 }
 
 /** 子代理会话正文：委派任务 → 工作过程 → 逐轮报告 → 运行状态 → 续接 */
 function SubagentSession({
   sessionId,
   message,
+  onOpenFile,
+  linkHost,
 }: {
   sessionId: string
   message: ChatMessage
+  onOpenFile?: (path: string) => void
+  linkHost?: MdLinkHost
 }) {
   const meta = message.subagent!
   const { stopSubagent } = useSubagentActions()
@@ -157,6 +175,7 @@ function SubagentSession({
               onCollapse={() => setExpanded(false)}
               label="子代理工作"
               live={active}
+              onOpenFile={onOpenFile}
             />
           ) : null}
 
@@ -170,7 +189,14 @@ function SubagentSession({
                     第 {index + 1} 轮报告
                   </span>
                 ) : null}
-                <MdLite text={report} final onPreviewHtml={noop} onPreviewMermaid={noop} />
+                <MdLite
+                  text={report}
+                  final
+                  onPreviewHtml={noop}
+                  onPreviewMermaid={noop}
+                  onOpenFile={onOpenFile}
+                  linkHost={linkHost}
+                />
               </div>
             </div>
           ))}
@@ -190,6 +216,8 @@ function SubagentSession({
                   final={false}
                   onPreviewHtml={noop}
                   onPreviewMermaid={noop}
+                  onOpenFile={onOpenFile}
+                  linkHost={linkHost}
                 />
               </div>
             </div>

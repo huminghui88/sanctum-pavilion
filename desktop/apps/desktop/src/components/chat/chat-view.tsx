@@ -82,16 +82,18 @@ import {
   stripContextTokens,
 } from "@/lib/format"
 import {
+  absoluteFileTarget,
   extractFileRefs,
   fileRefPath,
   hasFileClaim,
   normalizeFileRef,
+  workspaceRelFromAbsolute,
 } from "@/lib/file-ref"
 import {
   attachmentIdFromPath,
   attachmentIdFromToken,
 } from "@/lib/attach-policy"
-import type { DocContent } from "@/lib/doc-view"
+import type { DocContent, PreviewPayload } from "@/lib/doc-view"
 import {
   createLocalMessage,
   estimateTokens,
@@ -786,11 +788,13 @@ function MessageRow({
   // 审批卡按来源挂在它下方
   if (message.subagent) {
     return (
-      <SubagentMessageBlock
-        message={message}
-        confirmNode={subagentConfirmNode}
-        onOpenDetail={(agentId, description) => onOpenSubagent?.(agentId, description)}
-      />
+        <SubagentMessageBlock
+          message={message}
+          confirmNode={subagentConfirmNode}
+          onOpenDetail={(agentId, description) => onOpenSubagent?.(agentId, description)}
+          onOpenFile={onOpenFile}
+          linkHost={linkHost}
+        />
     )
   }
 
@@ -3500,7 +3504,28 @@ export function ChatView({
    * 完成后原位刷新内容。
    */
   const openWorkspaceFile = React.useCallback(
-    (relPath: string) => {
+    (rawPath: string) => {
+      let relPath = rawPath
+      // 绝对路径（file:// / 盘符 / 类 Unix）：仅接受工作区根内，换算成相对路径；
+      // 根外不读文件，直接给占位说明（后端仍只认相对路径 + canonicalize 校验）。
+      const absolute = absoluteFileTarget(rawPath)
+      if (absolute) {
+        const relative = workspaceRelFromAbsolute(rawPath, workspaceRoots)
+        if (!relative) {
+          const normalizedAbsolute = absolute.replace(/\\/g, "/")
+          const name = normalizedAbsolute.split("/").pop() || normalizedAbsolute
+          openFilePreview({
+            id: `fs:abs:${normalizedAbsolute}`,
+            name,
+            language: name.includes(".") ? (name.split(".").pop() ?? "") : "",
+            code: "",
+            lines: 0,
+            unsupportedReason: "该文件不在当前工作区，无法预览。",
+          })
+          return
+        }
+        relPath = relative
+      }
       // 附件库相对路径（过程步骤里 read_file 读图的路径、模型正文里的附件引用）
       // 不在工作区内：改走附件预览，侧边栏照常显示图片 / 文档
       const attachId = attachmentIdFromPath(relPath)
@@ -3702,10 +3727,19 @@ export function ChatView({
    */
   const resolveInlineImage = React.useCallback(
     async (src: string): Promise<string | null> => {
-      const dataUrlOf = (payload: { mode: string; doc?: DocContent }) =>
-        payload.mode === "doc" && payload.doc?.kind === "image"
-          ? (payload.doc.dataUrl ?? null)
-          : null
+      const dataUrlOf = (payload: PreviewPayload): string | null => {
+        if (payload.mode === "doc") {
+          return payload.doc?.kind === "image" ? (payload.doc.dataUrl ?? null) : null
+        }
+        if (
+          payload.mode === "text" &&
+          payload.content.name.toLowerCase().endsWith(".svg")
+        ) {
+          // Rust doc::detect_format 不把 svg 归入图片：按文本载荷补内联 SVG
+          return `data:image/svg+xml;utf8,${encodeURIComponent(payload.content.content)}`
+        }
+        return null
+      }
       const attachId = attachmentIdFromToken(src) ?? attachmentIdFromPath(src)
       if (attachId) {
         try {
@@ -3714,7 +3748,7 @@ export function ChatView({
           return null
         }
       }
-      const path = fileRefPath(src)
+      const path = fileRefPath(src, { allowSpaces: true, lenient: true })
       if (!path) {
         return null
       }
@@ -4903,6 +4937,9 @@ export function ChatView({
             workspaceEntries={drawerWorkspaceEntries}
             subagents={sessionSubagents}
             onOpenWorkspaceFile={openWorkspaceFile}
+            onOpenLink={openLinkInBrowser}
+            onOpenAttachment={openAttachmentPreview}
+            resolveImage={resolveInlineImage}
             onNavigateFiles={navigateFilesTab}
             onOpenTool={openDrawerTool}
             onCloseTab={closeDrawerTab}

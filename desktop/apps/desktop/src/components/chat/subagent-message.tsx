@@ -36,7 +36,7 @@ import {
   shouldShowSubagentResult,
 } from "@/lib/subagent-view"
 import type { ChatMessage, SubagentRunMeta, SubagentRunStatus } from "@/lib/types"
-import { MdLite } from "./md-lite"
+import { MdLite, type MdLinkHost } from "./md-lite"
 
 /** 状态徽标文案与配色（摘要行 / 抽屉面板共用） */
 export const SUBAGENT_STATUS_META: Record<
@@ -184,9 +184,14 @@ export function SubagentFollowUpInput({
 export function SubagentResultBlock({
   message,
   onOpenDetail,
+  onOpenFile,
+  linkHost,
 }: {
   message: ChatMessage
   onOpenDetail: () => void
+  /** 报告里的文件链接 → 右侧预览 */
+  onOpenFile?: (path: string) => void
+  linkHost?: MdLinkHost
 }) {
   const meta = message.subagent!
   const [open, setOpen] = React.useState(false)
@@ -220,7 +225,7 @@ export function SubagentResultBlock({
       {open ? (
         <div className="border-t border-border">
           <div className="max-h-64 overflow-y-auto px-3 py-2">
-            <MdLite text={report} final />
+            <MdLite text={report} final onOpenFile={onOpenFile} linkHost={linkHost} />
           </div>
           <div className="flex justify-end border-t border-border px-3 py-1">
             <button
@@ -248,12 +253,17 @@ export function SubagentMessageBlock({
   message,
   confirmNode,
   onOpenDetail,
+  onOpenFile,
+  linkHost,
 }: {
   /** 当前挂起的审批来自这个子代理时非空（ChatView 按 origin 匹配） */
   confirmNode?: React.ReactNode
   message: ChatMessage
   /** 打开该子代理的右侧独立会话页签（参数 = agentId + 描述） */
   onOpenDetail: (agentId: string, description: string) => void
+  /** 报告里的文件链接 → 右侧预览 */
+  onOpenFile?: (path: string) => void
+  linkHost?: MdLinkHost
 }) {
   const meta = message.subagent!
   const elapsed = useSubagentElapsed(meta)
@@ -295,7 +305,12 @@ export function SubagentMessageBlock({
           <ChevronRight className="size-3" />
         </span>
       </button>
-      <SubagentResultBlock message={message} onOpenDetail={open} />
+      <SubagentResultBlock
+        message={message}
+        onOpenDetail={open}
+        onOpenFile={onOpenFile}
+        linkHost={linkHost}
+      />
       {failed ? (
         <div className="flex items-start gap-1.5 text-caption leading-relaxed text-text-3">
           <Octagon className="mt-0.5 size-3 shrink-0 text-status-danger" />

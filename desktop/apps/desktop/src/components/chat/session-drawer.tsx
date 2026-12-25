@@ -46,6 +46,7 @@ import {
   MdLite,
   MermaidPanel,
   type HtmlBlockRef,
+  type MdLinkHost,
   type MermaidBlockRef,
 } from "./md-lite"
 import { docSummary, docToMarkdown, type DocContent } from "@/lib/doc-view"
@@ -306,6 +307,7 @@ function FilesPanel({
   file,
   onOpenFile,
   onNavigate,
+  linkHost,
 }: {
   path: string | null
   /** 项目关联根目录（桌面端）：非空走文件树（多根先选根，对标 ZCode） */
@@ -316,6 +318,8 @@ function FilesPanel({
   onOpenFile?: (path: string) => void
   /** 树点击原地导航（对标 ZCode navigateFileManagerSidePane：宿主更新 tab.file） */
   onNavigate?: (relPath: string, roots: string[]) => void
+  /** 预览内容里的外链 / 附件 / 本地图片 */
+  linkHost?: MdLinkHost
 }) {
   // 桌面端真实工作区：左树右预览双栏（对标 ZCode FileManagerPane）；
   // 未关联项目（无 roots）时平铺列表退化为空态提示
@@ -361,6 +365,8 @@ function FilesPanel({
               file={file}
               roots={roots}
               leading={navToggle}
+              onOpenFile={onOpenFile}
+              linkHost={linkHost}
             />
           ) : (
             <div className="flex min-h-0 flex-1 flex-col">
@@ -1102,11 +1108,17 @@ function FilePanel({
   file,
   roots,
   leading,
+  onOpenFile,
+  linkHost,
 }: {
   file: FilePreviewRef
   roots?: string[]
   /** 头部最前的附加操作（文件页签双栏时注入导航显隐 toggle） */
   leading?: React.ReactNode
+  /** Markdown / 文档块里的文件引用 → 右侧预览 */
+  onOpenFile?: (path: string) => void
+  /** 预览内容里的外链 / 附件 / 本地图片 */
+  linkHost?: MdLinkHost
 }) {
   const kind = detectFileViewer(file.name, file.language)
   const doc = file.doc
@@ -1156,7 +1168,13 @@ function FilePanel({
   } else if (view === "preview" && kind === "markdown") {
     content = (
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-        <MdLite text={file.code} final />
+        <MdLite
+          text={file.code}
+          final
+          onOpenFile={onOpenFile}
+          linkHost={linkHost}
+          basePath={file.path}
+        />
       </div>
     )
   } else if (view === "preview" && kind === "svg") {
@@ -1250,6 +1268,9 @@ export function SessionDrawer({
   workspaceEntries,
   subagents,
   onOpenWorkspaceFile,
+  onOpenLink,
+  onOpenAttachment,
+  resolveImage,
   onNavigateFiles,
   onOpenTool,
   onCloseTab,
@@ -1280,6 +1301,12 @@ export function SessionDrawer({
   subagents?: ChatMessage[]
   /** 文件点击预览回调（消息文件卡片等独立页签通道） */
   onOpenWorkspaceFile?: (path: string) => void
+  /** 文件预览里的外链点击 → 应用内浏览器 */
+  onOpenLink?: (url: string) => void
+  /** 文件预览里的 `attach:` 引用 → 附件预览 */
+  onOpenAttachment?: (id: string, name: string) => void
+  /** 文件预览里的本地图片 → data URL */
+  resolveImage?: (src: string) => Promise<string | null>
   /** 文件页签树点击：原地更新该页签的预览（对标 ZCode navigateFileManagerSidePane） */
   onNavigateFiles?: (tabId: string, relPath: string, roots: string[]) => void
   onOpenTool: (tool: DrawerTool) => void
@@ -1297,6 +1324,11 @@ export function SessionDrawer({
     null
   const asideRef = React.useRef<HTMLElement>(null)
   const barMode = useResponsiveMode(asideRef, BAR_COMPACT_WIDTH, BAR_GROUPED_WIDTH)
+  // 文件预览（Markdown / 文档块）里的行内跳转入口：外链走浏览器页签、附件走附件预览
+  const fileLinkHost = React.useMemo<MdLinkHost>(
+    () => ({ openUrl: onOpenLink, openAttachment: onOpenAttachment, resolveImage }),
+    [onOpenLink, onOpenAttachment, resolveImage]
+  )
 
   return (
     <aside
@@ -1591,6 +1623,7 @@ export function SessionDrawer({
               entries={workspaceEntries}
               file={activeTab.file}
               onOpenFile={onOpenWorkspaceFile}
+              linkHost={fileLinkHost}
               onNavigate={
                 onNavigateFiles
                   ? (relPath, roots) => onNavigateFiles(activeTab.id, relPath, roots)
@@ -1606,6 +1639,8 @@ export function SessionDrawer({
               key={`${activeTab.file.key}:${activeTab.file.pending ? "p" : "d"}`}
               file={activeTab.file}
               roots={workspaceRoots}
+              onOpenFile={onOpenWorkspaceFile}
+              linkHost={fileLinkHost}
             />
           ) : activeTab.tool === "browser" ? (
             <BrowserPanel
@@ -1618,6 +1653,8 @@ export function SessionDrawer({
               sessionId={sessionId ?? ""}
               messages={subagents ?? []}
               agentId={activeTab.subagentAgentId}
+              onOpenFile={onOpenWorkspaceFile}
+              linkHost={fileLinkHost}
             />
           ) : null}
         </>
