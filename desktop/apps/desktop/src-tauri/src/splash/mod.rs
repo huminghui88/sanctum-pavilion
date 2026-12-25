@@ -8,8 +8,10 @@
 //! 生命周期：
 //! - `setup` 里先 `show()`，再建主窗口，最后 `attach_to_main()` 把 owner 设为主
 //!   窗口并按物理 rect 对齐（避免顶层窗口在用户切到别的应用时仍然盖住屏幕）；
-//! - 前端 `AppShell` 首帧前 invoke `splash_ready`，启动窗在入场走完后播收束段，
-//!   停留 1s、淡出 220ms 后销毁并聚焦主窗口；
+//! - `public/boot.js` 在 HTML 启动层首帧 invoke `splash_handoff`（不依赖主
+//!   bundle），启动窗 220ms 淡出，把等待 / 收束 / 停留 / 淡出交给 HTML 时间轴；
+//!   主 bundle 的调用是幂等兜底，旧路径 `splash_ready` 只在交棒丢失时走原生
+//!   收束段（入场走完 → 收束 600ms → 停留 1s → 淡出 220ms）；
 //! - 后端失败 `splash_fail` 立即淡出，把 HTML 失败态（原因 + 退出按钮）露出来；
 //! - 任何创建失败都只记日志，HTML 启动层按同一时间轴兜底。
 
@@ -117,10 +119,11 @@ pub fn splash_fail(shared: State<'_, Arc<SplashShared>>) {
     shared.notify_fail();
 }
 
-/// 前端 HTML 启动层首帧就绪后调用：原生窗淡出，液态方印动画接管。
+/// HTML 启动层首帧就绪后调用：原生窗淡出，液态方印动画接管。
+/// 主调用点是 `public/boot.js`（不依赖主 bundle）；`src/main.tsx` 会再调一次兜底，
+/// `handoff_at` 只认第一次。
 #[tauri::command]
 pub fn splash_handoff(shared: State<'_, Arc<SplashShared>>) {
-    eprintln!("[splash] 收到 splash_handoff 命令");
     shared.handoff();
 }
 

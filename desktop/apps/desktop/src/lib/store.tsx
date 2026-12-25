@@ -124,7 +124,7 @@ function normalizeProvider(raw: Provider): Provider {
     apiKey: legacy.apiKey,
     models: (legacy.models ?? []).map((model) => {
       const partial = model as Partial<ModelConfig>
-      // 剥离旧版「各档位独立映射」字段：映射已归一到 reasoningMapping 单字段
+      // 剥离已移除的旧版「每档独立映射」字段（思考配置已收敛为 reasoningMapping 单模板）
       const clean: Record<string, unknown> = { ...model }
       delete clean.reasoningLevelMappings
       return {

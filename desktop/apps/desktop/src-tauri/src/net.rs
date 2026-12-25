@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use tokio::sync::Notify;
 
 use crate::error::{AppError, AppResult};
@@ -174,8 +174,71 @@ async fn error_detail(response: reqwest::Response) -> String {
     }
 }
 
-/// 从模型列表响应中解析 id 集合（字段名与包裹层级各家不一，逐一尝试）
-fn parse_model_ids(payload: &Value, url: &str) -> AppResult<Vec<String>> {
+/// 远端模型条目：id 为必需，能力字段（上下文 / 输出 / 输入模态）为端点
+/// `/models` 的尽力解析——各家字段名与包裹层级不一，缺失时保持 None。
+struct ModelEntry {
+    model_id: String,
+    context_window: Option<u64>,
+    max_output: Option<u64>,
+    input_types: Option<Vec<String>>,
+}
+
+/// 数字字段解析：接受 number 或数字字符串，忽略 0 / 负数 / 非法值
+fn positive_u64(value: Option<&Value>) -> Option<u64> {
+    let raw = match value {
+        Some(Value::Number(number)) => number.as_u64().or_else(|| {
+            number
+                .as_f64()
+                .filter(|float| *float > 0.0)
+                .map(|float| float as u64)
+        }),
+        Some(Value::String(text)) => text.trim().parse::<u64>().ok(),
+        _ => None,
+    };
+    raw.filter(|number| *number > 0)
+}
+
+/// 按候选键取第一个有效数字（各家 /models 的字段名差异）
+fn first_numeric(map: &Map<String, Value>, keys: &[&str]) -> Option<u64> {
+    keys.iter().find_map(|key| positive_u64(map.get(*key)))
+}
+
+/// 按嵌套路径取有效数字（如 top_provider.max_completion_tokens）
+fn nested_numeric(map: &Map<String, Value>, path: &[&str]) -> Option<u64> {
+    let mut current: &Value = map.get(path[0])?;
+    for key in &path[1..] {
+        current = current.get(*key)?;
+    }
+    positive_u64(Some(current))
+}
+
+/// 输入模态数组归一：出现 image / vision / video 时视为视觉模型
+fn model_input_types(map: &Map<String, Value>) -> Option<Vec<String>> {
+    let architecture = map.get("architecture").and_then(Value::as_object);
+    let capabilities = map.get("capabilities").and_then(Value::as_object);
+    let candidates = [
+        map.get("input_modalities"),
+        map.get("input_types"),
+        architecture.and_then(|object| object.get("input_modalities")),
+        capabilities.and_then(|object| object.get("input_modalities")),
+    ];
+    for candidate in candidates.into_iter().flatten() {
+        let Some(items) = candidate.as_array() else {
+            continue;
+        };
+        let has_vision = items.iter().filter_map(Value::as_str).any(|item| {
+            let lowered = item.trim().to_lowercase();
+            lowered == "image" || lowered == "vision" || lowered == "video"
+        });
+        if has_vision {
+            return Some(vec!["text".to_string(), "image".to_string()]);
+        }
+    }
+    None
+}
+
+/// 从模型列表响应中解析条目（字段名与包裹层级各家不一，逐一尝试）
+fn parse_model_entries(payload: &Value, url: &str) -> AppResult<Vec<ModelEntry>> {
     let list = match payload {
         Value::Array(items) => Some(items.clone()),
         Value::Object(map) => ["data", "models", "items", "results"]
@@ -186,24 +249,68 @@ fn parse_model_ids(payload: &Value, url: &str) -> AppResult<Vec<String>> {
     let Some(list) = list else {
         return Err(AppError::msg(format!("端点响应中没有模型数组（{url}）")));
     };
-    let ids = list
+    // 上下文 / 输出上限的候选字段（OpenRouter / vLLM / Ollama / 自建网关等）
+    const CONTEXT_KEYS: &[&str] = &[
+        "context_length",
+        "context_window",
+        "max_context_length",
+        "max_model_len",
+        "max_input_tokens",
+        "input_token_limit",
+        "max_context_tokens",
+    ];
+    const OUTPUT_KEYS: &[&str] = &[
+        "max_output_tokens",
+        "max_completion_tokens",
+        "max_output",
+        "output_token_limit",
+    ];
+    let entries = list
         .iter()
         .filter_map(|item| match item {
-            Value::String(id) => Some(id.clone()),
-            Value::Object(map) => ["id", "name", "model_id", "model"]
-                .iter()
-                .find_map(|key| map.get(*key).and_then(|v| v.as_str()).map(String::from)),
+            Value::String(id) => {
+                if id.is_empty() {
+                    return None;
+                }
+                Some(ModelEntry {
+                    model_id: id.clone(),
+                    context_window: None,
+                    max_output: None,
+                    input_types: None,
+                })
+            }
+            Value::Object(map) => {
+                let model_id = ["id", "name", "model_id", "model"]
+                    .iter()
+                    .find_map(|key| map.get(*key).and_then(|v| v.as_str()).map(String::from))?;
+                if model_id.is_empty() {
+                    return None;
+                }
+                let context_window = first_numeric(map, CONTEXT_KEYS)
+                    .or_else(|| nested_numeric(map, &["limits", "context"]))
+                    .or_else(|| nested_numeric(map, &["limits", "max_context_length"]))
+                    .or_else(|| nested_numeric(map, &["top_provider", "context_length"]));
+                let max_output = first_numeric(map, OUTPUT_KEYS)
+                    .or_else(|| nested_numeric(map, &["top_provider", "max_completion_tokens"]))
+                    .or_else(|| nested_numeric(map, &["limits", "output"]))
+                    .or_else(|| nested_numeric(map, &["limits", "max_output_tokens"]));
+                Some(ModelEntry {
+                    model_id,
+                    context_window,
+                    max_output,
+                    input_types: model_input_types(map),
+                })
+            }
             _ => None,
         })
-        .filter(|id| !id.is_empty())
         .collect();
-    Ok(ids)
+    Ok(entries)
 }
 
-async fn fetch_model_ids(
+async fn fetch_model_entries(
     client: &reqwest::Client,
     provider: &Value,
-) -> AppResult<(Vec<String>, u128)> {
+) -> AppResult<(Vec<ModelEntry>, u128)> {
     let url = models_endpoint(provider)?;
     let started_at = Instant::now();
     let response = client
@@ -251,7 +358,7 @@ async fn fetch_model_ids(
             text.chars().take(120).collect::<String>()
         ))
     })?;
-    Ok((parse_model_ids(&payload, &url)?, latency_ms))
+    Ok((parse_model_entries(&payload, &url)?, latency_ms))
 }
 
 /// 模型 ID → 类别启发式（与前端 guessCategory 一致）
@@ -277,23 +384,35 @@ fn guess_category(model_id: &str) -> &'static str {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RemoteModel {
-    #[serde(rename = "modelId")]
     pub model_id: String,
     pub category: String,
+    /// 上下文窗口（端点 /models 返回时尽力解析）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    /// 最大输出（端点 /models 返回时尽力解析）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output: Option<u64>,
+    /// 输入模态（端点返回 image / vision 时补 ["text","image"]）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_types: Option<Vec<String>>,
 }
 
-/// 拉取供应商的远端模型列表
+/// 拉取供应商的远端模型列表（id + 类别 + 尽力解析的能力字段）
 pub async fn fetch_remote_models(
     client: &reqwest::Client,
     provider: &Value,
 ) -> AppResult<Vec<RemoteModel>> {
-    let (ids, _) = fetch_model_ids(client, provider).await?;
-    Ok(ids
+    let (entries, _) = fetch_model_entries(client, provider).await?;
+    Ok(entries
         .into_iter()
-        .map(|model_id| RemoteModel {
-            category: guess_category(&model_id).to_string(),
-            model_id,
+        .map(|entry| RemoteModel {
+            category: guess_category(&entry.model_id).to_string(),
+            model_id: entry.model_id,
+            context_window: entry.context_window,
+            max_output: entry.max_output,
+            input_types: entry.input_types,
         })
         .collect())
 }
@@ -333,15 +452,15 @@ pub async fn test_connection(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    match fetch_model_ids(client, provider).await {
-        Ok((ids, latency_ms)) => {
-            let known = ids.iter().any(|id| *id == model_id);
+    match fetch_model_entries(client, provider).await {
+        Ok((entries, latency_ms)) => {
+            let known = entries.iter().any(|entry| entry.model_id == model_id);
             let message = if known {
                 format!("连接成功 · 模型「{model_id}」在服务端列表中 · 往返 {latency_ms}ms")
             } else {
                 format!(
                     "连接成功 · 服务提供 {} 个模型（「{model_id}」未在列表中返回，仍可尝试调用）· 往返 {latency_ms}ms",
-                    ids.len()
+                    entries.len()
                 )
             };
             ConnectionTestResult {
@@ -570,10 +689,8 @@ pub struct ModelStepRequest {
     pub tools: Vec<ToolSpec>,
     /// 思考档位（reasoningLevels 原文档位）
     pub thinking: String,
-    /// 单一推理映射模板（回退口径）
+    /// 统一推理参数映射（所有档位共用一份模板，支持 {{level}} 占位符）
     pub reasoning_mapping: String,
-    /// 每档独立映射（优先于单一模板）
-    pub reasoning_level_mappings: Value,
 }
 
 /// 一次模型步的结果
@@ -641,28 +758,9 @@ enum AttemptError {
     Final(StepError),
 }
 
-/// 计算推理注入决策（与旧 chat 链路同一决策口径，见 reasoning.rs）
-fn reasoning_injection(
-    model: &Value,
-    thinking: &str,
-    mapping: &str,
-    mappings: &Value,
-) -> crate::reasoning::ReasoningInjection {
-    let levels: Vec<String> = model
-        .get("reasoningLevels")
-        .and_then(|v| v.as_array())
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
-    let map = mappings
-        .as_object()
-        .cloned()
-        .unwrap_or_else(|| crate::reasoning::level_mappings_of(model));
-    let injection = crate::reasoning::build_injection(thinking, &levels, &map, mapping);
+/// 计算推理注入决策（统一映射口径，见 reasoning.rs）
+fn reasoning_injection(thinking: &str, mapping: &str) -> crate::reasoning::ReasoningInjection {
+    let injection = crate::reasoning::build_injection(thinking, mapping);
     for warning in &injection.warnings {
         eprintln!("[reasoning] {warning}");
     }
@@ -828,12 +926,12 @@ pub struct AuxModelOutput {
 }
 
 /// 辅助请求的推理注入参数（默认空 = 不注入；标题 sidecar 用于显式关闭思考）。
-/// 走与主循环同一套 `reasoning_injection`，保证双协议 / 每档映射口径一致。
+/// 走与主循环同一套 `reasoning_injection`，保证双协议 / 统一映射口径一致：
+/// 标题请求把「关闭字段」当作统一映射原文传入（档位名用 `title`，不命中无思考档）。
 #[derive(Debug)]
 pub struct AuxReasoning {
     pub thinking: String,
     pub mapping: String,
-    pub level_mappings: Value,
 }
 
 impl Default for AuxReasoning {
@@ -841,7 +939,6 @@ impl Default for AuxReasoning {
         Self {
             thinking: String::new(),
             mapping: String::new(),
-            level_mappings: Value::Null,
         }
     }
 }
@@ -882,7 +979,6 @@ pub async fn aux_model_request(
         tools: Vec::new(),
         thinking: reasoning.thinking,
         reasoning_mapping: reasoning.mapping,
-        reasoning_level_mappings: reasoning.level_mappings,
     };
     let on_event = |_event: StepStreamEvent| {};
     let step = tokio::time::timeout(
@@ -955,17 +1051,13 @@ async fn stream_attempt(
         .unwrap_or("")
         .to_string();
 
-    let injection = reasoning_injection(
-        model,
-        &request.thinking,
-        &request.reasoning_mapping,
-        &request.reasoning_level_mappings,
-    );
-    let max_output = model.get("maxOutput").and_then(|v| v.as_i64());
+    let injection = reasoning_injection(&request.thinking, &request.reasoning_mapping);
+    // 输出上限：未配置时按 64K 兜底（智能配置默认口径）；
     // Anthropic 硬约束：budget_tokens 必须 < max_tokens，偏小时抬到预算 + 1024
-    let max_tokens = max_output
-        .map(|m| crate::reasoning::anthropic_max_tokens_with_budget(m, &injection))
-        .unwrap_or_else(|| crate::reasoning::anthropic_max_tokens_with_budget(4096, &injection));
+    let max_tokens = crate::reasoning::anthropic_max_tokens_with_budget(
+        crate::model_defaults::max_output_of(model.get("maxOutput").and_then(|v| v.as_i64())),
+        &injection,
+    );
 
     let url;
     let mut body = serde_json::Map::new();
@@ -1016,9 +1108,8 @@ async fn stream_attempt(
             "stream_options".to_string(),
             json!({ "include_usage": true }),
         );
-        if let Some(m) = max_output {
-            body.insert("max_tokens".to_string(), json!(m));
-        }
+        // 输出上限：显式配置优先，未配置按 64K 兜底（与 Anthropic 同一生效值）
+        body.insert("max_tokens".to_string(), json!(max_tokens));
         url = format!("{base_url}/chat/completions");
     }
     for (key, value) in injection.fields {
@@ -2359,7 +2450,6 @@ mod tests {
             tools: Vec::new(),
             thinking: String::new(),
             reasoning_mapping: String::new(),
-            reasoning_level_mappings: Value::Null,
         }
     }
 
@@ -2619,5 +2709,37 @@ mod tests {
         assert_eq!(body["messages"][0]["content"], "稳定段\n\n动态段");
         // OpenAI 兼容不做缓存标记（靠前缀自然命中）
         assert!(body["messages"][1].get("cache_control").is_none());
+    }
+
+    #[test]
+    fn model_entries_parse_capabilities_best_effort() {
+        let payload = json!({
+            "data": [
+                {
+                    "id": "openrouter/x",
+                    "context_length": 200_000,
+                    "top_provider": { "max_completion_tokens": 32_000 },
+                    "architecture": { "input_modalities": ["text", "image"] }
+                },
+                { "id": "vllm/y", "max_model_len": "32768" },
+                "plain-model",
+                { "name": "no-numbers" }
+            ]
+        });
+        let entries = parse_model_entries(&payload, "https://example.com/models").unwrap();
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0].model_id, "openrouter/x");
+        assert_eq!(entries[0].context_window, Some(200_000));
+        assert_eq!(entries[0].max_output, Some(32_000));
+        assert_eq!(
+            entries[0].input_types,
+            Some(vec!["text".to_string(), "image".to_string()])
+        );
+        // 字符串数字也接受；缺失字段保持 None（不猜测）
+        assert_eq!(entries[1].context_window, Some(32_768));
+        assert_eq!(entries[1].max_output, None);
+        assert_eq!(entries[2].model_id, "plain-model");
+        assert!(entries[2].context_window.is_none());
+        assert!(entries[3].context_window.is_none());
     }
 }

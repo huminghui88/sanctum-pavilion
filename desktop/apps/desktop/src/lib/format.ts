@@ -103,6 +103,9 @@ const THINKING_LABELS: Record<string, string> = {
   minimal: "最小",
   xhigh: "极高",
   max: "最高",
+  // Qwen 等布尔开关模型的档位名即参数值（true / false）
+  true: "开启",
+  false: "关闭",
 }
 
 export function thinkingLabel(level?: string | null): string {

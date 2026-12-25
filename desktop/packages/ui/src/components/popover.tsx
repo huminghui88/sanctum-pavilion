@@ -67,7 +67,9 @@ function PopoverItem({
       data-slot="popover-item"
       data-active={active}
       className={cn(
-        "flex min-h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-body-sm transition-colors duration-(--duration-instant) ease-glass outline-none disabled:cursor-not-allowed disabled:opacity-40",
+        // shrink-0：弹层内容超出 max-height 时按钮不得被压扁（min-h-8 会把 flex
+        // 的自动最小高度改成固定 2rem，长说明会溢出到下一项）；交给弹层整体滚动
+        "flex min-h-8 w-full shrink-0 cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-body-sm transition-colors duration-(--duration-instant) ease-glass outline-none disabled:cursor-not-allowed disabled:opacity-40",
         "hover:bg-surface-hover focus-visible:bg-surface-hover",
         active ? "bg-surface-selected text-text-1" : "text-text-2",
         className

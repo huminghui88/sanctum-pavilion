@@ -242,12 +242,9 @@ pub struct AgentRunInput {
     /// 本轮思考档位（「自动」档已由前端解析为实际档位；辅助注入用）
     #[serde(default)]
     pub thinking: String,
-    /// 单一推理映射模板（回退口径）
+    /// 统一推理参数映射模板（所有档位共用，支持 {{level}} 占位符）
     #[serde(default)]
     pub reasoning_mapping: String,
-    /// 每档独立映射（reasoningLevelMappings，优先于单一模板）
-    #[serde(default)]
-    pub reasoning_level_mappings: Option<Value>,
     /// 完整请求上下文（ChatTurn 形状：{role, content, refs?, ops?}；
     /// system 轮由后端 prompt 重建，这里的历史不含 system）
     #[serde(default)]
@@ -509,7 +506,6 @@ mod tests {
             "usedTokens": 1234,
             "thinking": "high",
             "reasoningMapping": "",
-            "reasoningLevelMappings": null,
             "turns": [
                 { "role": "user", "content": "修复登录报错", "refs": [{ "kind": "skill", "name": "commit", "id": "sk-1" }] }
             ],

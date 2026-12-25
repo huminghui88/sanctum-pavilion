@@ -16,9 +16,10 @@ import { installCspReporter } from "@/lib/csp-report.ts"
 import { installNativeOverlayObserver } from "@/lib/native-overlay.ts"
 import { installRuntimeErrorLogging } from "@/lib/runtime-errors.ts"
 
-// 启动层交棒：主 bundle 已加载（Tauri IPC 一定就绪），原生窗 220ms 淡出，
-// HTML 层的液态方印接管入场 / 等待 / 收束。npm run dev 等纯浏览器环境下
-// __FGC_NATIVE_SPLASH__ 不存在，boot.js 会自行开始 HTML 时间轴，这里只补一次 begin()。
+// 启动层兜底交棒：boot.js 已在 HTML 首帧时让原生窗淡出并接管时间轴；
+// 这里再调一次（幂等），覆盖 boot.js 未初始化 / 交棒命令漏发的极端情况。
+// npm run dev 等纯浏览器环境下 __FGC_NATIVE_SPLASH__ 不存在，boot.js 会自行
+// 开始 HTML 时间轴，这里只补一次 begin()。
 handoffSplashToHtml()
 // A-14：CSP 违规写诊断日志（发布包无 devtools，误拒资源时靠它定位）
 installCspReporter()

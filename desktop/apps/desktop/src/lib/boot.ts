@@ -18,7 +18,7 @@ import {
 type SplashController = {
   done: () => void
   fail: (reason?: string) => void
-  /** 原生窗交棒后启动 HTML 时间轴（boot.js 暴露，幂等） */
+  /** 启动 HTML 时间轴（boot.js 暴露，幂等；第一帧通常已自行调用） */
   begin: () => void
 }
 
@@ -26,6 +26,8 @@ type SplashController = {
 type SplashTiming = {
   domReadyMs?: number
   firstFrameMs?: number
+  /** 原生启动窗收到交棒请求的时间（相对页面导航） */
+  nativeHandoffMs?: number
 }
 
 declare global {
@@ -86,32 +88,31 @@ export async function waitBackendReady(
 }
 
 /**
- * 主 bundle 接管启动层：先让原生窗淡出，再启动 HTML 时间轴。
+ * 主 bundle 兜底接管启动层。
  *
- * 触发点必须放在 main.tsx（而不是 boot.js）：boot.js 在 DOMContentLoaded
- * 阶段 Tauri IPC 未必可用；主 bundle 加载时 @tauri-apps/api 一定已就绪。
- * invoke 悬挂 / 失败时 600ms 后仍启动 HTML 时间轴，原生窗会在
- * splash_ready 时兜底收束。
+ * 交棒主路径已前移到 `public/boot.js` 的首帧回调：它不依赖任何模块，
+ * 原生窗不必等 React / App 模块图就绪。这里仍调一次，覆盖 boot.js 未初始化
+ * （脚本缓存 / DOM 顺序异常）与 splash_handoff 漏发的情况；三步均幂等。
  */
 export function handoffSplashToHtml(): void {
   window.__appSplashBeginRequested = true
-  let begun = false
-  const begin = () => {
-    if (begun) {
-      return
+  // 先启动 HTML 时间轴，不等 IPC 往返：IPC 悬挂时原生窗会在 splash_ready
+  // 兜底收束，HTML 层仍能按自己的时间轴播放
+  window.__appSplash?.begin()
+  // 兜底交棒推迟到下一帧：boot.js 的主路径在双 rAF 后发，这里不能让
+  // main.tsx 在启动层首帧之前就把原生窗撤掉
+  const sendHandoff = () => {
+    try {
+      void splashHandoff().catch(() => undefined)
+    } catch {
+      // 纯浏览器 dev（没有 Tauri IPC）时 invoke 可能同步抛错：忽略即可
     }
-    begun = true
-    window.__appSplash?.begin()
   }
-  try {
-    void splashHandoff()
-      .catch(() => undefined)
-      .finally(begin)
-  } catch {
-    // 纯浏览器 dev（没有 Tauri IPC）时 invoke 可能同步抛错：直接开 HTML 时间轴
-    begin()
+  if (typeof window.requestAnimationFrame === "function") {
+    window.requestAnimationFrame(sendHandoff)
+  } else {
+    window.setTimeout(sendHandoff, 0)
   }
-  window.setTimeout(begin, 600)
 }
 
 /**

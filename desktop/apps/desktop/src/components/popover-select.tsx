@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { Fragment, useState } from "react"
 import { ChevronDown } from "lucide-react"
 import { cn } from "cn"
 
@@ -7,6 +7,7 @@ import {
   Popover,
   PopoverContent,
   PopoverItem,
+  PopoverLabel,
   PopoverTrigger,
 } from "@workspace/ui/components/popover"
 
@@ -14,9 +15,11 @@ export type PopoverSelectOption<T extends string> = {
   value: T
   label: string
   desc?: string
+  /** 分组名（相同 group 的选项归到一组；undefined = 不分组、不显示组标题） */
+  group?: string
 }
 
-/** 下拉选择（设置行使用，选中后自动收起） */
+/** 下拉选择（设置行使用，选中后自动收起；可选按 group 渲染分组标题） */
 export function PopoverSelect<T extends string>({
   value,
   options,
@@ -59,27 +62,37 @@ export function PopoverSelect<T extends string>({
         }}
         className={cn("w-52 overscroll-contain", className)}
       >
-        {options.map((option) => {
+        {options.map((option, index) => {
           const active = option.value === value
+          // 分组标题只在进入新分组时出现；无 group 的选项重置分组，
+          // 避免「不配置 / 自定义」被上一组吞掉
+          const group =
+            option.group && option.group !== options[index - 1]?.group
+              ? option.group
+              : null
           return (
-            <PopoverItem
-              key={option.value}
-              active={active}
-              onClick={() => {
-                onChange(option.value)
-                setOpen(false)
-              }}
-            >
-              <span className="min-w-0 flex-1">
-                <span className="block text-text-1">{option.label}</span>
-                {option.desc ? (
-                  <span className="block text-label text-text-3">
-                    {option.desc}
-                  </span>
-                ) : null}
-              </span>
-              {active ? <CheckIcon /> : null}
-            </PopoverItem>
+            <Fragment key={option.value}>
+              {group ? (
+                <PopoverLabel className="shrink-0 first:pt-0">{group}</PopoverLabel>
+              ) : null}
+              <PopoverItem
+                active={active}
+                onClick={() => {
+                  onChange(option.value)
+                  setOpen(false)
+                }}
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block text-text-1">{option.label}</span>
+                  {option.desc ? (
+                    <span className="block text-label text-text-3">
+                      {option.desc}
+                    </span>
+                  ) : null}
+                </span>
+                {active ? <CheckIcon /> : null}
+              </PopoverItem>
+            </Fragment>
           )
         })}
       </PopoverContent>

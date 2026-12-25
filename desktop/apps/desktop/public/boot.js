@@ -12,8 +12,10 @@
  * 就绪早于入场结束时，收束等入场走完再开始；就绪晚于入场时，入场结束后进入
  * idle 循环（进度线往复 + 方印呼吸），直到 done()。
  *
- * 原生启动窗存在时（window.__FGC_NATIVE_SPLASH__），HTML 层只做静态兜底：
- * 不播两段动画，done() 立即淡出，避免和原生动画叠加。
+ * 原生启动窗存在时（window.__FGC_NATIVE_SPLASH__），HTML 层在第一帧后
+ * 立即接管并请求 splash_handoff：启动层是纯 HTML/CSS，不依赖主 bundle，
+ * 原生窗 220ms 淡出后由 HTML 时间轴继续，主 bundle 可以继续在后台装载。
+ * main.tsx 的 splash_handoff 保留为兜底（幂等）。
  */
 (function () {
   "use strict";
@@ -41,6 +43,26 @@
     } catch (error) {
       // 隐私模式 / 存储被禁用：按缺省值继续启动
       return null;
+    }
+  }
+
+  /**
+   * 直接走 Tauri IPC，不依赖 @tauri-apps/api 模块：
+   * 交棒必须早于主 bundle（React / App 模块图）完成加载。
+   */
+  function invokeRaw(command) {
+    var internals = window.__TAURI_INTERNALS__;
+    if (!internals || typeof internals.invoke !== "function") {
+      return false;
+    }
+    try {
+      var pending = internals.invoke(command);
+      if (pending && typeof pending.catch === "function") {
+        pending.catch(function () {});
+      }
+      return true;
+    } catch (error) {
+      return false;
     }
   }
 
@@ -88,16 +110,19 @@
     var entered = false;
     var stage2 = false;
     var startedAt = 0;
-    // 原生启动窗存在时，HTML 层先保持静态（被原生窗盖住）；主 bundle
-    // （src/main.tsx）调用 window.__appSplash.begin() 后再开始入场。
+    // HTML 时间轴是否已开始：第一帧后（或 main.tsx 先执行时）由 beginHtml()
+    // 置位。原生窗存在与否都不再等主 bundle —— 启动层是纯 HTML/CSS。
     var htmlStarted = false;
     var donePending = false;
+    // 原生交棒只发一次（main.tsx 也会发，Rust 侧幂等）
+    var handoffSent = false;
 
     // 诊断快照（不参与渲染）：需要时可在 WebView 控制台读取
     var debug = {
       nativeMode: nativeMode,
       htmlStarted: false,
       firstFrameMs: 0,
+      handoffSent: false,
       donePending: false,
     };
     window.__appSplashDebug = debug;
@@ -162,9 +187,34 @@
       leaveTimer = window.setTimeout(startLeave, STAGE2_MS + HOLD_MS);
     }
 
-    /** 主 bundle 已接管：HTML 层开始入场（液态方印 + 字标 + 进度线）。
-     *  nativeMode 下调用方（src/main.tsx）会先 invoke splash_handoff，
-     *  原生窗 220ms 淡出与这里的入场重叠。 */
+    /**
+     * 请求原生启动窗交棒（220ms 淡出）。启动层首帧即可发：
+     * Tauri 的 initialization script 早于页面脚本，正常情况下 IPC 已就绪；
+     * 极早期缺失时按 100ms 重试，最多 2s，期间 HTML 时间轴照常推进。
+     */
+    function requestNativeHandoff() {
+      if (handoffSent) {
+        return;
+      }
+      handoffSent = true;
+      debug.handoffSent = true;
+      var attempts = 0;
+      function send() {
+        if (invokeRaw("splash_handoff")) {
+          timing.nativeHandoffMs = Math.round(performance.now());
+          return;
+        }
+        attempts += 1;
+        if (attempts < 20 && !leaving && !failed) {
+          window.setTimeout(send, 100);
+        }
+      }
+      send();
+    }
+
+    /** HTML 层开始入场（液态方印 + 字标 + 进度线）。
+     *  nativeMode 下同时请求 splash_handoff，原生窗 220ms 淡出与入场重叠；
+     * 不再等 main.tsx —— 主 bundle 的模块图 / 依赖预打包可能比启动层慢得多。 */
     function beginHtml() {
       if (htmlStarted || leaving || failed) {
         return;
@@ -175,6 +225,7 @@
       // 从原生窗接过来时字标 / 进度提前入场，和原生窗的 220ms 淡出重叠
       if (nativeMode) {
         splash.classList.add("is-handoff");
+        requestNativeHandoff();
       }
       splash.classList.add("is-entering");
       startedAt = performance.now();
@@ -200,13 +251,9 @@
       if (failed || leaving) {
         return;
       }
-      if (nativeMode) {
-        // 原生窗盖住时先静态待命；主 bundle 的 begin() 会触发交棒
-        if (!htmlStarted) {
-          splash.classList.add("is-native");
-        }
-        return;
-      }
+      // 首帧就接管：原生窗存在时也立即开始 HTML 时间轴并请求交棒。
+      // 早先这里会等 main.tsx 的 begin()，dev 下依赖预打包 / 模块图转换
+      // 会让原生窗在原地停留数十秒。
       beginHtml();
     }
 
@@ -216,8 +263,9 @@
       }
       if (!htmlStarted) {
         if (nativeMode) {
-          // 正常路径下 src/main.tsx 早已调用 begin()；这里只做兜底：
-          // 主 bundle 没能接管时让位给原生窗，避免 HTML 层永久覆盖工作台
+          // 正常路径下第一帧的 enter() 早已 beginHtml；这里只做兜底：
+          // 首帧回调始终没跑（窗口被完全遮挡 / rAF 不回调）时直接淡出，
+          // 避免 HTML 层永久覆盖工作台
           if (!donePending) {
             donePending = true;
             debug.donePending = true;
@@ -326,16 +374,43 @@
       begin: beginHtml,
     };
 
-    // src/main.tsx 是模块脚本，可能先于 DOMContentLoaded 执行；它把交棒意图
-    // 写在 window 上，这里补一次 begin()，避免 HTML 层一直停在静态待命。
-    if (window.__appSplashBeginRequested) {
-      beginHtml();
+    // main.tsx 可能先于 DOMContentLoaded 执行，但它此时拿不到 __appSplash；
+    // 时间轴统一由上面的首帧回调启动（enter → beginHtml），不再提前交棒，
+    // 保证原生窗淡出时 HTML 启动层至少已经排过一帧。
+  }
+
+  /**
+   * boot.js 在 <head> 里同步执行，此时启动层 DOM 还没解析出来。
+   * 不能等 DOMContentLoaded：它会等所有模块脚本（main.tsx / App / CSS）执行完，
+   * dev 下依赖预打包或 Tailwind 首次编译可能把 DCL 推迟数十秒，原生窗就只能
+   * 一直停在原地。用 MutationObserver 在启动层节点一插入就初始化时间轴。
+   */
+  function startSplash() {
+    if (document.getElementById("app-splash-exit")) {
+      initSplash();
+      return;
+    }
+    if (typeof MutationObserver === "function") {
+      var observer = new MutationObserver(function () {
+        // 退出按钮是启动层最后一个节点：它出现时状态 / 进度 / 方印都已解析完
+        if (!document.getElementById("app-splash-exit")) {
+          return;
+        }
+        observer.disconnect();
+        initSplash();
+      });
+      observer.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+      });
+      return;
+    }
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", initSplash, { once: true });
+    } else {
+      initSplash();
     }
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", initSplash, { once: true });
-  } else {
-    initSplash();
-  }
+  startSplash();
 })();

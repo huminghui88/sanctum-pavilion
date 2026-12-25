@@ -127,6 +127,10 @@ import {
 } from "@/lib/context-usage"
 import { readStored, useLocalState } from "@/lib/local-store"
 import {
+  effectiveContextWindow,
+  effectiveMaxOutput,
+} from "@/lib/model-limits"
+import {
   isNoThinkLevel,
   resolveAutoThinking,
   THINKING_AUTO,
@@ -2345,8 +2349,8 @@ export function ChatView({
   // （锚点法：最近一次真实 usage 的 input + 该轮输出 + 之后新增的消息），
   // 接口未返回 usage 时按字符估算（界面显示 ~ 前缀）
   const contextInfo = React.useMemo(
-    () => computeContextUsage(messages, model?.contextWindow),
-    [messages, model?.contextWindow]
+    () => (model ? computeContextUsage(messages, effectiveContextWindow(model)) : null),
+    [messages, model]
   )
 
   /**
@@ -2517,7 +2521,7 @@ export function ChatView({
       []
     const targetContextInfo = computeContextUsage(
       targetMessages,
-      model.contextWindow
+      effectiveContextWindow(model)
     )
     /** 最近一条用户消息文本（自动思考强度解析用） */
     const lastUserTurnTextOf = (items: ChatTurn[]): string =>
@@ -2744,14 +2748,13 @@ export function ChatView({
         planMode: target.planMode,
         retrievalPlan: plan,
         workspaceRoots: target.workspaceRoots,
-        contextWindow: model.contextWindow,
-        maxOutput: model.maxOutput,
+        contextWindow: effectiveContextWindow(model),
+        maxOutput: effectiveMaxOutput(model),
         usedTokens: targetContextInfo?.used ?? 0,
         provider,
         model,
         thinking: resolvedThinking,
         reasoningMapping: model.reasoningMapping,
-        reasoningLevelMappings: model.reasoningLevelMappings,
         turns,
         skills: enabledSkills,
         todos: lastTodos,
@@ -3065,15 +3068,15 @@ export function ChatView({
     // 历史以当前已提交快照为准；压缩成功则用返回的计划消息（与手动发送同口径）
     let baseMessages = getSession(targetSessionId)?.messages ?? []
     try {
-      if (autoCompact && target.model.contextWindow) {
+      if (autoCompact) {
         const used =
-          computeContextUsage(baseMessages, target.model.contextWindow)?.used ?? 0
+          computeContextUsage(baseMessages, effectiveContextWindow(target.model))?.used ?? 0
         const projected = used + estimateTokens(item.text)
         const ratio = compactThresholdRatio(
-          target.model.contextWindow,
-          target.model.maxOutput
+          effectiveContextWindow(target.model),
+          effectiveMaxOutput(target.model)
         )
-        if (projected / target.model.contextWindow >= ratio) {
+        if (projected / effectiveContextWindow(target.model) >= ratio) {
           const compacted = await compactContext("auto", baseMessages, target)
           if (compacted) {
             baseMessages = compacted.messages
@@ -3163,8 +3166,8 @@ export function ChatView({
       const targetSessionId = target?.sessionId ?? sessionId
       const targetProvider = target?.provider ?? provider
       const targetModel = target?.model ?? model
-      const contextWindow = targetModel?.contextWindow
-      if (!contextWindow || contextWindow <= 0 || !targetProvider || !targetModel) {
+      const contextWindow = effectiveContextWindow(targetModel)
+      if (!targetProvider || !targetModel) {
         return null
       }
       if (compactingSessionsRef.current.has(targetSessionId)) {
@@ -3205,7 +3208,7 @@ export function ChatView({
           refillToastShownRef.current.delete(targetSessionId)
         } else {
           const thresholdPercent = Math.round(
-            compactThresholdRatio(contextWindow, targetModel.maxOutput) * 100
+            compactThresholdRatio(contextWindow, effectiveMaxOutput(targetModel)) * 100
           )
           toast(
             "info",
@@ -3215,7 +3218,7 @@ export function ChatView({
         }
         // 压缩后仍逼近窗口：保留内容以大附件 / 长回复为主，已无法再压——明确告知用户
         // （否则「压缩了为什么还是 100%」无从解释；阈值口径与触发判定同源）
-        const threshold = compactThresholdRatio(contextWindow, targetModel.maxOutput)
+        const threshold = compactThresholdRatio(contextWindow, effectiveMaxOutput(targetModel))
         if (plan.tokensAfter > 0 && plan.tokensAfter / contextWindow >= threshold) {
           toast(
             "warning",
@@ -3254,7 +3257,7 @@ export function ChatView({
       return
     }
     // 阈值扣减式（对标 ZCode）：窗口需给模型输出预留，小窗口按比例缩放
-    const thresholdRatio = compactThresholdRatio(contextInfo.total, model?.maxOutput)
+    const thresholdRatio = compactThresholdRatio(contextInfo.total, effectiveMaxOutput(model))
     if (contextInfo.used / contextInfo.total < thresholdRatio) {
       return
     }
@@ -3286,7 +3289,7 @@ export function ChatView({
     queueMicrotask(() => {
       void compactContext("auto")
     })
-  }, [autoCompact, busy, contextInfo, model?.maxOutput, messages, sessionId, compactContext, toast])
+  }, [autoCompact, busy, contextInfo, model, messages, sessionId, compactContext, toast])
 
   /** autoStart 消费守卫：同一会话只自动起轮一次（clearAutoStart 落盘前的重渲染中 autoStart 仍为 true） */
   const autoStartConsumedRef = React.useRef<string | null>(null)
@@ -3871,7 +3874,7 @@ export function ChatView({
       const plan = await compactContext("manual", undefined, target)
       if (plan) {
         baseMessages = plan.messages
-        usedTokens = computeContextUsage(baseMessages, model.contextWindow)?.used ?? 0
+        usedTokens = computeContextUsage(baseMessages, effectiveContextWindow(model))?.used ?? 0
       } else {
         toast(
           "info",
@@ -3903,9 +3906,12 @@ export function ChatView({
 
     // 发送前预检：本轮输入会让上下文越过阈值时，先自动压缩再发送（阈值扣减式，
     // 窗口需给模型输出预留——与轮末 autoCompact effect 同一判定口径）
-    if (autoCompact && model.contextWindow) {
+    if (autoCompact) {
       const projected = usedTokens + estimateTokens(outgoingText)
-      if (projected / model.contextWindow >= compactThresholdRatio(model.contextWindow, model.maxOutput)) {
+      if (
+        projected / effectiveContextWindow(model) >=
+        compactThresholdRatio(effectiveContextWindow(model), effectiveMaxOutput(model))
+      ) {
         const plan = await compactContext("auto", baseMessages, target)
         if (plan) {
           baseMessages = plan.messages
@@ -4835,7 +4841,10 @@ export function ChatView({
                     busy={busy}
                     onStop={stop}
                     contextInfo={contextInfo}
-                    thresholdRatio={compactThresholdRatio(model?.contextWindow, model?.maxOutput)}
+                    thresholdRatio={compactThresholdRatio(
+                      effectiveContextWindow(model),
+                      effectiveMaxOutput(model)
+                    )}
                     onCompactContext={() => {
                       void compactContext("manual")
                     }}

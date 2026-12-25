@@ -19,7 +19,7 @@ use serde_json::{json, Map, Value};
 pub const TITLE_MAX_INPUT_CHARS: usize = 1_200;
 /// 标题输出上限（字符）：方寸阁 B-12 要求 ≤16 字
 pub const TITLE_MAX_CHARS: usize = 16;
-/// 标题请求的推理注入档位名（复用每档映射机制注入「关闭思考」字段）
+/// 标题请求的推理注入档位名（把「关闭思考」字段当作统一映射原文注入，不使用无思考档）
 pub const TITLE_THINKING_LEVEL: &str = "title";
 
 /// 标题生成系统提示词（单一事实源：前端经 `agent_aux_request` 的
@@ -45,17 +45,14 @@ Title rules:
 - Return exactly one valid JSON object with no surrounding text: {"title":"..."}"#;
 
 /// 标题 sidecar 的思考关闭字段（对标 ZCode `auxiliaryModelOptions` 的裁剪版）：
-/// - 优先复用模型「每档独立映射」里的关闭档（`disabled` / `none` / `关闭` 等）；
-/// - 否则按单一映射模板的形态推导（`chat_template_kwargs` / `enable_thinking` / `thinking`）；
+/// - 按统一推理参数映射（reasoningMapping）的顶层字段形态推导关断字段
+///   （`chat_template_kwargs` / `enable_thinking` / `thinking`）；
 /// - 只给 `reasoning_effort` 或无法安全关闭的模型返回空，由调用方放大输出预算兜底。
 ///
 /// 经验口径（2026-12-21 实测本地 Qwen 私有部署）：`thinking.type=disabled` 与顶层
 /// `enable_thinking=false` 都会被忽略，真正生效的是
 /// `chat_template_kwargs.enable_thinking=false`；因此 Qwen 的 thinking 形态额外补上后者。
 pub fn title_reasoning_disable(model: &Value, api_format: &str) -> Map<String, Value> {
-    if let Some(fields) = disabled_level_mapping(model) {
-        return fields;
-    }
     let Some(raw) = model.get("reasoningMapping").and_then(Value::as_str) else {
         return Map::new();
     };
@@ -109,31 +106,15 @@ pub fn title_reasoning_disable(model: &Value, api_format: &str) -> Map<String, V
     Map::new()
 }
 
-/// 模型「每档独立映射」里是否有可复用的关闭档（键名按 reasoning.rs 同一口径归一）。
-fn disabled_level_mapping(model: &Value) -> Option<Map<String, Value>> {
-    let mappings = model.get("reasoningLevelMappings")?.as_object()?;
-    let (_, raw) = mappings
-        .iter()
-        .find(|(key, _)| crate::reasoning::is_no_think_level(key))?;
-    let fields = match raw {
-        Value::String(text) => serde_json::from_str::<Value>(text).ok()?,
-        other => other.clone(),
-    };
-    fields.as_object().cloned()
-}
-
-/// 标题请求的推理注入参数：把关闭字段包装成单档映射，复用 `reasoning_injection`。
-/// 返回 `(档位名, 每档映射)`；None = 没有可安全关闭的形态（不注入）。
-pub fn title_reasoning(model: &Value, api_format: &str) -> Option<(String, Value)> {
+/// 标题请求的推理注入参数：把关闭字段作为「统一映射原文」返回（档位名用
+/// [`TITLE_THINKING_LEVEL`]，不会命中无思考档），复用主链路同一套注入逻辑。
+/// None = 没有可安全关闭的形态（不注入）。
+pub fn title_reasoning(model: &Value, api_format: &str) -> Option<String> {
     let fields = title_reasoning_disable(model, api_format);
     if fields.is_empty() {
         return None;
     }
-    let raw = serde_json::to_string(&Value::Object(fields)).ok()?;
-    Some((
-        TITLE_THINKING_LEVEL.to_string(),
-        json!({ TITLE_THINKING_LEVEL: raw }),
-    ))
+    serde_json::to_string(&Value::Object(fields)).ok()
 }
 
 /// 归一化标题输入：折叠空白并截断到 1200 字符（按字符而非字节）。
@@ -376,31 +357,13 @@ mod tests {
     }
 
     #[test]
-    fn title_reasoning_reuses_disabled_level_mapping() {
-        let model = json!({
-            "modelId": "qwen-max",
-            "reasoningMapping": r#"{"enable_thinking":true}"#,
-            "reasoningLevelMappings": {
-                "disabled": r#"{"chat_template_kwargs":{"enable_thinking":false}}"#
-            }
-        });
-        let fields = title_reasoning_disable(&model, "chat-completions");
-        assert_eq!(fields["chat_template_kwargs"]["enable_thinking"], false);
-    }
-
-    #[test]
-    fn title_reasoning_wraps_disable_fields_as_single_level_mapping() {
+    fn title_reasoning_returns_disable_mapping() {
         let model = json!({
             "modelId": "qwen-max",
             "reasoningMapping": r#"{"enable_thinking":true}"#
         });
-        let (level, mapping) = title_reasoning(&model, "chat-completions").unwrap();
-        assert_eq!(level, TITLE_THINKING_LEVEL);
-        let raw = mapping
-            .get(TITLE_THINKING_LEVEL)
-            .and_then(Value::as_str)
-            .unwrap();
-        let parsed: Value = serde_json::from_str(raw).unwrap();
+        let mapping = title_reasoning(&model, "chat-completions").unwrap();
+        let parsed: Value = serde_json::from_str(&mapping).unwrap();
         assert_eq!(parsed["enable_thinking"], false);
     }
 
@@ -410,13 +373,9 @@ mod tests {
             "modelId": "Qwen3.8-Flash-Next-INT8",
             "reasoningMapping": r#"{"thinking":{"type":"enabled"},"reasoning_effort":"{{level}}"}"#
         });
-        let (level, mappings) = title_reasoning(&model, "chat-completions").unwrap();
-        let injection = crate::reasoning::build_injection(
-            &level,
-            &[],
-            mappings.as_object().unwrap(),
-            "",
-        );
+        let mapping = title_reasoning(&model, "chat-completions").unwrap();
+        let injection =
+            crate::reasoning::build_injection(TITLE_THINKING_LEVEL, &mapping);
         assert_eq!(injection.fields["thinking"]["type"], "disabled");
         assert_eq!(
             injection.fields["chat_template_kwargs"]["enable_thinking"],

@@ -1929,15 +1929,18 @@ async fn recover_context_exceeded(ctx: &mut TurnCtx<'_>, reactive: &mut Reactive
         return false;
     }
     reactive.attempted_current_step = true;
-    let Some(window) = ctx.input.context_window.filter(|window| *window > 0) else {
-        // 无窗口信息无法判定阈值（与前端 auto compact 同口径），只能直接失败
-        return false;
-    };
+    // 未配置窗口时按 128K 兜底（与前端 model-limits 同口径）
+    let window = crate::model_defaults::context_window_of(ctx.input.context_window);
     let pressure = pressure_tokens(&ctx.history, ctx.last_prompt_tokens);
 
-    if let Some((before, after, cleared)) =
-        compact::microcompact_history(&mut ctx.history, pressure, window, ctx.input.max_output)
-    {
+    let max_output =
+        crate::model_defaults::max_output_of(ctx.input.max_output.map(|value| value as i64)) as usize;
+    if let Some((before, after, cleared)) = compact::microcompact_history(
+        &mut ctx.history,
+        pressure,
+        window,
+        Some(max_output),
+    ) {
         emit_compact_step(ctx, "reactive", before, after, cleared);
         return true;
     }
@@ -2417,14 +2420,18 @@ pub(crate) async fn run_turn_with_sink(
         }
         // 轮内 token 压力检查（A-04/B-03 microcompact）：接近阈值（扣减输出预留，
         // 与前端 compactThresholdRatio 同公式）时先清旧工具结果全文（保留最近几组），
-        // 见效则免整轮压缩
-        if let Some(window) = input.context_window.filter(|window| *window > 0) {
-            let pressure = pressure_tokens(&ctx.history, ctx.last_prompt_tokens);
-            if let Some((before, after, cleared)) =
-                compact::microcompact_history(&mut ctx.history, pressure, window, input.max_output)
-            {
-                emit_compact_step(&mut ctx, "microcompact", before, after, cleared);
-            }
+        // 见效则免整轮压缩。窗口 / 输出未配置时按 128K / 64K 兜底。
+        let window = crate::model_defaults::context_window_of(input.context_window);
+        let max_output =
+            crate::model_defaults::max_output_of(input.max_output.map(|value| value as i64)) as usize;
+        let pressure = pressure_tokens(&ctx.history, ctx.last_prompt_tokens);
+        if let Some((before, after, cleared)) = compact::microcompact_history(
+            &mut ctx.history,
+            pressure,
+            window,
+            Some(max_output),
+        ) {
+            emit_compact_step(&mut ctx, "microcompact", before, after, cleared);
         }
         // token 预算提醒（B-09）：每次请求前把本轮累计消耗写成 `<total_tokens>`
         // 行放在历史末尾（只保留一条，替换上一版，不随步数累积）；首步尚无
@@ -2464,10 +2471,6 @@ pub(crate) async fn run_turn_with_sink(
             tools: specs,
             thinking: input.thinking.clone(),
             reasoning_mapping: input.reasoning_mapping.clone(),
-            reasoning_level_mappings: input
-                .reasoning_level_mappings
-                .clone()
-                .unwrap_or(Value::Null),
         };
         model_steps += 1;
         let first_step = model_steps == 1;

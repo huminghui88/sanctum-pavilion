@@ -20,6 +20,7 @@ import {
   Folder,
   FolderOpen,
   Globe,
+  GripVertical,
   Info,
   Loader2,
   Lock,
@@ -33,6 +34,7 @@ import {
   Scissors,
   Settings2,
   ShieldCheck,
+  Sparkles,
   Trash2,
   X,
   Zap,
@@ -80,7 +82,18 @@ import { Popover, PopoverContent, PopoverItem, PopoverTrigger } from "@workspace
 import { Switch } from "@workspace/ui/components/switch"
 import { fetchRemoteModels, testModelConnection } from "@/lib/model-service"
 import type { RemoteModel } from "@/lib/model-service"
-import { THINKING_PRESETS, thinkingPresetById } from "@/lib/model-thinking"
+import {
+  DEFAULT_CONTEXT_WINDOW,
+  DEFAULT_MAX_OUTPUT,
+  effectiveContextWindow,
+  usesDefaultContextWindow,
+} from "@/lib/model-limits"
+import {
+  renderReasoningMapping,
+  thinkingPresetById,
+  thinkingPresetGroups,
+  validateReasoningMapping,
+} from "@/lib/model-thinking"
 import { useWorkbench, type SettingsSectionId } from "@/lib/store"
 import {
   closeBehaviorState,
@@ -1419,8 +1432,17 @@ function ProviderDetail({
                     ) : null}
                   </div>
                   <CategoryBadge category={model.category} />
-                  {isGenerativeModel(model) && formatTokens(model.contextWindow) ? (
-                    <Badge>{formatTokens(model.contextWindow)}</Badge>
+                  {isGenerativeModel(model) ? (
+                    <Badge
+                      title={
+                        usesDefaultContextWindow(model)
+                          ? `未配置上下文窗口，按默认 ${formatTokens(DEFAULT_CONTEXT_WINDOW)} 生效`
+                          : "上下文窗口"
+                      }
+                    >
+                      {formatTokens(effectiveContextWindow(model))}
+                      {usesDefaultContextWindow(model) ? " · 默认" : ""}
+                    </Badge>
                   ) : null}
                   {model.category === "embedding" && model.dimensions ? (
                     <Badge>{model.dimensions} 维</Badge>
@@ -1743,7 +1765,8 @@ function SyncModelsDialog({
         <DialogBody className="gap-3">
           <p className="text-body-sm leading-relaxed text-text-2">
             从「{provider.name}
-           」获取远端模型列表，勾选要添加的模型（类别按命名自动推断；思考参数口径需在添加后进入编辑弹窗自行选择「思考配置」模板）；已在列表中的模型不会被覆盖。
+           」获取远端模型列表，勾选要添加的模型（类别按命名自动推断，端点返回的上下文 /
+           输出 / 输入模态会一并带入；思考参数口径需在添加后进入编辑弹窗自行选择「思考配置」模板）；已在列表中的模型不会被覆盖。
           </p>
           {loading ? (
             <div className="flex items-center justify-center gap-2 py-10 text-body-sm text-text-3">
@@ -1847,7 +1870,10 @@ function ModelDialog({
   const { addModel, updateModel } = useWorkbench()
   const { toast } = useToast()
   const [category, setCategory] = useState<ModelCategory>(config?.category ?? "llm")
-  const [smart, setSmart] = useState(mode === "edit" ? Boolean(config?.contextWindow) : true)
+  // 智能配置：新建默认开启；编辑时上下文与输出都为空视为交给默认口径
+  const [smart, setSmart] = useState(
+    mode === "edit" ? !config?.contextWindow && !config?.maxOutput : true
+  )
   const [modelId, setModelId] = useState(config?.modelId ?? "")
   const [contextWindow, setContextWindow] = useState(
     config?.contextWindow ? String(config.contextWindow) : ""
@@ -1860,8 +1886,7 @@ function ModelDialog({
       Boolean(
         config?.capabilities?.length ||
           config?.reasoningLevels?.length ||
-          config?.reasoningMapping ||
-          config?.reasoningLevelMappings
+          config?.reasoningMapping
       )
   )
   const [inputTypes, setInputTypes] = useState<string[]>(config?.inputTypes ?? ["text"])
@@ -1871,10 +1896,16 @@ function ModelDialog({
   )
   const [newLevel, setNewLevel] = useState("")
   const [mapping, setMapping] = useState(config?.reasoningMapping ?? "")
-  /** 每档独立映射草稿（档位 → JSON 原文；空串条目保存时剔除） */
-  const [levelMappings, setLevelMappings] = useState<Record<string, string>>(
-    config?.reasoningLevelMappings ?? {}
+  /** 映射预览使用的档位（点击档位切换） */
+  const [previewLevel, setPreviewLevel] = useState(config?.reasoningLevels?.[0] ?? "")
+  /** 双击档位后的内联改名草稿（index + 当前输入值） */
+  const [editingLevel, setEditingLevel] = useState<{ index: number; value: string } | null>(
+    null
   )
+  /** 原生 HTML5 拖拽排序状态（dragIndex 为拖起项，dragOverIndex 为落点高亮） */
+  const [dragIndex, setDragIndex] = useState<number | null>(null)
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null)
+  const [probing, setProbing] = useState(false)
   const [ocrLanguages, setOcrLanguages] = useState<OcrLanguage[]>(
     config?.ocrLanguages ?? ["中文", "英文"]
   )
@@ -1892,29 +1923,31 @@ function ModelDialog({
   /** 用户显式选择的思考配置模板（"" = 不配置；"custom" = 自定义；其余为家族预设 id） */
   const [thinkingTemplate, setThinkingTemplate] = useState(config?.thinkingTemplate ?? "")
 
-  /** 思考配置下拉选项：不配置 / 各家族预设 / 自定义（口径由用户自选，不按模型 ID 自动识别） */
+  /** 思考配置下拉：不配置 / 各家族预设（按映射 JSON 摘要分组）/ 自定义。
+   *  预设只显示家族名（口径备注在选中后展示于下拉下方），避免 15 条长说明把弹层挤满。 */
   const thinkingTemplateOptions: PopoverSelectOption<string>[] = [
     {
       value: "",
       label: "不配置（不支持思考）",
       desc: "不发送思考参数，聊天中不显示思考强度滑块",
     },
-    ...THINKING_PRESETS.map((preset) => ({
-      value: preset.family,
-      label: preset.label,
-      desc: preset.note,
-    })),
+    ...thinkingPresetGroups().flatMap(({ group, presets }) =>
+      presets.map((preset) => ({
+        value: preset.family,
+        label: preset.label,
+        group,
+      }))
+    ),
     { value: "custom", label: "自定义", desc: "手动维护下方推理等级与推理参数映射" },
   ]
 
-  /** 应用所选模板：预填档位与每档独立映射（disabled 档的关断字段由此保留）；
-   *  「不配置」清空，「自定义」保留现有编辑内容 */
+  /** 应用所选模板：只填「档位表 + 一份统一映射」；「不配置」清空，「自定义」保留编辑内容 */
   const applyThinkingTemplate = (family: string) => {
     setThinkingTemplate(family)
     if (!family) {
       setReasoningLevels([])
       setMapping("")
-      setLevelMappings({})
+      setPreviewLevel("")
       toast("info", "已清空思考配置", "该模型将不发送思考参数，聊天中不显示思考强度滑块")
       return
     }
@@ -1925,18 +1958,123 @@ function ModelDialog({
     if (!preset) {
       return
     }
-    setReasoningLevels(preset.levels.map((level) => level.value))
-    const mappings: Record<string, string> = {}
-    for (const level of preset.levels) {
-      mappings[level.value] = level.mapping
-    }
-    setLevelMappings(mappings)
-    setMapping(preset.levels[preset.levels.length - 1]?.mapping ?? "")
+    setReasoningLevels([...preset.levels])
+    setMapping(preset.mapping)
+    setPreviewLevel(preset.levels[0] ?? "")
     toast(
       "success",
       "已应用思考配置模板",
-      `「${preset.label}」的档位与每档独立映射已填入（映射含 {{level}} 占位符，请求时替换为所选档位）`
+      `「${preset.label}」的档位与统一映射已填入（{{level}} 在请求时替换为档位原文）`
     )
+  }
+
+  /** 移动档位（拖拽排序与 Alt+方向键共用） */
+  const moveLevel = (from: number, to: number) => {
+    if (from === to) {
+      return
+    }
+    setReasoningLevels((current) => {
+      if (from < 0 || from >= current.length || to < 0 || to >= current.length) {
+        return current
+      }
+      const next = [...current]
+      const [item] = next.splice(from, 1)
+      next.splice(to, 0, item)
+      return next
+    })
+  }
+
+  /** 档位重名判定（大小写不敏感；改名时忽略自身） */
+  const isDuplicateLevel = (value: string, ignoreIndex?: number) =>
+    reasoningLevels.some(
+      (level, index) => index !== ignoreIndex && level.toLowerCase() === value.toLowerCase()
+    )
+
+  /** 提交双击改名：档位名就是 {{level}} 的参数值 */
+  const commitLevelEdit = () => {
+    if (!editingLevel) {
+      return
+    }
+    const value = editingLevel.value.trim()
+    const index = editingLevel.index
+    const previous = reasoningLevels[index]
+    setEditingLevel(null)
+    if (!value) {
+      return
+    }
+    if (isDuplicateLevel(value, index)) {
+      toast("danger", "档位重复", `「${value}」已存在于推理等级中，请换一个取值`)
+      return
+    }
+    setReasoningLevels((current) => current.map((level, i) => (i === index ? value : level)))
+    setPreviewLevel((current) => (current === previous ? value : current))
+  }
+
+  /** 追加档位（回车；重复值拦截） */
+  const addLevel = () => {
+    const value = newLevel.trim()
+    if (!value) {
+      return
+    }
+    if (isDuplicateLevel(value)) {
+      toast("danger", "档位重复", `「${value}」已在推理等级中`)
+      return
+    }
+    setReasoningLevels((current) => [...current, value])
+    setNewLevel("")
+  }
+
+  /** 智能配置：从端点 /models 尽力补全上下文、输出与输入模态 */
+  const probeCapabilities = async () => {
+    const targetId = modelId.trim()
+    if (!targetId) {
+      toast("info", "先填写模型 ID", "识别端点能力需要先确定要匹配的模型")
+      return
+    }
+    setProbing(true)
+    try {
+      const remote = await fetchRemoteModels(provider)
+      const matched = remote.find(
+        (item) => item.modelId.toLowerCase() === targetId.toLowerCase()
+      )
+      if (!matched) {
+        toast(
+          "warning",
+          "端点未返回该模型",
+          "无法识别能力信息，将按默认 128K 上下文 / 64K 输出生效"
+        )
+        return
+      }
+      const found: string[] = []
+      if (matched.contextWindow) {
+        setContextWindow(String(matched.contextWindow))
+        found.push(`上下文 ${formatTokens(matched.contextWindow)}`)
+      }
+      if (matched.maxOutput) {
+        setMaxOutput(String(matched.maxOutput))
+        found.push(`输出 ${formatTokens(matched.maxOutput)}`)
+      }
+      if (matched.inputTypes?.length) {
+        setInputTypes(matched.inputTypes)
+      }
+      if (found.length === 0) {
+        toast(
+          "warning",
+          "端点未提供能力字段",
+          "将按默认 128K 上下文 / 64K 输出生效，可关闭智能配置手动填写"
+        )
+        return
+      }
+      toast("success", "已从端点补全能力", `「${matched.modelId}」：${found.join(" · ")}`)
+    } catch (error) {
+      toast(
+        "warning",
+        "识别失败",
+        error instanceof Error ? error.message : "端点暂不可达，仍按默认 128K / 64K 生效"
+      )
+    } finally {
+      setProbing(false)
+    }
   }
 
   /** 当前选中模板的口径说明 */
@@ -1978,33 +2116,23 @@ function ModelDialog({
     if (!trimmed) {
       return
     }
-    // 每档独立映射的 JSON 校验（坏档位映射会导致请求参数被静默丢弃，保存前拦截）
-    const validMappings: Record<string, string> = {}
-    for (const [level, raw] of Object.entries(levelMappings)) {
-      const text = raw.trim()
-      if (!text) {
-        continue
-      }
-      try {
-        const parsed = JSON.parse(text) as unknown
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          toast("danger", `档位「${level}」的映射不是 JSON 对象`, "请填写形如 { \"thinking\": { … } } 的对象，或清空该档走统一映射")
-          return
-        }
-        validMappings[level] = text
-      } catch {
-        toast("danger", `档位「${level}」的映射不是合法 JSON`, "请修正该档的映射 JSON，或清空该档走统一映射")
-        return
-      }
+    // 档位表校验：重复档位会让 {{level}} 渲染歧义，保存前拦截
+    if (new Set(reasoningLevels.map((level) => level.toLowerCase())).size !== reasoningLevels.length) {
+      toast("danger", "推理等级存在重复档位", "请修改或删除重复的档位后再保存")
+      return
     }
-    // 统一映射模板同样校验（留空 = 不注入；坏 JSON 后端会跳过注入）
-    if (mapping.trim()) {
-      try {
-        JSON.parse(mapping)
-      } catch {
-        toast("danger", "推理参数映射不是合法 JSON", "请修正映射 JSON，或清空后逐档在「每档独立映射」中配置")
-        return
-      }
+    // 统一映射校验：对每个档位渲染 {{level}} 后必须是 JSON 对象
+    // （档位名可能渲染出非法 JSON，例如布尔模板配了中文档位）
+    const mappingError = validateReasoningMapping(mapping, reasoningLevels)
+    if (mappingError) {
+      toast(
+        "danger",
+        mappingError.level
+          ? `档位「${mappingError.level}」的映射${mappingError.error}`
+          : `推理参数映射${mappingError.error}`,
+        "统一映射对每个档位渲染 {{level}} 后必须是 JSON 对象；请调整映射模板或档位名"
+      )
+      return
     }
     // 按类别组装参数组，避免跨类别脏数据
     const base: Omit<ModelConfig, "id"> = {
@@ -2016,14 +2144,13 @@ function ModelDialog({
     const draft: Omit<ModelConfig, "id"> = isGenerative
       ? {
           ...base,
+          // 智能配置未识别到真实值时留空，由运行时按 128K / 64K 兜底生效
           contextWindow: contextWindow ? Number(contextWindow) : undefined,
           maxOutput: maxOutput ? Number(maxOutput) : undefined,
           inputTypes: (inputTypes.length > 0 ? inputTypes : ["text"]) as ModelConfig["inputTypes"],
           capabilities: capabilities as ModelConfig["capabilities"],
           reasoningLevels,
-          reasoningLevelMappings:
-            Object.keys(validMappings).length > 0 ? validMappings : undefined,
-          reasoningMapping: mapping || undefined,
+          reasoningMapping: mapping.trim() || undefined,
           thinkingTemplate: thinkingTemplate || undefined,
         }
       : category === "ocr"
@@ -2054,6 +2181,28 @@ function ModelDialog({
     }
     onClose()
   }
+
+  /** 映射预览：优先跟随选中的档位，档位被删/改名时回退首档 */
+  const activePreviewLevel =
+    previewLevel && reasoningLevels.includes(previewLevel)
+      ? previewLevel
+      : (reasoningLevels[0] ?? "")
+  const previewText = mapping.trim()
+    ? renderReasoningMapping(mapping, activePreviewLevel)
+    : ""
+  const previewError = (() => {
+    if (!previewText) {
+      return null
+    }
+    try {
+      const parsed = JSON.parse(previewText) as unknown
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? null
+        : "不是 JSON 对象"
+    } catch {
+      return "不是合法 JSON"
+    }
+  })()
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -2091,21 +2240,43 @@ function ModelDialog({
             </p>
           </div>
 
-          {/* 智能配置（仅生成类） */}
+          {/* 智能配置（仅生成类）：按端点能力补全；未识别时 128K / 64K 运行时兜底 */}
           {isGenerative ? (
-            <div className="flex items-center gap-2.5">
-              <span className="text-body-sm font-bold text-text-1">智能配置</span>
-              <span className="grid size-4 place-items-center rounded-full border border-border text-caption text-text-3">
-                ?
-              </span>
-              <Switch
-                checked={smart}
-                onCheckedChange={setSmart}
-                aria-label="智能配置"
-              />
-              <span className="text-body-sm text-text-3">
-                {smart ? "根据模型 ID 自动补全上下文与能力（Tauri 阶段接入）" : "手动填写下方配置"}
-              </span>
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center gap-2.5">
+                <span className="text-body-sm font-bold text-text-1">智能配置</span>
+                <span
+                  className="grid size-4 place-items-center rounded-full border border-border text-caption text-text-3"
+                  title="端点 /models 返回能力字段时自动补全；未返回时按默认口径生效"
+                >
+                  ?
+                </span>
+                <Switch checked={smart} onCheckedChange={setSmart} aria-label="智能配置" />
+                <span className="text-body-sm text-text-3">
+                  {smart ? "按端点能力自动补全上下文与输出" : "手动填写下方上下文与输出"}
+                </span>
+                {smart ? (
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    className="ml-auto"
+                    disabled={probing || !modelId.trim()}
+                    onClick={() => void probeCapabilities()}
+                  >
+                    {probing ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="size-3.5" />
+                    )}
+                    从端点识别
+                  </Button>
+                ) : null}
+              </div>
+              <p className="text-label leading-relaxed text-text-3">
+                {smart
+                  ? `未识别到能力时，上下文按默认 128K（${DEFAULT_CONTEXT_WINDOW}）、输出按默认 64K（${DEFAULT_MAX_OUTPUT}）生效；识别到的真实值随模型保存。`
+                  : "手动模式：留空同样按默认 128K 上下文 / 64K 输出生效。"}
+              </p>
             </div>
           ) : null}
 
@@ -2126,16 +2297,34 @@ function ModelDialog({
                 <Input
                   value={contextWindow}
                   onChange={(event) => setContextWindow(event.target.value)}
-                  placeholder="如 64000"
-                      />
+                  readOnly={smart}
+                  title={
+                    smart
+                      ? "智能配置开启：点「从端点识别」补全，未识别时按默认 128K 生效"
+                      : undefined
+                  }
+                  placeholder={
+                    smart ? `默认 ${formatTokens(DEFAULT_CONTEXT_WINDOW)}` : "如 64000"
+                  }
+                  className={smart ? "opacity-70" : undefined}
+                />
               </div>
               <div className="flex flex-col gap-1.5">
                 <span className="text-body-sm font-semibold text-text-2">最大输出 Token</span>
                 <Input
                   value={maxOutput}
                   onChange={(event) => setMaxOutput(event.target.value)}
-                  placeholder="如 32000"
-                      />
+                  readOnly={smart}
+                  title={
+                    smart
+                      ? "智能配置开启：点「从端点识别」补全，未识别时按默认 64K 生效"
+                      : undefined
+                  }
+                  placeholder={
+                    smart ? `默认 ${formatTokens(DEFAULT_MAX_OUTPUT)}` : "如 32000"
+                  }
+                  className={smart ? "opacity-70" : undefined}
+                />
               </div>
             </div>
           ) : null}
@@ -2212,14 +2401,14 @@ function ModelDialog({
                 </div>
               </div>
 
-              {/* 思考配置：用户显式选择参数口径（不再按模型 ID 自动识别） */}
+              {/* 思考配置：用户显式选择参数口径；选项按映射 JSON 摘要分组 */}
               <div className="flex flex-col gap-1.5">
                 <span className="text-body-sm font-semibold text-text-2">思考配置</span>
                 <PopoverSelect
                   value={thinkingTemplate}
                   options={thinkingTemplateOptions}
                   onChange={applyThinkingTemplate}
-                  className="w-full"
+                  className="w-80"
                   triggerClassName="w-full"
                 />
                 <p className="text-label leading-relaxed text-text-3">
@@ -2227,40 +2416,128 @@ function ModelDialog({
                 </p>
               </div>
 
-              {/* 推理等级 */}
+              {/* 推理等级：拖拽排序 / 双击改名（档位名即 {{level}} 的参数值） */}
               <div className="flex flex-col gap-1.5">
                 <span className="text-body-sm font-semibold text-text-2">
                   推理等级（从低到高）
                 </span>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {reasoningLevels.map((level, index) => (
-                    <span
-                      key={`${level}-${index}`}
-                      className="flex items-center gap-1 rounded-lg border border-border bg-surface-tint px-2 py-1 text-body-sm text-text-1"
-                    >
-                      {level}
-                      <button
-                        type="button"
-                        aria-label={`移除推理等级 ${level}`}
-                        onClick={() => {
-                          setReasoningLevels((current) =>
-                            current.filter((_, i) => i !== index)
-                          )
+                  {reasoningLevels.map((level, index) => {
+                    const editing = editingLevel?.index === index
+                    return (
+                      <span
+                        key={`${level}-${index}`}
+                        draggable={!editing}
+                        onDragStart={(event) => {
+                          setDragIndex(index)
+                          event.dataTransfer.effectAllowed = "move"
+                          event.dataTransfer.setData("text/plain", level)
                         }}
-                        className="cursor-pointer text-text-3 transition-colors hover:text-status-danger"
+                        onDragOver={(event) => {
+                          if (dragIndex === null) {
+                            return
+                          }
+                          event.preventDefault()
+                          event.dataTransfer.dropEffect = "move"
+                          setDragOverIndex(index)
+                        }}
+                        onDragLeave={() =>
+                          setDragOverIndex((current) => (current === index ? null : current))
+                        }
+                        onDrop={(event) => {
+                          event.preventDefault()
+                          if (dragIndex !== null) {
+                            moveLevel(dragIndex, index)
+                          }
+                          setDragIndex(null)
+                          setDragOverIndex(null)
+                        }}
+                        onDragEnd={() => {
+                          setDragIndex(null)
+                          setDragOverIndex(null)
+                        }}
+                        onClick={() => setPreviewLevel(level)}
+                        onDoubleClick={() => {
+                          if (!editing) {
+                            setEditingLevel({ index, value: level })
+                          }
+                        }}
+                        onKeyDown={(event) => {
+                          if (editing) {
+                            return
+                          }
+                          if (event.altKey && event.key === "ArrowLeft") {
+                            event.preventDefault()
+                            moveLevel(index, index - 1)
+                          }
+                          if (event.altKey && event.key === "ArrowRight") {
+                            event.preventDefault()
+                            moveLevel(index, index + 1)
+                          }
+                        }}
+                        tabIndex={0}
+                        title="拖拽调整顺序；双击修改参数值（Alt+←/→ 也可移动）"
+                        className={cn(
+                          "flex cursor-grab items-center gap-1 rounded-lg border bg-surface-tint px-2 py-1 text-body-sm text-text-1 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          activePreviewLevel === level
+                            ? "border-border-strong"
+                            : "border-border",
+                          dragOverIndex === index &&
+                            dragIndex !== null &&
+                            dragIndex !== index &&
+                            "ring-2 ring-ring",
+                          dragIndex === index && "opacity-50"
+                        )}
                       >
-                        ×
-                      </button>
-                    </span>
-                  ))}
+                        <GripVertical className="size-3 shrink-0 text-text-3" />
+                        {editing ? (
+                          <input
+                            autoFocus
+                            value={editingLevel.value}
+                            onChange={(event) =>
+                              setEditingLevel({ index, value: event.target.value })
+                            }
+                            onBlur={commitLevelEdit}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                event.preventDefault()
+                                commitLevelEdit()
+                              }
+                              if (event.key === "Escape") {
+                                event.preventDefault()
+                                setEditingLevel(null)
+                              }
+                            }}
+                            aria-label={`修改档位 ${level} 的参数值`}
+                            className="h-6 w-20 rounded-sm border border-border-strong bg-surface-sunken px-1 text-body-sm text-text-1 outline-none"
+                          />
+                        ) : (
+                          <span>{level}</span>
+                        )}
+                        <button
+                          type="button"
+                          draggable={false}
+                          aria-label={`移除推理等级 ${level}`}
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            setReasoningLevels((current) =>
+                              current.filter((_, i) => i !== index)
+                            )
+                          }}
+                          className="cursor-pointer text-text-3 transition-colors hover:text-status-danger"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    )
+                  })}
                   <input
                     value={newLevel}
                     onChange={(event) => setNewLevel(event.target.value)}
                     onKeyDown={(event) => {
-                      if (event.key === "Enter" && newLevel.trim()) {
-                        const value = newLevel.trim()
-                        setReasoningLevels((current) => [...current, value])
-                        setNewLevel("")
+                      if (event.key === "Enter") {
+                        event.preventDefault()
+                        addLevel()
                       }
                     }}
                     placeholder="输入等级，回车添加"
@@ -2268,62 +2545,11 @@ function ModelDialog({
                   />
                 </div>
                 <p className="text-label leading-relaxed text-text-3">
-                  设置聊天时可选择的推理等级，必须按推理强度从低到高排列。
+                  拖拽调整顺序，双击档位名修改参数值（即映射中 {"{{level}}"} 的取值）；必须按推理强度从低到高排列。
                 </p>
               </div>
 
-              {/* 每档独立映射（优先于统一映射；关闭档的显式关断字段必须在这里配置） */}
-              {reasoningLevels.length > 0 ? (
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-body-sm font-semibold text-text-2">
-                    每档独立映射
-                  </span>
-                  <div className="flex flex-col gap-1.5">
-                    {reasoningLevels.map((level) => (
-                      <div key={level} className="flex items-center gap-2">
-                        <span className="w-24 shrink-0 truncate text-label text-text-2">
-                          {level}
-                        </span>
-                        <input
-                          value={levelMappings[level] ?? ""}
-                          onChange={(event) =>
-                            setLevelMappings((current) => ({
-                              ...current,
-                              [level]: event.target.value,
-                            }))
-                          }
-                          placeholder='{"thinking":{"type":"disabled"}}（留空走统一映射 / 不注入）'
-                          className="field-surface h-8 flex-1 rounded-lg px-2.5 font-mono text-label text-text-1 outline-none placeholder:text-text-3"
-                          aria-label={`档位 ${level} 的推理参数映射`}
-                        />
-                        {levelMappings[level] ? (
-                          <button
-                            type="button"
-                            aria-label={`清空档位 ${level} 的映射`}
-                            onClick={() =>
-                              setLevelMappings((current) => {
-                                const next = { ...current }
-                                delete next[level]
-                                return next
-                              })
-                            }
-                            className="cursor-pointer text-label text-text-3 transition-colors hover:text-status-danger"
-                          >
-                            清空
-                          </button>
-                        ) : null}
-                      </div>
-                    ))}
-                  </div>
-                  <p className="text-label leading-relaxed text-text-3">
-                    每档一条 JSON（支持 {"{{level}}"} 占位符），命中优先注入。思考默认开启的模型（GLM / Qwen /
-                    DeepSeek 等）必须在关闭档写显式关断字段（如 {"{"}"thinking":{"{"}"type":"disabled"{"}"}{"}"}）——
-                    仅「不注入」是关不掉思考的。
-                  </p>
-                </div>
-              ) : null}
-
-              {/* 推理参数映射（统一模板回退：mappings 缺该档时按占位符渲染） */}
+              {/* 推理参数映射（唯一映射：所有档位共用一份模板） */}
               <div className="flex flex-col gap-1.5">
                 <span className="text-body-sm font-semibold text-text-2">
                   推理参数映射（统一回退）
@@ -2335,9 +2561,23 @@ function ModelDialog({
                   className="field-surface min-h-20 w-full rounded-lg p-3 font-mono text-body-sm leading-relaxed text-text-1 outline-none placeholder:text-text-3"
                 />
                 <p className="text-label leading-relaxed text-text-3">
-                  所有档位共用这一份映射（JSON，会覆盖同名字段）；{"{{level}}"} 占位符在请求时替换为所选档位原文。
-                  档位在上方「每档独立映射」中命中时优先用独立映射；「无思考」档且无独立映射时不注入，由模型走默认行为。
+                  所有档位共用这一份映射（JSON，会覆盖请求体同名字段）；{"{{level}}"}{" "}
+                  在请求时替换为所选档位原文；「无思考」档（disabled / off / none 等）不注入，由模型走默认行为。
                 </p>
+                <div className="flex flex-col gap-1 rounded-lg bg-surface-sunken px-3 py-2">
+                  <span className="text-caption text-text-3">
+                    请求预览
+                    {activePreviewLevel ? `（档位 ${activePreviewLevel}）` : ""}
+                  </span>
+                  <code className="break-all font-mono text-label leading-relaxed text-text-2">
+                    {previewText || "（空映射 = 不注入思考参数）"}
+                  </code>
+                  {previewError ? (
+                    <span className="text-label text-status-danger">
+                      渲染结果{previewError}
+                    </span>
+                  ) : null}
+                </div>
               </div>
             </div>
           ) : null}
@@ -2477,6 +2717,9 @@ function ModelDialog({
             type="button"
             onClick={() => {
               setCategory(config?.category ?? "llm")
+              setSmart(
+                mode === "edit" ? !config?.contextWindow && !config?.maxOutput : true
+              )
               setModelId(config?.modelId ?? "")
               setContextWindow(config?.contextWindow ? String(config.contextWindow) : "")
               setMaxOutput(config?.maxOutput ? String(config.maxOutput) : "")
@@ -2485,7 +2728,11 @@ function ModelDialog({
               setReasoningLevels(config?.reasoningLevels ?? [])
               setThinkingTemplate(config?.thinkingTemplate ?? "")
               setMapping(config?.reasoningMapping ?? "")
-              setLevelMappings(config?.reasoningLevelMappings ?? {})
+              setNewLevel("")
+              setEditingLevel(null)
+              setPreviewLevel(config?.reasoningLevels?.[0] ?? "")
+              setDragIndex(null)
+              setDragOverIndex(null)
               setOcrLanguages(config?.ocrLanguages ?? ["中文", "英文"])
               setEmbeddingModality(config?.embeddingModality ?? "text")
               setDimensions(config?.dimensions ? String(config.dimensions) : "")

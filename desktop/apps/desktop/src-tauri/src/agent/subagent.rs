@@ -590,7 +590,6 @@ impl SubagentTask {
             model: base.model.clone(),
             thinking: base.thinking.clone(),
             reasoning_mapping: base.reasoning_mapping.clone(),
-            reasoning_level_mappings: base.reasoning_level_mappings.clone(),
             turns: vec![json!({ "role": "user", "content": message })],
             skills: base.skills.clone(),
             todos: Vec::new(),
@@ -1607,31 +1606,27 @@ fn build_child_input(
                 Some(over.provider.clone()),
                 Some(over.model.clone()),
                 over.thinking.clone(),
-                context_window,
-                max_output,
+                // 覆盖模型未配置窗口 / 输出时按 128K / 64K 兜底（不继承父模型口径）
+                crate::model_defaults::context_window_of(context_window),
+                crate::model_defaults::max_output_of(max_output.map(|value| value as i64)) as usize,
             )
         }
         None => (
             parent.provider.clone(),
             parent.model.clone(),
             parent.thinking.clone(),
-            parent.context_window,
-            parent.max_output,
+            crate::model_defaults::context_window_of(parent.context_window),
+            crate::model_defaults::max_output_of(parent.max_output.map(|value| value as i64)) as usize,
         ),
     };
-    let (reasoning_mapping, reasoning_level_mappings) = match model_override {
-        Some(over) => (
-            over.model
-                .get("reasoningMapping")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            over.model.get("reasoningLevelMappings").cloned(),
-        ),
-        None => (
-            parent.reasoning_mapping.clone(),
-            parent.reasoning_level_mappings.clone(),
-        ),
+    let reasoning_mapping = match model_override {
+        Some(over) => over
+            .model
+            .get("reasoningMapping")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        None => parent.reasoning_mapping.clone(),
     };
     AgentRunInput {
         session_id: parent.session_id.clone(),
@@ -1641,14 +1636,13 @@ fn build_child_input(
         plan_mode: parent.plan_mode,
         retrieval_plan: parent.retrieval_plan.clone(),
         workspace_roots: parent.workspace_roots.clone(),
-        context_window,
-        max_output,
+        context_window: Some(context_window),
+        max_output: Some(max_output),
         used_tokens: 0,
         provider,
         model,
         thinking,
         reasoning_mapping,
-        reasoning_level_mappings,
         turns: vec![json!({ "role": "user", "content": prompt })],
         skills: parent.skills.clone(),
         todos: Vec::new(),
@@ -2489,8 +2483,7 @@ mod tests {
         let over = ModelOverride {
             provider: json!({ "id": "p1" }),
             model: json!({ "id": "m1", "contextWindow": 32000, "maxOutput": 2048,
-                           "reasoningMapping": "{\"x\": \"{{level}}\"}",
-                           "reasoningLevelMappings": { "high": "{\"y\": 1}" } }),
+                           "reasoningMapping": "{\"x\": \"{{level}}\"}" }),
             thinking: "high".to_string(),
         };
         let child = build_child_input(&parent, "只读调研", "sub-1-2", Some(&over));
@@ -2516,12 +2509,17 @@ mod tests {
         assert_eq!(child.max_output, Some(2048));
         assert_eq!(
             child.reasoning_mapping, "{\"x\": \"{{level}}\"}",
-            "推理映射随模型"
+            "统一推理映射随模型"
         );
-        assert_eq!(
-            child.reasoning_level_mappings,
-            Some(json!({ "high": "{\"y\": 1}" })),
-            "每档独立映射随模型"
-        );
+
+        // 覆盖模型未配置能力 → 按默认 128K / 64K 生效（不继承父模型）
+        let bare = ModelOverride {
+            provider: json!({ "id": "p2" }),
+            model: json!({ "id": "m2" }),
+            thinking: String::new(),
+        };
+        let child = build_child_input(&parent, "只读调研", "sub-1-3", Some(&bare));
+        assert_eq!(child.context_window, Some(128_000));
+        assert_eq!(child.max_output, Some(64_000));
     }
 }

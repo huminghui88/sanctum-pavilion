@@ -10,9 +10,10 @@
 //! （原「`db_load_all` 跳过出厂预设」的 `guard/protect` 分支已随出厂供应商 / 模型
 //! 预设的移除而删除，2026-12-23：初始状态不再播种任何供应商。）
 //!
-//! 纪律：API Key 永不落明文（只记末四位）；`reasoningLevelMappings` 属已废弃
-//! 字段、`category / inputTypes / capabilities / reasoningLevels` 为前端
-//! `normalizeProvider` 补齐的默认值——均不参与 diff，避免升级首启产生噪声。
+//! 纪律：API Key 永不落明文（只记末四位）；已移除的旧版每档独立映射
+//! （`reasoningLevelMappings`）不参与 diff，`category / inputTypes / capabilities /
+//! reasoningLevels` 为前端 `normalizeProvider` 补齐的默认值——均不参与 diff，
+//! 避免升级首启产生噪声。
 
 use std::collections::HashMap;
 
@@ -279,7 +280,7 @@ fn model_changes(prev: &Value, next: &Value, provider: &str, drafts: &mut Vec<Au
     }
 }
 
-/// 需要留痕的模型字段（`id` 作为匹配键，`reasoningLevelMappings` 已废弃不入表）
+/// 需要留痕的模型字段（`id` 作为匹配键；已移除的每档独立映射不入表）
 const MODEL_FIELDS: &[(&str, &str)] = &[
     ("modelId", "模型 ID"),
     ("category", "类别"),

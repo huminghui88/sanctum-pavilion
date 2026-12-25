@@ -24,6 +24,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { createLocalMessage, estimateTokens } from "@/lib/chat-service"
 import { buildTurns } from "@/lib/context-usage"
 import { nextId } from "@/lib/local-store"
+import { effectiveContextWindow, effectiveMaxOutput } from "@/lib/model-limits"
 import { notifyTurnFinished } from "@/lib/notifications"
 import { runAgentFlow } from "@/lib/process-flow/agent-ipc"
 import { useProcessFlow } from "@/lib/process-flow/store"
@@ -275,14 +276,13 @@ export function AutomationRunner({ children }: { children: React.ReactNode }) {
           workspaceRoots: (project?.folders ?? [])
             .map((folder) => folder.path)
             .filter((path) => path.trim().length > 0),
-          contextWindow: target.model.contextWindow,
-          maxOutput: target.model.maxOutput,
+          contextWindow: effectiveContextWindow(target.model),
+          maxOutput: effectiveMaxOutput(target.model),
           usedTokens: 0,
           provider: target.provider,
           model: target.model,
           thinking,
           reasoningMapping: target.model.reasoningMapping,
-          reasoningLevelMappings: target.model.reasoningLevelMappings,
           turns: buildTurns([], automation.prompt, []),
           skills: enabledSkills,
           todos: [],

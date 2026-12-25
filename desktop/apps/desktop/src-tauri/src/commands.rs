@@ -2195,10 +2195,9 @@ pub async fn agent_aux_request(
             .and_then(Value::as_str)
             .unwrap_or("chat-completions");
         let reasoning = agent::title::title_reasoning(&model, api_format)
-            .map(|(thinking, level_mappings)| net::AuxReasoning {
-                thinking,
-                mapping: String::new(),
-                level_mappings,
+            .map(|mapping| net::AuxReasoning {
+                thinking: agent::title::TITLE_THINKING_LEVEL.to_string(),
+                mapping,
             })
             .unwrap_or_default();
         (Some(max_output_tokens.unwrap_or(1_024)), reasoning)

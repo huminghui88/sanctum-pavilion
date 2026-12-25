@@ -449,10 +449,7 @@ export type ModelConfig = {
   capabilities?: ModelCapability[]
   /** 可选推理等级（从低到高） */
   reasoningLevels?: string[]
-  /** 每档独立映射（档位 → JSON 原文，支持 {{level}} 占位符）；disabled 等关闭档
-   *  的显式关断字段由此注入（思考默认开启的模型靠它才能真正关闭思考） */
-  reasoningLevelMappings?: Record<string, string>
-  /** 推理参数映射（单一模板回退：mappings 缺该档时按 {{level}} 占位符渲染，「无思考」档不注入） */
+  /** 推理参数映射（唯一模板：所有档位共用，支持 {{level}} 占位符；「无思考」档不注入） */
   reasoningMapping?: string
   /** 思考配置模板 id（用户在模型弹窗显式选择的参数口径，即 THINKING_PRESETS 的 family；未选 / 自定义为空） */
   thinkingTemplate?: string

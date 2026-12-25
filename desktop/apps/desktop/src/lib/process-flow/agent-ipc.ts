@@ -127,7 +127,6 @@ export async function runAgentFlow(input: AgentFlowInput): Promise<TurnResult> {
         model: input.model ?? null,
         thinking: input.thinking,
         reasoningMapping: input.reasoningMapping ?? "",
-        reasoningLevelMappings: input.reasoningLevelMappings ?? null,
         turns: input.turns,
         skills: input.skills,
         todos: input.todos ?? [],

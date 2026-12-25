@@ -22,6 +22,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 
 import { createLocalMessage, estimateTokens } from "@/lib/chat-service"
 import { buildTurns, computeContextUsage } from "@/lib/context-usage"
+import { effectiveContextWindow, effectiveMaxOutput } from "@/lib/model-limits"
 import { notifyTurnFinished } from "@/lib/notifications"
 import { isNoThinkLevel, resolveAutoThinking, THINKING_AUTO } from "@/lib/model-thinking"
 import { runAgentFlow } from "@/lib/process-flow/agent-ipc"
@@ -423,7 +424,7 @@ export function SubagentRunner({ children }: { children: React.ReactNode }) {
     let planRejectedThisRun = false
     const steers: string[] = []
     let steerStepSeq = 0
-    const contextInfo = computeContextUsage(messages, target.model.contextWindow)
+    const contextInfo = computeContextUsage(messages, effectiveContextWindow(target.model))
     try {
       const enabledSkills = await loadEnabledSkills()
       const lastTodos = (() => {
@@ -449,14 +450,13 @@ export function SubagentRunner({ children }: { children: React.ReactNode }) {
         planMode: target.planMode,
         retrievalPlan: continuationRetrievalPlan(project, bases),
         workspaceRoots: target.workspaceRoots,
-        contextWindow: target.model.contextWindow,
-        maxOutput: target.model.maxOutput,
+        contextWindow: effectiveContextWindow(target.model),
+        maxOutput: effectiveMaxOutput(target.model),
         usedTokens: contextInfo?.used ?? 0,
         provider: target.provider,
         model: target.model,
         thinking: resolvedThinking,
         reasoningMapping: target.model.reasoningMapping,
-        reasoningLevelMappings: target.model.reasoningLevelMappings,
         turns,
         skills: enabledSkills,
         todos: lastTodos,

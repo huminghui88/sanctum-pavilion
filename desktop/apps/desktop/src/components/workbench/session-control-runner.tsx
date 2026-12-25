@@ -19,6 +19,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { resolveAutomationModel, resolveAutomationThinking } from "@/lib/automation"
 import { createLocalMessage, estimateTokens } from "@/lib/chat-service"
 import { buildTurns, computeContextUsage } from "@/lib/context-usage"
+import { effectiveContextWindow, effectiveMaxOutput } from "@/lib/model-limits"
 import { isGenerativeModel, type Project, type Session } from "@/lib/types"
 import { runAgentFlow } from "@/lib/process-flow/agent-ipc"
 import { useProcessFlow } from "@/lib/process-flow/store"
@@ -277,7 +278,7 @@ export function SessionControlRunner({ children }: { children: React.ReactNode }
       void (async () => {
         try {
           const skills = await loadEnabledSkills()
-          const usage = computeContextUsage(history, model.contextWindow)
+          const usage = computeContextUsage(history, effectiveContextWindow(model))
           const turn = await runAgentFlow({
             sessionId: target.id,
             messageId: assistant.id,
@@ -290,14 +291,13 @@ export function SessionControlRunner({ children }: { children: React.ReactNode }
               requestedButUnavailable: false,
             },
             workspaceRoots,
-            contextWindow: model.contextWindow,
-            maxOutput: model.maxOutput,
+            contextWindow: effectiveContextWindow(model),
+            maxOutput: effectiveMaxOutput(model),
             usedTokens: usage?.used ?? 0,
             provider,
             model,
             thinking,
             reasoningMapping: model.reasoningMapping,
-            reasoningLevelMappings: model.reasoningLevelMappings,
             turns,
             skills,
             todos: [],

@@ -29,7 +29,7 @@
 
 ### 1.1 核心特性
 
-- **真实流式对话**：OpenAI 兼容与 Anthropic 双协议 SSE，思考过程实时呈现；每档独立推理强度映射，token 用量与上下文进度可查。
+- **真实流式对话**：OpenAI 兼容与 Anthropic 双协议 SSE，思考过程实时呈现；统一推理参数映射（档位可拖拽排序 / 双击改名），token 用量与上下文进度可查。
 - **智能体工具循环**：单一 while 循环驱动模型 ↔ 工具往返，工具结果回填同一份历史；三级风险分类 + 三档权限模式（确认 / 自动 / 完全访问）+ 计划模式。
 - **本地知识库**：md / txt / html / docx / xlsx / pptx / pdf 与图片摄入，父子两级切片，中文双元全文检索 + 向量检索加权融合，可选重排。
 - **扩展体系**：技能包（SKILL.md + scripts / references）、MCP 服务器、项目级权限规则、子代理、定时任务、记忆、会话控制、原生多引擎联网。
@@ -149,7 +149,7 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 
 - **双协议**：OpenAI 兼容 `/chat/completions` 与 Anthropic `/v1/messages`；流式 SSE 在 Rust 侧逐行解析，增量经 Channel 推送。Anthropic Base URL 自动归一化 `/v1/messages` 与 `/v1/models`（根地址或已带 `/v1` 都可）。
 - **模型发现**：`provider_list_models` 兼容 `data / models / items / results` 与 `id / name / model_id / model` 字段形状；`provider_test_connection` 做真实连通性测试。
-- **推理强度**：档位名归一 + 每档独立映射优先（`reasoningLevelMappings`，支持 `{{level}}` 占位）、单一映射回退；关闭档显式注入供应商的关闭字段；Anthropic 预算 `budget_tokens < max_tokens` 自动抬升。composer 支持 `auto` 启发式选档。
+- **推理强度**：档位表（从低到高，可拖拽排序 / 双击改名，档位名即参数值）+ 一份统一推理参数映射（`reasoningMapping`，支持 `{{level}}` 占位；「无思考」档不注入）；Anthropic 预算 `budget_tokens < max_tokens` 自动抬升。composer 支持 `auto` 启发式选档。未配置上下文 / 输出时按 128K / 64K 生效；智能配置可从端点 `/models` 尽力补全上下文、输出与输入模态。
 - **辅助请求**：`agent_aux_request`（压缩摘要 / 会话标题）复用同一流式通道的双协议与重试，无工具面，超时由调用方指定（摘要 120s / 标题 60s）。
 - **重试与流恢复**：见 §4.3；嵌入（`/embeddings`）与重排（`/rerank`）走独立路径。
 
@@ -249,7 +249,7 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 
 ### 4.5 上下文压缩
 
-- **阈值**为扣减式：`窗口 − min(maxOutput, max(min(25%窗口, 21K), 8%窗口)) − buffer(6.5%窗口，1K~13K)`，下限为窗口 50%。前端与后端同公式。
+- **阈值**为扣减式：`窗口 − min(maxOutput, max(min(25%窗口, 21K), 8%窗口)) − buffer(6.5%窗口，1K~13K)`，下限为窗口 50%。前端与后端同公式；窗口 / maxOutput 未配置时分别按 128K / 64K 兜底。
 - **microcompact（轮内）**：每个模型步前检查 token 压力；按「assistant(tool_calls) + 其全部 tool result」分组保留最近 3 组，更早组替换为占位行（保留 `tool_call_id`）；节省 <256 tokens 放弃；过程流出现 `compact` 步骤。
 - **reactive（超窗恢复）**：超窗错误 → 先 microcompact → 不够则辅助模型摘要早前历史（保留开头 System 前缀 + 最近 2 组）→ 重试本步；每模型步限 1 次、每轮摘要限 2 次。
 - **跨轮 auto 压缩**：前端在发送预检与轮末按阈值触发模型摘要；保留轮从最新往回累加至窗口 50% 预算（至少 1 轮、最多 3 轮）；失败回退确定性抽取（`compaction.source = model | fallback`）永不阻断；压缩后仍超阈值给「压缩已到极限」提示。
@@ -475,10 +475,11 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 
 ### 7.1 供应商与模型
 
-- 供应商字段：名称、类别（生成 / 嵌入 / 重排 / 视觉等）、Base URL、接口格式（OpenAI 兼容 / Anthropic messages）、API Key、启停。模型字段：模型 ID、类别、上下文窗口、最大输出、推理参数 / 每档映射、启停。
+- 供应商字段：名称、类别（生成 / 嵌入 / 重排 / 视觉等）、Base URL、接口格式（OpenAI 兼容 / Anthropic messages）、API Key、启停。模型字段：模型 ID、类别、上下文窗口、最大输出、推理参数映射、启停。
 - **初始状态为空**：不再有出厂预设供应商 / 模型；全新库启动后由用户在设置 → 模型自行接入。初始为空是有意设计（避免假配置误导）。
-- 「同步模型」调用真实 `GET /models` 拉取并分类；「测试连接」做真实连通性测试；模型选择器只展示启用且属于生成类的模型，支持图片输入的模型带「视觉」徽章。
-- 推理强度：模型可配置档位与每档独立映射（逐档 JSON，支持 `{{level}}` 占位）；composer 支持「自动」档，发送时按任务特征启发式选档。
+- 「同步模型」调用真实 `GET /models` 拉取并分类，尽力解析端点返回的上下文 / 输出 / 输入模态并随模型入库；「智能配置」开关的「从端点识别」复用同一探测；「测试连接」做真实连通性测试；模型选择器只展示启用且属于生成类的模型，支持图片输入的模型带「视觉」徽章。
+- 上下文 / 输出缺省口径：未配置时按 128K / 64K 生效（上下文环、自动压缩、请求 `max_tokens` 同一口径）；设置页模型列表的上下文徽章标注「默认」。
+- 推理强度：模型可配置档位表（拖拽排序 / 双击改名）+ 一份统一推理参数映射（JSON 模板，`{{level}}` 请求时替换为档位原文；「无思考」档不注入）；composer 支持「自动」档，发送时按任务特征启发式选档。思考配置下拉按映射 JSON 的字段摘要自动分组（如 `thinking.type + reasoning_effort`）。
 - 文档模型（LLM / VLM / OCR / Embedding / Reranker）在「设置 → 模型」下方单独配置，详见 §6.8。
 
 ### 7.2 技能
@@ -534,9 +535,10 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 ### 8.1 窗口与布局
 
 - 无边框窗口 + 自绘标题栏（`TitleBar`，`decorations: false`）；窗口在 Rust 侧代码创建，标题「方寸阁 · 个人工作台」，默认 1280×800，最小 930×600；WebView 数据目录 `<R>/cache/webview`。
-- 启动顺序（B-27）：`setup` 先做轻量路径解析 → 读取 `<R>/data/ui-prefs.json` 的启动主题 → 创建原生启动窗（`WindowBuilder`，无 WebView；比主窗口四周各大 24px、无边框、置顶、skip_taskbar、NOACTIVATE；隐藏创建 → 设 `WS_EX_LAYERED` 后透明显示 → 画出首帧再恢复不透明，避免首帧闪烁；GDI+ 首帧 + 16ms 定时器）→ 建主窗口（底色按上次主题；建窗即可见——隐藏窗口会让 WebView2 渲染器晚启动，实测「等加载完成再 show」反而多出约 1s 纯黑窗口）→ 把启动窗 owner 设为主窗口、去掉全局置顶（仍在主窗口之上）；启动窗已完整覆盖主窗口外框时不做任何移动/缩放，否则按物理 rect 兜底对齐 → 数据层初始化交给工作线程。启动窗在 WebView2 环境创建期间靠消息泵继续绘制；HTML 启动层首帧后，主 bundle（`src/main.tsx`，Tauri IPC 已就绪）调用 `splash_handoff`，原生窗 220ms 淡出、把液态方印与剩余时间轴交给 HTML 层；命令不可用时回退旧路径（前端 `splash_ready` 后播收束段 + 停留 1s + 220ms 淡出）。`FANGCUN_NATIVE_SPLASH=0` 可关闭原生窗，回落到 HTML 启动层。启动各阶段耗时随 `boot.done` 写入诊断日志（`launchMs / pathsMs / windowMs / splashMs / nativeSplash / dbOpenMs / ftsMs / totalMs` + 前端 `bootBeginMs / backendReadyMs / dbLoadMs / shellMs` 与启动层首帧 `splash`）。
-- 启动层（两段式）：原生启动窗由 Rust + GDI+ 绘制，在 WebView2 就绪前显示方印描边 → 星火 → 字标 + 进度线；HTML 启动层首帧后由主 bundle（`src/main.tsx`）交棒（`splash_handoff`），HTML 层的液态方印（WebGL2，实现见 `src/lib/liquid-logo/` 与 `src/splash-liquid.ts`）接管入场、等待、收束、停留与淡出。原生窗只在交棒失败时走完自己的时间轴。HTML 层在 `index.html` 内联（同一时间轴，遵循 `prefers-reduced-motion`），`public/boot.js` 在首帧之前预置主题 / 配色 / 缩放并暴露 `window.__appSplash`；原生窗存在时注入 `__FGC_NATIVE_SPLASH__`，先静态待命，交棒成功后加 `is-handoff` 提前字标 / 进度入场，与原生窗 220ms 淡出重叠。WebGL2 不可用或着色器失败时保留静态方印。`ThemeProvider` 在启动层存在时跳过全局过渡/动画冻结，避免取消并重播启动动画。内联脚本被 CSP 禁止，`boot.js` 必须保持同源外部文件。
+- 启动顺序（B-27）：`setup` 先做轻量路径解析 → 读取 `<R>/data/ui-prefs.json` 的启动主题 → 创建原生启动窗（`WindowBuilder`，无 WebView；比主窗口四周各大 24px、无边框、置顶、skip_taskbar、NOACTIVATE；隐藏创建 → 设 `WS_EX_LAYERED` 后透明显示 → 画出首帧再恢复不透明，避免首帧闪烁；GDI+ 首帧 + 16ms 定时器）→ 建主窗口（底色按上次主题；建窗即可见——隐藏窗口会让 WebView2 渲染器晚启动，实测「等加载完成再 show」反而多出约 1s 纯黑窗口）→ 把启动窗 owner 设为主窗口、去掉全局置顶（仍在主窗口之上）；启动窗已完整覆盖主窗口外框时不做任何移动/缩放，否则按物理 rect 兜底对齐 → 数据层初始化交给工作线程。启动窗在 WebView2 环境创建期间靠消息泵继续绘制；HTML 启动层首帧后，`public/boot.js` 直接调用 `splash_handoff`（不依赖主 bundle；`src/main.tsx` 再调一次幂等兜底），原生窗 220ms 淡出、把液态方印与剩余时间轴交给 HTML 层；命令不可用时回退旧路径（前端 `splash_ready` 后播收束段 + 停留 1s + 220ms 淡出）。`FANGCUN_NATIVE_SPLASH=0` 可关闭原生窗，回落到 HTML 启动层。启动各阶段耗时随 `boot.done` 写入诊断日志（`launchMs / pathsMs / windowMs / splashMs / nativeSplash / dbOpenMs / ftsMs / totalMs` + 前端 `bootBeginMs / backendReadyMs / dbLoadMs / shellMs` 与启动层首帧 `splash`）。
+- 启动层（两段式）：原生启动窗由 Rust + GDI+ 绘制，在 WebView2 就绪前显示方印描边 → 星火 → 字标 + 进度线；HTML 启动层首帧后由 `public/boot.js` 交棒（`splash_handoff`，不依赖主 bundle），HTML 层的液态方印（WebGL2，实现见 `src/lib/liquid-logo/` 与 `src/splash-liquid.ts`）接管入场、等待、收束、停留与淡出。原生窗只在交棒失败时走完自己的时间轴。HTML 层标记在 `index.html`，样式在 `public/splash.css` 外链（内联 `<style>` 会被 Vite 提取成 html-proxy CSS 并触发 Tailwind 编译，dev 下可能阻塞 HTML 响应），同一时间轴，遵循 `prefers-reduced-motion`；`public/boot.js` 在首帧之前预置主题 / 配色 / 缩放并暴露 `window.__appSplash`；原生窗存在时注入 `__FGC_NATIVE_SPLASH__`，首帧后直接入场并请求交棒（加 `is-handoff` 提前字标 / 进度入场，与原生窗 220ms 淡出重叠），不再等 React / App 模块图。WebGL2 不可用或着色器失败时保留静态方印。`ThemeProvider` 在启动层存在时跳过全局过渡/动画冻结，避免取消并重播启动动画。内联脚本被 CSP 禁止，`boot.js` 必须保持同源外部文件。
 - 启动主题预置：`ThemeProvider` 每次主题 / 配色变化把**原始主题**（含 `system`）与配色写入 `<R>/data/ui-prefs.json`；Rust 启动时读取，`system` 用注册表 `AppsUseLightTheme` 解析，供原生启动窗与主窗口 `background_color` 使用，避免浅色主题先黑后白。首次升级没有该文件时按默认暗色，下一次启动修正。
+- 开发启动（`npm run tauri:dev`）：Vite 不配置 `server.warmup`（预转译整个工作台模块图会占满事件循环、压住首屏请求）；`optimizeDeps.entries` 只保留 `index.html`（避免扫描 `src-tauri/target` 与导入文档里的 HTML）；`server.watch.ignored` 排除 `src-tauri/target`、`data`、`cache`、`dist`（chokidar 默认会递归监听数十 GB 的 Rust 构建产物，启动期 CPU 几乎全耗在 `fs.watch` 上）；`server.preTransformRequests: false` 避免返回 HTML 时连带预编译 Tailwind CSS。启动层样式必须放 `public/splash.css` 外链——内联 `<style>` 会被 Vite 提取成 html-proxy CSS 模块交给 Tailwind 编译，可阻塞 HTML 响应数十秒。交棒由 `public/boot.js` 在启动层 DOM 一插入就初始化（MutationObserver，不等 DOMContentLoaded / 主 bundle），HTML 首帧即请求 `splash_handoff`。实测原生窗停留（`nativeHandoffMs`）暖缓存约 1.1s、依赖缓存冷启动约 1.4s；工作台首帧暖缓存约 4s、冷缓存约 9.5s（由 HTML 启动层覆盖）。改造前 dev 冷启动原生窗可达 78–92s。
 - 品牌收敛为顶栏 logo（同时是侧栏折叠钮，`Ctrl+B` 等价）；顶栏含新建任务、返回主页（经侧栏未选中态 / 草稿态）。
 - 侧栏断点 `max-width: 1023px`：窄窗口自动折叠，展开以悬浮抽屉呈现（遮罩 + Esc 关闭）；折叠状态持久化 localStorage `fangcun-sidebar`。
 - 界面缩放 50% / 75% / 100% / 125% / 150%（`document.documentElement.style.fontSize`），禁止 CSS `zoom`；主题三态（暗黑 / 明亮 / 跟随系统）+ 三套个性化配色（焦糖 / 纯色 / 森林，只覆盖按钮、图标等强调色组件；背景、表面与文字统一为中性纯白 / 纯黑基座），见设计文档。
@@ -611,7 +613,7 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 | --- | --- | --- |
 | 基础设置 | 常规 | 数据存储路径（查看 / 迁移）、数据备份（创建 / 导出 / 恢复 / 删除 / 配置变更记录）、通知开关、关闭行为三选一 |
 | 基础设置 | 外观 | 主题（暗黑 / 明亮 / 跟随系统）、个性化配色（焦糖 / 纯色 / 森林，只改强调色，背景与文字为中性纯白 / 纯黑）、界面缩放 50%–150% |
-| 基础设置 | 模型 | 供应商接入（Base URL / 接口格式 / API Key）、模型同步与分类、推理强度映射、文档模型（VLM / OCR / Embedding / Reranker）、测试连接 |
+| 基础设置 | 模型 | 供应商接入（Base URL / 接口格式 / API Key）、模型同步与分类、统一推理参数映射、智能配置（128K / 64K 兜底 + 端点能力探测）、文档模型（VLM / OCR / Embedding / Reranker）、测试连接 |
 | 基础设置 | 用量 | 7 / 30 天指标卡、每日输入 / 输出堆叠柱状、模型分布 Top 6、30 天外统计清理 |
 | 知识大脑 | 知识库 | 知识库 CRUD、关联项目、绑定切片 / 召回策略 |
 | 知识大脑 | 知识文档 | 文件树、导入 / 重处理 / 删除、切片管理、原文 / 解析预览、处理进度与记录 |
@@ -816,7 +818,7 @@ push / PR 到 main 触发；`docs/**`、`resource/**`、`README*.md` 变更不�
 ### 13.2 功能边界摘要
 
 - **模型与协议**：OpenAI 兼容端点的 `reasoning_content` 不回放历史（DeepSeek 类「思考 + 多轮工具」可能需按供应商补）；端点不支持 tools 时降级纯对话；重试只用通用分类，无厂商业务码映射表。
-- **循环与压缩**：保留 64 / 70 软硬步数上限；reactive 摘要与 microcompact 需模型配置上下文窗口；`run_command` / MCP 的文件改动不进检查点。
+- **循环与压缩**：保留 64 / 70 软硬步数上限；reactive 摘要与 microcompact 使用模型上下文窗口（未配置按 128K 兜底）；`run_command` / MCP 的文件改动不进检查点。
 - **并行**：同批只并行连续只读工具（`run_command` 即使只读也串行）；同批 >10 个只读调用分波；多会话并发生成上限 3，超限为提示等待 / autoStart 自动开始。
 - **会话**：编辑只覆盖最后一条真实用户消息；回退对不安全文件只允许截断历史；fork 不复制检查点与项目工作区。
 - **搜索**：会话搜索是内存子串匹配（不拆词 / 不模糊，每会话 200K 字符上限）；知识库零命中明确说明，不做跨库语义联想。
@@ -878,8 +880,9 @@ push / PR 到 main 触发；`docs/**`、`resource/**`、`README*.md` 变更不�
 | `lib/context-breakdown.ts` | 6 类上下文构成归一与分摊 |
 | `lib/usage-stats.ts` | 7 / 30 天用量聚合与 30 天外清理 |
 | `lib/chat-service.ts` | token 估算、端点构造、消息转换 |
-| `lib/model-service.ts` | 远端模型拉取与连通性测试 |
-| `lib/model-thinking.ts` | 思考档位规格与预设 |
+| `lib/model-service.ts` | 远端模型拉取（含 /models 能力探测）与连通性测试 |
+| `lib/model-limits.ts` | 上下文 / 输出缺省口径（128K / 64K）与生效值解析 |
+| `lib/model-thinking.ts` | 思考档位预设、映射摘要分组与渲染校验 |
 
 ### A.4 知识库与文档
 
@@ -955,7 +958,8 @@ push / PR 到 main 触发；`docs/**`、`resource/**`、`README*.md` 变更不�
 | `backup.rs` | 快照创建 / 导出 / 恢复 / 清理 |
 | `net.rs` / `net/retry.rs` | 供应商 HTTP、双协议流式、推理注入、错误分类与退避 |
 | `fsops.rs` | 工作区文件读写 / 编辑 / 删除、原子写、diff |
-| `reasoning.rs` | 推理档位归一与每档映射注入 |
+| `reasoning.rs` | 统一推理映射注入（`{{level}}` 渲染 / 无思考档跳过 / JSON 诊断） |
+| `model_defaults.rs` | 模型能力缺省口径（128K 上下文 / 64K 输出） |
 | `checkpoints.rs` | 文件检查点与回退 |
 | `preview.rs` | HTML 预览独立协议与 CSP |
 | `shell.rs` | 托盘与关闭三态 |

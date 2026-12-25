@@ -19,13 +19,16 @@ export type ConnectionTestResult = {
   message: string
 }
 
-/** 后端返回的远端模型草稿 */
+/** 后端返回的远端模型草稿（能力字段为端点 /models 的尽力解析，缺失表示端点未提供） */
 type BackendRemoteModel = {
   modelId: string
   category: ModelCategory
+  contextWindow?: number
+  maxOutput?: number
+  inputTypes?: ModelConfig["inputTypes"]
 }
 
-/** 拉取供应商的远端模型列表（Rust 侧 GET /models，按命名启发式推断类别） */
+/** 拉取供应商的远端模型列表（Rust 侧 GET /models，按命名启发式推断类别，尽力解析能力字段） */
 export async function fetchRemoteModels(provider: Provider): Promise<RemoteModel[]> {
   const models = await invoke<BackendRemoteModel[]>("provider_list_models", { provider })
   // 思考配置不再按模型 ID 自动预填：接入端点的参数口径由用户在模型弹窗中
@@ -33,8 +36,15 @@ export async function fetchRemoteModels(provider: Provider): Promise<RemoteModel
   return models.map((model) => ({
     modelId: model.modelId,
     category: model.category,
-    // 同步接口不返回模态；按类别补默认输入类型，避免 VLM 被落成 ["text"]
-    inputTypes: defaultInputTypes(model.category),
+    // 端点返回了输入模态就用它；否则按类别补默认，避免 VLM 被落成 ["text"]
+    inputTypes:
+      model.inputTypes && model.inputTypes.length > 0
+        ? model.inputTypes
+        : defaultInputTypes(model.category),
+    ...(model.contextWindow && model.contextWindow > 0
+      ? { contextWindow: model.contextWindow }
+      : {}),
+    ...(model.maxOutput && model.maxOutput > 0 ? { maxOutput: model.maxOutput } : {}),
   }))
 }
 

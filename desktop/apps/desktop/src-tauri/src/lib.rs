@@ -27,6 +27,7 @@ mod kb;
 #[allow(dead_code)]
 mod kb_eval;
 mod mcp;
+mod model_defaults;
 mod net;
 mod notifications;
 mod paths;
