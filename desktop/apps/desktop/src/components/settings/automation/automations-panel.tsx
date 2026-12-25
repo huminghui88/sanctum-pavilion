@@ -17,14 +17,8 @@ import {
   Trash2,
 } from "lucide-react"
 
-import { PopoverSelect } from "@/components/popover-select"
-import {
-  bindOptions,
-  ConfirmDialog,
-  findModel,
-  ModelSelect,
-  NO_MODEL,
-} from "@/components/settings/knowledge/shared"
+import { scrollSettingsToTop } from "@/components/settings/detail-page"
+import { ConfirmDialog, findModel } from "@/components/settings/knowledge/shared"
 import { useToast } from "@/components/toast"
 import { useAutomationRunner } from "@/components/workbench/automation-runner"
 import { Badge } from "@workspace/ui/components/badge"
@@ -39,19 +33,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@workspace/ui/components/dialog"
-import { Input } from "@workspace/ui/components/input"
 import { Switch } from "@workspace/ui/components/switch"
-import { Textarea } from "@workspace/ui/components/textarea"
 import {
-  DEFAULT_AUTOMATION_SCHEDULE,
   AUTOMATION_MAX,
   describeSchedule,
   RUN_HISTORY_MAX,
-  validateScheduleForForm,
   type Automation,
   type AutomationRun,
   type AutomationRunStatus,
-  type AutomationSchedule,
 } from "@/lib/automation"
 import {
   createAutomation,
@@ -62,15 +51,11 @@ import {
   useAutomations,
 } from "@/lib/automation-store"
 import { thinkingLabel } from "@/lib/format"
-import {
-  defaultReasoningLevel,
-  normalizeReasoningLevel,
-} from "@/lib/model-reasoning"
+import { normalizeReasoningLevel } from "@/lib/model-reasoning"
 import { useWorkbench } from "@/lib/store"
-import type { Project, Provider } from "@/lib/types"
 
 import { PanelTitle } from "../settings-page"
-import { ScheduleEditor } from "./schedule-editor"
+import { AutomationEditor, type AutomationDraft } from "./automation-editor"
 
 const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"]
 
@@ -91,11 +76,6 @@ const RUN_STATUS_META: Record<
 
 function pad(value: number): string {
   return String(value).padStart(2, "0")
-}
-
-/** 当前时刻（只用于弹窗里的下次运行预览；运行中的时长展示同理） */
-function currentTimeMs(): number {
-  return Date.now()
 }
 
 function formatDateTime(ms: number | null | undefined): string {
@@ -191,36 +171,6 @@ function onceOutcome(
   }
 }
 
-/** 新建任务的默认模型：首个可用的 LLM / VLM（避免用户忘选导致运行失败） */
-function firstAvailableModelId(providers: Provider[]): string | null {
-  for (const provider of providers) {
-    if (!provider.enabled) {
-      continue
-    }
-    for (const model of provider.models) {
-      if (
-        model.enabled &&
-        (model.category === "llm" || model.category === "vlm")
-      ) {
-        return model.id
-      }
-    }
-  }
-  return null
-}
-
-function projectOptions(projects: Project[], currentId: string | null) {
-  return bindOptions(
-    projects.map((project) => ({
-      id: project.id,
-      name: project.name,
-      desc: project.folders[0]?.path || "未设置工作区文件夹",
-    })),
-    currentId,
-    "无项目（使用会话临时工作区）"
-  )
-}
-
 export function AutomationsPanel() {
   const { toast } = useToast()
   const { projects, sessions, providers, closeSettings, selectSession } =
@@ -228,9 +178,9 @@ export function AutomationsPanel() {
   const { runNow } = useAutomationRunner()
   const { hydrated, loadFailed, automations, runs } = useAutomations()
 
-  const [dialog, setDialog] = useState<
-    { mode: "create" } | { mode: "edit"; automation: Automation } | null
-  >(null)
+  const [editor, setEditor] = useState<{ automation: Automation | null } | null>(
+    null
+  )
   const [historyId, setHistoryId] = useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Automation | null>(null)
   const [runConfirmTarget, setRunConfirmTarget] = useState<Automation | null>(
@@ -332,11 +282,95 @@ export function AutomationsPanel() {
     run(automation)
   }
 
+  /** 返回列表并复位滚动（保存 / 删除 / 取消共用） */
+  const closeEditor = () => {
+    scrollSettingsToTop()
+    setEditor(null)
+  }
+
+  /** 二级页保存：由列表页统一落库，失败（上限 / 已删除）时停留 */
+  const handleSave = (draft: AutomationDraft) => {
+    if (!editor) {
+      return
+    }
+    const current = editor.automation
+    const saved = current
+      ? updateAutomation(current.id, draft)
+      : createAutomation(draft)
+    if (!saved) {
+      if (current) {
+        toast("warning", "任务不存在", "它可能已被删除，请刷新后重试")
+      } else {
+        toast(
+          "warning",
+          "任务数量已达上限",
+          `最多创建 ${AUTOMATION_MAX} 个定时任务，请先删除不用的任务`
+        )
+      }
+      return
+    }
+    toast(
+      "success",
+      current ? "定时任务已更新" : "定时任务已创建",
+      saved.enabled && saved.nextRunAt
+        ? `下次运行：${formatNextRun(saved.nextRunAt)}`
+        : saved.enabled
+          ? "已启用，等待下一次计划"
+          : "已停用，不会自动触发"
+    )
+    closeEditor()
+  }
+
   const historyAutomation =
     automations.find((item) => item.id === historyId) ?? null
   const historyRuns = historyAutomation
     ? runs.filter((run) => run.automationId === historyAutomation.id)
     : []
+
+  const deleteDialog = deleteTarget ? (
+    <ConfirmDialog
+      title="删除定时任务"
+      message={
+        <>
+          确认删除「{deleteTarget.name}」？其运行记录会一并删除，
+          <span className="font-semibold text-text-1">
+            已创建的历史会话不会被删除
+          </span>
+          。
+        </>
+      }
+      onConfirm={() => {
+        deleteAutomation(deleteTarget.id)
+        toast("info", "定时任务已删除", `「${deleteTarget.name}」不再触发`)
+        if (historyId === deleteTarget.id) {
+          setHistoryId(null)
+        }
+        setDeleteTarget(null)
+        if (editor) {
+          closeEditor()
+        }
+      }}
+      onClose={() => setDeleteTarget(null)}
+    />
+  ) : null
+
+  if (editor) {
+    return (
+      <>
+        <AutomationEditor
+          automation={editor.automation}
+          onSave={handleSave}
+          onBack={closeEditor}
+          onDelete={
+            editor.automation
+              ? () => setDeleteTarget(editor.automation)
+              : undefined
+          }
+        />
+        {deleteDialog}
+      </>
+    )
+  }
 
   return (
     <>
@@ -362,7 +396,7 @@ export function AutomationsPanel() {
           size="xs"
           className="shrink-0"
           disabled={!hydrated || automations.length >= AUTOMATION_MAX}
-          onClick={() => setDialog({ mode: "create" })}
+          onClick={() => setEditor({ automation: null })}
         >
           <Plus className="size-3.5" />
           新建任务
@@ -535,7 +569,7 @@ export function AutomationsPanel() {
                     variant="ghost"
                     size="icon-xs"
                     aria-label={`编辑任务 ${automation.name}`}
-                    onClick={() => setDialog({ mode: "edit", automation })}
+                    onClick={() => setEditor({ automation })}
                   >
                     <Pencil className="size-3.5" />
                   </Button>
@@ -562,13 +596,6 @@ export function AutomationsPanel() {
         任务会以明确原因失败，需重新编辑。
       </p>
 
-      {dialog ? (
-        <AutomationDialog
-          automation={dialog.mode === "edit" ? dialog.automation : null}
-          onClose={() => setDialog(null)}
-        />
-      ) : null}
-
       {runConfirmTarget ? (
         <ConfirmDialog
           title="立即运行一次性任务"
@@ -590,29 +617,7 @@ export function AutomationsPanel() {
         />
       ) : null}
 
-      {deleteTarget ? (
-        <ConfirmDialog
-          title="删除定时任务"
-          message={
-            <>
-              确认删除「{deleteTarget.name}」？其运行记录会一并删除，
-              <span className="font-semibold text-text-1">
-                已创建的历史会话不会被删除
-              </span>
-              。
-            </>
-          }
-          onConfirm={() => {
-            deleteAutomation(deleteTarget.id)
-            toast("info", "定时任务已删除", `「${deleteTarget.name}」不再触发`)
-            if (historyId === deleteTarget.id) {
-              setHistoryId(null)
-            }
-            setDeleteTarget(null)
-          }}
-          onClose={() => setDeleteTarget(null)}
-        />
-      ) : null}
+      {deleteDialog}
 
       {historyAutomation ? (
         <Dialog
@@ -707,307 +712,5 @@ export function AutomationsPanel() {
         </Dialog>
       ) : null}
     </>
-  )
-}
-
-/** 新建 / 编辑任务弹窗 */
-function AutomationDialog({
-  automation,
-  onClose,
-}: {
-  automation: Automation | null
-  onClose: () => void
-}) {
-  const { toast } = useToast()
-  const { projects, providers } = useWorkbench()
-  const [name, setName] = useState(automation?.name ?? "")
-  const [prompt, setPrompt] = useState(automation?.prompt ?? "")
-  const [schedule, setSchedule] = useState<AutomationSchedule>(
-    () => automation?.schedule ?? DEFAULT_AUTOMATION_SCHEDULE
-  )
-  const [projectId, setProjectId] = useState<string | null>(
-    automation?.projectId ?? null
-  )
-  const [modelId, setModelId] = useState<string | null>(() =>
-    automation ? automation.modelId : firstAvailableModelId(providers)
-  )
-  const [thinking, setThinking] = useState<string>(() => {
-    const found = findModel(providers, modelId)
-    if (!found) {
-      return automation?.thinking?.trim() ?? ""
-    }
-    const levels = found.model.reasoningLevels ?? []
-    if (levels.length === 0) {
-      return ""
-    }
-    const stored = automation?.thinking?.trim() ?? ""
-    return normalizeReasoningLevel(levels, stored)
-  })
-  const reasoningLevels = useMemo(
-    () => findModel(providers, modelId)?.model.reasoningLevels ?? [],
-    [modelId, providers]
-  )
-  const selectedModelFound = useMemo(
-    () => findModel(providers, modelId) !== null,
-    [modelId, providers]
-  )
-  const [enabled, setEnabled] = useState(automation?.enabled ?? true)
-  const [submitted, setSubmitted] = useState(false)
-
-  /** 换模型时把失效档位归一到新模型的默认最高档 */
-  const handleModelChange = (nextModelId: string | null) => {
-    setModelId(nextModelId)
-    const nextLevels =
-      findModel(providers, nextModelId)?.model.reasoningLevels ?? []
-    setThinking((current) => normalizeReasoningLevel(nextLevels, current))
-  }
-
-  // 预览 / 校验用同一时间基准，避免打开弹窗后跨秒导致提示不一致
-  const now = useMemo(() => currentTimeMs(), [])
-  const originalSchedule = automation?.schedule ?? null
-  const onceFinishedLocked =
-    automation !== null &&
-    automation.finishedAt !== undefined &&
-    originalSchedule !== null &&
-    originalSchedule.kind === "once" &&
-    schedule.kind === "once" &&
-    schedule.at === originalSchedule.at
-  const scheduleError = validateScheduleForForm(schedule, {
-    now,
-    enabled,
-    finishedAt: automation?.finishedAt,
-    originalSchedule,
-  })
-  const nameError = name.trim() ? null : "请填写任务名称"
-  const promptError = prompt.trim() ? null : "请填写提示词"
-  const modelError = modelId ? null : "请选择执行模型"
-  const thinkingError =
-    reasoningLevels.length > 0 && !reasoningLevels.includes(thinking)
-      ? "请选择推理强度"
-      : null
-  const firstError =
-    nameError ?? promptError ?? scheduleError ?? modelError ?? thinkingError
-  const canSave =
-    !nameError &&
-    !promptError &&
-    !scheduleError &&
-    !modelError &&
-    !thinkingError
-
-  const save = () => {
-    setSubmitted(true)
-    // 弹窗可能开很久：保存时用当前时刻重新校验一次性时间，避免过期后仍启用
-    const saveScheduleError = validateScheduleForForm(schedule, {
-      now: currentTimeMs(),
-      enabled,
-      finishedAt: automation?.finishedAt,
-      originalSchedule,
-    })
-    if (saveScheduleError) {
-      toast("warning", "请检查任务配置", saveScheduleError)
-      return
-    }
-    if (!canSave) {
-      toast("warning", "请检查任务配置", firstError ?? undefined)
-      return
-    }
-    const savedSchedule: AutomationSchedule =
-      schedule.kind === "cron"
-        ? { kind: "cron", expression: schedule.expression.trim() }
-        : schedule
-    const savedThinking = reasoningLevels.length > 0 ? thinking : ""
-    const saved = automation
-      ? updateAutomation(automation.id, {
-          name: name.trim(),
-          prompt: prompt.trim(),
-          schedule: savedSchedule,
-          projectId,
-          modelId,
-          thinking: savedThinking,
-          enabled,
-        })
-      : createAutomation({
-          name: name.trim(),
-          prompt: prompt.trim(),
-          schedule: savedSchedule,
-          projectId,
-          modelId,
-          thinking: savedThinking,
-          enabled,
-        })
-    if (!saved) {
-      if (automation) {
-        toast("warning", "任务不存在", "它可能已被删除，请刷新后重试")
-      } else {
-        toast(
-          "warning",
-          "任务数量已达上限",
-          `最多创建 ${AUTOMATION_MAX} 个定时任务，请先删除不用的任务`
-        )
-      }
-      return
-    }
-    toast(
-      "success",
-      automation ? "定时任务已更新" : "定时任务已创建",
-      saved.enabled && saved.nextRunAt
-        ? `下次运行：${formatNextRun(saved.nextRunAt)}`
-        : saved.enabled
-          ? "已启用，等待下一次计划"
-          : "已停用，不会自动触发"
-    )
-    onClose()
-  }
-
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent
-        aria-describedby={undefined}
-        className="w-[min(44rem,calc(100vw-2rem))]"
-      >
-        <DialogHeader>
-          <DialogTitle>
-            {automation ? "编辑定时任务" : "新建定时任务"}
-          </DialogTitle>
-          <DialogClose asChild>
-            <DialogCloseButton />
-          </DialogClose>
-        </DialogHeader>
-        <DialogBody className="gap-4">
-          <label className="flex flex-col gap-1.5">
-            <span className="text-body-sm font-semibold text-text-2">名称</span>
-            <Input
-              autoFocus
-              value={name}
-              maxLength={40}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="例如：每日工作摘要"
-            />
-            {submitted && nameError ? (
-              <p className="text-caption text-status-danger">{nameError}</p>
-            ) : null}
-          </label>
-
-          <label className="flex flex-col gap-1.5">
-            <span className="text-body-sm font-semibold text-text-2">
-              提示词
-            </span>
-            <Textarea
-              rows={5}
-              value={prompt}
-              onChange={(event) => setPrompt(event.target.value)}
-              placeholder="到点后发给新会话的完整指令，例如：整理工作区中昨天修改过的文件，输出一份变更摘要。"
-            />
-            {submitted && promptError ? (
-              <p className="text-caption text-status-danger">{promptError}</p>
-            ) : (
-              <p className="text-caption leading-relaxed text-text-3">
-                每次触发都会新建会话执行这段提示词；需要审批的工具会按无人值守策略
-                跳过，不要把必须人工确认的操作写成关键步骤。
-              </p>
-            )}
-          </label>
-
-          <div className="flex flex-col gap-1.5">
-            <span className="text-body-sm font-semibold text-text-2">计划</span>
-            <ScheduleEditor
-              value={schedule}
-              onChange={setSchedule}
-              now={now}
-              error={scheduleError}
-            />
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <span className="text-body-sm font-semibold text-text-2">项目</span>
-            <PopoverSelect
-              value={projectId ?? NO_MODEL}
-              options={projectOptions(projects, projectId)}
-              onChange={(value) =>
-                setProjectId(value === NO_MODEL ? null : value)
-              }
-              className="w-full"
-              triggerClassName="w-full"
-            />
-            <p className="text-caption text-text-3">
-              无项目任务使用会话临时工作区（scratch）；关联项目后可按项目权限规则
-              放行已允许的操作。
-            </p>
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <span className="text-body-sm font-semibold text-text-2">模型</span>
-            <ModelSelect
-              categories={["llm", "vlm"]}
-              modelId={modelId}
-              onChange={handleModelChange}
-              noneLabel="请选择模型"
-            />
-            {submitted && modelError ? (
-              <p className="text-caption text-status-danger">{modelError}</p>
-            ) : null}
-          </div>
-
-          {reasoningLevels.length > 0 ? (
-            <div className="flex flex-col gap-1.5">
-              <span className="text-body-sm font-semibold text-text-2">
-                推理强度
-              </span>
-              <PopoverSelect
-                value={thinking}
-                options={reasoningLevels.map((level) => ({
-                  value: level,
-                  label: thinkingLabel(level) || level,
-                  desc: level,
-                }))}
-                onChange={setThinking}
-                className="w-64"
-                triggerClassName="w-full"
-              />
-              {submitted && thinkingError ? (
-                <p className="text-caption text-status-danger">
-                  {thinkingError}
-                </p>
-              ) : (
-                <p className="text-caption leading-relaxed text-text-3">
-                  任务到点执行时使用该档位；默认使用最高档「
-                  {thinkingLabel(defaultReasoningLevel(reasoningLevels))}」。
-                </p>
-              )}
-            </div>
-          ) : modelId && selectedModelFound ? (
-            <p className="text-caption leading-relaxed text-text-3">
-              该模型未配置推理档位，执行时不会注入推理强度参数；如服务端要求
-              reasoning_effort，请先在「设置 → 模型」为该模型选择思考配置。
-            </p>
-          ) : null}
-
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2.5">
-            <div>
-              <p className="text-body-sm font-semibold text-text-1">启用</p>
-              <p className="mt-0.5 text-caption text-text-3">
-                {onceFinishedLocked
-                  ? "该一次性任务已结束；修改执行时间后可重新启用。"
-                  : schedule.kind === "once"
-                    ? "关闭后不会自动触发；一次性任务到点只执行一次，之后自动结束。"
-                    : "关闭后不会自动触发；「立即运行」仍可手动执行。"}
-              </p>
-            </div>
-            <Switch
-              checked={enabled}
-              disabled={onceFinishedLocked}
-              onCheckedChange={setEnabled}
-              aria-label="启用定时任务"
-            />
-          </div>
-        </DialogBody>
-        <DialogFooter>
-          <DialogClose asChild>
-            <Button variant="ghost">取消</Button>
-          </DialogClose>
-          <Button onClick={save}>保存</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   )
 }

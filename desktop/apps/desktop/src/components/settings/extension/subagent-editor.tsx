@@ -5,16 +5,23 @@
  * 可用工具（默认所有权限或自定义白名单）/ 系统提示词；不含 AGENTS.md 注入
  * （本项目没有该机制，见功能手册 §7.5）。保存由父级写 kv（SQLite），失败在
  * 表单底部提示并停留。
+ *
+ * 页面外壳见 `settings/detail-page.tsx`：面包屑 / 标题 / 卡片 / 底栏与其他
+ * 设置二级页一致。
  */
 import * as React from "react"
-import { Check, ChevronRight, Monitor, Trash2 } from "lucide-react"
+import { Check } from "lucide-react"
 import { cn } from "cn"
 
-import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
 import { Textarea } from "@workspace/ui/components/textarea"
 import { PopoverSelect } from "@/components/popover-select"
 import { SubagentAvatar } from "@/components/subagent-avatar"
+import {
+  DetailFieldError,
+  DetailFieldLabel,
+  SettingsDetailPage,
+} from "@/components/settings/detail-page"
 import { SubagentModelFields } from "@/components/settings/extension/subagent-model-fields"
 import { nextId } from "@/lib/local-store"
 import { normalizeReasoningLevel } from "@/lib/model-reasoning"
@@ -34,27 +41,6 @@ import type {
   SubagentColor,
   SubagentModelRule,
 } from "@/lib/types"
-
-function FieldLabel({
-  children,
-  required = false,
-}: {
-  children: React.ReactNode
-  required?: boolean
-}) {
-  return (
-    <span className="text-body-sm font-medium text-text-2">
-      {children}
-      {required ? <span className="ml-0.5 text-status-danger">*</span> : null}
-    </span>
-  )
-}
-
-function FieldError({ children }: { children?: string }) {
-  return children ? (
-    <p className="text-caption leading-relaxed text-status-danger">{children}</p>
-  ) : null
-}
 
 /** 工具复选框：勾选态 + 中文标签 + 工具名 + 中/高风险红点。 */
 function ToolCheckbox({
@@ -89,7 +75,9 @@ function ToolCheckbox({
         <span className="block truncate text-body-sm font-medium text-text-1">
           {tool.label}
         </span>
-        <span className="block truncate font-mono text-label text-text-3">{tool.name}</span>
+        <span className="block truncate font-mono text-label text-text-3">
+          {tool.name}
+        </span>
       </span>
       {tool.risk !== "low" ? (
         <span
@@ -117,16 +105,23 @@ export function SubagentEditor({
   /** 当前全部自定义子代理（校验重名；编辑时含自己，按 id 排除） */
   existing: readonly SubagentAgent[]
   catalog: SubagentCatalog
-  onSave: (agent: SubagentAgent, model: SubagentModelRule | null) => Promise<void>
+  onSave: (
+    agent: SubagentAgent,
+    model: SubagentModelRule | null
+  ) => Promise<void>
   onCancel: () => void
   onDelete?: () => void
 }) {
   const { providers } = useWorkbench()
   const [draftId] = React.useState(() => initial?.id ?? nextId("agt"))
   const [name, setName] = React.useState(initial?.name ?? "")
-  const [description, setDescription] = React.useState(initial?.description ?? "")
+  const [description, setDescription] = React.useState(
+    initial?.description ?? ""
+  )
   const [color, setColor] = React.useState<SubagentColor>(
-    initial && isSubagentColor(initial.color) ? initial.color : DEFAULT_SUBAGENT_COLOR
+    initial && isSubagentColor(initial.color)
+      ? initial.color
+      : DEFAULT_SUBAGENT_COLOR
   )
   const [prompt, setPrompt] = React.useState(initial?.prompt ?? "")
   const [modelRule, setModelRule] = React.useState<SubagentModelRule | null>(
@@ -211,227 +206,183 @@ export function SubagentEditor({
   }
 
   return (
-    <form
-      className="flex flex-col gap-4"
-      onSubmit={(event) => {
-        event.preventDefault()
-        void handleSave()
-      }}
+    <SettingsDetailPage
+      parent="子代理"
+      current={initial ? initial.name : "新建子代理"}
+      title={initial ? "编辑子代理" : "新建子代理"}
+      description="填写子代理名称、工具和系统提示词，保存后返回列表。自定义子代理通过 `agent` 工具的 subagent_type 被主模型调用。"
+      meta={
+        initial
+          ? `已安装 · ${subagentToolsLabel(draftAgent.tools)}`
+          : "自定义子代理"
+      }
+      saving={saving}
+      error={saveError}
+      onBack={onCancel}
+      onSubmit={() => void handleSave()}
+      onDelete={onDelete}
     >
-      <div className="flex flex-wrap items-center gap-1.5 text-caption text-text-3">
-        <button
-          type="button"
-          onClick={onCancel}
-          className="cursor-pointer rounded outline-none transition-colors hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          子代理
-        </button>
-        <ChevronRight className="size-3" />
-        <span className="text-text-2">{initial ? initial.name : "新建子代理"}</span>
-      </div>
-
-      <div>
-        <h2 className="text-title font-semibold text-text-1">
-          {initial ? "编辑子代理" : "新建子代理"}
-        </h2>
-        <p className="mt-1 text-body-sm leading-relaxed text-text-3">
-          填写子代理名称、工具和系统提示词，保存后返回列表。自定义子代理通过
-          `agent` 工具的 subagent_type 被主模型调用。
-        </p>
-      </div>
-
-      <div className="lite flex flex-col gap-5 rounded-xl px-5 py-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <span className="text-caption text-text-3">
-            {initial ? `已安装 · ${subagentToolsLabel(draftAgent.tools)}` : "自定义子代理"}
-          </span>
-          <span className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-tint px-2 py-1 text-caption text-text-2">
-            <Monitor className="size-3.5 text-text-3" />
-            作用域
-            <span className="font-medium text-text-1">本机 · 用户</span>
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 items-start gap-x-5 gap-y-4 @min-[56rem]:grid-cols-[minmax(0,1fr)_auto_minmax(0,26rem)]">
-          <label className="flex min-w-0 flex-col gap-1.5">
-            <FieldLabel required>名称</FieldLabel>
-            <Input
-              value={name}
-              placeholder="code-reviewer"
-              aria-invalid={showNameError && Boolean(errors.name)}
-              onChange={(event) => setName(event.target.value)}
-            />
-            <FieldError>{showNameError ? errors.name : undefined}</FieldError>
-            <p className="text-caption leading-relaxed text-text-3">
-              3–50 个字母、数字或连字符；保存后作为模型可见的类型名。
-            </p>
-          </label>
-
-          <div className="flex flex-col gap-1.5">
-            <FieldLabel>颜色标记</FieldLabel>
-            <div
-              role="radiogroup"
-              aria-label="颜色标记"
-              className="flex items-center gap-1 rounded-lg border border-border bg-surface-tint p-1"
-            >
-              {SUBAGENT_COLORS.map((option) => {
-                const active = color === option.id
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    aria-label={option.label}
-                    title={option.label}
-                    onClick={() => setColor(option.id)}
-                    className={cn(
-                      "grid size-6 cursor-pointer place-items-center rounded-md outline-none transition-shadow focus-visible:ring-2 focus-visible:ring-ring",
-                      active ? "ring-2 ring-accent-fill ring-offset-1 ring-offset-surface-1" : "hover:bg-surface-hover"
-                    )}
-                  >
-                    <span
-                      className="size-3.5 rounded-full"
-                      style={{ backgroundColor: option.hex }}
-                    />
-                  </button>
-                )
-              })}
-            </div>
-            <div className="flex items-center gap-1.5 text-caption text-text-3">
-              <SubagentAvatar name={name || "agent"} color={color} size="xs" />
-              预览
-            </div>
-          </div>
-
-          <div className="flex min-w-0 flex-col gap-1.5">
-            <FieldLabel>模型</FieldLabel>
-            <SubagentModelFields
-              rule={modelRule}
-              onChange={setModelRule}
-              showLabels={false}
-            />
-            <FieldError>{submitAttempted ? errors.model : undefined}</FieldError>
-            <p className="text-caption leading-relaxed text-text-3">
-              「继承默认」使用发起委派那一轮的会话模型；思考档位空 = 跟随会话。
-            </p>
-          </div>
-        </div>
-
+      <div className="grid grid-cols-1 items-start gap-x-5 gap-y-4 @min-[56rem]:grid-cols-[minmax(0,1fr)_auto_minmax(0,26rem)]">
         <label className="flex min-w-0 flex-col gap-1.5">
-          <FieldLabel required>描述</FieldLabel>
+          <DetailFieldLabel required>名称</DetailFieldLabel>
           <Input
-            value={description}
-            placeholder="展示给模型的简短说明"
-            maxLength={SUBAGENT_DESCRIPTION_MAX}
-            aria-invalid={submitAttempted && Boolean(errors.description)}
-            onChange={(event) => setDescription(event.target.value)}
+            value={name}
+            placeholder="code-reviewer"
+            aria-invalid={showNameError && Boolean(errors.name)}
+            onChange={(event) => setName(event.target.value)}
           />
-          <FieldError>{submitAttempted ? errors.description : undefined}</FieldError>
+          <DetailFieldError>
+            {showNameError ? errors.name : undefined}
+          </DetailFieldError>
+          <p className="text-caption leading-relaxed text-text-3">
+            3–50 个字母、数字或连字符；保存后作为模型可见的类型名。
+          </p>
         </label>
 
-        <div className="flex min-w-0 flex-col gap-2">
-          <FieldLabel>可用工具</FieldLabel>
-          <div className="flex flex-wrap items-center gap-2">
-            <PopoverSelect
-              value={toolsMode}
-              options={[
-                {
-                  value: "all",
-                  label: "默认所有权限",
-                  desc: "继承全部可委派工具（写入 / 命令仍受权限与审批约束）",
-                },
-                {
-                  value: "custom",
-                  label: "自定义可用工具",
-                  desc: "只允许勾选的工具进入子代理工具面",
-                },
-              ]}
-              onChange={(value) => {
-                setToolsMode(value)
-                if (value === "custom" && selectedTools.length === 0) {
-                  setSelectedTools(catalogNames)
-                }
-              }}
-              triggerClassName="w-[14rem]"
-            />
-            <span className="min-w-0 text-caption leading-relaxed text-text-3">
-              控制该子代理可以调用的工具范围。
-            </span>
-          </div>
-          {toolsMode === "custom" ? (
-            <div className="rounded-xl border border-border bg-surface-tint p-1">
-              <div className="grid max-h-72 grid-cols-1 gap-0.5 overflow-y-auto sm:grid-cols-2 @min-[52rem]:grid-cols-3">
-                {catalog.tools.map((tool) => (
-                  <ToolCheckbox
-                    key={tool.name}
-                    tool={tool}
-                    checked={selectedTools.includes(tool.name)}
-                    onToggle={() => toggleTool(tool.name)}
+        <div className="flex flex-col gap-1.5">
+          <DetailFieldLabel>颜色标记</DetailFieldLabel>
+          <div
+            role="radiogroup"
+            aria-label="颜色标记"
+            className="flex items-center gap-1 rounded-lg border border-border bg-surface-tint p-1"
+          >
+            {SUBAGENT_COLORS.map((option) => {
+              const active = color === option.id
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  aria-label={option.label}
+                  title={option.label}
+                  onClick={() => setColor(option.id)}
+                  className={cn(
+                    "grid size-6 cursor-pointer place-items-center rounded-md outline-none transition-shadow focus-visible:ring-2 focus-visible:ring-ring",
+                    active
+                      ? "ring-2 ring-accent-fill ring-offset-1 ring-offset-surface-1"
+                      : "hover:bg-surface-hover"
+                  )}
+                >
+                  <span
+                    className="size-3.5 rounded-full"
+                    style={{ backgroundColor: option.hex }}
                   />
-                ))}
-              </div>
-            </div>
-          ) : null}
-          <FieldError>{submitAttempted ? errors.tools : undefined}</FieldError>
-          {preservedTools.length > 0 ? (
-            <p className="text-caption leading-relaxed text-text-3">
-              另有 {preservedTools.length} 个目录外历史工具（{preservedTools.join("、")}
-              ）会原样保留。
-            </p>
-          ) : null}
+                </button>
+              )
+            })}
+          </div>
+          <div className="flex items-center gap-1.5 text-caption text-text-3">
+            <SubagentAvatar name={name || "agent"} color={color} size="xs" />
+            预览
+          </div>
         </div>
 
-        <label className="flex min-w-0 flex-col gap-1.5">
-          <FieldLabel required>系统提示词</FieldLabel>
-          <Textarea
-            value={prompt}
-            rows={5}
-            maxLength={SUBAGENT_PROMPT_MAX}
-            placeholder="描述这个子代理的角色、边界和规则…"
-            aria-invalid={submitAttempted && Boolean(errors.prompt)}
-            onChange={(event) => setPrompt(event.target.value)}
-            className="max-h-64 min-h-24 resize-y"
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <DetailFieldLabel>模型</DetailFieldLabel>
+          <SubagentModelFields
+            rule={modelRule}
+            onChange={setModelRule}
+            showLabels={false}
           />
-          <div className="flex items-center justify-between gap-3">
-            <FieldError>{submitAttempted ? errors.prompt : undefined}</FieldError>
-            <span className="ml-auto shrink-0 text-caption tabular-nums text-text-3">
-              {prompt.length} / {SUBAGENT_PROMPT_MAX}
-            </span>
-          </div>
-        </label>
+          <DetailFieldError>
+            {submitAttempted ? errors.model : undefined}
+          </DetailFieldError>
+          <p className="text-caption leading-relaxed text-text-3">
+            「继承默认」使用发起委派那一轮的会话模型；思考档位空 = 跟随会话。
+          </p>
+        </div>
+      </div>
 
-        {saveError ? (
-          <p className="rounded-lg border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-caption leading-relaxed text-status-danger">
-            保存失败：{saveError}
+      <label className="flex min-w-0 flex-col gap-1.5">
+        <DetailFieldLabel required>描述</DetailFieldLabel>
+        <Input
+          value={description}
+          placeholder="展示给模型的简短说明"
+          maxLength={SUBAGENT_DESCRIPTION_MAX}
+          aria-invalid={submitAttempted && Boolean(errors.description)}
+          onChange={(event) => setDescription(event.target.value)}
+        />
+        <DetailFieldError>
+          {submitAttempted ? errors.description : undefined}
+        </DetailFieldError>
+      </label>
+
+      <div className="flex min-w-0 flex-col gap-2">
+        <DetailFieldLabel>可用工具</DetailFieldLabel>
+        <div className="flex flex-wrap items-center gap-2">
+          <PopoverSelect
+            value={toolsMode}
+            options={[
+              {
+                value: "all",
+                label: "默认所有权限",
+                desc: "继承全部可委派工具（写入 / 命令仍受权限与审批约束）",
+              },
+              {
+                value: "custom",
+                label: "自定义可用工具",
+                desc: "只允许勾选的工具进入子代理工具面",
+              },
+            ]}
+            onChange={(value) => {
+              setToolsMode(value)
+              if (value === "custom" && selectedTools.length === 0) {
+                setSelectedTools(catalogNames)
+              }
+            }}
+            triggerClassName="w-[14rem]"
+          />
+          <span className="min-w-0 text-caption leading-relaxed text-text-3">
+            控制该子代理可以调用的工具范围。
+          </span>
+        </div>
+        {toolsMode === "custom" ? (
+          <div className="rounded-xl border border-border bg-surface-tint p-1">
+            <div className="grid max-h-72 grid-cols-1 gap-0.5 overflow-y-auto sm:grid-cols-2 @min-[52rem]:grid-cols-3">
+              {catalog.tools.map((tool) => (
+                <ToolCheckbox
+                  key={tool.name}
+                  tool={tool}
+                  checked={selectedTools.includes(tool.name)}
+                  onToggle={() => toggleTool(tool.name)}
+                />
+              ))}
+            </div>
+          </div>
+        ) : null}
+        <DetailFieldError>
+          {submitAttempted ? errors.tools : undefined}
+        </DetailFieldError>
+        {preservedTools.length > 0 ? (
+          <p className="text-caption leading-relaxed text-text-3">
+            另有 {preservedTools.length} 个目录外历史工具（
+            {preservedTools.join("、")}
+            ）会原样保留。
           </p>
         ) : null}
-
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
-          <div>
-            {onDelete ? (
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={onDelete}
-                disabled={saving}
-                className="text-status-danger hover:text-status-danger"
-              >
-                <Trash2 className="size-3.5" />
-                删除
-              </Button>
-            ) : null}
-          </div>
-          <div className="flex items-center gap-2">
-            <Button type="button" variant="ghost" onClick={onCancel} disabled={saving}>
-              取消
-            </Button>
-            <Button type="submit" disabled={saving}>
-              {saving ? "保存中…" : "保存"}
-            </Button>
-          </div>
-        </div>
       </div>
-    </form>
+
+      <label className="flex min-w-0 flex-col gap-1.5">
+        <DetailFieldLabel required>系统提示词</DetailFieldLabel>
+        <Textarea
+          value={prompt}
+          rows={5}
+          maxLength={SUBAGENT_PROMPT_MAX}
+          placeholder="描述这个子代理的角色、边界和规则…"
+          aria-invalid={submitAttempted && Boolean(errors.prompt)}
+          onChange={(event) => setPrompt(event.target.value)}
+          className="max-h-64 min-h-24 resize-y"
+        />
+        <div className="flex items-center justify-between gap-3">
+          <DetailFieldError>
+            {submitAttempted ? errors.prompt : undefined}
+          </DetailFieldError>
+          <span className="ml-auto shrink-0 text-caption tabular-nums text-text-3">
+            {prompt.length} / {SUBAGENT_PROMPT_MAX}
+          </span>
+        </div>
+      </label>
+    </SettingsDetailPage>
   )
 }

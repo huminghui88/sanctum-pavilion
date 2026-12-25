@@ -15,7 +15,6 @@ import {
   Bot,
   Clock,
   Cpu,
-  Monitor,
   Plus,
   RefreshCw,
   Search,
@@ -28,6 +27,7 @@ import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
 import { Switch } from "@workspace/ui/components/switch"
+import { ScopeChip, scrollSettingsToTop } from "@/components/settings/detail-page"
 import { ConfirmDialog } from "@/components/settings/knowledge/shared"
 import { SubagentAvatar } from "@/components/subagent-avatar"
 import { useToast } from "@/components/toast"
@@ -224,6 +224,12 @@ export function SubagentsPanel() {
     [setSettings]
   )
 
+  /** 返回列表并复位滚动（保存 / 删除 / 取消共用） */
+  const closeEditor = React.useCallback(() => {
+    scrollSettingsToTop()
+    setEditor(null)
+  }, [])
+
   const handleSave = React.useCallback(
     async (agent: SubagentAgent, model: SubagentModelRule | null) => {
       if (!editor) {
@@ -243,9 +249,9 @@ export function SubagentsPanel() {
         delete models[agent.id]
       }
       await persist({ ...settings, agents, models })
-      setEditor(null)
+      closeEditor()
     },
-    [editor, persist, settings]
+    [closeEditor, editor, persist, settings]
   )
 
   const handleDelete = React.useCallback(async () => {
@@ -261,7 +267,7 @@ export function SubagentsPanel() {
         models,
       })
       toast("success", "已删除子代理", deleteTarget.name)
-      setEditor(null)
+      closeEditor()
     } catch (error) {
       toast(
         "danger",
@@ -271,7 +277,7 @@ export function SubagentsPanel() {
     } finally {
       setDeleteTarget(null)
     }
-  }, [deleteTarget, persist, settings, toast])
+  }, [closeEditor, deleteTarget, persist, settings, toast])
 
   if (editor) {
     const initial = editor.agent
@@ -283,7 +289,7 @@ export function SubagentsPanel() {
           existing={settings.agents}
           catalog={catalog ?? { tools: [], builtin: [] }}
           onSave={handleSave}
-          onCancel={() => setEditor(null)}
+          onCancel={closeEditor}
           onDelete={initial ? () => setDeleteTarget(initial) : undefined}
         />
         {deleteTarget ? (
@@ -360,10 +366,7 @@ export function SubagentsPanel() {
       </div>
 
       <div className="mt-6 flex flex-wrap items-center gap-3">
-        <span className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-tint px-2 py-1 text-caption text-text-2">
-          <Monitor className="size-3.5 text-text-3" />
-          本机 · 用户
-        </span>
+        <ScopeChip />
         <div className="h-4 w-px bg-border" aria-hidden="true" />
         <span className="inline-flex items-baseline gap-1.5 text-body-sm font-semibold text-text-1">
           子代理

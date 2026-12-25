@@ -41,6 +41,10 @@ import {
 
 import { AutomationsPanel } from "@/components/settings/automation/automations-panel"
 import { DataBackupSection } from "@/components/settings/data-backup"
+import {
+  SettingsDetailPage,
+  scrollSettingsToTop,
+} from "@/components/settings/detail-page"
 import { MemoryPanel } from "@/components/settings/extension/memory-panel"
 import { PermissionsPanel } from "@/components/settings/extension/permissions-panel"
 import { SessionControlPanel } from "@/components/settings/extension/session-control-panel"
@@ -259,7 +263,10 @@ export function SettingsPage({
       </aside>
 
       {/* 右侧内容：main 为外层查询容器（可用宽）/ 内层内容列为分档容器（面板列宽） */}
-      <main className="@container relative min-w-0 flex-1 overflow-y-auto">
+      <main
+        data-settings-scroll
+        className="@container relative min-w-0 flex-1 overflow-y-auto"
+      >
         <ErrorBoundary
           scope="settings"
           resetKeys={[active]}
@@ -1130,8 +1137,28 @@ function ModelsPanel() {
   const [selectedId, setSelectedId] = useState<string | null>(providers[0]?.id ?? null)
   const [renameId, setRenameId] = useState<string | null>(null)
   const [deleteId, setDeleteId] = useState<string | null>(null)
+  /** 添加 / 编辑模型改为设置内二级页（替换整列），不再用弹窗 */
+  const [modelEditor, setModelEditor] = useState<
+    { mode: "create" } | { mode: "edit"; config: ModelConfig } | null
+  >(null)
 
   const selected = providers.find((item) => item.id === selectedId) ?? providers[0] ?? null
+
+  const closeModelEditor = () => {
+    scrollSettingsToTop()
+    setModelEditor(null)
+  }
+
+  if (modelEditor && selected) {
+    return (
+      <ModelEditor
+        provider={selected}
+        mode={modelEditor.mode}
+        config={modelEditor.mode === "edit" ? modelEditor.config : null}
+        onBack={closeModelEditor}
+      />
+    )
+  }
 
   return (
     <>
@@ -1203,6 +1230,10 @@ function ModelsPanel() {
               provider={selected}
               onRename={() => setRenameId(selected.id)}
               onDelete={() => setDeleteId(selected.id)}
+              onCreateModel={() => setModelEditor({ mode: "create" })}
+              onEditModel={(config) =>
+                setModelEditor({ mode: "edit", config })
+              }
             />
           ) : (
             <div className="flex h-full items-center justify-center text-body-sm text-text-3">
@@ -1236,18 +1267,19 @@ function ProviderDetail({
   provider,
   onRename,
   onDelete,
+  onCreateModel,
+  onEditModel,
 }: {
   provider: Provider
   onRename: () => void
   onDelete: () => void
+  onCreateModel: () => void
+  onEditModel: (config: ModelConfig) => void
 }) {
   const { updateProvider, removeModel, updateModel } = useWorkbench()
   const { toast } = useToast()
   const [showKey, setShowKey] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
-  const [modelDialog, setModelDialog] = useState<
-    { mode: "create" } | { mode: "edit"; config: ModelConfig } | null
-  >(null)
   const [syncOpen, setSyncOpen] = useState(false)
   /** 各模型的连通性测试状态（数秒后自动清除） */
   const [testStates, setTestStates] = useState<
@@ -1389,7 +1421,7 @@ function ProviderDetail({
             <Button
               variant="ghost"
               size="xs"
-              onClick={() => setModelDialog({ mode: "create" })}
+              onClick={onCreateModel}
             >
               <Plus className="size-3.5" />
               添加模型
@@ -1473,7 +1505,7 @@ function ProviderDetail({
                       variant="ghost"
                       size="icon-xs"
                       aria-label={`编辑模型 ${model.modelId}`}
-                      onClick={() => setModelDialog({ mode: "edit", config: model })}
+                      onClick={() => onEditModel(model)}
                     >
                       <Pencil className="size-3.5" />
                     </Button>
@@ -1509,16 +1541,6 @@ function ProviderDetail({
       {/* 同步模型弹窗 */}
       {syncOpen ? (
         <SyncModelsDialog provider={provider} onClose={() => setSyncOpen(false)} />
-      ) : null}
-
-      {/* 添加 / 编辑模型弹窗 */}
-      {modelDialog ? (
-        <ModelDialog
-          provider={provider}
-          mode={modelDialog.mode}
-          config={modelDialog.mode === "edit" ? modelDialog.config : null}
-          onClose={() => setModelDialog(null)}
-        />
       ) : null}
     </div>
   )
@@ -1855,17 +1877,17 @@ function SyncModelsDialog({
   )
 }
 
-/** 添加 / 编辑模型弹窗（含高级配置） */
-function ModelDialog({
+/** 添加 / 编辑模型（设置内二级页，含高级配置） */
+function ModelEditor({
   provider,
   mode,
   config,
-  onClose,
+  onBack,
 }: {
   provider: Provider
   mode: "create" | "edit"
   config: ModelConfig | null
-  onClose: () => void
+  onBack: () => void
 }) {
   const { addModel, updateModel } = useWorkbench()
   const { toast } = useToast()
@@ -2027,6 +2049,26 @@ function ModelDialog({
     }
   }
 
+  /** 放弃当前修改，回到打开页面时的值（原弹窗的「重写表单」） */
+  const resetForm = () => {
+    setCategory(config?.category ?? "llm")
+    setSmart(
+      mode === "edit" ? !config?.contextWindow && !config?.maxOutput : true
+    )
+    setModelId(config?.modelId ?? "")
+    setContextWindow(config?.contextWindow ? String(config.contextWindow) : "")
+    setMaxOutput(config?.maxOutput ? String(config.maxOutput) : "")
+    setInputTypes(config?.inputTypes ?? ["text"])
+    setCapabilities(config?.capabilities ?? [])
+    setReasoningLevels(config?.reasoningLevels ?? [])
+    setReasoningMap(config?.reasoningMap ?? "")
+    setOcrLanguages(config?.ocrLanguages ?? ["中文", "英文"])
+    setEmbeddingModality(config?.embeddingModality ?? "text")
+    setDimensions(config?.dimensions ? String(config.dimensions) : "")
+    setMaxInput(config?.maxInput ? String(config.maxInput) : "")
+    setMaxBatch(config?.maxBatch ? String(config.maxBatch) : "")
+  }
+
   const save = () => {
     const trimmed = modelId.trim()
     if (!trimmed) {
@@ -2094,20 +2136,29 @@ function ModelDialog({
       updateModel(provider.id, config!.id, draft)
       toast("success", "模型配置已保存", `「${trimmed}」的配置已更新`)
     }
-    onClose()
+    onBack()
   }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent aria-describedby={undefined} className="w-[min(42rem,calc(100vw-2rem))]">
-        <DialogHeader>
-          <DialogTitle>{mode === "create" ? "添加模型" : "编辑模型配置"}</DialogTitle>
-          <DialogClose asChild>
-            <DialogCloseButton />
-          </DialogClose>
-        </DialogHeader>
-
-        <DialogBody>
+    <SettingsDetailPage
+      parent="模型"
+      current={mode === "create" ? "添加模型" : config?.modelId ?? "编辑模型"}
+      title={mode === "create" ? "添加模型" : "编辑模型配置"}
+      description="配置模型类别、能力与推理档位；保存后返回供应商详情。"
+      meta={`供应商 · ${provider.name}`}
+      onBack={onBack}
+      onSubmit={save}
+      saveDisabled={!modelId.trim()}
+      footerStart={
+        <button
+          type="button"
+          onClick={resetForm}
+          className="cursor-pointer text-body-sm text-text-3 underline-offset-2 transition-colors hover:text-text-1 hover:underline"
+        >
+          重写表单
+        </button>
+      }
+    >
           {/* 模型类别（决定下方参数组） */}
           <div className="flex flex-col gap-1.5">
             <span className="text-body-sm font-semibold text-text-2">模型类别</span>
@@ -2150,6 +2201,7 @@ function ModelDialog({
                 </span>
                 {smart ? (
                   <Button
+                    type="button"
                     variant="secondary"
                     size="xs"
                     className="ml-auto"
@@ -2582,42 +2634,7 @@ function ModelDialog({
               </p>
             </div>
           ) : null}
-        </DialogBody>
-
-        <DialogFooter>
-          <button
-            type="button"
-            onClick={() => {
-              setCategory(config?.category ?? "llm")
-              setSmart(
-                mode === "edit" ? !config?.contextWindow && !config?.maxOutput : true
-              )
-              setModelId(config?.modelId ?? "")
-              setContextWindow(config?.contextWindow ? String(config.contextWindow) : "")
-              setMaxOutput(config?.maxOutput ? String(config.maxOutput) : "")
-              setInputTypes(config?.inputTypes ?? ["text"])
-              setCapabilities(config?.capabilities ?? [])
-              setReasoningLevels(config?.reasoningLevels ?? [])
-              setReasoningMap(config?.reasoningMap ?? "")
-              setOcrLanguages(config?.ocrLanguages ?? ["中文", "英文"])
-              setEmbeddingModality(config?.embeddingModality ?? "text")
-              setDimensions(config?.dimensions ? String(config.dimensions) : "")
-              setMaxInput(config?.maxInput ? String(config.maxInput) : "")
-              setMaxBatch(config?.maxBatch ? String(config.maxBatch) : "")
-            }}
-            className="mr-auto cursor-pointer text-body-sm text-text-3 underline-offset-2 transition-colors hover:text-text-1 hover:underline"
-          >
-            重写表单
-          </button>
-          <DialogClose asChild>
-            <Button variant="ghost">取消</Button>
-          </DialogClose>
-          <Button disabled={!modelId.trim()} onClick={save}>
-            保存
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    </SettingsDetailPage>
   )
 }
 
