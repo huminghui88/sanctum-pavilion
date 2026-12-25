@@ -288,6 +288,7 @@ pub fn run() {
             boot::boot_exit,
             splash::splash_ready,
             splash::splash_fail,
+            splash::splash_handoff,
             splash::ui_prefs_save,
             commands::db_load_all,
             commands::db_save_projects,

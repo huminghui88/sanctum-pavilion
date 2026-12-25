@@ -38,8 +38,13 @@ pub fn stage2_start_ms(ready_at_ms: u64) -> u64 {
     ready_at_ms.max(STAGE1_MS)
 }
 
-/// 根据「启动层首帧 → now」的毫秒数、就绪/失败发生的相对毫秒数计算当前阶段。
-pub fn phase(elapsed_ms: u64, ready_at_ms: Option<u64>, failed_at_ms: Option<u64>) -> Phase {
+/// 根据「启动层首帧 → now」的毫秒数、就绪/失败/交棒发生的相对毫秒数计算当前阶段。
+pub fn phase(
+    elapsed_ms: u64,
+    ready_at_ms: Option<u64>,
+    failed_at_ms: Option<u64>,
+    handoff_at_ms: Option<u64>,
+) -> Phase {
     // 失败优先：给启动层 220ms 淡出，把错误屏 / HTML 失败态露出来
     if let Some(failed_at) = failed_at_ms {
         let since = elapsed_ms.saturating_sub(failed_at);
@@ -49,6 +54,20 @@ pub fn phase(elapsed_ms: u64, ready_at_ms: Option<u64>, failed_at_ms: Option<u64
         return Phase::Fading {
             alpha: 1.0 - since as f32 / FADE_MS as f32,
         };
+    }
+
+    // 交棒：主 bundle 已在 HTML 启动层首帧后接管，原生窗立即淡出，
+    // 之后的入场 / 等待 / 收束全部由 HTML 层负责（液态方印在那里）。
+    if let Some(handoff_at) = handoff_at_ms {
+        if elapsed_ms >= handoff_at {
+            let since = elapsed_ms - handoff_at;
+            if since >= FADE_MS {
+                return Phase::Finished;
+            }
+            return Phase::Fading {
+                alpha: 1.0 - since as f32 / FADE_MS as f32,
+            };
+        }
     }
 
     if let Some(ready_at) = ready_at_ms {
@@ -98,39 +117,48 @@ mod tests {
 
     #[test]
     fn waits_for_stage1_when_ready_is_early() {
-        assert_eq!(phase(500, Some(0), None), Phase::Stage1 { elapsed_ms: 500 });
-        assert_eq!(phase(999, Some(0), None), Phase::Stage1 { elapsed_ms: 999 });
-        assert_eq!(phase(1_000, Some(0), None), Phase::Stage2 { progress: 0.0 });
+        assert_eq!(
+            phase(500, Some(0), None, None),
+            Phase::Stage1 { elapsed_ms: 500 }
+        );
+        assert_eq!(
+            phase(999, Some(0), None, None),
+            Phase::Stage1 { elapsed_ms: 999 }
+        );
+        assert_eq!(
+            phase(1_000, Some(0), None, None),
+            Phase::Stage2 { progress: 0.0 }
+        );
     }
 
     #[test]
     fn stage2_hold_and_fade_are_exact() {
         // 就绪 400ms，收束从 1000ms 起：1000–1600 收束，1600–2600 停留，2600–2820 淡出
-        match phase(1_300, Some(400), None) {
+        match phase(1_300, Some(400), None, None) {
             Phase::Stage2 { progress } => assert!((progress - 0.5).abs() < 1e-6),
             other => panic!("expected stage2, got {other:?}"),
         }
-        assert_eq!(phase(1_600, Some(400), None), Phase::Hold);
-        assert_eq!(phase(2_599, Some(400), None), Phase::Hold);
+        assert_eq!(phase(1_600, Some(400), None, None), Phase::Hold);
+        assert_eq!(phase(2_599, Some(400), None, None), Phase::Hold);
         assert!(matches!(
-            phase(2_600, Some(400), None),
+            phase(2_600, Some(400), None, None),
             Phase::Fading { alpha } if (alpha - 1.0).abs() < 1e-6
         ));
         assert!(matches!(
-            phase(2_710, Some(400), None),
+            phase(2_710, Some(400), None, None),
             Phase::Fading { alpha } if (alpha - 0.5).abs() < 1e-6
         ));
-        assert_eq!(phase(2_820, Some(400), None), Phase::Finished);
+        assert_eq!(phase(2_820, Some(400), None, None), Phase::Finished);
     }
 
     #[test]
     fn idle_until_late_ready() {
         assert!(matches!(
-            phase(5_000, None, None),
+            phase(5_000, None, None, None),
             Phase::Idle { elapsed_ms: 5_000 }
         ));
         assert_eq!(
-            phase(5_000, Some(5_000), None),
+            phase(5_000, Some(5_000), None, None),
             Phase::Stage2 { progress: 0.0 }
         );
     }
@@ -138,10 +166,30 @@ mod tests {
     #[test]
     fn failure_starts_immediate_fade() {
         assert!(matches!(
-            phase(600, Some(200), Some(500)),
+            phase(600, Some(200), Some(500), None),
             Phase::Fading { alpha } if (alpha - (1.0 - 100.0 / FADE_MS as f32)).abs() < 1e-6
         ));
-        assert_eq!(phase(720, Some(200), Some(500)), Phase::Finished);
+        assert_eq!(phase(720, Some(200), Some(500), None), Phase::Finished);
+    }
+
+    #[test]
+    fn handoff_starts_immediate_fade() {
+        // 交棒前仍按入场时间轴绘制，交棒后 220ms 内淡出并销毁
+        assert_eq!(
+            phase(299, None, None, Some(300)),
+            Phase::Stage1 { elapsed_ms: 299 }
+        );
+        assert!(matches!(
+            phase(300, None, None, Some(300)),
+            Phase::Fading { alpha } if (alpha - 1.0).abs() < 1e-6
+        ));
+        assert!(matches!(
+            phase(410, None, None, Some(300)),
+            Phase::Fading { alpha } if (alpha - 0.5).abs() < 1e-6
+        ));
+        assert_eq!(phase(520, None, None, Some(300)), Phase::Finished);
+        // 就绪信号晚于交棒时，交棒仍然优先（HTML 层接管）
+        assert_eq!(phase(600, Some(900), None, Some(300)), Phase::Finished);
     }
 
     #[test]

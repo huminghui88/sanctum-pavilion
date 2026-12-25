@@ -11,11 +11,15 @@ import "@workspace/ui/globals.css"
 import "@xterm/xterm/css/xterm.css"
 import { ErrorBoundary } from "@/components/error-boundary.tsx"
 import { ThemeProvider } from "@/components/theme-provider.tsx"
-import { markSplashFailed } from "@/lib/boot.ts"
+import { handoffSplashToHtml, markSplashFailed } from "@/lib/boot.ts"
 import { installCspReporter } from "@/lib/csp-report.ts"
 import { installNativeOverlayObserver } from "@/lib/native-overlay.ts"
 import { installRuntimeErrorLogging } from "@/lib/runtime-errors.ts"
 
+// 启动层交棒：主 bundle 已加载（Tauri IPC 一定就绪），原生窗 220ms 淡出，
+// HTML 层的液态方印接管入场 / 等待 / 收束。npm run dev 等纯浏览器环境下
+// __FGC_NATIVE_SPLASH__ 不存在，boot.js 会自行开始 HTML 时间轴，这里只补一次 begin()。
+handoffSplashToHtml()
 // A-14：CSP 违规写诊断日志（发布包无 devtools，误拒资源时靠它定位）
 installCspReporter()
 // B-23：运行期 window.error / unhandledrejection 面包屑（BootGate 之外也生效）

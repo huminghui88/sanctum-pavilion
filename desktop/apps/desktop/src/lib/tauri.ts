@@ -801,6 +801,11 @@ export function splashReady(): Promise<void> {
   return invoke("splash_ready")
 }
 
+/** HTML 启动层已能接管：原生启动窗 220ms 淡出，液态方印与剩余时间轴交给 HTML */
+export function splashHandoff(): Promise<void> {
+  return invoke("splash_handoff")
+}
+
 /** 启动失败：让原生启动窗尽快淡出，露出错误屏 */
 export function splashFail(): Promise<void> {
   return invoke("splash_fail")

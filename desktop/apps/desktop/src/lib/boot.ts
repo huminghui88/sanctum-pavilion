@@ -1,4 +1,10 @@
-import { bootState, splashFail, splashReady, type BootMetrics } from "./tauri"
+import {
+  bootState,
+  splashFail,
+  splashHandoff,
+  splashReady,
+  type BootMetrics,
+} from "./tauri"
 
 /**
  * 启动门闩与启动层交接。
@@ -12,6 +18,8 @@ import { bootState, splashFail, splashReady, type BootMetrics } from "./tauri"
 type SplashController = {
   done: () => void
   fail: (reason?: string) => void
+  /** 原生窗交棒后启动 HTML 时间轴（boot.js 暴露，幂等） */
+  begin: () => void
 }
 
 /** 启动层首帧计时（public/boot.js 写入；用于诊断「启动层多久才可见」） */
@@ -27,6 +35,8 @@ declare global {
     __appSplashTiming?: SplashTiming
     /** Rust 侧原生启动窗创建成功时由 initialization_script 注入 */
     __FGC_NATIVE_SPLASH__?: boolean
+    /** main.tsx 先于 DOMContentLoaded 执行时，请求 boot.js 初始化后补一次 begin() */
+    __appSplashBeginRequested?: boolean
   }
 }
 
@@ -75,9 +85,41 @@ export async function waitBackendReady(
   )
 }
 
-/** 启动层淡出（由 AppShell 在首帧提交后调用，避免交接瞬间露底） */
+/**
+ * 主 bundle 接管启动层：先让原生窗淡出，再启动 HTML 时间轴。
+ *
+ * 触发点必须放在 main.tsx（而不是 boot.js）：boot.js 在 DOMContentLoaded
+ * 阶段 Tauri IPC 未必可用；主 bundle 加载时 @tauri-apps/api 一定已就绪。
+ * invoke 悬挂 / 失败时 600ms 后仍启动 HTML 时间轴，原生窗会在
+ * splash_ready 时兜底收束。
+ */
+export function handoffSplashToHtml(): void {
+  window.__appSplashBeginRequested = true
+  let begun = false
+  const begin = () => {
+    if (begun) {
+      return
+    }
+    begun = true
+    window.__appSplash?.begin()
+  }
+  try {
+    void splashHandoff()
+      .catch(() => undefined)
+      .finally(begin)
+  } catch {
+    // 纯浏览器 dev（没有 Tauri IPC）时 invoke 可能同步抛错：直接开 HTML 时间轴
+    begin()
+  }
+  window.setTimeout(begin, 600)
+}
+
+/**
+ * 启动层淡出（由 AppShell 在首帧提交后调用，避免交接瞬间露底）。
+ * 已交棒时由 HTML 层走收束段 + 停留 + 淡出；原生窗只在交棒失败时
+ * 走自己的 Rust 时间轴（splash_ready）。
+ */
 export function markSplashDone(): void {
-  // 原生启动窗：收束段 + 停留 1s + 淡出由 Rust 时间轴负责；HTML 层只负责兜底
   void splashReady().catch(() => undefined)
   if (window.__appSplash) {
     window.__appSplash.done()

@@ -88,6 +88,19 @@
     var entered = false;
     var stage2 = false;
     var startedAt = 0;
+    // 原生启动窗存在时，HTML 层先保持静态（被原生窗盖住）；主 bundle
+    // （src/main.tsx）调用 window.__appSplash.begin() 后再开始入场。
+    var htmlStarted = false;
+    var donePending = false;
+
+    // 诊断快照（不参与渲染）：需要时可在 WebView 控制台读取
+    var debug = {
+      nativeMode: nativeMode,
+      htmlStarted: false,
+      firstFrameMs: 0,
+      donePending: false,
+    };
+    window.__appSplashDebug = debug;
 
     var stallTimer = 0;
     var exitTimer = 0;
@@ -149,38 +162,76 @@
       leaveTimer = window.setTimeout(startLeave, STAGE2_MS + HOLD_MS);
     }
 
+    /** 主 bundle 已接管：HTML 层开始入场（液态方印 + 字标 + 进度线）。
+     *  nativeMode 下调用方（src/main.tsx）会先 invoke splash_handoff，
+     *  原生窗 220ms 淡出与这里的入场重叠。 */
+    function beginHtml() {
+      if (htmlStarted || leaving || failed) {
+        return;
+      }
+      htmlStarted = true;
+      debug.htmlStarted = true;
+      splash.classList.remove("is-native");
+      // 从原生窗接过来时字标 / 进度提前入场，和原生窗的 220ms 淡出重叠
+      if (nativeMode) {
+        splash.classList.add("is-handoff");
+      }
+      splash.classList.add("is-entering");
+      startedAt = performance.now();
+      idleTimer = window.setTimeout(function () {
+        if (!stage2 && !leaving && !failed) {
+          splash.classList.add("is-idle");
+        }
+      }, STAGE1_MS);
+      if (donePending) {
+        donePending = false;
+        debug.donePending = false;
+        done();
+      }
+    }
+
     function enter() {
       if (entered) {
         return;
       }
       entered = true;
       startedAt = performance.now();
+      debug.nativeMode = nativeMode;
       if (failed || leaving) {
         return;
       }
       if (nativeMode) {
-        splash.classList.add("is-native");
+        // 原生窗盖住时先静态待命；主 bundle 的 begin() 会触发交棒
+        if (!htmlStarted) {
+          splash.classList.add("is-native");
+        }
         return;
       }
-      splash.classList.add("is-entering");
-      idleTimer = window.setTimeout(function () {
-        if (!stage2 && !leaving && !failed) {
-          splash.classList.add("is-idle");
-        }
-      }, STAGE1_MS);
+      beginHtml();
     }
 
     function done() {
       if (leaving || failed) {
         return;
       }
-      if (nativeMode) {
-        // 原生启动窗自己完成收束 + 停留；HTML 层立即撤走，避免两套动画叠加
-        startLeave();
+      if (!htmlStarted) {
+        if (nativeMode) {
+          // 正常路径下 src/main.tsx 早已调用 begin()；这里只做兜底：
+          // 主 bundle 没能接管时让位给原生窗，避免 HTML 层永久覆盖工作台
+          if (!donePending) {
+            donePending = true;
+            debug.donePending = true;
+            window.setTimeout(function () {
+              if (!htmlStarted && !leaving && !failed) {
+                startLeave();
+              }
+            }, 700);
+          }
+          return;
+        }
+        donePending = true;
+        debug.donePending = true;
         return;
-      }
-      if (!entered) {
-        enter();
       }
       if (stage2) {
         return;
@@ -249,23 +300,37 @@
     }, EXIT_MS);
 
     // 第一帧后再启动 CSS 动画：与 JS 时间轴同帧起算，也避开 React 挂载时
-    // ThemeProvider 的首次样式重算
-    if (typeof window.requestAnimationFrame === "function") {
-      window.requestAnimationFrame(function () {
-        window.requestAnimationFrame(function () {
-          timing.firstFrameMs = Math.round(performance.now());
-          enter();
-        });
-      });
-    } else {
+    // ThemeProvider 的首次样式重算。
+    // 主窗口被原生启动窗完全覆盖时，合成器可能把 rAF 降频甚至不回调；加一个
+    // 280ms 定时器兜底，保证「原生窗交棒」不会无限等待。
+    var enterFired = false;
+    function fireEnter() {
+      if (enterFired) {
+        return;
+      }
+      enterFired = true;
       timing.firstFrameMs = Math.round(performance.now());
+      debug.firstFrameMs = timing.firstFrameMs;
       enter();
     }
+    if (typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(function () {
+        window.requestAnimationFrame(fireEnter);
+      });
+    }
+    window.setTimeout(fireEnter, 280);
 
     window.__appSplash = {
       done: done,
       fail: fail,
+      begin: beginHtml,
     };
+
+    // src/main.tsx 是模块脚本，可能先于 DOMContentLoaded 执行；它把交棒意图
+    // 写在 window 上，这里补一次 begin()，避免 HTML 层一直停在静态待命。
+    if (window.__appSplashBeginRequested) {
+      beginHtml();
+    }
   }
 
   if (document.readyState === "loading") {

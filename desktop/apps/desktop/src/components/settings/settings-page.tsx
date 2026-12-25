@@ -52,7 +52,7 @@ import { ChunkPoliciesPanel } from "@/components/settings/knowledge/chunk-polici
 import { RecallPoliciesPanel } from "@/components/settings/knowledge/recall-policies-panel"
 import { UsagePanel } from "@/components/settings/usage-panel"
 
-import { BrandLogo } from "@/components/brand"
+import { LiquidBrandLogo } from "@/components/liquid-brand-logo"
 import { ErrorBoundary } from "@/components/error-boundary"
 import { readBootLog, type BootLogEntry } from "@/lib/boot-log"
 import { SETTINGS_MODEL_PANE_HEIGHT_CLASS } from "@/lib/layout"
@@ -947,7 +947,7 @@ function AboutPanel() {
       <GroupCard>
         <SettingRow label="应用" desc="桌面端个人工作台">
           <span className="flex items-center gap-3">
-            <BrandLogo className="size-8" />
+            <LiquidBrandLogo />
             <span className="leading-tight">
               <span className="block text-body-sm font-bold text-text-1">
                 方寸阁

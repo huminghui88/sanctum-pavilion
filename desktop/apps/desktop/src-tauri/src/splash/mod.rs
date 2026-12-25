@@ -48,6 +48,7 @@ const TIMER_ID: usize = 1;
 const WM_SPLASH_READY: u32 = WM_APP + 1;
 const WM_SPLASH_FAIL: u32 = WM_APP + 2;
 const WM_SPLASH_DISMISS: u32 = WM_APP + 3;
+const WM_SPLASH_HANDOFF: u32 = WM_APP + 4;
 
 /// 启动窗创建结果（写进 boot 诊断日志）。
 #[derive(Debug, Clone, Copy)]
@@ -95,6 +96,11 @@ impl SplashShared {
         self.post(WM_SPLASH_FAIL);
     }
 
+    /// WebView2 首帧已画出 HTML 启动层：原生窗立即淡出，把画面交给 HTML 层。
+    pub fn handoff(&self) {
+        self.post(WM_SPLASH_HANDOFF);
+    }
+
     /// 主窗口关闭 / 托盘隐藏时立即撤掉启动窗，避免顶层窗口残留。
     pub fn dismiss(&self) {
         self.post(WM_SPLASH_DISMISS);
@@ -109,6 +115,13 @@ pub fn splash_ready(shared: State<'_, Arc<SplashShared>>) {
 #[tauri::command]
 pub fn splash_fail(shared: State<'_, Arc<SplashShared>>) {
     shared.notify_fail();
+}
+
+/// 前端 HTML 启动层首帧就绪后调用：原生窗淡出，液态方印动画接管。
+#[tauri::command]
+pub fn splash_handoff(shared: State<'_, Arc<SplashShared>>) {
+    eprintln!("[splash] 收到 splash_handoff 命令");
+    shared.handoff();
 }
 
 #[tauri::command]
@@ -193,6 +206,8 @@ pub fn show(app: &AppHandle, shared: &Arc<SplashShared>, prefs: &UiPrefs) -> Opt
         started,
         ready_at: None,
         failed_at: None,
+        handoff_at: None,
+        dismissed: false,
         reduced,
     });
     let state_ptr = Box::into_raw(state);
@@ -347,6 +362,9 @@ struct SplashWindowState {
     started: Instant,
     ready_at: Option<Instant>,
     failed_at: Option<Instant>,
+    handoff_at: Option<Instant>,
+    /// 托盘关闭 / Alt+F4 主动撤掉启动窗：不要在主窗口已隐藏时抢焦点
+    dismissed: bool,
     reduced: bool,
 }
 
@@ -365,8 +383,18 @@ impl SplashWindowState {
             .map(|at| at.saturating_duration_since(self.started).as_millis() as u64)
     }
 
+    fn handoff_ms(&self) -> Option<u64> {
+        self.handoff_at
+            .map(|at| at.saturating_duration_since(self.started).as_millis() as u64)
+    }
+
     fn phase(&self) -> Phase {
-        timeline::phase(self.elapsed_ms(), self.ready_ms(), self.failed_ms())
+        timeline::phase(
+            self.elapsed_ms(),
+            self.ready_ms(),
+            self.failed_ms(),
+            self.handoff_ms(),
+        )
     }
 
     fn paint(&mut self, hwnd: HWND) {
@@ -425,9 +453,13 @@ unsafe extern "system" fn splash_wndproc(
             let _ = RemoveWindowSubclass(hwnd, Some(splash_wndproc), SUBCLASS_ID);
         }
         state.shared.clear_hwnd();
-        // 只在正常交接后把焦点还给主窗口；失败 / 托盘关闭 / Alt+F4 撤掉启动窗时
-        // 不能 show 主窗口，否则会把用户刚关掉的窗口又弹回来。
-        if state.ready_at.is_some() && state.failed_at.is_none() {
+        // 正常交接（就绪收束或 HTML 首帧交棒）后把焦点还给主窗口；
+        // 失败 / 托盘关闭 / Alt+F4 撤掉启动窗时不能 show 主窗口，
+        // 否则会把用户刚关掉的窗口又弹回来。
+        if (state.ready_at.is_some() || state.handoff_at.is_some())
+            && state.failed_at.is_none()
+            && !state.dismissed
+        {
             if let Some(main) = state.app.get_webview_window("main") {
                 if main.is_visible().unwrap_or(false) {
                     let _ = main.set_focus();
@@ -498,7 +530,17 @@ fn handle_message(
             }
             Some(LRESULT(0))
         }
+        WM_SPLASH_HANDOFF => {
+            // 交棒后立即进入 220ms 淡出；之后的阶段由 HTML 启动层负责。
+            // 幂等：重复调用只认第一次。
+            if state.handoff_at.is_none() {
+                state.handoff_at = Some(Instant::now());
+                eprintln!("[splash] HTML 首帧已就绪，原生启动窗交棒淡出");
+            }
+            Some(LRESULT(0))
+        }
         WM_SPLASH_DISMISS => {
+            state.dismissed = true;
             unsafe {
                 let _ = DestroyWindow(hwnd);
             }
@@ -515,6 +557,7 @@ fn handle_message(
             Some(LRESULT(0))
         }
         WM_CLOSE => {
+            state.dismissed = true;
             unsafe {
                 let _ = DestroyWindow(hwnd);
             }

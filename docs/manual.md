@@ -105,7 +105,7 @@ npm run tauri:build    # 打包 NSIS 安装包
 
 `desktop/apps/desktop/src/lib/tauri.ts` 是前端唯一 IPC 出口，Rust 侧 90 个 `#[tauri::command]`。按能力分组：
 
-- **持久化与启动**：`db_load_all`、`db_save_projects`、`db_save_sessions`、`db_delete_session`、`db_save_providers`、`kv_get`、`kv_set`。启动门闩：`boot_state`（不取 `AppState`，数据层就绪前即可轮询）、`boot_exit`（启动层「退出应用」）；原生启动窗：`splash_ready`（工作台首帧前触发收束）、`splash_fail`（失败时尽快淡出）、`ui_prefs_save`（下次启动的主题 / 配色预置）。
+- **持久化与启动**：`db_load_all`、`db_save_projects`、`db_save_sessions`、`db_delete_session`、`db_save_providers`、`kv_get`、`kv_set`。启动门闩：`boot_state`（不取 `AppState`，数据层就绪前即可轮询）、`boot_exit`（启动层「退出应用」）；原生启动窗：`splash_handoff`（HTML 首帧后交棒、原生窗淡出）、`splash_ready`（回退路径：工作台首帧前触发收束）、`splash_fail`（失败时尽快淡出）、`ui_prefs_save`（下次启动的主题 / 配色预置）。
 - **智能体轮次**：`agent_run`、`agent_confirm`、`agent_abort`、`agent_steer`、`agent_aux_request`、`agent_send_to_subagent`、`agent_stop_subagent`、`subagent_list`、`session_control_reply`。
 - **知识库**：`kb_state`、`kb_save_config`、`kb_import`、`kb_reprocess`、`kb_search`、`kb_chunks`、`kb_process_history`、`doc_preview_doc`、`doc_preview_raw`。
 - **文件与附件**：`fs_list_files`、`fs_read_file`、`fs_write_file`、`fs_edit_file`、`fs_delete_file`、`fs_preview_file`、`fs_reveal_file`、`scratch_preview_file`、`pick_files`、`pick_directory`、`pick_attachments`、`attach_import`、`attachment_preview`、`attach_delete`、`checkpoint_preview`、`session_rewind`、`session_fork`。
@@ -534,8 +534,8 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 ### 8.1 窗口与布局
 
 - 无边框窗口 + 自绘标题栏（`TitleBar`，`decorations: false`）；窗口在 Rust 侧代码创建，标题「方寸阁 · 个人工作台」，默认 1280×800，最小 930×600；WebView 数据目录 `<R>/cache/webview`。
-- 启动顺序（B-27）：`setup` 先做轻量路径解析 → 读取 `<R>/data/ui-prefs.json` 的启动主题 → 创建原生启动窗（`WindowBuilder`，无 WebView；比主窗口四周各大 24px、无边框、置顶、skip_taskbar、NOACTIVATE；隐藏创建 → 设 `WS_EX_LAYERED` 后透明显示 → 画出首帧再恢复不透明，避免首帧闪烁；GDI+ 首帧 + 16ms 定时器）→ 建主窗口（底色按上次主题；建窗即可见——隐藏窗口会让 WebView2 渲染器晚启动，实测「等加载完成再 show」反而多出约 1s 纯黑窗口）→ 把启动窗 owner 设为主窗口、去掉全局置顶（仍在主窗口之上）；启动窗已完整覆盖主窗口外框时不做任何移动/缩放，否则按物理 rect 兜底对齐 → 数据层初始化交给工作线程。启动窗在 WebView2 环境创建期间靠消息泵继续绘制；前端 `splash_ready` 后播收束段 + 停留 1s + 220ms 淡出。`FANGCUN_NATIVE_SPLASH=0` 可关闭原生窗，回落到 HTML 启动层。启动各阶段耗时随 `boot.done` 写入诊断日志（`launchMs / pathsMs / windowMs / splashMs / nativeSplash / dbOpenMs / ftsMs / totalMs` + 前端 `bootBeginMs / backendReadyMs / dbLoadMs / shellMs` 与启动层首帧 `splash`）。
-- 启动层（两段式）：原生启动窗由 Rust + GDI+ 绘制，在 WebView2 就绪前就能显示方印描边 → 星火 → 字标 + 进度线；就绪后进度走满、方印收束，停留 1s 再淡出。HTML 兜底在 `index.html` 内联（同一时间轴，遵循 `prefers-reduced-motion`），`public/boot.js` 在首帧之前预置主题 / 配色 / 缩放并暴露 `window.__appSplash`；原生窗存在时注入 `__FGC_NATIVE_SPLASH__`，HTML 层静态兜底、`done()` 立即淡出。`ThemeProvider` 在启动层存在时跳过全局过渡/动画冻结，避免取消并重播启动动画。内联脚本被 CSP 禁止，`boot.js` 必须保持同源外部文件。
+- 启动顺序（B-27）：`setup` 先做轻量路径解析 → 读取 `<R>/data/ui-prefs.json` 的启动主题 → 创建原生启动窗（`WindowBuilder`，无 WebView；比主窗口四周各大 24px、无边框、置顶、skip_taskbar、NOACTIVATE；隐藏创建 → 设 `WS_EX_LAYERED` 后透明显示 → 画出首帧再恢复不透明，避免首帧闪烁；GDI+ 首帧 + 16ms 定时器）→ 建主窗口（底色按上次主题；建窗即可见——隐藏窗口会让 WebView2 渲染器晚启动，实测「等加载完成再 show」反而多出约 1s 纯黑窗口）→ 把启动窗 owner 设为主窗口、去掉全局置顶（仍在主窗口之上）；启动窗已完整覆盖主窗口外框时不做任何移动/缩放，否则按物理 rect 兜底对齐 → 数据层初始化交给工作线程。启动窗在 WebView2 环境创建期间靠消息泵继续绘制；HTML 启动层首帧后，主 bundle（`src/main.tsx`，Tauri IPC 已就绪）调用 `splash_handoff`，原生窗 220ms 淡出、把液态方印与剩余时间轴交给 HTML 层；命令不可用时回退旧路径（前端 `splash_ready` 后播收束段 + 停留 1s + 220ms 淡出）。`FANGCUN_NATIVE_SPLASH=0` 可关闭原生窗，回落到 HTML 启动层。启动各阶段耗时随 `boot.done` 写入诊断日志（`launchMs / pathsMs / windowMs / splashMs / nativeSplash / dbOpenMs / ftsMs / totalMs` + 前端 `bootBeginMs / backendReadyMs / dbLoadMs / shellMs` 与启动层首帧 `splash`）。
+- 启动层（两段式）：原生启动窗由 Rust + GDI+ 绘制，在 WebView2 就绪前显示方印描边 → 星火 → 字标 + 进度线；HTML 启动层首帧后由主 bundle（`src/main.tsx`）交棒（`splash_handoff`），HTML 层的液态方印（WebGL2，实现见 `src/lib/liquid-logo/` 与 `src/splash-liquid.ts`）接管入场、等待、收束、停留与淡出。原生窗只在交棒失败时走完自己的时间轴。HTML 层在 `index.html` 内联（同一时间轴，遵循 `prefers-reduced-motion`），`public/boot.js` 在首帧之前预置主题 / 配色 / 缩放并暴露 `window.__appSplash`；原生窗存在时注入 `__FGC_NATIVE_SPLASH__`，先静态待命，交棒成功后加 `is-handoff` 提前字标 / 进度入场，与原生窗 220ms 淡出重叠。WebGL2 不可用或着色器失败时保留静态方印。`ThemeProvider` 在启动层存在时跳过全局过渡/动画冻结，避免取消并重播启动动画。内联脚本被 CSP 禁止，`boot.js` 必须保持同源外部文件。
 - 启动主题预置：`ThemeProvider` 每次主题 / 配色变化把**原始主题**（含 `system`）与配色写入 `<R>/data/ui-prefs.json`；Rust 启动时读取，`system` 用注册表 `AppsUseLightTheme` 解析，供原生启动窗与主窗口 `background_color` 使用，避免浅色主题先黑后白。首次升级没有该文件时按默认暗色，下一次启动修正。
 - 品牌收敛为顶栏 logo（同时是侧栏折叠钮，`Ctrl+B` 等价）；顶栏含新建任务、返回主页（经侧栏未选中态 / 草稿态）。
 - 侧栏断点 `max-width: 1023px`：窄窗口自动折叠，展开以悬浮抽屉呈现（遮罩 + Esc 关闭）；折叠状态持久化 localStorage `fangcun-sidebar`。
@@ -911,6 +911,8 @@ push / PR 到 main 触发；`docs/**`、`resource/**`、`README*.md` 变更不�
 | `lib/crash-status.ts` | 崩溃状态读取 / 订阅 |
 | `lib/runtime-errors.ts` | 全局 JS 错误面包屑 |
 | `lib/boot.ts` | 启动门闩轮询 / 原生启动窗信号（`splash_ready` / `splash_fail`）/ HTML 启动层交接 |
+| `lib/liquid-logo/` | 液态方印：`shader.ts` 着色器、`distance-field.ts` 距离场、`engine.ts` WebGL2 生命周期、`color.ts` 配色、`brand-mark.ts` 品牌贴图 |
+| `splash-liquid.ts` | HTML 启动层液态方印挂载入口（不依赖 React，按 `is-entering` / `is-idle` / `is-complete` 启停） |
 | `lib/boot-log.ts` | 启动 / 诊断日志（20 条上限） |
 | `lib/shell-events.ts` | 托盘 / 关窗 / 通知事件名 |
 | `lib/terminal.ts` | 终端尺寸 / base64 / resize 单飞 |
@@ -942,7 +944,7 @@ push / PR 到 main 触发；`docs/**`、`resource/**`、`README*.md` 变更不�
 | `lib.rs` | Tauri 壳装配、`AppState`（TurnRuntime / PtyHub / BackgroundHub / SubagentHub）、bootstrap、窗口创建、IPC 注册 |
 | `main.rs` | 进程入口 |
 | `boot.rs` | 启动门闩（`boot_state` / `boot_exit`）与启动阶段耗时指标 |
-| `splash/` | 原生启动窗：`mod.rs` 生命周期 / owner / 命令，`paint.rs` GDI+ 绘制，`timeline.rs` 两段时间轴，`theme.rs` 启动主题预置 |
+| `splash/` | 原生启动窗：`mod.rs` 生命周期 / owner / 命令（含 `splash_handoff` 交棒），`paint.rs` GDI+ 绘制，`timeline.rs` 两段时间轴 + 交棒淡出，`theme.rs` 启动主题预置 |
 | `commands.rs` | 主要 Tauri 命令（持久化 / 知识库 / 文件 / 附件 / 压缩 / 技能 / 备份 / 会话回退等） |
 | `db.rs` | SQLite 建表、读写、快照、KV |
 | `error.rs` | 统一错误类型 |
