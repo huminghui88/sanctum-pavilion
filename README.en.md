@@ -8,7 +8,7 @@ Sanctum Pavilion (方寸阁) is a personal AI desktop workbench organized around
 
 ## ✨ Features
 
-- 💬 **Real streaming chat** — OpenAI-compatible and Anthropic dual-protocol SSE with live reasoning output; a unified reasoning-parameter mapping (`{{level}}` placeholder, drag-to-reorder and double-click-to-rename levels), plus token usage and context-window progress stats.
+- 💬 **Real streaming chat** — OpenAI-compatible and Anthropic dual-protocol SSE with live reasoning output; a single reasoning expression expanded per level (drag-handle reordering and click-to-rename levels), plus token usage and context-window progress stats.
 - 🤖 **Agentic tool loop** — a single while loop: the model autonomously calls file read/write, command execution, knowledge-base search, skill loading, task lists, and plan mode; results are fed back into the same conversation history. Three-tier risk classification plus a HITL approval gate (confirm / auto / full-access permission modes).
 - 📚 **Local knowledge base** — multi-format ingestion (md / txt / html / docx / xlsx / pptx / pdf) with two-level parent-child chunking; CJK bigram full-text search (Tantivy) + vector search (MonaVec) fused via weighted RRF, optional reranker, and a relevance red line that returns zero hits for irrelevant queries instead of noise.
 - 🧩 **Extensions** — skills (SKILL.md, manual import of .md / zip packages, loaded on demand by the model in sessions), and MCP server management.

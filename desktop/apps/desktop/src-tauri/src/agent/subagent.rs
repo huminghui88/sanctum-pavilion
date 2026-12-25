@@ -161,26 +161,27 @@ fn is_generative_model(model: &Value) -> bool {
     )
 }
 
-/// 档位归一：模型配置了 reasoningLevels 且不含该档时归为空串（该模型的默认行为）；
-/// 未配置档位表时保留原值（与父轮 thinking 同语义——由推理映射渲染，无映射不注入）
+/// 档位归一：模型配置了 reasoningLevels 时，空值 / 失效值回退默认最高档
+/// （空值只会在父轮也没有档位时出现；正常「跟随会话」由调用方先取父档位）；
+/// 未配置档位表时保留原值（与旧映射兼容，由注入层决定是否发送）。
 fn normalize_thinking(thinking: &str, model: &Value) -> String {
-    if thinking.is_empty() {
-        return String::new();
+    let levels = crate::reasoning::levels_of(model);
+    if levels.is_empty() {
+        return thinking.to_string();
     }
-    let levels = model.get("reasoningLevels").and_then(Value::as_array);
-    match levels {
-        Some(levels) if !levels.is_empty() => {
-            if levels
-                .iter()
-                .filter_map(Value::as_str)
-                .any(|level| level == thinking)
-            {
-                thinking.to_string()
-            } else {
-                String::new()
-            }
-        }
-        _ => thinking.to_string(),
+    let wanted = thinking.trim();
+    if wanted.is_empty() {
+        return crate::reasoning::default_level(model);
+    }
+    if levels.iter().any(|level| level == wanted) {
+        wanted.to_string()
+    } else {
+        let fallback = crate::reasoning::default_level(model);
+        eprintln!(
+            "[reasoning] 子代理档位「{wanted}」不在模型档位表（{}）内，已回退默认最高档「{fallback}」",
+            levels.join(" / ")
+        );
+        fallback
     }
 }
 
@@ -589,7 +590,6 @@ impl SubagentTask {
             provider: base.provider.clone(),
             model: base.model.clone(),
             thinking: base.thinking.clone(),
-            reasoning_mapping: base.reasoning_mapping.clone(),
             turns: vec![json!({ "role": "user", "content": message })],
             skills: base.skills.clone(),
             todos: Vec::new(),
@@ -1619,15 +1619,6 @@ fn build_child_input(
             crate::model_defaults::max_output_of(parent.max_output.map(|value| value as i64)) as usize,
         ),
     };
-    let reasoning_mapping = match model_override {
-        Some(over) => over
-            .model
-            .get("reasoningMapping")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        None => parent.reasoning_mapping.clone(),
-    };
     AgentRunInput {
         session_id: parent.session_id.clone(),
         message_id: parent.message_id.clone(),
@@ -1642,7 +1633,6 @@ fn build_child_input(
         provider,
         model,
         thinking,
-        reasoning_mapping,
         turns: vec![json!({ "role": "user", "content": prompt })],
         skills: parent.skills.clone(),
         todos: Vec::new(),
@@ -2368,7 +2358,10 @@ mod tests {
                         { "id": "m-a", "modelId": "a", "category": "llm", "enabled": true,
                           "contextWindow": 64000, "maxOutput": 4096,
                           "reasoningLevels": ["low", "high"],
-                          "reasoningMapping": "{\"budget\": \"{{level}}\"}" }
+                          "reasoningMaps": {
+                            "low": "{\"reasoning_effort\":\"low\"}",
+                            "high": "{\"reasoning_effort\":\"high\"}"
+                          } }
                     ]
                 },
                 {
@@ -2394,14 +2387,14 @@ mod tests {
         )
         .unwrap();
 
-        // explore → m-a：配置档位「mid」不在档位表 → 归一空串（模型默认行为）
+        // explore → m-a：配置档位「mid」不在档位表 → 回退默认最高档
         let explore = resolve_profile("explore").unwrap();
         let over = resolve_profile_model(&c, &explore, "high")
             .unwrap()
             .unwrap();
         assert_eq!(over.model.get("id").and_then(Value::as_str), Some("m-a"));
         assert_eq!(over.provider.get("id").and_then(Value::as_str), Some("p1"));
-        assert_eq!(over.thinking, "", "档位不在新模型档位表 → 归一空串");
+        assert_eq!(over.thinking, "high", "档位不在新模型档位表 → 默认最高档");
 
         // general-purpose → m-b 所在供应商停用 → 解析失败不静默回退（ZCode 口径）
         let general = resolve_profile("general-purpose").unwrap();
@@ -2462,7 +2455,7 @@ mod tests {
         let falls_back = resolve_profile_model(&c, &explore, "ultra")
             .unwrap()
             .unwrap();
-        assert_eq!(falls_back.thinking, "", "父档位不在新模型表 → 空串");
+        assert_eq!(falls_back.thinking, "high", "父档位不在新模型表 → 默认最高档");
     }
 
     #[test]
@@ -2483,7 +2476,7 @@ mod tests {
         let over = ModelOverride {
             provider: json!({ "id": "p1" }),
             model: json!({ "id": "m1", "contextWindow": 32000, "maxOutput": 2048,
-                           "reasoningMapping": "{\"x\": \"{{level}}\"}" }),
+                           "reasoningMaps": { "high": "{\"reasoning_effort\":\"high\"}" } }),
             thinking: "high".to_string(),
         };
         let child = build_child_input(&parent, "只读调研", "sub-1-2", Some(&over));
@@ -2507,10 +2500,6 @@ mod tests {
         assert_eq!(child.thinking, "high");
         assert_eq!(child.context_window, Some(32000), "上下文窗口按新模型");
         assert_eq!(child.max_output, Some(2048));
-        assert_eq!(
-            child.reasoning_mapping, "{\"x\": \"{{level}}\"}",
-            "统一推理映射随模型"
-        );
 
         // 覆盖模型未配置能力 → 按默认 128K / 64K 生效（不继承父模型）
         let bare = ModelOverride {

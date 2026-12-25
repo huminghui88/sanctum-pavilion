@@ -29,7 +29,7 @@
 
 ### 1.1 核心特性
 
-- **真实流式对话**：OpenAI 兼容与 Anthropic 双协议 SSE，思考过程实时呈现；统一推理参数映射（档位可拖拽排序 / 双击改名），token 用量与上下文进度可查。
+- **真实流式对话**：OpenAI 兼容与 Anthropic 双协议 SSE，思考过程实时呈现；统一推理表达式映射（档位可拖拽排序 / 点击改名），token 用量与上下文进度可查。
 - **智能体工具循环**：单一 while 循环驱动模型 ↔ 工具往返，工具结果回填同一份历史；三级风险分类 + 三档权限模式（确认 / 自动 / 完全访问）+ 计划模式。
 - **本地知识库**：md / txt / html / docx / xlsx / pptx / pdf 与图片摄入，父子两级切片，中文双元全文检索 + 向量检索加权融合，可选重排。
 - **扩展体系**：技能包（SKILL.md + scripts / references）、MCP 服务器、项目级权限规则、子代理、定时任务、记忆、会话控制、原生多引擎联网。
@@ -149,7 +149,7 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 
 - **双协议**：OpenAI 兼容 `/chat/completions` 与 Anthropic `/v1/messages`；流式 SSE 在 Rust 侧逐行解析，增量经 Channel 推送。Anthropic Base URL 自动归一化 `/v1/messages` 与 `/v1/models`（根地址或已带 `/v1` 都可）。
 - **模型发现**：`provider_list_models` 兼容 `data / models / items / results` 与 `id / name / model_id / model` 字段形状；`provider_test_connection` 做真实连通性测试。
-- **推理强度**：档位表（从低到高，可拖拽排序 / 双击改名，档位名即参数值）+ 一份统一推理参数映射（`reasoningMapping`，支持 `{{level}}` 占位；「无思考」档不注入）；Anthropic 预算 `budget_tokens < max_tokens` 自动抬升。composer 支持 `auto` 启发式选档。未配置上下文 / 输出时按 128K / 64K 生效；智能配置可从端点 `/models` 尽力补全上下文、输出与输入模态。
+- **推理强度**：档位表（从低到高，拖拽手柄排序 / 点击改名 / Alt+←→ 移动）+ 一份受限表达式映射（`reasoningMap`，变量 `reasoningLevel`，保存时逐档展开为 `reasoningMaps`）；默认使用最高档，失效档位自动归一，不再有 `auto` 哨兵；「无思考」是否真正关闭由该档映射决定（可显式发送 `thinking.type=disabled` 等字段），请求体保留字段（model / messages / tools / max_tokens 等）禁止覆盖。标题 / 摘要等辅助调用优先选无思考档，否则取最低档；Anthropic 预算 `budget_tokens < max_tokens` 自动抬升。未配置上下文 / 输出时按 128K / 64K 生效；智能配置可从端点 `/models` 尽力补全上下文、输出与输入模态。
 - **辅助请求**：`agent_aux_request`（压缩摘要 / 会话标题）复用同一流式通道的双协议与重试，无工具面，超时由调用方指定（摘要 120s / 标题 60s）。
 - **重试与流恢复**：见 §4.3；嵌入（`/embeddings`）与重排（`/rerank`）走独立路径。
 
@@ -361,7 +361,7 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 | `wait_sessions` | 等待会话操作完成（any / all） | 低 | 并行 |
 | `remember` | 写入记忆条目 | 中 | 串行 |
 | `web_fetch` | 抓取网页转 Markdown | 中 | 并行 |
-| `web_search` | 内置多引擎聚合搜索 | 低 | 并行 |
+| `web_search` | 多引擎聚合搜索（内置 + 自定义） | 低 | 并行 |
 | `browser_snapshot` | 浏览器面板截图识别 / 渲染文本 | 中 | 串行 |
 | `mcp__*` | MCP 外部工具（按 `readOnlyHint` 定风险） | 低 / 中 | 只读并行 |
 
@@ -384,9 +384,10 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 
 ### 5.5 联网工具
 
-- **总开关**：kv `fangcun-web-tools` v2（`{version, enabled, engines}`，默认关闭），统管抓取与搜索；后端轮首读取，改动下一轮生效；执行入口二次校验。
+- **总开关**：kv `fangcun-web-tools` v2（`{version, enabled, engines}`，默认关闭），统管抓取与搜索；后端轮首读取，改动下一轮生效；执行入口二次校验。引擎开关 map 对自定义引擎 id 同样生效。
+- **引擎可维护（增删改查）**：kv `fangcun-web-engine-store` v1（`{version, deleted, overrides, custom}`，前端设置页写、后端轮首现读，与 MCP 配置同构）。运行时目录 = 出厂表（`BUILTIN_DEFS`，20 引擎）→ 剔除 `deleted`（内置物理删除，恢复唯一途径是前端「恢复出厂」）→ 叠加 `overrides`（内置编辑补丁，字段级、未覆盖字段继续随出厂表升级）→ 追加 `custom`（自定义引擎，id 强制 `custom-` 前缀、上限 20、解析固定全页锚点兜底 + GET 抓取、不支持 `time` 参数）。新增 / 编辑校验与后端 `validate_engine_url` 同口径：https、恰好一个 `{q}` 且在查询串、无凭据、host 非字面 IP / localhost、长度 ≤2000；同名引擎在前端保存时拦截。恢复出厂 = 清空该存储并把逐项开关重置为目录默认（联网总开关保留）。
 - **`web_fetch`**：URL ≤2000、仅 http/https 且 HTTP 升级 HTTPS；拒绝凭据、localhost / `*.local` / 单标签主机、非公网字面 IP（含 IPv4-mapped / NAT64 变体）；手动重定向 ≤10 跳且只自动跟随「无凭据 + https + 公网 + host 仅差 www. + 端口一致」；60s 超时、10MiB 流式上限；text-like MIME 门 + `encoding_rs` 按 charset 解码；HTML→Markdown 手写管道；15 分钟 URL 缓存（50MB）；输出 20KB 钳制。
-- **`web_search`**：20 引擎静态注册表——16 通用（国内 7：必应中国 / 必应国际 / 百度 / 360 / 搜狗 / 微信 / 神马；国际 9：DuckDuckGo / Google / Google 香港 / Ecosia / Yahoo / Startpage / Brave / Qwant / WolframAlpha）+ 4 垂直（GitHub / 知乎 / 百度学术 / Google 学术，默认关闭）。`query` 必填，`engines` 1–4，`time` h/d/w/m/y，`limit` 1–10（默认 8）；默认组合 `bing-cn + baidu + duckduckgo` 按开关顺延；单引擎 12s 超时、组内并发 3；解析支持 Bing / H3 系 / DDG / Google / 微信 / GitHub + 全页锚点兜底，中转还原、噪声过滤、URL 规范化后跨引擎去重（多源命中优先，最多 30 条）；5 分钟 / 5MB 缓存；请求 host / path 取静态基础地址，查询词只经参数编码，重定向只允许白名单域名 https（≤5 跳）；结果 URL 只展示、不抓取。
+- **`web_search`**：引擎目录 = 出厂 20 引擎（16 通用：国内 7 必应中国 / 必应国际 / 百度 / 360 / 搜狗 / 微信 / 神马；国际 9 DuckDuckGo / Google / Google 香港 / Ecosia / Yahoo / Startpage / Brave / Qwant / WolframAlpha；4 垂直：GitHub / 知乎 / 百度学术 / Google 学术，默认关闭）+ 用户维护（见上）。`query` 必填，`engines` 1–4，`time` h/d/w/m/y，`limit` 1–10（默认 8）；默认组合 `bing-cn + baidu + duckduckgo` 按开关顺延（内置删除后自动跳过，自定义引擎按目录顺序兜底）；单引擎 12s 超时、组内并发 3；解析支持 Bing / H3 系 / DDG / Google / 微信 / GitHub + 全页锚点兜底，中转还原、噪声过滤、URL 规范化后跨引擎去重（多源命中优先，最多 30 条）；5 分钟 / 5MB 缓存；请求 host / path 取目录静态基础地址，查询词只经参数编码；白名单 = 出厂静态域名 ∪ 当前目录全部引擎 host（用户显式添加 / 编辑即授权，执行前全量刷新；锁中毒按拒绝处理），重定向只允许白名单域名 https（≤5 跳）；结果 URL 只展示、不抓取。
 - **`browser_snapshot`**：通过原生子 WebView 打开公网页面；视觉模型走 CDP 截图 + 视觉转写，文本模型走 CDP `Runtime.evaluate` 读取渲染文本，失败回退 `web_fetch`。只读、无点击 / 输入 / 登录；详见 §8.6。
 
 ### 5.6 知识库与技能工具
@@ -475,11 +476,11 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 
 ### 7.1 供应商与模型
 
-- 供应商字段：名称、类别（生成 / 嵌入 / 重排 / 视觉等）、Base URL、接口格式（OpenAI 兼容 / Anthropic messages）、API Key、启停。模型字段：模型 ID、类别、上下文窗口、最大输出、推理参数映射、启停。
+- 供应商字段：名称、类别（生成 / 嵌入 / 重排 / 视觉等）、Base URL、接口格式（OpenAI 兼容 / Anthropic messages）、API Key、启停。模型字段：模型 ID、类别、上下文窗口、最大输出、推理等级（`reasoningLevels`）、推理映射表达式（`reasoningMap`）及其逐档展开结果（`reasoningMaps`，派生字段）、启停。
 - **初始状态为空**：不再有出厂预设供应商 / 模型；全新库启动后由用户在设置 → 模型自行接入。初始为空是有意设计（避免假配置误导）。
 - 「同步模型」调用真实 `GET /models` 拉取并分类，尽力解析端点返回的上下文 / 输出 / 输入模态并随模型入库；「智能配置」开关的「从端点识别」复用同一探测；「测试连接」做真实连通性测试；模型选择器只展示启用且属于生成类的模型，支持图片输入的模型带「视觉」徽章。
 - 上下文 / 输出缺省口径：未配置时按 128K / 64K 生效（上下文环、自动压缩、请求 `max_tokens` 同一口径）；设置页模型列表的上下文徽章标注「默认」。
-- 推理强度：模型可配置档位表（拖拽排序 / 双击改名）+ 一份统一推理参数映射（JSON 模板，`{{level}}` 请求时替换为档位原文；「无思考」档不注入）；composer 支持「自动」档，发送时按任务特征启发式选档。思考配置下拉按映射 JSON 的字段摘要自动分组（如 `thinking.type + reasoning_effort`）。
+- 推理强度：模型可配置档位表（从低到高，拖拽手柄排序 / 点击改名 / `Alt+←→` 移动，只剩一档时不可删除）+ 一份表达式映射。表达式使用受限 CEL 子集（变量 `reasoningLevel`，支持对象 / 数组 / 三元 / 比较 / 逻辑运算，禁止函数调用与成员访问），必须返回 JSON 对象；保存时逐档求值并写入 `reasoningMaps`，后端按所选档位直接消费。示例：`{ "reasoning_effort": reasoningLevel }`；需要按档关断思考时用三元表达式返回不同的 `thinking` / `enable_thinking` 字段。选择模型默认使用最高档，空值 / 失效档位自动归一；聊天、定时任务、子代理与会话控制共用同一归一规则。
 - 文档模型（LLM / VLM / OCR / Embedding / Reranker）在「设置 → 模型」下方单独配置，详见 §6.8。
 
 ### 7.2 技能
@@ -526,7 +527,7 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 
 ### 7.9 联网配置
 
-设置 → 扩展管理 → 联网：联网总开关（默认关闭）+ 国内 / 国际 / 垂直三组引擎清单（名称、id、反爬 / 需国际网络徽章、逐项开关、全开全关）。引擎目录由 `web_engines` IPC 输出，与后端注册表同一事实源。搜索能力与安全守卫见 §5.5。
+设置 → 扩展管理 → 联网：联网总开关（默认关闭）+ 国内 / 国际 / 垂直三组引擎清单（名称、id、自定义 / 已修改 / 反爬 / 需国际网络徽章、逐项开关、全开全关）+ 引擎手动维护（「新增引擎」表单：名称 / 分组 / URL 模板 / 需国际网络 / 默认启用 / 备注；每行编辑与删除图标按钮；「恢复出厂」二次确认）。引擎目录由 `web_engines` IPC 输出（出厂表 + `fangcun-web-engine-store` 的合并结果，含 url 供编辑回填），与后端同一事实源。搜索能力与安全守卫见 §5.5。
 
 ---
 
@@ -613,14 +614,14 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 | --- | --- | --- |
 | 基础设置 | 常规 | 数据存储路径（查看 / 迁移）、数据备份（创建 / 导出 / 恢复 / 删除 / 配置变更记录）、通知开关、关闭行为三选一 |
 | 基础设置 | 外观 | 主题（暗黑 / 明亮 / 跟随系统）、个性化配色（焦糖 / 纯色 / 森林，只改强调色，背景与文字为中性纯白 / 纯黑）、界面缩放 50%–150% |
-| 基础设置 | 模型 | 供应商接入（Base URL / 接口格式 / API Key）、模型同步与分类、统一推理参数映射、智能配置（128K / 64K 兜底 + 端点能力探测）、文档模型（VLM / OCR / Embedding / Reranker）、测试连接 |
+| 基础设置 | 模型 | 供应商接入（Base URL / 接口格式 / API Key）、模型同步与分类、推理等级与表达式映射、智能配置（128K / 64K 兜底 + 端点能力探测）、文档模型（VLM / OCR / Embedding / Reranker）、测试连接 |
 | 基础设置 | 用量 | 7 / 30 天指标卡、每日输入 / 输出堆叠柱状、模型分布 Top 6、30 天外统计清理 |
 | 知识大脑 | 知识库 | 知识库 CRUD、关联项目、绑定切片 / 召回策略 |
 | 知识大脑 | 知识文档 | 文件树、导入 / 重处理 / 删除、切片管理、原文 / 解析预览、处理进度与记录 |
 | 知识大脑 | 切片策略 | 分段 / 子片大小、重叠、标题处理等策略 CRUD |
 | 知识大脑 | 召回策略 | topK、通道权重、重排模型、上下文预算 |
 | 扩展管理 | 技能 | 手动导入 .md / zip、已安装管理、删除 |
-| 扩展管理 | 联网 | 总开关（默认关闭）、20 引擎分组清单与逐项开关 |
+| 扩展管理 | 联网 | 总开关（默认关闭）、引擎分组清单与逐项开关、引擎增删改查与恢复出厂 |
 | 扩展管理 | 权限 | 项目级 allow 规则查看 / 删除 |
 | 扩展管理 | 子代理 | 能力开关、按类型的专属模型与思考档位、运行约定说明 |
 | 扩展管理 | 会话控制 | 跨会话工具面开关（默认关闭） |
@@ -882,7 +883,8 @@ push / PR 到 main 触发；`docs/**`、`resource/**`、`README*.md` 变更不�
 | `lib/chat-service.ts` | token 估算、端点构造、消息转换 |
 | `lib/model-service.ts` | 远端模型拉取（含 /models 能力探测）与连通性测试 |
 | `lib/model-limits.ts` | 上下文 / 输出缺省口径（128K / 64K）与生效值解析 |
-| `lib/model-thinking.ts` | 思考档位预设、映射摘要分组与渲染校验 |
+| `lib/model-reasoning.ts` | 档位归一 / 默认最高档 / 旧数据迁移 / 保存校验 |
+| `lib/reasoning-map.ts` | 推理映射受限表达式（编译、求值、逐档展开、保留字段校验） |
 
 ### A.4 知识库与文档
 
@@ -958,7 +960,7 @@ push / PR 到 main 触发；`docs/**`、`resource/**`、`README*.md` 变更不�
 | `backup.rs` | 快照创建 / 导出 / 恢复 / 清理 |
 | `net.rs` / `net/retry.rs` | 供应商 HTTP、双协议流式、推理注入、错误分类与退避 |
 | `fsops.rs` | 工作区文件读写 / 编辑 / 删除、原子写、diff |
-| `reasoning.rs` | 统一推理映射注入（`{{level}}` 渲染 / 无思考档跳过 / JSON 诊断） |
+| `reasoning.rs` | 推理档位归一 / 按档选取映射 / 保留字段过滤 / 辅助调用选档 |
 | `model_defaults.rs` | 模型能力缺省口径（128K 上下文 / 64K 输出） |
 | `checkpoints.rs` | 文件检查点与回退 |
 | `preview.rs` | HTML 预览独立协议与 CSP |
@@ -992,7 +994,7 @@ push / PR 到 main 触发；`docs/**`、`resource/**`、`README*.md` 变更不�
 | `agent/tools/command.rs` | 命令执行与三级风险分类 |
 | `agent/tools/kb.rs` | kb_list / kb_search 工具 |
 | `agent/tools/web.rs` | web_fetch 与 SSRF 守卫 |
-| `agent/tools/web_search.rs` | 20 引擎搜索注册表与解析 |
+| `agent/tools/web_search.rs` | 搜索引擎出厂表、用户维护存储与解析（引擎可维护） |
 
 ### B.3 知识库
 

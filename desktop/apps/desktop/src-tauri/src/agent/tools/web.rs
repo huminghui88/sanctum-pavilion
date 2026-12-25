@@ -29,6 +29,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use super::web_search::EngineStore;
 use super::ToolOutcome;
 
 /* ============ 配置（kv 为权威，与 MCP 同构） ============ */
@@ -42,13 +43,22 @@ pub const WEB_SETTINGS_VERSION: u64 = 2;
 pub struct WebConfig {
     /// 总开关：关闭则 web_fetch / web_search 均不注册
     pub enabled: bool,
-    /// 引擎 id → 显式开关；缺失时由引擎注册表的 default_on 决定
+    /// 引擎 id → 显式开关；缺失时由引擎目录的 default_on 决定
+    ///（含自定义引擎 id——目录由 `fangcun-web-engine-store` 构建）
     pub engines: HashMap<String, bool>,
+    /// 用户维护的引擎存储（内置删除 / 编辑补丁 + 自定义引擎），见
+    /// `web_search::EngineStore`；与开关配置分开存、轮首一并现读
+    pub store: EngineStore,
 }
 
 pub fn load_web_config(conn: &rusqlite::Connection) -> WebConfig {
     let stored = crate::db::kv_get(conn, WEB_KEY).ok().flatten();
-    parse_web_config(stored.as_deref())
+    let mut config = parse_web_config(stored.as_deref());
+    let store_raw = crate::db::kv_get(conn, super::web_search::ENGINE_STORE_KEY)
+        .ok()
+        .flatten();
+    config.store = crate::agent::tools::web_search::parse_engine_store(store_raw.as_deref());
+    config
 }
 
 /// 纯解析（单测锚定）：v2 才读取 enabled / engines；旧结构一律回默认关闭
@@ -74,7 +84,12 @@ fn parse_web_config(raw: Option<&str>) -> WebConfig {
             }
         }
     }
-    WebConfig { enabled, engines }
+    WebConfig {
+        enabled,
+        engines,
+        // store 由 load_web_config 单独读 `fangcun-web-engine-store`（纯解析函数不涉 kv）
+        store: EngineStore::default(),
+    }
 }
 
 /* ============ 常量（对标 ZCode webfetch-constants.ts） ============ */

@@ -1981,9 +1981,14 @@ async fn reactive_summarize_history(
         &model,
         compact::COMPACT_SUMMARY_SYSTEM_PROMPT,
         &rendered,
-        Some(compact::summary_max_output_tokens(context_window)),
+        Some(crate::reasoning::aux_max_output(
+            &model,
+            compact::summary_max_output_tokens(context_window),
+        )),
         crate::net::AUX_REQUEST_TIMEOUT,
-        crate::net::AuxReasoning::default(),
+        crate::net::AuxReasoning {
+            thinking: crate::reasoning::aux_reasoning_level(&model),
+        },
         &cancelled,
         None,
     )
@@ -2470,7 +2475,6 @@ pub(crate) async fn run_turn_with_sink(
             messages: ctx.history.clone(),
             tools: specs,
             thinking: input.thinking.clone(),
-            reasoning_mapping: input.reasoning_mapping.clone(),
         };
         model_steps += 1;
         let first_step = model_steps == 1;

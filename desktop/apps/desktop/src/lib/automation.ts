@@ -15,7 +15,7 @@ import {
   scheduleFromCron,
   type AutomationSchedule,
 } from "./automation-schedule"
-import { resolveAutoThinking, THINKING_AUTO } from "./model-thinking"
+import { normalizeReasoningLevel } from "./model-reasoning"
 import { isGenerativeModel, type Provider, type ModelConfig } from "./types"
 
 export {
@@ -321,31 +321,16 @@ export function resolveAutomationModel(
  * 定时任务实际下发的推理档位：
  * - 模型无 reasoningLevels → 空串（后端不注入思考参数）；
  * - 已存值是模型合法档位 → 原样使用；
- * - "auto" / 空串 / 换模型后的失效值 → 按提示词复杂度自动选档。
+ * - 空串 / 换模型后的失效值 → 默认最高档（与 composer 同口径）。
  *
  * 空串直接下发会让需要 reasoning_effort / thinking 等参数的模型返回 400，
  * 因此旧任务（v2 之前无 thinking 字段）也必须在执行前归一化到合法档位。
  */
 export function resolveAutomationThinking(
   levels: string[] | undefined,
-  stored: string,
-  prompt: string
+  stored: string
 ): string {
-  const available = Array.from(
-    new Set((levels ?? []).map((level) => level.trim()).filter(Boolean))
-  )
-  if (available.length === 0) {
-    return ""
-  }
-  const current = stored.trim()
-  if (current && current !== THINKING_AUTO && available.includes(current)) {
-    return current
-  }
-  return resolveAutoThinking(available, {
-    message: prompt,
-    planMode: false,
-    hasContextRefs: false,
-  })
+  return normalizeReasoningLevel(levels, stored)
 }
 
 /** 定时任务会话标题：名称 · MM-DD HH:mm

@@ -265,30 +265,20 @@ describe("thinking resolution", () => {
   const levels = ["disabled", "low", "high", "max"]
 
   it("模型无档位时为空串；合法档位原样使用", () => {
-    expect(resolveAutomationThinking(undefined, "auto", "总结进展")).toBe("")
-    expect(resolveAutomationThinking([], "high", "总结进展")).toBe("")
-    expect(resolveAutomationThinking(levels, "high", "总结进展")).toBe("high")
-    expect(resolveAutomationThinking([" high "], "high", "总结进展")).toBe(
-      "high"
-    )
+    expect(resolveAutomationThinking(undefined, "auto")).toBe("")
+    expect(resolveAutomationThinking([], "high")).toBe("")
+    expect(resolveAutomationThinking(levels, "high")).toBe("high")
+    expect(resolveAutomationThinking([" high "], "high")).toBe("high")
   })
 
-  it("auto / 空串 / 失效档位按提示词自动选档", () => {
-    const longPrompt =
-      "请整理工作区昨天修改过的全部文件，分析变更原因、影响范围与潜在风险，并输出一份包含结论、证据、验证步骤和后续建议的详细报告，方便我直接转发给团队"
-    expect(resolveAutomationThinking(levels, "auto", longPrompt)).toBe("max")
-    expect(resolveAutomationThinking(levels, "", "请解释一下这个函数")).toBe(
-      "low"
-    )
-    expect(resolveAutomationThinking(levels, "bogus", "请解释一下这个函数")).toBe(
-      "low"
-    )
+  it("空串 / 旧 auto / 失效档位归一为默认最高档", () => {
+    expect(resolveAutomationThinking(levels, "auto")).toBe("max")
+    expect(resolveAutomationThinking(levels, "")).toBe("max")
+    expect(resolveAutomationThinking(levels, "bogus")).toBe("max")
   })
 
-  it("自动档不会落在无思考档", () => {
-    expect(
-      resolveAutomationThinking(["disabled", "enabled"], "auto", "短问答")
-    ).toBe("enabled")
+  it("默认最高档不会落在无思考档", () => {
+    expect(resolveAutomationThinking(["disabled", "enabled"], "")).toBe("enabled")
   })
 })
 

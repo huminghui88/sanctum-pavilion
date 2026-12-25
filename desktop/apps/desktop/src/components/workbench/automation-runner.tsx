@@ -183,8 +183,7 @@ export function AutomationRunner({ children }: { children: React.ReactNode }) {
       // 合法档位；直接下发空串会让需要 reasoning_effort 的模型返回 400。
       const thinking = resolveAutomationThinking(
         target.model.reasoningLevels,
-        automation.thinking,
-        automation.prompt
+        automation.thinking
       )
 
       const startedAt = Date.now()
@@ -282,7 +281,6 @@ export function AutomationRunner({ children }: { children: React.ReactNode }) {
           provider: target.provider,
           model: target.model,
           thinking,
-          reasoningMapping: target.model.reasoningMapping,
           turns: buildTurns([], automation.prompt, []),
           skills: enabledSkills,
           todos: [],

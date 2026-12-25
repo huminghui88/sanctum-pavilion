@@ -280,7 +280,8 @@ fn model_changes(prev: &Value, next: &Value, provider: &str, drafts: &mut Vec<Au
     }
 }
 
-/// 需要留痕的模型字段（`id` 作为匹配键；已移除的每档独立映射不入表）
+/// 需要留痕的模型字段（`id` 作为匹配键；派生字段 reasoningMaps 不单独留痕，
+/// 避免一次映射修改在审计里出现两条重复记录）
 const MODEL_FIELDS: &[(&str, &str)] = &[
     ("modelId", "模型 ID"),
     ("category", "类别"),
@@ -290,8 +291,7 @@ const MODEL_FIELDS: &[(&str, &str)] = &[
     ("inputTypes", "输入类型"),
     ("capabilities", "能力"),
     ("reasoningLevels", "推理档位"),
-    ("reasoningMapping", "推理参数"),
-    ("thinkingTemplate", "思考模板"),
+    ("reasoningMap", "推理映射"),
     ("ocrLanguages", "识别语言"),
     ("embeddingModality", "向量模态"),
     ("dimensions", "向量维度"),

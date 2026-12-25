@@ -337,10 +337,19 @@ pub fn config_audit_clear(state: State<'_, AppState>) -> AppResult<()> {
 }
 
 /// 联网搜索引擎目录（A-29）：设置页按此渲染分组清单与默认开关。
-/// 静态注册表，无副作用；后端行为与 UI 共用同一事实源。
+/// 出厂表 + 用户维护存储（fangcun-web-engine-store）的合并结果，无副作用；
+/// 后端行为与 UI 共用同一事实源。引擎可维护（增删改查）后，编辑回填需要
+/// url 字段，自定义行依 custom 标记展示徽章与操作。
 #[tauri::command]
-pub fn web_engines() -> Vec<crate::agent::tools::web_search::EngineInfo> {
-    crate::agent::tools::web_search::engine_catalog()
+pub fn web_engines(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::agent::tools::web_search::EngineInfo>> {
+    let conn = state.db.lock();
+    let store = crate::agent::tools::web_search::parse_engine_store(
+        db::kv_get(&conn, crate::agent::tools::web_search::ENGINE_STORE_KEY)?
+            .as_deref(),
+    );
+    Ok(crate::agent::tools::web_search::engine_catalog(&store))
 }
 
 /* ============ 记忆（B-14） ============ */
@@ -434,9 +443,11 @@ pub async fn memory_extract(
         &model,
         agent::memory::MEMORY_EXTRACT_SYSTEM_PROMPT,
         &input,
-        Some(1_024),
+        Some(crate::reasoning::aux_max_output(&model, 1_024)),
         std::time::Duration::from_secs(60),
-        net::AuxReasoning::default(),
+        net::AuxReasoning {
+            thinking: crate::reasoning::aux_reasoning_level(&model),
+        },
         &cancelled,
         None,
     )
@@ -2185,24 +2196,19 @@ pub async fn agent_aux_request(
     if text.trim().is_empty() {
         return Err(AppError::msg("辅助请求输入为空"));
     }
-    // 标题请求显式关闭思考（对标 ZCode auxiliaryModelOptions）：
-    // 默认思考的模型（如本地 Qwen）在 128 token 预算下会把额度全用在 reasoning，
-    // 正文为空 → 标题永远写不回来（2026-12-21 实测）。输出默认放宽到 1024，
-    // 即使关闭字段未被端点识别，也给推理 + 标题留出足够预算。
-    let (max_output_tokens, reasoning) = if extract_title {
-        let api_format = provider
-            .get("apiFormat")
-            .and_then(Value::as_str)
-            .unwrap_or("chat-completions");
-        let reasoning = agent::title::title_reasoning(&model, api_format)
-            .map(|mapping| net::AuxReasoning {
-                thinking: agent::title::TITLE_THINKING_LEVEL.to_string(),
-                mapping,
-            })
-            .unwrap_or_default();
-        (Some(max_output_tokens.unwrap_or(1_024)), reasoning)
+    // 辅助请求统一选「无思考档优先、否则最低档」：
+    // - 标题输出极短，默认思考模型会把预算全花在 reasoning 上，正文为空；
+    //   能关闭时预算 1024 足够，不能关闭时放宽到 4096 给推理 + 标题留空间；
+    // - 压缩摘要同样避免用最高档做摘要，控制时延与成本。
+    let aux_level = crate::reasoning::aux_reasoning_level(&model);
+    let reasoning = net::AuxReasoning {
+        thinking: aux_level,
+    };
+    let max_output_tokens = if extract_title {
+        Some(max_output_tokens.unwrap_or(crate::reasoning::aux_max_output(&model, 1_024)))
     } else {
-        (max_output_tokens, net::AuxReasoning::default())
+        // 摘要等调用保留调用方预算，但无法关闭思考时同样给最低保障
+        max_output_tokens.map(|budget| crate::reasoning::aux_max_output(&model, budget))
     };
     let timeout = timeout_ms
         .map(|ms| std::time::Duration::from_millis(ms.clamp(1_000, 600_000)))

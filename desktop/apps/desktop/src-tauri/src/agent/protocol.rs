@@ -239,12 +239,9 @@ pub struct AgentRunInput {
     /// 模型配置（modelId / reasoningLevels / maxOutput…）
     #[serde(default)]
     pub model: Option<Value>,
-    /// 本轮思考档位（「自动」档已由前端解析为实际档位；辅助注入用）
+    /// 本轮思考档位（模型档位原文；映射由 model.reasoningMaps 按档读取）
     #[serde(default)]
     pub thinking: String,
-    /// 统一推理参数映射模板（所有档位共用，支持 {{level}} 占位符）
-    #[serde(default)]
-    pub reasoning_mapping: String,
     /// 完整请求上下文（ChatTurn 形状：{role, content, refs?, ops?}；
     /// system 轮由后端 prompt 重建，这里的历史不含 system）
     #[serde(default)]

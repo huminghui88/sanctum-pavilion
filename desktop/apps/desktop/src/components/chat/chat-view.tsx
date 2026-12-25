@@ -132,9 +132,8 @@ import {
 } from "@/lib/model-limits"
 import {
   isNoThinkLevel,
-  resolveAutoThinking,
-  THINKING_AUTO,
-} from "@/lib/model-thinking"
+  normalizeReasoningLevel,
+} from "@/lib/model-reasoning"
 import { runAgentFlow } from "@/lib/process-flow/agent-ipc"
 import { turnAllowAll, useProcessFlow } from "@/lib/process-flow/store"
 import type {
@@ -1802,9 +1801,10 @@ export function ChatView({
         mode: targetSession.mode ?? prefs.mode,
         planMode:
           typeof targetSession.plan === "boolean" ? targetSession.plan : prefs.plan,
-        thinking: targetSession.modelId
-          ? targetSession.thinking ?? ""
-          : prefs.thinking ?? "",
+        thinking: normalizeReasoningLevel(
+          picked.model.reasoningLevels,
+          targetSession.modelId ? targetSession.thinking ?? "" : prefs.thinking ?? ""
+        ),
         workspaceRoots: (project?.folders ?? [])
           .map((folder) => folder.path)
           .filter((path) => path.trim().length > 0),
@@ -1948,14 +1948,29 @@ export function ChatView({
       return null
     }
     const prefs = loadComposerPrefs()
+    const modelId = session.modelId ?? prefs.modelId ?? null
+    const model = modelId
+      ? providers.flatMap((provider) => provider.models).find((item) => item.id === modelId)
+      : undefined
     return {
       mode: session.mode ?? prefs.mode,
       plan: typeof session.plan === "boolean" ? session.plan : prefs.plan,
-      modelId: session.modelId ?? prefs.modelId ?? null,
-      thinking: session.modelId ? session.thinking ?? "" : prefs.thinking ?? "",
+      modelId,
+      // 会话恢复时同样做档位归一：模型改档后旧会话不会把失效档位带回 composer
+      thinking: normalizeReasoningLevel(
+        model?.reasoningLevels,
+        session.modelId ? session.thinking ?? "" : prefs.thinking ?? ""
+      ),
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.id, session?.modelId, session?.thinking, session?.mode, session?.plan])
+  }, [
+    session?.id,
+    session?.modelId,
+    session?.thinking,
+    session?.mode,
+    session?.plan,
+    providers,
+  ])
 
   // 会话级隔离 —— 恢复：切回该会话 / 刷新时，composer 恢复为该会话的偏好配置
   //（权限模式 / 计划模式 / 模型 / 推理强度）
@@ -2523,19 +2538,12 @@ export function ChatView({
       targetMessages,
       effectiveContextWindow(model)
     )
-    /** 最近一条用户消息文本（自动思考强度解析用） */
-    const lastUserTurnTextOf = (items: ChatTurn[]): string =>
-      [...items].reverse().find((turn) => turn.role === "user")?.content ?? ""
-    // 「自动」思考强度：发送前按任务特征解析为实际档位；会话记录实际档位
-    // （恢复时显示上次真实使用值；全局草稿默认保持 auto，下一轮重新评估）
-    const resolvedThinking =
-      target.thinking === THINKING_AUTO
-        ? resolveAutoThinking(model.reasoningLevels, {
-            message: lastUserTurnTextOf(turns),
-            planMode: target.planMode,
-            hasContextRefs: turns.some((turn) => (turn.refs?.length ?? 0) > 0),
-          })
-        : target.thinking
+    // 发送前统一归一档位：模型改档 / 旧 auto / 空串都落到默认最高档；
+    // 会话记录本轮真实使用的档位，恢复时据此展示。
+    const resolvedThinking = normalizeReasoningLevel(
+      model.reasoningLevels,
+      target.thinking
+    )
     // 记录本轮生成使用的模型与推理强度（首次发送时落库；切换会话 / 刷新后据此恢复）
     setSessionModel(sessionId, model.id, resolvedThinking)
     const controller = presetController ?? new AbortController()
@@ -2754,7 +2762,6 @@ export function ChatView({
         provider,
         model,
         thinking: resolvedThinking,
-        reasoningMapping: model.reasoningMapping,
         turns,
         skills: enabledSkills,
         todos: lastTodos,

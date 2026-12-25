@@ -3,6 +3,7 @@ import { cn } from "cn"
 import {
   ArrowLeft,
   Box,
+  Brain,
   ChevronDown,
   ChevronRight,
   Search,
@@ -21,7 +22,10 @@ import {
   PopoverTrigger,
 } from "@workspace/ui/components/popover"
 import { thinkingLabel } from "@/lib/format"
-import { THINKING_AUTO } from "@/lib/model-thinking"
+import {
+  isNoThinkLevel,
+  normalizeReasoningLevel,
+} from "@/lib/model-reasoning"
 import { useSelectedModel, useWorkbench } from "@/lib/store"
 import { isGenerativeModel, supportsImageInput } from "@/lib/types"
 
@@ -29,6 +33,10 @@ import { isGenerativeModel, supportsImageInput } from "@/lib/types"
 export function ModelPicker() {
   const { providers, composer, setComposer, openSettings } = useWorkbench()
   const { model } = useSelectedModel()
+  // 展示值同样归一：模型档位表被编辑后，composer 里的旧档位不直接暴露在触发条上
+  const activeThinking = model
+    ? normalizeReasoningLevel(model.reasoningLevels, composer.thinking)
+    : ""
   const [open, setOpen] = useState(false)
   const [view, setView] = useState<{ type: "providers" } | {
     type: "models"
@@ -56,7 +64,7 @@ export function ModelPicker() {
         aria-label="选择模型"
         title={
           model
-            ? `模型：${model.modelId}${composer.thinking ? ` · ${thinkingLabel(composer.thinking)}` : ""}`
+            ? `模型：${model.modelId}${activeThinking ? ` · ${thinkingLabel(activeThinking)}` : ""}`
             : "选择模型"
         }
       >
@@ -73,9 +81,9 @@ export function ModelPicker() {
         </span>
         {/* 窄容器：模型名 / 思考档位收成纯图标（悬浮提示仍给完整信息） */}
         <Box className="hidden size-3.5 shrink-0 @max-[36rem]:block" />
-        {composer.thinking ? (
+        {activeThinking ? (
           <span className="shrink-0 text-text-3 @max-[36rem]:hidden">
-            {thinkingLabel(composer.thinking)}
+            {thinkingLabel(activeThinking)}
           </span>
         ) : null}
         <ChevronDown className="size-3.5 shrink-0 text-text-3 transition-transform duration-(--duration-fast) ease-spring group-data-[state=open]/chip:rotate-180 @max-[36rem]:hidden" />
@@ -185,30 +193,22 @@ function ModelList({
       ""
   )
   const [draftLevel, setDraftLevel] = useState<string>(() => {
-    // 初始档位：沿用当前思考强度；无效时取「自动」（发送时按任务特征解析实际档位，
-    // 不再默认最高档——自动档让强度跟随任务复杂度，用户仍可显式选档）
+    // 初始档位：沿用当前合法档位；旧 auto / 换模型后的失效值归一为最高档
     const initialId =
       draftModelId ??
       provider?.models.find((model) => model.enabled && isGenerativeModel(model))?.id ??
       ""
     const levels =
       provider?.models.find((model) => model.id === initialId)?.reasoningLevels ?? []
-    if (draftThinking === THINKING_AUTO) {
-      return THINKING_AUTO
-    }
-    return draftThinking && levels.includes(draftThinking) ? draftThinking : THINKING_AUTO
+    return normalizeReasoningLevel(levels, draftThinking)
   })
 
-  /** 选中模型变化时档位跟随该模型的 reasoningLevels（无效值回退「自动」档） */
+  /** 选中模型变化时档位跟随该模型的 reasoningLevels（合法保留，否则取最高档） */
   const pickModel = (modelId: string) => {
     setDraftModel(modelId)
     const levels =
       provider?.models.find((model) => model.id === modelId)?.reasoningLevels ?? []
-    setDraftLevel((current) =>
-      current === THINKING_AUTO || (current && levels.includes(current))
-        ? current
-        : THINKING_AUTO
-    )
+    setDraftLevel((current) => normalizeReasoningLevel(levels, current))
   }
 
   const models = useMemo(() => {
@@ -221,14 +221,14 @@ function ModelList({
       .filter((model) => !kw || model.modelId.toLowerCase().includes(kw))
   }, [provider, keyword])
 
-  // 所选模型的思考档位（从低到高；空 = 该模型不支持思考，隐藏滑块）。
-  // 滑块第 0 格为「自动」档（发送时按任务特征解析），其余格为模型实际档位
+  // 所选模型的思考档位（从低到高；空 = 该模型未配置档位，隐藏整块）。
+  // 默认档为最高档；无思考档不填充进度，避免把「关闭」画成第一档强度。
   const levels =
     provider?.models.find((model) => model.id === draftModel)?.reasoningLevels ?? []
-  const sliderValues = [THINKING_AUTO, ...levels]
-  const levelIndex = sliderValues.indexOf(draftLevel)
+  const levelIndex = levels.indexOf(draftLevel)
+  const sliderFilled = levelIndex >= 0 && !isNoThinkLevel(draftLevel)
   const progress =
-    sliderValues.length > 1 && levelIndex >= 0 ? levelIndex / (sliderValues.length - 1) : 1
+    sliderFilled && levels.length > 1 ? (levelIndex / (levels.length - 1)) * 100 : 0
 
   if (!provider) {
     return null
@@ -292,34 +292,60 @@ function ModelList({
       {levels.length > 0 ? (
         <div className="px-3 pt-2.5 pb-1">
           <div className="flex items-center justify-between text-label text-text-2">
-            <span>思考强度</span>
+            <span className="flex items-center gap-1.5">
+              <Brain className="size-3.5 text-text-3" aria-hidden="true" />
+              思考强度
+            </span>
             <span className="font-medium text-text-1">
               {thinkingLabel(draftLevel)}
             </span>
           </div>
-          {/* 滑块：已过轨道与滑块都用中性色，朱砂不参与 */}
-          <input
-            type="range"
-            min={0}
-            max={sliderValues.length - 1}
-            step={1}
-            value={Math.max(0, levelIndex)}
-            aria-label="思考强度"
-            onChange={(event) => setDraftLevel(sliderValues[Number(event.target.value)] ?? "")}
-            className={cn(
-              "mt-2 h-1.5 w-full cursor-pointer appearance-none rounded-full outline-none",
-              "[&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-text-1 [&::-webkit-slider-thumb]:shadow-[0_1px_4px_rgba(0,0,0,.4)]",
-              "focus-visible:[&::-webkit-slider-thumb]:ring-2 focus-visible:[&::-webkit-slider-thumb]:ring-ring focus-visible:[&::-webkit-slider-thumb]:ring-offset-2 focus-visible:[&::-webkit-slider-thumb]:ring-offset-surface-3"
-            )}
-            style={{
-              background: `linear-gradient(90deg, var(--text-2) ${progress * 100}%, var(--surface-selected-hover) ${progress * 100}%)`,
-            }}
-          />
-          <div className="mt-1 flex justify-between text-caption text-text-3">
-            {sliderValues.map((value) => (
-              <span key={value}>{thinkingLabel(value)}</span>
-            ))}
-          </div>
+          {levels.length === 1 ? (
+            // 单档位没有可调范围：静态展示，避免出现只能停在原地的滑杆
+            <p className="mt-2 text-caption leading-relaxed text-text-3">
+              该模型只有「{thinkingLabel(levels[0])}」一档。
+            </p>
+          ) : (
+            <>
+              {/* 滑杆：已过轨道与滑块都用中性色，朱砂不参与；无思考档不填充 */}
+              <input
+                type="range"
+                min={0}
+                max={levels.length - 1}
+                step={1}
+                value={Math.max(0, levelIndex)}
+                aria-label="思考强度"
+                aria-valuetext={thinkingLabel(draftLevel)}
+                onChange={(event) =>
+                  setDraftLevel(levels[Number(event.target.value)] ?? draftLevel)
+                }
+                className={cn(
+                  "mt-2 h-1.5 w-full cursor-pointer appearance-none rounded-full outline-none",
+                  "[&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-text-1 [&::-webkit-slider-thumb]:shadow-[0_1px_4px_rgba(0,0,0,.4)]",
+                  "focus-visible:[&::-webkit-slider-thumb]:ring-2 focus-visible:[&::-webkit-slider-thumb]:ring-ring focus-visible:[&::-webkit-slider-thumb]:ring-offset-2 focus-visible:[&::-webkit-slider-thumb]:ring-offset-surface-3"
+                )}
+                style={{
+                  background: `linear-gradient(90deg, var(--text-2) ${progress}%, var(--surface-selected-hover) ${progress}%)`,
+                }}
+              />
+              {/* 档位刻度用圆点而非满排中文标签：5–6 档时不会互相挤压 */}
+              <div className="mt-1.5 flex items-center justify-between px-0.5">
+                {levels.map((value, index) => (
+                  <span
+                    key={value}
+                    title={thinkingLabel(value)}
+                    aria-hidden="true"
+                    className={cn(
+                      "size-1.5 shrink-0 rounded-full transition-colors",
+                      sliderFilled && index <= levelIndex
+                        ? "bg-text-2"
+                        : "bg-surface-selected-hover"
+                    )}
+                  />
+                ))}
+              </div>
+            </>
+          )}
         </div>
       ) : null}
 

@@ -20,7 +20,6 @@ import {
   Folder,
   FolderOpen,
   Globe,
-  GripVertical,
   Info,
   Loader2,
   Lock,
@@ -88,12 +87,13 @@ import {
   effectiveContextWindow,
   usesDefaultContextWindow,
 } from "@/lib/model-limits"
+import { ReasoningLevelEditor } from "@/components/settings/reasoning-level-editor"
+import { validateReasoningConfig } from "@/lib/model-reasoning"
 import {
-  renderReasoningMapping,
-  thinkingPresetById,
-  thinkingPresetGroups,
-  validateReasoningMapping,
-} from "@/lib/model-thinking"
+  compileReasoningMap,
+  reservedReasoningFields,
+  type ReasoningMapObject,
+} from "@/lib/reasoning-map"
 import { useWorkbench, type SettingsSectionId } from "@/lib/store"
 import {
   closeBehaviorState,
@@ -1886,7 +1886,8 @@ function ModelDialog({
       Boolean(
         config?.capabilities?.length ||
           config?.reasoningLevels?.length ||
-          config?.reasoningMapping
+          config?.reasoningMap ||
+          Object.keys(config?.reasoningMaps ?? {}).length > 0
       )
   )
   const [inputTypes, setInputTypes] = useState<string[]>(config?.inputTypes ?? ["text"])
@@ -1894,17 +1895,7 @@ function ModelDialog({
   const [reasoningLevels, setReasoningLevels] = useState<string[]>(
     config?.reasoningLevels ?? []
   )
-  const [newLevel, setNewLevel] = useState("")
-  const [mapping, setMapping] = useState(config?.reasoningMapping ?? "")
-  /** 映射预览使用的档位（点击档位切换） */
-  const [previewLevel, setPreviewLevel] = useState(config?.reasoningLevels?.[0] ?? "")
-  /** 双击档位后的内联改名草稿（index + 当前输入值） */
-  const [editingLevel, setEditingLevel] = useState<{ index: number; value: string } | null>(
-    null
-  )
-  /** 原生 HTML5 拖拽排序状态（dragIndex 为拖起项，dragOverIndex 为落点高亮） */
-  const [dragIndex, setDragIndex] = useState<number | null>(null)
-  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null)
+  const [reasoningMap, setReasoningMap] = useState(config?.reasoningMap ?? "")
   const [probing, setProbing] = useState(false)
   const [ocrLanguages, setOcrLanguages] = useState<OcrLanguage[]>(
     config?.ocrLanguages ?? ["中文", "英文"]
@@ -1920,109 +1911,41 @@ function ModelDialog({
 
   const isGenerative = category === "llm" || category === "vlm"
 
-  /** 用户显式选择的思考配置模板（"" = 不配置；"custom" = 自定义；其余为家族预设 id） */
-  const [thinkingTemplate, setThinkingTemplate] = useState(config?.thinkingTemplate ?? "")
-
-  /** 思考配置下拉：不配置 / 各家族预设（按映射 JSON 摘要分组）/ 自定义。
-   *  预设只显示家族名（口径备注在选中后展示于下拉下方），避免 15 条长说明把弹层挤满。 */
-  const thinkingTemplateOptions: PopoverSelectOption<string>[] = [
-    {
-      value: "",
-      label: "不配置（不支持思考）",
-      desc: "不发送思考参数，聊天中不显示思考强度滑块",
-    },
-    ...thinkingPresetGroups().flatMap(({ group, presets }) =>
-      presets.map((preset) => ({
-        value: preset.family,
-        label: preset.label,
-        group,
-      }))
-    ),
-    { value: "custom", label: "自定义", desc: "手动维护下方推理等级与推理参数映射" },
-  ]
-
-  /** 应用所选模板：只填「档位表 + 一份统一映射」；「不配置」清空，「自定义」保留编辑内容 */
-  const applyThinkingTemplate = (family: string) => {
-    setThinkingTemplate(family)
-    if (!family) {
-      setReasoningLevels([])
-      setMapping("")
-      setPreviewLevel("")
-      toast("info", "已清空思考配置", "该模型将不发送思考参数，聊天中不显示思考强度滑块")
-      return
+  /** 逐档预览：表达式编译 + 每档求值（编译失败时只展示错误，不再回退旧模板） */
+  const reasoningPreview = useMemo(() => {
+    if (!reasoningMap.trim() || reasoningLevels.length === 0) {
+      return { error: null as string | null, entries: [] as { level: string; text: string; error: string | null }[] }
     }
-    if (family === "custom") {
-      return
-    }
-    const preset = thinkingPresetById(family)
-    if (!preset) {
-      return
-    }
-    setReasoningLevels([...preset.levels])
-    setMapping(preset.mapping)
-    setPreviewLevel(preset.levels[0] ?? "")
-    toast(
-      "success",
-      "已应用思考配置模板",
-      `「${preset.label}」的档位与统一映射已填入（{{level}} 在请求时替换为档位原文）`
-    )
-  }
-
-  /** 移动档位（拖拽排序与 Alt+方向键共用） */
-  const moveLevel = (from: number, to: number) => {
-    if (from === to) {
-      return
-    }
-    setReasoningLevels((current) => {
-      if (from < 0 || from >= current.length || to < 0 || to >= current.length) {
-        return current
+    try {
+      const program = compileReasoningMap(reasoningMap)
+      const entries = reasoningLevels.map((level) => {
+        try {
+          const mapping: ReasoningMapObject = program.evaluate(level)
+          const reserved = reservedReasoningFields(mapping)
+          return {
+            level,
+            text: JSON.stringify(mapping, null, 2),
+            error:
+              reserved.length > 0
+                ? `包含保留字段：${reserved.join(" / ")}`
+                : null,
+          }
+        } catch (error) {
+          return {
+            level,
+            text: "",
+            error: error instanceof Error ? error.message : "求值失败",
+          }
+        }
+      })
+      return { error: null as string | null, entries }
+    } catch (error) {
+      return {
+        error: error instanceof Error ? error.message : "表达式无法编译",
+        entries: [] as { level: string; text: string; error: string | null }[],
       }
-      const next = [...current]
-      const [item] = next.splice(from, 1)
-      next.splice(to, 0, item)
-      return next
-    })
-  }
-
-  /** 档位重名判定（大小写不敏感；改名时忽略自身） */
-  const isDuplicateLevel = (value: string, ignoreIndex?: number) =>
-    reasoningLevels.some(
-      (level, index) => index !== ignoreIndex && level.toLowerCase() === value.toLowerCase()
-    )
-
-  /** 提交双击改名：档位名就是 {{level}} 的参数值 */
-  const commitLevelEdit = () => {
-    if (!editingLevel) {
-      return
     }
-    const value = editingLevel.value.trim()
-    const index = editingLevel.index
-    const previous = reasoningLevels[index]
-    setEditingLevel(null)
-    if (!value) {
-      return
-    }
-    if (isDuplicateLevel(value, index)) {
-      toast("danger", "档位重复", `「${value}」已存在于推理等级中，请换一个取值`)
-      return
-    }
-    setReasoningLevels((current) => current.map((level, i) => (i === index ? value : level)))
-    setPreviewLevel((current) => (current === previous ? value : current))
-  }
-
-  /** 追加档位（回车；重复值拦截） */
-  const addLevel = () => {
-    const value = newLevel.trim()
-    if (!value) {
-      return
-    }
-    if (isDuplicateLevel(value)) {
-      toast("danger", "档位重复", `「${value}」已在推理等级中`)
-      return
-    }
-    setReasoningLevels((current) => [...current, value])
-    setNewLevel("")
-  }
+  }, [reasoningMap, reasoningLevels])
 
   /** 智能配置：从端点 /models 尽力补全上下文、输出与输入模态 */
   const probeCapabilities = async () => {
@@ -2077,13 +2000,6 @@ function ModelDialog({
     }
   }
 
-  /** 当前选中模板的口径说明 */
-  const thinkingTemplateNote = !thinkingTemplate
-    ? "选择该模型接入端点的思考参数口径；各端点写法不同，配错口径请求会被拒绝，不确定时可选「不配置」让模型走默认。"
-    : thinkingTemplate === "custom"
-      ? "自定义口径：直接编辑下方推理等级与推理参数映射。"
-      : (thinkingPresetById(thinkingTemplate)?.note ?? "")
-
   /** 切换类别：仅对当前为空的字段预填该类别的合理默认值 */
   const switchCategory = (next: ModelCategory) => {
     setCategory(next)
@@ -2116,21 +2032,17 @@ function ModelDialog({
     if (!trimmed) {
       return
     }
-    // 档位表校验：重复档位会让 {{level}} 渲染歧义，保存前拦截
-    if (new Set(reasoningLevels.map((level) => level.toLowerCase())).size !== reasoningLevels.length) {
-      toast("danger", "推理等级存在重复档位", "请修改或删除重复的档位后再保存")
-      return
-    }
-    // 统一映射校验：对每个档位渲染 {{level}} 后必须是 JSON 对象
-    // （档位名可能渲染出非法 JSON，例如布尔模板配了中文档位）
-    const mappingError = validateReasoningMapping(mapping, reasoningLevels)
-    if (mappingError) {
+    // 推理配置统一校验（仅生成类）：档位与表达式必须同时存在、档位唯一、
+    // 每档求值为 JSON 对象、不包含请求体保留字段；失败时自动展开高级区。
+    const reasoning = isGenerative
+      ? validateReasoningConfig(reasoningLevels, reasoningMap)
+      : null
+    if (reasoning && !reasoning.ok) {
+      setAdvancedOpen(true)
       toast(
         "danger",
-        mappingError.level
-          ? `档位「${mappingError.level}」的映射${mappingError.error}`
-          : `推理参数映射${mappingError.error}`,
-        "统一映射对每个档位渲染 {{level}} 后必须是 JSON 对象；请调整映射模板或档位名"
+        reasoning.field === "levels" ? "推理等级不完整" : "推理参数映射有误",
+        reasoning.message
       )
       return
     }
@@ -2149,9 +2061,12 @@ function ModelDialog({
           maxOutput: maxOutput ? Number(maxOutput) : undefined,
           inputTypes: (inputTypes.length > 0 ? inputTypes : ["text"]) as ModelConfig["inputTypes"],
           capabilities: capabilities as ModelConfig["capabilities"],
-          reasoningLevels,
-          reasoningMapping: mapping.trim() || undefined,
-          thinkingTemplate: thinkingTemplate || undefined,
+          reasoningLevels: reasoning?.levels ?? [],
+          reasoningMap: reasoning?.map || undefined,
+          reasoningMaps:
+            reasoning && Object.keys(reasoning.maps).length > 0
+              ? reasoning.maps
+              : undefined,
         }
       : category === "ocr"
         ? {
@@ -2181,28 +2096,6 @@ function ModelDialog({
     }
     onClose()
   }
-
-  /** 映射预览：优先跟随选中的档位，档位被删/改名时回退首档 */
-  const activePreviewLevel =
-    previewLevel && reasoningLevels.includes(previewLevel)
-      ? previewLevel
-      : (reasoningLevels[0] ?? "")
-  const previewText = mapping.trim()
-    ? renderReasoningMapping(mapping, activePreviewLevel)
-    : ""
-  const previewError = (() => {
-    if (!previewText) {
-      return null
-    }
-    try {
-      const parsed = JSON.parse(previewText) as unknown
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-        ? null
-        : "不是 JSON 对象"
-    } catch {
-      return "不是合法 JSON"
-    }
-  })()
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -2401,182 +2294,161 @@ function ModelDialog({
                 </div>
               </div>
 
-              {/* 思考配置：用户显式选择参数口径；选项按映射 JSON 摘要分组 */}
+              {/* 推理等级：点击改名 / 拖拽手柄排序 / Alt+方向键移动 */}
               <div className="flex flex-col gap-1.5">
-                <span className="text-body-sm font-semibold text-text-2">思考配置</span>
-                <PopoverSelect
-                  value={thinkingTemplate}
-                  options={thinkingTemplateOptions}
-                  onChange={applyThinkingTemplate}
-                  className="w-80"
-                  triggerClassName="w-full"
-                />
-                <p className="text-label leading-relaxed text-text-3">
-                  {thinkingTemplateNote}
-                </p>
-              </div>
-
-              {/* 推理等级：拖拽排序 / 双击改名（档位名即 {{level}} 的参数值） */}
-              <div className="flex flex-col gap-1.5">
-                <span className="text-body-sm font-semibold text-text-2">
-                  推理等级（从低到高）
-                </span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {reasoningLevels.map((level, index) => {
-                    const editing = editingLevel?.index === index
-                    return (
-                      <span
-                        key={`${level}-${index}`}
-                        draggable={!editing}
-                        onDragStart={(event) => {
-                          setDragIndex(index)
-                          event.dataTransfer.effectAllowed = "move"
-                          event.dataTransfer.setData("text/plain", level)
-                        }}
-                        onDragOver={(event) => {
-                          if (dragIndex === null) {
-                            return
-                          }
-                          event.preventDefault()
-                          event.dataTransfer.dropEffect = "move"
-                          setDragOverIndex(index)
-                        }}
-                        onDragLeave={() =>
-                          setDragOverIndex((current) => (current === index ? null : current))
-                        }
-                        onDrop={(event) => {
-                          event.preventDefault()
-                          if (dragIndex !== null) {
-                            moveLevel(dragIndex, index)
-                          }
-                          setDragIndex(null)
-                          setDragOverIndex(null)
-                        }}
-                        onDragEnd={() => {
-                          setDragIndex(null)
-                          setDragOverIndex(null)
-                        }}
-                        onClick={() => setPreviewLevel(level)}
-                        onDoubleClick={() => {
-                          if (!editing) {
-                            setEditingLevel({ index, value: level })
-                          }
-                        }}
-                        onKeyDown={(event) => {
-                          if (editing) {
-                            return
-                          }
-                          if (event.altKey && event.key === "ArrowLeft") {
-                            event.preventDefault()
-                            moveLevel(index, index - 1)
-                          }
-                          if (event.altKey && event.key === "ArrowRight") {
-                            event.preventDefault()
-                            moveLevel(index, index + 1)
-                          }
-                        }}
-                        tabIndex={0}
-                        title="拖拽调整顺序；双击修改参数值（Alt+←/→ 也可移动）"
-                        className={cn(
-                          "flex cursor-grab items-center gap-1 rounded-lg border bg-surface-tint px-2 py-1 text-body-sm text-text-1 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                          activePreviewLevel === level
-                            ? "border-border-strong"
-                            : "border-border",
-                          dragOverIndex === index &&
-                            dragIndex !== null &&
-                            dragIndex !== index &&
-                            "ring-2 ring-ring",
-                          dragIndex === index && "opacity-50"
-                        )}
-                      >
-                        <GripVertical className="size-3 shrink-0 text-text-3" />
-                        {editing ? (
-                          <input
-                            autoFocus
-                            value={editingLevel.value}
-                            onChange={(event) =>
-                              setEditingLevel({ index, value: event.target.value })
-                            }
-                            onBlur={commitLevelEdit}
-                            onKeyDown={(event) => {
-                              if (event.key === "Enter") {
-                                event.preventDefault()
-                                commitLevelEdit()
-                              }
-                              if (event.key === "Escape") {
-                                event.preventDefault()
-                                setEditingLevel(null)
-                              }
-                            }}
-                            aria-label={`修改档位 ${level} 的参数值`}
-                            className="h-6 w-20 rounded-sm border border-border-strong bg-surface-sunken px-1 text-body-sm text-text-1 outline-none"
-                          />
-                        ) : (
-                          <span>{level}</span>
-                        )}
-                        <button
-                          type="button"
-                          draggable={false}
-                          aria-label={`移除推理等级 ${level}`}
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            setReasoningLevels((current) =>
-                              current.filter((_, i) => i !== index)
-                            )
-                          }}
-                          className="cursor-pointer text-text-3 transition-colors hover:text-status-danger"
-                        >
-                          ×
-                        </button>
-                      </span>
-                    )
-                  })}
-                  <input
-                    value={newLevel}
-                    onChange={(event) => setNewLevel(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault()
-                        addLevel()
-                      }
-                    }}
-                    placeholder="输入等级，回车添加"
-                    className="h-7 w-36 rounded-lg border border-border bg-surface-sunken px-2 text-body-sm text-text-1 outline-none placeholder:text-text-3"
-                  />
-                </div>
-                <p className="text-label leading-relaxed text-text-3">
-                  拖拽调整顺序，双击档位名修改参数值（即映射中 {"{{level}}"} 的取值）；必须按推理强度从低到高排列。
-                </p>
-              </div>
-
-              {/* 推理参数映射（唯一映射：所有档位共用一份模板） */}
-              <div className="flex flex-col gap-1.5">
-                <span className="text-body-sm font-semibold text-text-2">
-                  推理参数映射（统一回退）
-                </span>
-                <textarea
-                  value={mapping}
-                  onChange={(event) => setMapping(event.target.value)}
-                  placeholder='{ "thinking": { ... }, "reasoning_effort": "{{level}}" }'
-                  className="field-surface min-h-20 w-full rounded-lg p-3 font-mono text-body-sm leading-relaxed text-text-1 outline-none placeholder:text-text-3"
-                />
-                <p className="text-label leading-relaxed text-text-3">
-                  所有档位共用这一份映射（JSON，会覆盖请求体同名字段）；{"{{level}}"}{" "}
-                  在请求时替换为所选档位原文；「无思考」档（disabled / off / none 等）不注入，由模型走默认行为。
-                </p>
-                <div className="flex flex-col gap-1 rounded-lg bg-surface-sunken px-3 py-2">
-                  <span className="text-caption text-text-3">
-                    请求预览
-                    {activePreviewLevel ? `（档位 ${activePreviewLevel}）` : ""}
+                <div className="flex items-center gap-1.5">
+                  <span className="text-body-sm font-semibold text-text-2">
+                    推理等级（从低到高）
                   </span>
-                  <code className="break-all font-mono text-label leading-relaxed text-text-2">
-                    {previewText || "（空映射 = 不注入思考参数）"}
-                  </code>
-                  {previewError ? (
-                    <span className="text-label text-status-danger">
-                      渲染结果{previewError}
-                    </span>
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <button
+                        type="button"
+                        aria-label="推理等级说明"
+                        className="grid size-5 cursor-pointer place-items-center rounded-full border border-border text-text-3 outline-none transition-colors hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <Info className="size-3" aria-hidden="true" />
+                      </button>
+                    </PopoverTrigger>
+                    <PopoverContent
+                      align="start"
+                      className="w-80 max-h-[min(24rem,var(--radix-popover-content-available-height,80dvh))] overflow-y-auto p-3 text-label leading-relaxed text-text-2"
+                    >
+                      <p>
+                        档位顺序就是推理强度顺序，必须从低到高排列。模型选择后默认使用最后一项（最高档）。
+                      </p>
+                      <p className="mt-2">
+                        标题 / 摘要等辅助调用优先选无思考档，其次最低档；建议把「关闭思考」或最低有效档放在首位，避免辅助请求消耗过多推理预算。
+                      </p>
+                      <p className="mt-2">
+                        档位名只是语义标签，具体发送哪些请求字段由下方映射表达式决定。
+                      </p>
+                    </PopoverContent>
+                  </Popover>
+                  {reasoningLevels.length > 0 || reasoningMap ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReasoningLevels([])
+                        setReasoningMap("")
+                        toast(
+                          "info",
+                          "已清除思考配置",
+                          "该模型将不发送思考参数；保存后生效"
+                        )
+                      }}
+                      className="ml-auto cursor-pointer text-caption text-text-3 underline-offset-2 transition-colors hover:text-text-1 hover:underline"
+                    >
+                      清除思考配置
+                    </button>
                   ) : null}
+                </div>
+                <ReasoningLevelEditor
+                  key={reasoningLevels.length === 0 ? "empty" : "levels"}
+                  values={reasoningLevels}
+                  onChange={setReasoningLevels}
+                  onReject={(message) => toast("danger", "档位无效", message)}
+                />
+              </div>
+
+              {/* 推理参数映射：一份表达式，保存时逐档展开 */}
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-body-sm font-semibold text-text-2">
+                    推理参数映射（表达式）
+                  </span>
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <button
+                        type="button"
+                        aria-label="推理参数映射说明"
+                        className="grid size-5 cursor-pointer place-items-center rounded-full border border-border text-text-3 outline-none transition-colors hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <Info className="size-3" aria-hidden="true" />
+                      </button>
+                    </PopoverTrigger>
+                    <PopoverContent
+                      align="start"
+                      className="w-96 max-h-[min(28rem,var(--radix-popover-content-available-height,80dvh))] overflow-y-auto p-3 text-label leading-relaxed text-text-2"
+                    >
+                      <p>
+                        使用受限表达式把当前档位映射为请求字段；变量为{" "}
+                        <code className="font-mono">reasoningLevel</code>
+                        ，表达式必须返回 JSON 对象，结果会按顶层字段合并进请求体。
+                      </p>
+                      <p className="mt-2">
+                        支持：对象 / 数组 / 字符串 / 数字 / 布尔 / null、三元{" "}
+                        <code className="font-mono">?:</code>、比较与逻辑运算、
+                        <code className="font-mono">+ - * / %</code>；不支持函数调用与成员访问。
+                      </p>
+                      <p className="mt-2">按档位调强度：</p>
+                      <pre className="mt-1 rounded-md bg-surface-sunken p-2 font-mono text-caption leading-relaxed whitespace-pre-wrap">
+{`{ "reasoning_effort": reasoningLevel }`}
+                      </pre>
+                      <p className="mt-2">按档位切换字段（关闭思考）：</p>
+                      <pre className="mt-1 rounded-md bg-surface-sunken p-2 font-mono text-caption leading-relaxed whitespace-pre-wrap">
+{`reasoningLevel == "disabled"
+  ? { "thinking": { "type": "disabled" } }
+  : { "thinking": { "type": "enabled" }, "reasoning_effort": reasoningLevel }`}
+                      </pre>
+                      <p className="mt-2">布尔开关（档位为 false / true 时）：</p>
+                      <pre className="mt-1 rounded-md bg-surface-sunken p-2 font-mono text-caption leading-relaxed whitespace-pre-wrap">
+{`{ "enable_thinking": reasoningLevel == "true" }`}
+                      </pre>
+                      <p className="mt-2">
+                        框架管理的字段（model / messages / stream / tools /
+                        max_tokens 等）不允许被映射覆盖，保存时会拦截。
+                      </p>
+                    </PopoverContent>
+                  </Popover>
+                </div>
+                <textarea
+                  value={reasoningMap}
+                  onChange={(event) => setReasoningMap(event.target.value)}
+                  placeholder={'{ "reasoning_effort": reasoningLevel }'}
+                  spellCheck={false}
+                  className="field-surface h-32 w-full resize-none overflow-y-auto rounded-lg p-3 font-mono text-body-sm leading-relaxed text-text-1 outline-none placeholder:text-text-3"
+                />
+                <p className="text-label leading-relaxed text-text-3">
+                  一份映射覆盖所有档位；保存时逐档求值并落库。档位为空 = 不发送思考参数，聊天中不显示思考强度。
+                </p>
+                <div className="flex flex-col gap-2 rounded-lg bg-surface-sunken px-3 py-2">
+                  <span className="text-caption text-text-3">
+                    逐档预览
+                    {reasoningLevels.length > 0
+                      ? `（默认最高档：${reasoningLevels[reasoningLevels.length - 1]}）`
+                      : ""}
+                  </span>
+                  {reasoningPreview.error ? (
+                    <span className="text-label text-status-danger">
+                      {reasoningPreview.error}
+                    </span>
+                  ) : reasoningPreview.entries.length === 0 ? (
+                    <span className="text-label text-text-3">
+                      {reasoningLevels.length === 0
+                        ? "添加推理等级后可预览每档请求字段"
+                        : "填写映射表达式后可预览"}
+                    </span>
+                  ) : (
+                    <div className="flex max-h-56 flex-col gap-2 overflow-y-auto">
+                      {reasoningPreview.entries.map((entry) => (
+                        <div key={entry.level} className="flex flex-col gap-0.5">
+                          <span className="text-caption text-text-3">
+                            档位 {entry.level}
+                          </span>
+                          {entry.error ? (
+                            <span className="text-label text-status-danger">
+                              {entry.error}
+                            </span>
+                          ) : (
+                            <code className="break-all font-mono text-label leading-relaxed text-text-2">
+                              {entry.text}
+                            </code>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -2726,13 +2598,7 @@ function ModelDialog({
               setInputTypes(config?.inputTypes ?? ["text"])
               setCapabilities(config?.capabilities ?? [])
               setReasoningLevels(config?.reasoningLevels ?? [])
-              setThinkingTemplate(config?.thinkingTemplate ?? "")
-              setMapping(config?.reasoningMapping ?? "")
-              setNewLevel("")
-              setEditingLevel(null)
-              setPreviewLevel(config?.reasoningLevels?.[0] ?? "")
-              setDragIndex(null)
-              setDragOverIndex(null)
+              setReasoningMap(config?.reasoningMap ?? "")
               setOcrLanguages(config?.ocrLanguages ?? ["中文", "英文"])
               setEmbeddingModality(config?.embeddingModality ?? "text")
               setDimensions(config?.dimensions ? String(config.dimensions) : "")

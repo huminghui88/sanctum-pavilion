@@ -90,20 +90,27 @@ export function formatDuration(ms: number): string {
 
 /** 思考强度档位的展示名（英文标识映射中文，未知值原样回显；大小写不敏感） */
 const THINKING_LABELS: Record<string, string> = {
-  auto: "自动",
   disabled: "无思考",
   enabled: "深度思考",
+  enable: "开启",
   adaptive: "自适应思考",
   off: "关闭",
   on: "开启",
   none: "无",
+  nothink: "无思考",
+  "no-think": "无思考",
+  no_think: "无思考",
+  no: "无思考",
   low: "低",
   medium: "中",
   high: "高",
   minimal: "最小",
   xhigh: "极高",
+  "extra-high": "极高",
+  extra_high: "极高",
   max: "最高",
-  // Qwen 等布尔开关模型的档位名即参数值（true / false）
+  ultra: "极致",
+  // Qwen 等布尔开关模型的档位名（true / false）
   true: "开启",
   false: "关闭",
 }

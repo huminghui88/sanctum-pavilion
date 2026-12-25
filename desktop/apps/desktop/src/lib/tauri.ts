@@ -202,7 +202,8 @@ export function permissionRuleDelete(id: string): Promise<PermissionRule[]> {
   return invoke<PermissionRule[]>("permission_rule_delete", { id })
 }
 
-/** 联网搜索引擎目录（A-29）：静态注册表，设置页按此渲染分组清单 */
+/** 联网搜索引擎目录（A-29）：出厂表 + 用户维护存储（fangcun-web-engine-store）
+ *  的合并结果；设置页按此渲染分组清单，url / custom 供引擎编辑回填与徽章 */
 export function webEngines(): Promise<WebEngineInfo[]> {
   return invoke<WebEngineInfo[]>("web_engines")
 }

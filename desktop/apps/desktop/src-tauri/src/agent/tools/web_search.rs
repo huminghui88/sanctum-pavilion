@@ -7,10 +7,14 @@
 //! 正则管道同构）。
 //!
 //! 安全与边界：
-//! - 请求目标的主机一律取自注册表里的 `&'static str` 基础地址；查询词只通过
-//!   `.query()` / `.form()` 作为参数传入，不能改变 scheme / host / path。
-//!   请求前另有 `validate_search_target`（注册表域名白名单 + 公网字面 IP 守卫）
-//!   作第二道校验，重定向也只允许白名单域名的 https 地址。
+//! - 请求目标的主机一律取自运行时目录里的基础地址（出厂静态表 + 用户维护的
+//!   覆盖 / 自定义引擎，见 `EngineStore`）；查询词只通过 `.query()` / `.form()`
+//!   作为参数传入，不能改变 scheme / host / path。请求前另有
+//!   `validate_search_target`（域名白名单 + 公网字面 IP 守卫）作第二道校验，
+//!   重定向也只允许白名单域名的 https 地址。
+//! - 白名单 = 出厂静态表域名 ∪ 当前目录全部引擎 host：用户在设置里显式添加 /
+//!   编辑引擎即视为对该域名的授权（每次执行前刷新，见 `refresh_authorized_domains`）；
+//!   https 强制、无凭据、公网 IP / localhost 守卫对所有引擎一视同仁。
 //! - 结果 URL 只展示、不在这里抓取；需要正文时由 `web_fetch` 走完整 SSRF 守卫。
 //! - 不做验证码规避：命中 captcha / 人机校验立即把该引擎记为失败；不自动重试。
 //! - 并发上限 3、默认 3 个引擎、5 分钟缓存，控制对搜索引擎的请求压力。
@@ -20,8 +24,8 @@ use base64::Engine as _;
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use super::{web, ToolOutcome};
@@ -53,8 +57,10 @@ const MAX_SEARCH_REDIRECTS: usize = 5;
 const SEARCH_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
-/// 搜索请求允许的目标域名（严格白名单；重定向同样只允许这些域的 https 地址）。
-/// 与 `ENGINES` 的 URL 模板一一对应；新增引擎时必须同步。
+/// 出厂引擎的允许目标域名（严格白名单的静态部分；重定向同样只允许白名单
+/// 域的 https 地址）。与 `BUILTIN_DEFS` 的 URL 模板一一对应；新增内置引擎时
+/// 必须同步。用户自定义 / 编辑引擎的域名在执行前经 `refresh_authorized_domains`
+/// 并入动态白名单（`AUTHORIZED_DOMAINS`）。
 const SEARCH_ALLOWED_DOMAINS: &[&str] = &[
     "bing.com",
     "baidu.com",
@@ -127,11 +133,29 @@ enum FetchMode {
     DdgPost,
 }
 
+/// 运行时目录条目（出厂表转换而来，或用户自定义）；全部字段拥有所有权，
+/// 便于跨任务（JoinSet / async）与缓存传递
+#[derive(Debug, Clone)]
 pub struct EngineSpec {
+    pub id: String,
+    pub name: String,
+    pub group: EngineGroup,
+    /// GET 搜索页模板（`{q}` 为查询占位；供输出链接与目录校验）
+    pub url: String,
+    fetch: FetchMode,
+    extract: Extract,
+    pub antibot: Antibot,
+    pub access: Access,
+    pub default_on: bool,
+    pub note: String,
+}
+
+/// 内置引擎出厂定义（`&'static str` 字面量；运行时经 `builtin_catalog`
+/// 转换为拥有所有权的 `EngineSpec`，再叠加用户维护的 `EngineStore`）
+pub struct EngineDef {
     pub id: &'static str,
     pub name: &'static str,
     pub group: EngineGroup,
-    /// GET 搜索页模板（`{q}` 为查询占位；供输出链接与注册表校验）
     pub url: &'static str,
     fetch: FetchMode,
     extract: Extract,
@@ -141,23 +165,98 @@ pub struct EngineSpec {
     pub note: &'static str,
 }
 
-/// 前端「联网」页的引擎目录（IPC `web_engines`）
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EngineInfo {
-    pub id: &'static str,
-    pub name: &'static str,
+/// 用户维护引擎的 kv 键（`fangcun-web-engine-store`，与开关配置
+/// `fangcun-web-tools` 分开；前端写、后端每轮现读）
+pub const ENGINE_STORE_KEY: &str = "fangcun-web-engine-store";
+/// 用户引擎存储结构版本
+pub const ENGINE_STORE_VERSION: u64 = 1;
+/// 自定义引擎数量上限（防提示词注入清单无限膨胀）
+pub const MAX_CUSTOM_ENGINES: usize = 20;
+/// 自定义引擎 id 的强制前缀（保证不与内置 id 冲突）
+pub const CUSTOM_ENGINE_PREFIX: &str = "custom-";
+const MAX_ENGINE_NAME_CHARS: usize = 60;
+const MAX_ENGINE_NOTE_CHARS: usize = 120;
+const MAX_ENGINE_ID_CHARS: usize = 64;
+
+/// 用户手动维护的引擎存储：内置引擎的删除 / 编辑补丁 + 自定义引擎清单。
+/// 前端（设置 → 联网）写 kv，后端每轮现读——与 MCP 配置同构。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EngineStore {
+    /// 已物理删除的内置引擎 id（恢复唯一途径是前端「恢复出厂」）
+    pub deleted: Vec<String>,
+    /// 内置引擎编辑补丁：未覆盖的字段以出厂表为基准（升级内置表后自动生效）
+    pub overrides: HashMap<String, EnginePatch>,
+    /// 自定义引擎（`custom-` 前缀 id，解析固定 Anchor / 抓取固定 GET）
+    pub custom: Vec<CustomEngine>,
+}
+
+/// 内置引擎的字段级编辑补丁（全字段可选）
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EnginePatch {
+    pub name: Option<String>,
+    pub group: Option<EngineGroup>,
+    pub url: Option<String>,
+    pub note: Option<String>,
+    pub access: Option<Access>,
+    pub default_on: Option<bool>,
+}
+
+/// 用户自定义引擎定义（kv 里的 createdAt 等展示字段由前端维护，后端不消费）
+#[derive(Debug, Clone, PartialEq)]
+pub struct CustomEngine {
+    pub id: String,
+    pub name: String,
     pub group: EngineGroup,
-    pub note: &'static str,
-    pub antibot: Antibot,
+    pub url: String,
+    pub note: String,
     pub access: Access,
     pub default_on: bool,
 }
 
+impl CustomEngine {
+    /// 转为运行时规格：解析统一锚点兜底、抓取统一 GET（不解析引擎站的
+    /// 结果结构，也能给出可用的链接清单）
+    fn to_spec(&self) -> EngineSpec {
+        EngineSpec {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            group: self.group,
+            url: self.url.clone(),
+            fetch: FetchMode::Get,
+            extract: Extract::Anchor,
+            antibot: Antibot::Low,
+            access: self.access,
+            default_on: self.default_on,
+            note: if self.note.is_empty() {
+                "自定义引擎，锚点兜底解析".to_string()
+            } else {
+                self.note.clone()
+            },
+        }
+    }
+}
+
+/// 前端「联网」页的引擎目录（IPC `web_engines`；含出厂 + 用户维护的合并结果）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineInfo {
+    pub id: String,
+    pub name: String,
+    pub group: EngineGroup,
+    /// GET 搜索页模板（编辑回填用；与工具输出里的搜索页链接同源）
+    pub url: String,
+    pub note: String,
+    pub antibot: Antibot,
+    pub access: Access,
+    pub default_on: bool,
+    /// 是否用户自定义引擎（自定义行展示「自定义」徽章与编辑 / 删除操作）
+    pub custom: bool,
+}
+
 /// 16 个通用引擎（7 国内 + 9 国际）+ 4 个精选垂直站点（默认关闭）
-pub static ENGINES: &[EngineSpec] = &[
+pub static BUILTIN_DEFS: &[EngineDef] = &[
     // ---- 国内（默认开） ----
-    EngineSpec {
+    EngineDef {
         id: "bing-cn",
         name: "必应中国",
         group: EngineGroup::Cn,
@@ -169,7 +268,7 @@ pub static ENGINES: &[EngineSpec] = &[
         default_on: true,
         note: "结果稳定，默认首选",
     },
-    EngineSpec {
+    EngineDef {
         id: "bing-int",
         name: "必应国际版",
         group: EngineGroup::Cn,
@@ -181,7 +280,7 @@ pub static ENGINES: &[EngineSpec] = &[
         default_on: true,
         note: "国内入口，英文 / 国际结果",
     },
-    EngineSpec {
+    EngineDef {
         id: "baidu",
         name: "百度",
         group: EngineGroup::Cn,
@@ -193,7 +292,7 @@ pub static ENGINES: &[EngineSpec] = &[
         default_on: true,
         note: "中文通用，反爬较强",
     },
-    EngineSpec {
+    EngineDef {
         id: "so360",
         name: "360 搜索",
         group: EngineGroup::Cn,
@@ -205,7 +304,7 @@ pub static ENGINES: &[EngineSpec] = &[
         default_on: true,
         note: "中文通用，可还原真实地址",
     },
-    EngineSpec {
+    EngineDef {
         id: "sogou",
         name: "搜狗",
         group: EngineGroup::Cn,
@@ -217,7 +316,7 @@ pub static ENGINES: &[EngineSpec] = &[
         default_on: true,
         note: "中文通用，偶发验证码",
     },
-    EngineSpec {
+    EngineDef {
         id: "weixin",
         name: "微信搜索",
         group: EngineGroup::Cn,
@@ -229,7 +328,7 @@ pub static ENGINES: &[EngineSpec] = &[
         default_on: true,
         note: "公众号文章，易触发验证码",
     },
-    EngineSpec {
+    EngineDef {
         id: "shenma",
         name: "神马搜索",
         group: EngineGroup::Cn,
@@ -242,7 +341,7 @@ pub static ENGINES: &[EngineSpec] = &[
         note: "移动端中文结果",
     },
     // ---- 国际（默认开） ----
-    EngineSpec {
+    EngineDef {
         id: "duckduckgo",
         name: "DuckDuckGo",
         group: EngineGroup::Global,
@@ -254,7 +353,7 @@ pub static ENGINES: &[EngineSpec] = &[
         default_on: true,
         note: "需国际网络，结果含摘要",
     },
-    EngineSpec {
+    EngineDef {
         id: "google",
         name: "Google",
         group: EngineGroup::Global,
@@ -266,7 +365,7 @@ pub static ENGINES: &[EngineSpec] = &[
         default_on: true,
         note: "需国际网络",
     },
-    EngineSpec {
+    EngineDef {
         id: "google-hk",
         name: "Google 香港",
         group: EngineGroup::Global,
@@ -278,7 +377,7 @@ pub static ENGINES: &[EngineSpec] = &[
         default_on: true,
         note: "需国际网络，中文权重略高",
     },
-    EngineSpec {
+    EngineDef {
         id: "ecosia",
         name: "Ecosia",
         group: EngineGroup::Global,
@@ -290,7 +389,7 @@ pub static ENGINES: &[EngineSpec] = &[
         default_on: true,
         note: "需国际网络，Bing 索引",
     },
-    EngineSpec {
+    EngineDef {
         id: "yahoo",
         name: "Yahoo",
         group: EngineGroup::Global,
@@ -302,7 +401,7 @@ pub static ENGINES: &[EngineSpec] = &[
         default_on: true,
         note: "需国际网络",
     },
-    EngineSpec {
+    EngineDef {
         id: "startpage",
         name: "Startpage",
         group: EngineGroup::Global,
@@ -314,7 +413,7 @@ pub static ENGINES: &[EngineSpec] = &[
         default_on: true,
         note: "需国际网络，常被拦截",
     },
-    EngineSpec {
+    EngineDef {
         id: "brave",
         name: "Brave",
         group: EngineGroup::Global,
@@ -326,7 +425,7 @@ pub static ENGINES: &[EngineSpec] = &[
         default_on: true,
         note: "需国际网络，成功率较低",
     },
-    EngineSpec {
+    EngineDef {
         id: "qwant",
         name: "Qwant",
         group: EngineGroup::Global,
@@ -338,7 +437,7 @@ pub static ENGINES: &[EngineSpec] = &[
         default_on: true,
         note: "需国际网络，成功率较低",
     },
-    EngineSpec {
+    EngineDef {
         id: "wolframalpha",
         name: "WolframAlpha",
         group: EngineGroup::Global,
@@ -351,7 +450,7 @@ pub static ENGINES: &[EngineSpec] = &[
         note: "计算 / 知识入口，只给直达链接",
     },
     // ---- 精选垂直（默认关） ----
-    EngineSpec {
+    EngineDef {
         id: "github",
         name: "GitHub",
         group: EngineGroup::Vertical,
@@ -363,7 +462,7 @@ pub static ENGINES: &[EngineSpec] = &[
         default_on: false,
         note: "开源仓库检索",
     },
-    EngineSpec {
+    EngineDef {
         id: "zhihu",
         name: "知乎",
         group: EngineGroup::Vertical,
@@ -375,7 +474,7 @@ pub static ENGINES: &[EngineSpec] = &[
         default_on: false,
         note: "反爬较强，建议用 site: 走通用引擎",
     },
-    EngineSpec {
+    EngineDef {
         id: "baiduxs",
         name: "百度学术",
         group: EngineGroup::Vertical,
@@ -387,7 +486,7 @@ pub static ENGINES: &[EngineSpec] = &[
         default_on: false,
         note: "中文学术检索",
     },
-    EngineSpec {
+    EngineDef {
         id: "scholar",
         name: "Google 学术",
         group: EngineGroup::Vertical,
@@ -425,49 +524,330 @@ const DEFAULT_PRIORITY: &[&str] = &[
     "scholar",
 ];
 
-pub fn engine_catalog() -> Vec<EngineInfo> {
-    ENGINES
+/* ============ 目录构建（出厂表 + 用户维护） ============ */
+
+/// 内置目录：出厂表的所有权副本
+pub fn builtin_catalog() -> Vec<EngineSpec> {
+    BUILTIN_DEFS
         .iter()
-        .map(|spec| EngineInfo {
-            id: spec.id,
-            name: spec.name,
-            group: spec.group,
-            note: spec.note,
-            antibot: spec.antibot,
-            access: spec.access,
-            default_on: spec.default_on,
+        .map(|def| EngineSpec {
+            id: def.id.to_string(),
+            name: def.name.to_string(),
+            group: def.group,
+            url: def.url.to_string(),
+            fetch: def.fetch,
+            extract: def.extract,
+            antibot: def.antibot,
+            access: def.access,
+            default_on: def.default_on,
+            note: def.note.to_string(),
         })
         .collect()
 }
 
-pub fn engine_by_id(id: &str) -> Option<&'static EngineSpec> {
-    ENGINES.iter().find(|spec| spec.id == id)
+/// 运行时目录：出厂表 → 剔除已删除 → 叠加编辑补丁 → 追加自定义引擎。
+/// 目录顺序 = 优先级兜底顺序（内置在前、自定义在后）。
+pub fn runtime_catalog(store: &EngineStore) -> Vec<EngineSpec> {
+    let mut out: Vec<EngineSpec> = builtin_catalog()
+        .into_iter()
+        .filter(|spec| !store.deleted.iter().any(|id| *id == spec.id))
+        .collect();
+    for spec in out.iter_mut() {
+        if let Some(patch) = store.overrides.get(&spec.id) {
+            apply_patch(spec, patch);
+        }
+    }
+    for custom in &store.custom {
+        out.push(custom.to_spec());
+    }
+    out
 }
+
+fn apply_patch(spec: &mut EngineSpec, patch: &EnginePatch) {
+    if let Some(name) = &patch.name {
+        spec.name = name.clone();
+    }
+    if let Some(group) = patch.group {
+        spec.group = group;
+    }
+    if let Some(url) = &patch.url {
+        spec.url = url.clone();
+    }
+    if let Some(note) = &patch.note {
+        spec.note = note.clone();
+    }
+    if let Some(access) = patch.access {
+        spec.access = access;
+    }
+    if let Some(default_on) = patch.default_on {
+        spec.default_on = default_on;
+    }
+}
+
+/// IPC 目录：合并结果 + 编辑回填所需的 url / custom 标记
+pub fn engine_catalog(store: &EngineStore) -> Vec<EngineInfo> {
+    runtime_catalog(store)
+        .iter()
+        .map(|spec| EngineInfo {
+            id: spec.id.clone(),
+            name: spec.name.clone(),
+            group: spec.group,
+            url: spec.url.clone(),
+            note: spec.note.clone(),
+            antibot: spec.antibot,
+            access: spec.access,
+            default_on: spec.default_on,
+            custom: spec.id.starts_with(CUSTOM_ENGINE_PREFIX),
+        })
+        .collect()
+}
+
+fn catalog_find<'a>(catalog: &'a [EngineSpec], id: &str) -> Option<&'a EngineSpec> {
+    catalog.iter().find(|spec| spec.id == id)
+}
+
+/* ============ 用户维护存储的解析与校验 ============ */
+
+/// 引擎 id 合法性：`custom-` 前缀 + 小写字母 / 数字 / 连字符（前端 nextId 生成）
+fn is_custom_engine_id(id: &str) -> bool {
+    let Some(rest) = id.strip_prefix(CUSTOM_ENGINE_PREFIX) else {
+        return false;
+    };
+    !rest.is_empty()
+        && rest.len() <= MAX_ENGINE_ID_CHARS
+        && rest
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+/// 搜索引擎 URL 模板校验（用户添加 / 编辑引擎时口径，与执行期守卫一致）：
+/// 必须 https、恰好一个 `{q}` 且落在查询串（base 保持静态）、无凭据、
+/// host 非字面 IP / localhost / 单标签、长度受 `web::MAX_URL_CHARS` 约束。
+pub fn validate_engine_url(raw: &str) -> Result<(), String> {
+    if raw.is_empty() {
+        return Err("URL 模板不能为空".to_string());
+    }
+    if raw.chars().count() > web::MAX_URL_CHARS {
+        return Err(format!("URL 过长（上限 {} 字符）", web::MAX_URL_CHARS));
+    }
+    let (base, _) = raw.split_once('?').unwrap_or((raw, ""));
+    let q_count = raw.matches("{q}").count();
+    if q_count == 0 {
+        return Err("URL 模板必须包含 {{q}} 查询占位符".to_string());
+    }
+    if q_count > 1 {
+        return Err("URL 模板只能包含一个 {{q}} 查询占位符".to_string());
+    }
+    if base.contains("{q}") {
+        return Err("{{q}} 必须放在查询串（? 之后），路径需保持静态".to_string());
+    }
+    let parsed =
+        reqwest::Url::parse(base).map_err(|_| "URL 无法解析".to_string())?;
+    if parsed.scheme() != "https" {
+        return Err("URL 必须是 https 地址".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URL 不支持带用户名 / 密码的地址".to_string());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "URL 缺少主机名".to_string())?
+        .to_lowercase();
+    // 公网守卫：拒绝 localhost / 私网与保留字面 IP；域名须带有效后缀
+    web::validate_url(base)?;
+    if host.parse::<std::net::IpAddr>().is_ok() || host == "localhost" {
+        return Err("URL 主机必须是公网域名".to_string());
+    }
+    Ok(())
+}
+
+/// 校验用户提交的自定义引擎字段；返回错误即拒绝入库（前端同口径预检）
+pub fn validate_custom_engine(id: &str, name: &str, url: &str, note: &str) -> Result<(), String> {
+    if !is_custom_engine_id(id) {
+        return Err(format!(
+            "引擎 id 必须以 {CUSTOM_ENGINE_PREFIX} 开头且只含小写字母 / 数字 / 连字符"
+        ));
+    }
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("引擎名称不能为空".to_string());
+    }
+    if name.chars().count() > MAX_ENGINE_NAME_CHARS {
+        return Err(format!("引擎名称过长（上限 {MAX_ENGINE_NAME_CHARS} 字符）"));
+    }
+    validate_engine_url(url)?;
+    if note.chars().count() > MAX_ENGINE_NOTE_CHARS {
+        return Err(format!("备注过长（上限 {MAX_ENGINE_NOTE_CHARS} 字符）"));
+    }
+    Ok(())
+}
+
+fn parse_group(raw: &str) -> Option<EngineGroup> {
+    match raw {
+        "cn" => Some(EngineGroup::Cn),
+        "global" => Some(EngineGroup::Global),
+        "vertical" => Some(EngineGroup::Vertical),
+        _ => None,
+    }
+}
+
+fn parse_access(raw: &str) -> Option<Access> {
+    match raw {
+        "direct" => Some(Access::Direct),
+        "intl" => Some(Access::Intl),
+        _ => None,
+    }
+}
+
+fn clean_text_field(raw: Option<&str>, max: usize) -> Option<String> {
+    let value = raw?.trim();
+    if value.is_empty() || value.chars().count() > max {
+        return None;
+    }
+    Some(value.to_string())
+}
+
+/// 纯解析（单测锚定）：形状兼容——版本不符整份弃用；deleted 只收内置 id；
+/// overrides 逐字段校验（非法字段忽略，其余补丁仍生效）；custom 整条校验
+/// （不过则跳过该条），数量截断至 `MAX_CUSTOM_ENGINES`。
+pub fn parse_engine_store(raw: Option<&str>) -> EngineStore {
+    let mut store = EngineStore::default();
+    let Some(raw) = raw else {
+        return store;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(raw) else {
+        return store;
+    };
+    if value.get("version").and_then(Value::as_u64) != Some(ENGINE_STORE_VERSION) {
+        return store;
+    }
+    if let Some(list) = value.get("deleted").and_then(Value::as_array) {
+        for item in list.iter().filter_map(Value::as_str) {
+            let id = item.trim();
+            if BUILTIN_DEFS.iter().any(|def| def.id == id)
+                && !store.deleted.iter().any(|existing| existing == id)
+            {
+                store.deleted.push(id.to_string());
+            }
+        }
+    }
+    if let Some(map) = value.get("overrides").and_then(Value::as_object) {
+        for (id, patch_value) in map {
+            let Some(patch_value) = patch_value.as_object() else {
+                continue;
+            };
+            // 只接受存在于内置表的 id（编辑 / 删除都以内置表为基准）
+            let Some(def) = BUILTIN_DEFS.iter().find(|def| def.id == id.as_str()) else {
+                continue;
+            };
+            let mut patch = EnginePatch::default();
+            if let Some(name) = clean_text_field(
+                patch_value.get("name").and_then(Value::as_str),
+                MAX_ENGINE_NAME_CHARS,
+            ) {
+                patch.name = Some(name);
+            }
+            if let Some(raw) = patch_value.get("group").and_then(Value::as_str) {
+                patch.group = parse_group(raw);
+            }
+            if let Some(url) = patch_value.get("url").and_then(Value::as_str) {
+                // URL 是安全边界，校验不过则忽略该字段（回退出厂 URL）
+                if validate_engine_url(url).is_ok() && url != def.url {
+                    patch.url = Some(url.to_string());
+                }
+            }
+            if let Some(note) = clean_text_field(
+                patch_value.get("note").and_then(Value::as_str),
+                MAX_ENGINE_NOTE_CHARS,
+            ) {
+                patch.note = Some(note);
+            }
+            if let Some(raw) = patch_value.get("access").and_then(Value::as_str) {
+                patch.access = parse_access(raw);
+            }
+            if let Some(default_on) = patch_value.get("defaultOn").and_then(Value::as_bool) {
+                patch.default_on = Some(default_on);
+            }
+            store.overrides.insert(id.clone(), patch);
+        }
+    }
+    if let Some(list) = value.get("custom").and_then(Value::as_array) {
+        for item in list {
+            let (Some(id), Some(name), Some(url)) = (
+                item.get("id").and_then(Value::as_str),
+                item.get("name").and_then(Value::as_str),
+                item.get("url").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            let group = item
+                .get("group")
+                .and_then(Value::as_str)
+                .and_then(parse_group)
+                .unwrap_or(EngineGroup::Vertical);
+            let access = item
+                .get("access")
+                .and_then(Value::as_str)
+                .and_then(parse_access)
+                .unwrap_or(Access::Direct);
+            let note = item.get("note").and_then(Value::as_str).unwrap_or("");
+            if validate_custom_engine(id, name, url, note).is_err() {
+                continue;
+            }
+            store.custom.push(CustomEngine {
+                id: id.to_string(),
+                name: name.trim().to_string(),
+                group,
+                url: url.to_string(),
+                note: note.trim().to_string(),
+                access,
+                default_on: item
+                    .get("defaultOn")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            });
+            if store.custom.len() >= MAX_CUSTOM_ENGINES {
+                break;
+            }
+        }
+    }
+    store
+}
+
+/* ============ 开关与默认组合 ============ */
 
 /// 引擎是否开启：显式配置优先，缺失回落注册表默认
 pub fn engine_enabled(config: &web::WebConfig, spec: &EngineSpec) -> bool {
     config
         .engines
-        .get(spec.id)
+        .get(&spec.id)
         .copied()
         .unwrap_or(spec.default_on)
 }
 
-pub fn enabled_engines(config: &web::WebConfig) -> Vec<&'static EngineSpec> {
-    ENGINES
+fn enabled_engines_in<'a>(
+    config: &web::WebConfig,
+    catalog: &'a [EngineSpec],
+) -> Vec<&'a EngineSpec> {
+    catalog
         .iter()
         .filter(|spec| engine_enabled(config, spec))
         .collect()
 }
 
 pub fn any_enabled(config: &web::WebConfig) -> bool {
-    ENGINES.iter().any(|spec| engine_enabled(config, spec))
+    let catalog = runtime_catalog(&config.store);
+    catalog.iter().any(|spec| engine_enabled(config, spec))
 }
 
 /// 默认组合：必应中国 → 百度 → DuckDuckGo，按开关过滤后按优先级补齐到 3 个
-fn default_engines(config: &web::WebConfig) -> Vec<&'static EngineSpec> {
-    let enabled = enabled_engines(config);
-    let mut out: Vec<&'static EngineSpec> = Vec::new();
+/// （含自定义引擎：优先级名单取完内置后，按目录顺序兜底顺延）
+fn default_engines_in<'a>(
+    config: &web::WebConfig,
+    catalog: &'a [EngineSpec],
+) -> Vec<&'a EngineSpec> {
+    let enabled = enabled_engines_in(config, catalog);
+    let mut out: Vec<&EngineSpec> = Vec::new();
     for id in DEFAULT_PRIORITY {
         if out.len() >= DEFAULT_ENGINE_COUNT {
             break;
@@ -491,7 +871,8 @@ fn default_engines(config: &web::WebConfig) -> Vec<&'static EngineSpec> {
 
 /// 系统提示词用：已启用引擎 id / 名称 + 默认组合
 pub fn prompt_note(config: &web::WebConfig) -> String {
-    let enabled = enabled_engines(config);
+    let catalog = runtime_catalog(&config.store);
+    let enabled = enabled_engines_in(config, &catalog);
     if enabled.is_empty() {
         return "搜索引擎：未启用任何引擎（web_search 不可用）。".to_string();
     }
@@ -500,9 +881,9 @@ pub fn prompt_note(config: &web::WebConfig) -> String {
         .map(|spec| format!("{}（{}）", spec.name, spec.id))
         .collect::<Vec<_>>()
         .join("、");
-    let defaults = default_engines(config)
+    let defaults = default_engines_in(config, &catalog)
         .iter()
-        .map(|spec| spec.name)
+        .map(|spec| spec.name.as_str())
         .collect::<Vec<_>>()
         .join(" / ");
     format!(
@@ -512,16 +893,53 @@ pub fn prompt_note(config: &web::WebConfig) -> String {
 
 /* ============ 目标校验（白名单 + 公网守卫） ============ */
 
-fn host_matches_allowed(host: &str) -> bool {
-    let host = host.to_lowercase();
-    SEARCH_ALLOWED_DOMAINS
-        .iter()
-        .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+/// 运行时授权域名集合：出厂静态白名单 ∪ 当前目录全部引擎 host。
+/// 用户在设置里显式添加 / 编辑引擎即视为对该域名的授权；search_tool
+/// 每次执行前全量替换（读端为重定向 policy 与目标校验，锁中毒按拒绝处理）。
+static AUTHORIZED_DOMAINS: OnceLock<RwLock<HashSet<String>>> = OnceLock::new();
+
+fn authorized_domains() -> &'static RwLock<HashSet<String>> {
+    AUTHORIZED_DOMAINS.get_or_init(|| RwLock::new(HashSet::new()))
 }
 
-/// 搜索请求目标校验：只允许 https、注册表引擎域名、无凭据；复用 web_fetch 的
+/// 以当前目录全量刷新授权域名（增量写端；重定向 / 目标校验读同一集合）
+fn refresh_authorized_domains(catalog: &[EngineSpec]) {
+    let hosts: HashSet<String> = catalog
+        .iter()
+        .filter_map(|spec| {
+            reqwest::Url::parse(&template_base(&spec.url))
+                .ok()
+                .and_then(|url| url.host_str().map(|host| host.to_lowercase()))
+        })
+        .collect();
+    if let Ok(mut guard) = authorized_domains().write() {
+        *guard = hosts;
+    }
+}
+
+fn authorized_contains(host: &str) -> bool {
+    let Ok(guard) = authorized_domains().read() else {
+        return false;
+    };
+    guard
+        .iter()
+        .any(|domain| host == domain || host.ends_with(&format!(".{domain}")))
+}
+
+fn host_matches_allowed(host: &str) -> bool {
+    let host = host.to_lowercase();
+    if SEARCH_ALLOWED_DOMAINS
+        .iter()
+        .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+    {
+        return true;
+    }
+    authorized_contains(&host)
+}
+
+/// 搜索请求目标校验：只允许 https、目录引擎域名、无凭据；复用 web_fetch 的
 /// 公网字面 IP / localhost / 单标签主机守卫（对域名不做 DNS 预解析）。
-/// 请求实际使用的 host 仍是注册表里的静态基础地址，这里作第二道白名单防线。
+/// 请求实际使用的 host 仍是目录里的基础地址，这里作第二道白名单防线。
 fn validate_search_target(raw: &str) -> Result<reqwest::Url, String> {
     let parsed = reqwest::Url::parse(raw).map_err(|_| "搜索目标 URL 无法解析".to_string())?;
     if parsed.scheme() != "https" {
@@ -616,7 +1034,7 @@ fn encode_query(query: &str) -> String {
 fn build_url(spec: &EngineSpec, query: &str, time: Option<&str>) -> String {
     let mut url = spec.url.replace("{q}", &encode_query(query));
     if let Some(code) = time {
-        match spec.id {
+        match spec.id.as_str() {
             "google" | "google-hk" => url.push_str(&format!("&tbs=qdr:{code}")),
             "sogou" => {
                 let tsn = match code {
@@ -637,22 +1055,23 @@ fn build_url(spec: &EngineSpec, query: &str, time: Option<&str>) -> String {
     url
 }
 
-fn template_base(template: &'static str) -> &'static str {
+fn template_base(template: &str) -> String {
     template
         .split_once('?')
         .map(|(base, _)| base)
         .unwrap_or(template)
+        .to_string()
 }
 
-/// 单个引擎的实际请求参数：基础地址来自注册表静态模板，查询词只作为查询参数。
-/// 返回 `(静态 base, 参数列表)`，保证 host / path 不受查询词影响。
+/// 单个引擎的实际请求参数：基础地址取自目录模板（不含查询词），查询词只作为查询参数。
+/// 返回 `(base, 参数列表)`，保证 host / path 不受查询词影响。
 fn engine_request_parts(
-    spec: &'static EngineSpec,
+    spec: &EngineSpec,
     query: &str,
     time: Option<&str>,
-) -> (&'static str, Vec<(&'static str, String)>) {
-    let base = template_base(spec.url);
-    let mut params: Vec<(&'static str, String)> = Vec::new();
+) -> (String, Vec<(String, String)>) {
+    let base = template_base(&spec.url);
+    let mut params: Vec<(String, String)> = Vec::new();
     if let Some((_, rest)) = spec.url.split_once('?') {
         for part in rest.split('&') {
             if part.is_empty() {
@@ -660,15 +1079,15 @@ fn engine_request_parts(
             }
             let (key, value) = part.split_once('=').unwrap_or((part, ""));
             if value == "{q}" {
-                params.push((key, query.to_string()));
+                params.push((key.to_string(), query.to_string()));
             } else {
-                params.push((key, value.to_string()));
+                params.push((key.to_string(), value.to_string()));
             }
         }
     }
     if let Some(code) = time {
-        match spec.id {
-            "google" | "google-hk" => params.push(("tbs", format!("qdr:{code}"))),
+        match spec.id.as_str() {
+            "google" | "google-hk" => params.push(("tbs".to_string(), format!("qdr:{code}"))),
             "sogou" => {
                 let tsn = match code {
                     "d" => Some("1"),
@@ -678,23 +1097,14 @@ fn engine_request_parts(
                     _ => None,
                 };
                 if let Some(tsn) = tsn {
-                    params.push(("tsn", tsn.to_string()));
+                    params.push(("tsn".to_string(), tsn.to_string()));
                 }
             }
-            "duckduckgo" => params.push(("df", code.to_string())),
+            "duckduckgo" => params.push(("df".to_string(), code.to_string())),
             _ => {}
         }
     }
     (base, params)
-}
-
-/// 防御性断言：请求基础地址必须来自注册表（静态字符串）
-fn assert_registered_base(base: &str) -> Result<(), String> {
-    if ENGINES.iter().any(|spec| template_base(spec.url) == base) {
-        Ok(())
-    } else {
-        Err("搜索基础地址不在注册表中".to_string())
-    }
 }
 
 /* ============ 抓取 ============ */
@@ -818,7 +1228,7 @@ async fn fetch_duckduckgo(query: &str, time: Option<&str>) -> Result<String, Str
 }
 
 async fn fetch_engine_page(
-    spec: &'static EngineSpec,
+    spec: &EngineSpec,
     query: &str,
     time: Option<&str>,
 ) -> Result<String, String> {
@@ -830,10 +1240,13 @@ async fn fetch_engine_page(
     }
     // 第二道校验：拼好的展示链接必须落在白名单域名
     validate_search_target(&build_url(spec, query, time))?;
-    // 实际请求：host / path 来自注册表静态模板，查询词只作为 query 参数
+    // 实际请求：host / path 来自目录模板，查询词只作为 query 参数
     let (base, params) = engine_request_parts(spec, query, time);
-    assert_registered_base(base)?;
-    let response = with_headers(search_client().get(base))
+    // 防御性断言：请求 base 必须就是目录模板的静态 base（查询词未污染 host / path）
+    if template_base(&spec.url) != base {
+        return Err("搜索基础地址与目录模板不一致".to_string());
+    }
+    let response = with_headers(search_client().get(&base))
         .query(&params)
         .send()
         .await
@@ -1351,12 +1764,12 @@ fn normalize_url(raw: &str) -> Option<String> {
 struct MergedHit {
     title: String,
     url: String,
-    engines: Vec<&'static str>,
+    engines: Vec<String>,
     best_rank: usize,
     snippet: String,
 }
 
-fn merge_results(results: &[(&'static EngineSpec, Vec<RawHit>)]) -> Vec<MergedHit> {
+fn merge_results(results: &[(&EngineSpec, Vec<RawHit>)]) -> Vec<MergedHit> {
     let mut by_url: HashMap<String, MergedHit> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
     for (spec, hits) in results {
@@ -1366,7 +1779,7 @@ fn merge_results(results: &[(&'static EngineSpec, Vec<RawHit>)]) -> Vec<MergedHi
             };
             if let Some(existing) = by_url.get_mut(&key) {
                 if !existing.engines.iter().any(|id| *id == spec.id) {
-                    existing.engines.push(spec.id);
+                    existing.engines.push(spec.id.clone());
                 }
                 existing.best_rank = existing.best_rank.min(rank + 1);
                 if existing.snippet.is_empty() && !hit.snippet.is_empty() {
@@ -1380,7 +1793,7 @@ fn merge_results(results: &[(&'static EngineSpec, Vec<RawHit>)]) -> Vec<MergedHi
                         // 输出使用规范化 URL（去 tracking / fragment / 尾斜杠），
                         // 与跨引擎去重键一致
                         url: key.clone(),
-                        engines: vec![spec.id],
+                        engines: vec![spec.id.clone()],
                         best_rank: rank + 1,
                         snippet: hit.snippet.clone(),
                     },
@@ -1415,7 +1828,7 @@ enum EngineStatus {
 }
 
 struct EngineOutcome {
-    spec: &'static EngineSpec,
+    spec: EngineSpec,
     status: EngineStatus,
     hits: Vec<RawHit>,
     error: Option<String>,
@@ -1423,7 +1836,7 @@ struct EngineOutcome {
 }
 
 async fn search_one(
-    spec: &'static EngineSpec,
+    spec: EngineSpec,
     query: &str,
     time: Option<&str>,
     limit: usize,
@@ -1438,7 +1851,7 @@ async fn search_one(
             elapsed_ms: started.elapsed().as_millis(),
         };
     }
-    let page = match fetch_engine_page(spec, query, time).await {
+    let page = match fetch_engine_page(&spec, query, time).await {
         Ok(page) => page,
         Err(error) => {
             return EngineOutcome {
@@ -1450,7 +1863,7 @@ async fn search_one(
             }
         }
     };
-    let hits = parse_engine(&page, spec, limit);
+    let hits = parse_engine(&page, &spec, limit);
     if hits.is_empty() {
         return EngineOutcome {
             spec,
@@ -1470,19 +1883,20 @@ async fn search_one(
 }
 
 async fn run_engines(
-    selected: Vec<&'static EngineSpec>,
+    selected: Vec<EngineSpec>,
     query: &str,
     time: Option<&str>,
     limit: usize,
 ) -> Vec<EngineOutcome> {
-    // 组内并发（最多 SEARCH_CONCURRENCY 个），任务持有 owned 查询词、
-    // spec 为 'static 注册表引用，避免跨任务借用。
+    // 组内并发（最多 SEARCH_CONCURRENCY 个），任务持有 owned 查询词与 spec
+    //（运行时目录条目），避免跨任务借用。
     let mut outcomes = Vec::new();
     for chunk in selected.chunks(SEARCH_CONCURRENCY) {
         let mut tasks = tokio::task::JoinSet::new();
-        for &spec in chunk {
+        for spec in chunk {
             let query = query.to_string();
             let time = time.map(str::to_string);
+            let spec = spec.clone();
             tasks.spawn(async move { search_one(spec, &query, time.as_deref(), limit).await });
         }
         while let Some(result) = tasks.join_next().await {
@@ -1510,7 +1924,7 @@ fn truncate_chars(text: &str, max: usize) -> String {
 
 fn format_search_text(
     query: &str,
-    selected: &[&'static EngineSpec],
+    selected: &[&EngineSpec],
     outcomes: &[EngineOutcome],
     merged: &[MergedHit],
     time: Option<&str>,
@@ -1527,7 +1941,7 @@ fn format_search_text(
         .count();
     let names = selected
         .iter()
-        .map(|spec| spec.name)
+        .map(|spec| spec.name.as_str())
         .collect::<Vec<_>>()
         .join("、");
     let mut text = format!(
@@ -1554,7 +1968,12 @@ fn format_search_text(
             let engine_names = hit
                 .engines
                 .iter()
-                .filter_map(|id| engine_by_id(id).map(|spec| spec.name))
+                .filter_map(|id| {
+                    selected
+                        .iter()
+                        .find(|spec| &spec.id == id)
+                        .map(|spec| spec.name.as_str())
+                })
                 .collect::<Vec<_>>()
                 .join("、");
             text.push_str(&format!(
@@ -1591,7 +2010,7 @@ fn format_search_text(
             text.push_str(&format!(
                 "- {}：{}\n",
                 outcome.spec.name,
-                build_url(outcome.spec, query, time)
+                build_url(&outcome.spec, query, time)
             ));
         }
     }
@@ -1678,17 +2097,18 @@ pub fn short_query(query: &str, max: usize) -> String {
     }
 }
 
-fn resolve_engines(
+fn resolve_engines<'a>(
     config: &web::WebConfig,
+    catalog: &'a [EngineSpec],
     requested: &[String],
     notes: &mut Vec<String>,
-) -> Vec<&'static EngineSpec> {
+) -> Vec<&'a EngineSpec> {
     if requested.is_empty() {
-        return default_engines(config);
+        return default_engines_in(config, catalog);
     }
-    let mut selected: Vec<&'static EngineSpec> = Vec::new();
+    let mut selected: Vec<&EngineSpec> = Vec::new();
     for id in requested {
-        match engine_by_id(id) {
+        match catalog_find(catalog, id) {
             None => notes.push(format!("未识别的引擎 id：{id}")),
             Some(spec) if !engine_enabled(config, spec) => {
                 notes.push(format!("引擎「{}」已关闭，已跳过", spec.name))
@@ -1714,10 +2134,14 @@ pub async fn search_tool(config: &web::WebConfig, args: &Value) -> ToolOutcome {
         Ok(parsed) => parsed,
         Err(error) => return ToolOutcome::error(error),
     };
+    // 用户维护的引擎域名即显式授权：执行前全量刷新动态白名单
+    //（redirect policy 与目标校验读同一集合）
+    let catalog = runtime_catalog(&config.store);
+    refresh_authorized_domains(&catalog);
     let mut notes = Vec::new();
-    let selected = resolve_engines(config, &parsed.engines, &mut notes);
+    let selected = resolve_engines(config, &catalog, &parsed.engines, &mut notes);
     if selected.is_empty() {
-        let available = enabled_engines(config)
+        let available = enabled_engines_in(config, &catalog)
             .iter()
             .map(|spec| format!("{}（{}）", spec.name, spec.id))
             .collect::<Vec<_>>()
@@ -1730,7 +2154,7 @@ pub async fn search_tool(config: &web::WebConfig, args: &Value) -> ToolOutcome {
         return ToolOutcome::error(format!("没有可用的搜索引擎。可用引擎：{available}"));
     }
 
-    let engine_ids: Vec<String> = selected.iter().map(|spec| spec.id.to_string()).collect();
+    let engine_ids: Vec<String> = selected.iter().map(|spec| spec.id.clone()).collect();
     let mut sorted_ids = engine_ids.clone();
     sorted_ids.sort();
     let cache_key = format!(
@@ -1747,16 +2171,16 @@ pub async fn search_tool(config: &web::WebConfig, args: &Value) -> ToolOutcome {
     }
 
     let outcomes = run_engines(
-        selected.clone(),
+        selected.iter().map(|spec| (*spec).clone()).collect(),
         &parsed.query,
         parsed.time.as_deref(),
         parsed.limit,
     )
     .await;
-    let parsed_results: Vec<(&'static EngineSpec, Vec<RawHit>)> = outcomes
+    let parsed_results: Vec<(&EngineSpec, Vec<RawHit>)> = outcomes
         .iter()
         .filter(|outcome| outcome.status == EngineStatus::Ok)
-        .map(|outcome| (outcome.spec, outcome.hits.clone()))
+        .map(|outcome| (&outcome.spec, outcome.hits.clone()))
         .collect();
     let merged = merge_results(&parsed_results);
     let text = format_search_text(
@@ -1804,11 +2228,28 @@ mod tests {
                 .iter()
                 .map(|(id, on)| (id.to_string(), *on))
                 .collect(),
+            store: EngineStore::default(),
         }
     }
 
-    fn spec(id: &str) -> &'static EngineSpec {
-        engine_by_id(id).unwrap()
+    /// 从出厂目录取引擎副本（运行时 EngineSpec 为 owned 结构）
+    fn spec(id: &str) -> EngineSpec {
+        builtin_catalog()
+            .into_iter()
+            .find(|spec| spec.id == id)
+            .unwrap()
+    }
+
+    fn custom(id: &str, url: &str) -> CustomEngine {
+        CustomEngine {
+            id: id.to_string(),
+            name: "示例自定义引擎".to_string(),
+            group: EngineGroup::Vertical,
+            url: url.to_string(),
+            note: String::new(),
+            access: Access::Direct,
+            default_on: false,
+        }
     }
 
     #[test]
@@ -1823,38 +2264,39 @@ mod tests {
 
     #[test]
     fn catalog_has_20_engines_with_expected_groups_and_defaults() {
-        assert_eq!(ENGINES.len(), 20);
-        let cn = ENGINES
+        assert_eq!(BUILTIN_DEFS.len(), 20);
+        let cn = BUILTIN_DEFS
             .iter()
-            .filter(|spec| spec.group == EngineGroup::Cn)
+            .filter(|def| def.group == EngineGroup::Cn)
             .count();
-        let global = ENGINES
+        let global = BUILTIN_DEFS
             .iter()
-            .filter(|spec| spec.group == EngineGroup::Global)
+            .filter(|def| def.group == EngineGroup::Global)
             .count();
-        let vertical = ENGINES
+        let vertical = BUILTIN_DEFS
             .iter()
-            .filter(|spec| spec.group == EngineGroup::Vertical)
+            .filter(|def| def.group == EngineGroup::Vertical)
             .count();
         assert_eq!((cn, global, vertical), (7, 9, 4));
-        for spec in ENGINES {
+        for def in BUILTIN_DEFS {
             assert_eq!(
-                spec.default_on,
-                spec.group != EngineGroup::Vertical,
+                def.default_on,
+                def.group != EngineGroup::Vertical,
                 "{} 的默认值不符合约定",
-                spec.id
+                def.id
             );
         }
         let mut ids = std::collections::HashSet::new();
-        for spec in ENGINES {
-            assert!(ids.insert(spec.id), "重复 id：{}", spec.id);
+        for def in BUILTIN_DEFS {
+            assert!(ids.insert(def.id), "重复 id：{}", def.id);
         }
-        assert_eq!(engine_catalog().len(), 20);
+        assert_eq!(builtin_catalog().len(), 20);
+        assert_eq!(engine_catalog(&EngineStore::default()).len(), 20);
     }
 
     #[test]
     fn catalog_serializes_for_ipc_contract() {
-        let value = serde_json::to_value(engine_catalog()).unwrap();
+        let value = serde_json::to_value(engine_catalog(&EngineStore::default())).unwrap();
         let first = &value[0];
         assert_eq!(first["id"], "bing-cn");
         assert_eq!(first["group"], "cn");
@@ -1862,6 +2304,9 @@ mod tests {
         assert_eq!(first["access"], "direct");
         assert_eq!(first["defaultOn"], true);
         assert!(first.get("note").is_some());
+        // 编辑回填需要 url 字段；内置引擎 custom 标记为 false
+        assert!(first.get("url").is_some());
+        assert_eq!(first["custom"], false);
         // 垂直站点默认关闭（前端据此渲染初始开关）
         let vertical = value
             .as_array()
@@ -1889,20 +2334,19 @@ mod tests {
 
     #[test]
     fn request_parts_keep_host_static_and_query_parametric() {
-        let (base, params) =
-            engine_request_parts(spec("bing-cn"), "site:example.com 中文", Some("w"));
+        let bing = spec("bing-cn");
+        let (base, params) = engine_request_parts(&bing, "site:example.com 中文", Some("w"));
         assert_eq!(base, "https://cn.bing.com/search");
         assert!(params
             .iter()
-            .any(|(key, value)| *key == "q" && value == "site:example.com 中文"));
-        assert!(params
-            .iter()
-            .any(|(key, value)| *key == "ensearch" && value == "0"));
-        // 所有注册表 base 都是静态 https 域名
-        for engine in ENGINES {
-            let base = template_base(engine.url);
+            .any(|(key, value)| key == "q" && value == "site:example.com 中文"));
+        assert!(params.iter().any(|(key, value)| key == "ensearch" && value == "0"));
+        // 所有出厂 base 都是静态 https 域名，且请求 base 与模板自洽
+        for engine in builtin_catalog() {
+            let base = template_base(&engine.url);
             assert!(base.starts_with("https://"), "{base}");
-            assert!(assert_registered_base(base).is_ok(), "{base}");
+            let (request_base, _) = engine_request_parts(&engine, "x", None);
+            assert_eq!(request_base, base, "{}", engine.id);
         }
     }
 
@@ -1918,38 +2362,39 @@ mod tests {
 
     #[test]
     fn build_url_applies_time_filters_only_where_supported() {
-        let google = engine_by_id("google").unwrap();
-        let sogou = engine_by_id("sogou").unwrap();
-        let bing = engine_by_id("bing-cn").unwrap();
-        let ddg = engine_by_id("duckduckgo").unwrap();
-        assert!(build_url(google, "ai", Some("w")).contains("&tbs=qdr:w"));
-        assert!(build_url(sogou, "ai", Some("w")).contains("&tsn=2"));
-        assert!(!build_url(bing, "ai", Some("w")).contains("qdr"));
-        assert!(build_url(ddg, "ai", Some("h")).contains("&df=h"));
+        let google = spec("google");
+        let sogou = spec("sogou");
+        let bing = spec("bing-cn");
+        let ddg = spec("duckduckgo");
+        assert!(build_url(&google, "ai", Some("w")).contains("&tbs=qdr:w"));
+        assert!(build_url(&sogou, "ai", Some("w")).contains("&tsn=2"));
+        assert!(!build_url(&bing, "ai", Some("w")).contains("qdr"));
+        assert!(build_url(&ddg, "ai", Some("h")).contains("&df=h"));
         // 搜狗不支持 h
-        assert!(!build_url(sogou, "ai", Some("h")).contains("tsn"));
+        assert!(!build_url(&sogou, "ai", Some("h")).contains("tsn"));
+        // 自定义引擎不命中内置 time 特化（天然无参数追加）
+        let custom_spec = custom("custom-demo", "https://searx.example.com/search?q={q}").to_spec();
+        assert!(!build_url(&custom_spec, "ai", Some("w")).contains("qdr"));
         // 请求参数与展示链接语义一致
-        let (_, params) = engine_request_parts(google, "ai", Some("w"));
+        let (_, params) = engine_request_parts(&google, "ai", Some("w"));
         assert!(params
             .iter()
-            .any(|(key, value)| *key == "tbs" && value == "qdr:w"));
-        let (_, params) = engine_request_parts(sogou, "ai", Some("w"));
-        assert!(params
-            .iter()
-            .any(|(key, value)| *key == "tsn" && value == "2"));
+            .any(|(key, value)| key == "tbs" && value == "qdr:w"));
+        let (_, params) = engine_request_parts(&sogou, "ai", Some("w"));
+        assert!(params.iter().any(|(key, value)| key == "tsn" && value == "2"));
     }
 
     #[test]
     fn parsers_extract_titles_and_urls() {
         let bing =
             r#"<li class="b_algo"><h2><a href="https://example.com/a">示例结果标题</a></h2></li>"#;
-        let hits = parse_engine(bing, spec("bing-cn"), 8);
+        let hits = parse_engine(bing, &spec("bing-cn"), 8);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].url, "https://example.com/a");
         assert_eq!(hits[0].title, "示例结果标题");
 
         let baidu = r#"<h3><a href="http://www.baidu.com/link?url=abc">百度结果标题示例</a></h3>"#;
-        let hits = parse_engine(baidu, spec("baidu"), 8);
+        let hits = parse_engine(baidu, &spec("baidu"), 8);
         assert_eq!(hits.len(), 1);
         assert!(
             hits[0].url.contains("baidu.com/link?url="),
@@ -1958,22 +2403,22 @@ mod tests {
         );
 
         let so360 = r#"<h3><a href="https://www.so.com/link?x" data-mdurl="https://real.example.com/x">360 真实结果标题</a></h3>"#;
-        let hits = parse_engine(so360, spec("so360"), 8);
+        let hits = parse_engine(so360, &spec("so360"), 8);
         assert_eq!(hits[0].url, "https://real.example.com/x");
 
         let google =
             r#"<a href="/url?q=https://example.com/g&amp;sa=U"><h3>Google 结果标题</h3></a>"#;
-        let hits = parse_engine(google, spec("google"), 8);
+        let hits = parse_engine(google, &spec("google"), 8);
         assert_eq!(hits[0].url, "https://example.com/g");
 
         let weixin = r#"<a href="https://mp.weixin.qq.com/s/abc">公众号文章标题</a><a href="https://other.example.com/x">外站标题在这里</a>"#;
-        let hits = parse_engine(weixin, spec("weixin"), 8);
+        let hits = parse_engine(weixin, &spec("weixin"), 8);
         assert_eq!(hits.len(), 1);
         assert!(hits[0].url.contains("mp.weixin.qq.com"));
 
         let github =
             r#"<a data-testid="results-list-item-title" href="/owner/repo">owner/repo 项目</a>"#;
-        let hits = parse_engine(github, spec("github"), 8);
+        let hits = parse_engine(github, &spec("github"), 8);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].url, "https://github.com/owner/repo");
     }
@@ -1986,7 +2431,7 @@ mod tests {
             <a class="result__snippet">第一段摘要</a>
             <a class="result__snippet">第二段摘要</a>
         "#;
-        let hits = parse_engine(html, spec("duckduckgo"), 8);
+        let hits = parse_engine(html, &spec("duckduckgo"), 8);
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].snippet, "第一段摘要");
         assert_eq!(hits[1].snippet, "第二段摘要");
@@ -2016,22 +2461,22 @@ mod tests {
         assert!(!is_result_link(
             "这是站内导航标题",
             "https://cn.bing.com/images/search?q=x",
-            spec("bing-cn")
+            &spec("bing-cn")
         ));
         assert!(is_result_link(
             "百度结果标题示例",
             "https://www.baidu.com/link?url=abc",
-            spec("baidu")
+            &spec("baidu")
         ));
         assert!(!is_result_link(
             "其他人还搜相关词",
             "https://example.com/related",
-            spec("bing-cn")
+            &spec("bing-cn")
         ));
         assert!(is_result_link(
             "某个知乎问题标题",
             "https://www.zhihu.com/question/123",
-            spec("zhihu")
+            &spec("zhihu")
         ));
     }
 
@@ -2045,7 +2490,7 @@ mod tests {
         let baidu = spec("baidu");
         let results = vec![
             (
-                bing,
+                &bing,
                 vec![
                     RawHit {
                         title: "独立结果标题一".into(),
@@ -2060,7 +2505,7 @@ mod tests {
                 ],
             ),
             (
-                baidu,
+                &baidu,
                 vec![RawHit {
                     title: "共同结果标题（百度）".into(),
                     url: "https://www.shared.example.com/p".into(),
@@ -2079,15 +2524,18 @@ mod tests {
     #[test]
     fn default_combo_and_prompt_note_respect_switches() {
         let cfg = config(true, &[]);
-        let defaults: Vec<&str> = default_engines(&cfg).iter().map(|spec| spec.id).collect();
+        let catalog = builtin_catalog();
+        let defaults: Vec<&str> =
+            default_engines_in(&cfg, &catalog).iter().map(|spec| spec.id.as_str()).collect();
         assert_eq!(defaults, vec!["bing-cn", "baidu", "duckduckgo"]);
         let cfg = config(true, &[("baidu", false), ("duckduckgo", false)]);
-        let defaults: Vec<&str> = default_engines(&cfg).iter().map(|spec| spec.id).collect();
+        let defaults: Vec<&str> =
+            default_engines_in(&cfg, &catalog).iter().map(|spec| spec.id.as_str()).collect();
         assert_eq!(defaults[0], "bing-cn");
         assert!(!defaults.contains(&"baidu"));
         assert!(!defaults.contains(&"duckduckgo"));
         let all_off_engines: Vec<(&str, bool)> =
-            ENGINES.iter().map(|spec| (spec.id, false)).collect();
+            BUILTIN_DEFS.iter().map(|def| (def.id, false)).collect();
         let all_off = config(true, &all_off_engines);
         assert!(!any_enabled(&all_off));
         assert!(prompt_note(&all_off).contains("未启用任何引擎"));
@@ -2115,13 +2563,15 @@ mod tests {
     #[test]
     fn explicit_engine_resolution_skips_disabled_and_unknown() {
         let cfg = config(true, &[("baidu", false)]);
+        let catalog = builtin_catalog();
         let mut notes = Vec::new();
         let selected = resolve_engines(
             &cfg,
+            &catalog,
             &["baidu".into(), "unknown".into(), "bing-cn".into()],
             &mut notes,
         );
-        let ids: Vec<&str> = selected.iter().map(|spec| spec.id).collect();
+        let ids: Vec<&str> = selected.iter().map(|spec| spec.id.as_str()).collect();
         assert_eq!(ids, vec!["bing-cn"]);
         assert_eq!(notes.len(), 2);
     }
@@ -2141,15 +2591,199 @@ mod tests {
             .map(|index| MergedHit {
                 title: "长标题".repeat(20),
                 url: format!("https://example.com/{index}"),
-                engines: vec!["bing-cn"],
+                engines: vec!["bing-cn".to_string()],
                 best_rank: index + 1,
                 snippet: "摘要".repeat(100),
             })
             .collect();
-        let selected: Vec<&'static EngineSpec> = vec![spec("bing-cn")];
-        let text = format_search_text("查询", &selected, &outcomes, &merged, None, false, &[]);
+        let selected: Vec<EngineSpec> = vec![spec("bing-cn")];
+        let selected_refs: Vec<&EngineSpec> = selected.iter().collect();
+        let text = format_search_text("查询", &selected_refs, &outcomes, &merged, None, false, &[]);
         assert!(text.len() <= web::WEB_MODEL_BYTES + 200);
         assert!(text.contains("已截断"));
+    }
+
+    /* ---- 引擎维护（EngineStore / 校验 / 目录合并 / 动态白名单） ---- */
+
+    #[test]
+    fn engine_url_validation_rejects_unsafe_definitions() {
+        // 合法：https + 单个 {q} 占位 + 公网域名
+        assert!(validate_engine_url("https://searx.example.com/search?q={q}").is_ok());
+        assert!(validate_engine_url("https://search.example.org/?query={q}&lang=zh").is_ok());
+        // 非 https / 无法解析
+        assert!(validate_engine_url("http://searx.example.com/search?q={q}").is_err());
+        assert!(validate_engine_url("not a url?q={q}").is_err());
+        // {q} 缺失 / 多个 / 落在路径
+        assert!(validate_engine_url("https://searx.example.com/search?q=x").is_err());
+        assert!(validate_engine_url("https://searx.example.com/search?q={q}&q2={q}").is_err());
+        assert!(validate_engine_url("https://searx.example.com/{q}?a=1").is_err());
+        // 字面 IP / localhost / 带凭据
+        assert!(validate_engine_url("https://127.0.0.1/search?q={q}").is_err());
+        assert!(validate_engine_url("https://localhost/search?q={q}").is_err());
+        assert!(validate_engine_url("https://user:pass@searx.example.com/search?q={q}").is_err());
+        // 长度上限
+        let long = format!("https://searx.example.com/search?q={{q}}&x={}", "a".repeat(2100));
+        assert!(validate_engine_url(&long).is_err());
+    }
+
+    #[test]
+    fn custom_engine_validation_requires_prefix_and_fields() {
+        assert!(validate_custom_engine("custom-demo", "演示", "https://s.example.com/?q={q}", "").is_ok());
+        // id 前缀 / 字符集
+        assert!(validate_custom_engine("demo", "演示", "https://s.example.com/?q={q}", "").is_err());
+        assert!(validate_custom_engine("custom-Bing", "演示", "https://s.example.com/?q={q}", "").is_err());
+        assert!(validate_custom_engine("custom-", "演示", "https://s.example.com/?q={q}", "").is_err());
+        // 名称 / 备注
+        assert!(validate_custom_engine("custom-demo", "  ", "https://s.example.com/?q={q}", "").is_err());
+        assert!(validate_custom_engine("custom-demo", "演示", "https://s.example.com/?q={q}", &"注".repeat(121)).is_err());
+    }
+
+    #[test]
+    fn parse_engine_store_rejects_bad_shapes_and_filters_entries() {
+        // 缺失 / 坏 JSON / 版本不符 → 全部为默认（出厂目录）
+        assert_eq!(parse_engine_store(None), EngineStore::default());
+        assert_eq!(parse_engine_store(Some("not json")), EngineStore::default());
+        assert_eq!(parse_engine_store(Some(r#"{"version":2}"#)), EngineStore::default());
+        // deleted 只收内置 id；overrides 逐字段校验；custom 整条校验
+        let raw = serde_json::json!({
+            "version": 1,
+            "deleted": ["baidu", "no-such-engine", "custom-x"],
+            "overrides": {
+                "bing-cn": { "name": "必应（改造版）", "url": "http://not-https/?q={q}", "defaultOn": false },
+                "no-such": { "name": "幽灵" }
+            },
+            "custom": [
+                { "id": "custom-demo", "name": "示例", "group": "vertical", "url": "https://s.example.com/?q={q}", "note": "", "access": "direct", "defaultOn": false },
+                { "id": "bad-id", "name": "坏 id", "url": "https://s.example.com/?q={q}" },
+                { "id": "custom-demo2", "name": "坏 URL", "url": "https://localhost/?q={q}" }
+            ]
+        })
+        .to_string();
+        let store = parse_engine_store(Some(&raw));
+        assert_eq!(store.deleted, vec!["baidu".to_string()]);
+        let patch = &store.overrides["bing-cn"];
+        assert_eq!(patch.name.as_deref(), Some("必应（改造版）"));
+        assert_eq!(patch.default_on, Some(false));
+        // 非法 url 字段被忽略（回退出厂 URL），其余补丁字段仍生效
+        assert!(patch.url.is_none());
+        assert!(store.overrides.get("no-such").is_none());
+        // 坏条目整条跳过
+        assert_eq!(store.custom.len(), 1);
+        assert_eq!(store.custom[0].id, "custom-demo");
+        assert_eq!(store.custom[0].group, EngineGroup::Vertical);
+    }
+
+    #[test]
+    fn parse_engine_store_caps_custom_engines() {
+        let entries: Vec<Value> = (0..MAX_CUSTOM_ENGINES + 5)
+            .map(|index| {
+                serde_json::json!({
+                    "id": format!("custom-demo-{index}"),
+                    "name": format!("示例 {index}"),
+                    "group": "cn",
+                    "url": format!("https://s{index}.example.com/?q={{q}}")
+                })
+            })
+            .collect();
+        let raw = serde_json::json!({ "version": 1, "custom": entries });
+        // 域名互不相同、全部合法，但数量应被截断至上限
+        let store = parse_engine_store(Some(&raw.to_string()));
+        assert_eq!(store.custom.len(), MAX_CUSTOM_ENGINES);
+    }
+
+    #[test]
+    fn runtime_catalog_applies_delete_patch_and_custom() {
+        let store = EngineStore {
+            deleted: vec!["wolframalpha".to_string()],
+            overrides: HashMap::from([(
+                "bing-cn".to_string(),
+                EnginePatch {
+                    name: Some("必应镜像".to_string()),
+                    group: Some(EngineGroup::Global),
+                    url: Some("https://bing.example.com/search?q={q}".to_string()),
+                    note: None,
+                    access: Some(Access::Intl),
+                    default_on: Some(false),
+                },
+            )]),
+            custom: vec![custom("custom-demo", "https://s.example.com/?q={q}")],
+        };
+        let catalog = runtime_catalog(&store);
+        assert_eq!(catalog.len(), 20); // 20 出厂 - 1 删除 + 1 自定义
+        assert!(!catalog.iter().any(|spec| spec.id == "wolframalpha"));
+        let patched = catalog.iter().find(|spec| spec.id == "bing-cn").unwrap();
+        // 补丁字段生效；未覆盖字段（note）保留出厂值
+        assert_eq!(patched.name, "必应镜像");
+        assert_eq!(patched.group, EngineGroup::Global);
+        assert_eq!(patched.url, "https://bing.example.com/search?q={q}");
+        assert!(!patched.default_on);
+        assert_eq!(patched.note, "结果稳定，默认首选");
+        let custom_spec = catalog.iter().find(|spec| spec.id == "custom-demo").unwrap();
+        // 自定义引擎固定锚点兜底解析 + GET 抓取
+        assert_eq!(custom_spec.extract, Extract::Anchor);
+        assert_eq!(custom_spec.fetch, FetchMode::Get);
+        // IPC 目录带 custom 标记与 url
+        let infos = engine_catalog(&store);
+        let info = infos.iter().find(|info| info.id == "custom-demo").unwrap();
+        assert!(info.custom);
+        assert_eq!(info.url, "https://s.example.com/?q={q}");
+    }
+
+    #[test]
+    fn custom_engines_fall_into_default_combo_tail() {
+        // 关闭全部内置引擎 + 启用自定义 → 默认组合由自定义引擎兜底
+        let mut cfg = config(true, &[]);
+        for def in BUILTIN_DEFS {
+            cfg.engines.insert(def.id.to_string(), false);
+        }
+        cfg.store = EngineStore {
+            custom: vec![CustomEngine {
+                default_on: true,
+                ..custom("custom-demo", "https://s.example.com/?q={q}")
+            }],
+            ..EngineStore::default()
+        };
+        let catalog = runtime_catalog(&cfg.store);
+        let defaults: Vec<&str> =
+            default_engines_in(&cfg, &catalog).iter().map(|spec| spec.id.as_str()).collect();
+        assert_eq!(defaults, vec!["custom-demo"]);
+        assert!(any_enabled(&cfg));
+        let note = prompt_note(&cfg);
+        assert!(note.contains("custom-demo"));
+        assert!(note.contains("默认查"));
+    }
+
+    #[test]
+    fn dynamic_allowlist_authorizes_custom_engine_domains() {
+        // 动态白名单初始为空：出厂域名放行、陌生域名拒绝
+        assert!(host_matches_allowed("cn.bing.com"));
+        assert!(!host_matches_allowed("searx.example.com"));
+        // 目录里出现自定义引擎域名 → 刷新后放行（含子域），其它域名仍拒绝
+        let store = EngineStore {
+            custom: vec![custom("custom-demo", "https://searx.example.com/search?q={q}")],
+            ..EngineStore::default()
+        };
+        refresh_authorized_domains(&runtime_catalog(&store));
+        assert!(host_matches_allowed("searx.example.com"));
+        assert!(host_matches_allowed("www.searx.example.com"));
+        assert!(validate_search_target("https://searx.example.com/search?q=x").is_ok());
+        assert!(!host_matches_allowed("evil.example.com"));
+        // 重新全量刷新可撤销授权（全量替换语义）
+        refresh_authorized_domains(&runtime_catalog(&EngineStore::default()));
+        assert!(!host_matches_allowed("searx.example.com"));
+    }
+
+    #[test]
+    fn search_tool_future_is_send_with_user_store() {
+        // 用户维护引擎（含自定义）存在时搜索 future 仍可跨线程调度
+        fn assert_send<T: Send>(_: T) {}
+        let mut cfg = config(true, &[]);
+        cfg.store = EngineStore {
+            custom: vec![custom("custom-demo", "https://searx.example.com/search?q={q}")],
+            ..EngineStore::default()
+        };
+        let args = json!({ "query": "x", "engines": ["custom-demo"] });
+        assert_send(search_tool(&cfg, &args));
     }
 
     /* ---- 真实网络端到端（--ignored 本机跑） ---- */

@@ -380,9 +380,11 @@ async fn process_due_batch(
             &plan.model,
             CARD_SYSTEM_PROMPT,
             &item.input_text,
-            Some(1_024),
+            Some(crate::reasoning::aux_max_output(&plan.model, 1_024)),
             std::time::Duration::from_secs(90),
-            crate::net::AuxReasoning::default(),
+            crate::net::AuxReasoning {
+                thinking: crate::reasoning::aux_reasoning_level(&plan.model),
+            },
             &cancelled,
             None,
         )

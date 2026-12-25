@@ -157,7 +157,7 @@ export type SubagentTurn = {
 export type SubagentModelRule = {
   /** 模型配置 id（ModelConfig.id） */
   modelId: string
-  /** 思考档位（空 = 跟随会话档位） */
+  /** 思考档位（空 = 跟随会话档位；非空必须是该模型档位表内的值） */
   thinking: string
 }
 
@@ -308,7 +308,7 @@ export type Session = {
   messages: ChatMessage[]
   /** 发起对话时使用的模型配置 id（切换会话 / 刷新后恢复该会话的模型选择；未发起对话为 null） */
   modelId?: string | null
-  /** 发起对话时使用的推理强度档位（与 modelId 一同恢复；模型不支持思考为空串） */
+  /** 发起对话时使用的推理强度档位（与 modelId 一同恢复；模型未配置档位为空串） */
   thinking?: string
   /** 会话的权限模式（会话级隔离：切换会话互不影响；无记录回退全局默认） */
   mode?: ModeId
@@ -447,12 +447,12 @@ export type ModelConfig = {
   /** 输入类型（OCR 为 image/pdf；Embedding/Reranker 不涉及） */
   inputTypes?: ModelInputType[]
   capabilities?: ModelCapability[]
-  /** 可选推理等级（从低到高） */
+  /** 可选推理等级（从低到高；顺序即强度，最后一项是默认最高档） */
   reasoningLevels?: string[]
-  /** 推理参数映射（唯一模板：所有档位共用，支持 {{level}} 占位符；「无思考」档不注入） */
-  reasoningMapping?: string
-  /** 思考配置模板 id（用户在模型弹窗显式选择的参数口径，即 THINKING_PRESETS 的 family；未选 / 自定义为空） */
-  thinkingTemplate?: string
+  /** 推理参数映射表达式（受限 CEL 子集，变量 reasoningLevel，返回请求体 JSON 对象） */
+  reasoningMap?: string
+  /** 保存时逐档展开的请求体 JSON（派生字段；后端按档位直接消费，前端保存时重建） */
+  reasoningMaps?: Record<string, string>
   /** —— OCR 参数 —— */
   /** 支持的识别语言 */
   ocrLanguages?: OcrLanguage[]
@@ -497,8 +497,7 @@ export type ComposerState = {
   providerId: string | null
   /** 模型配置 id */
   modelId: string | null
-  /** 思考强度（取所选模型 reasoningLevels 中的原文档位；"auto" = 按任务特征自动选档，
-   *  发送前解析为实际档位；空串 = 该模型不支持思考） */
+  /** 思考强度（取所选模型 reasoningLevels 中的原文档位；空串 = 该模型未配置档位） */
   thinking: string
 }
 
@@ -621,15 +620,119 @@ export type WebEngineGroup = "cn" | "global" | "vertical"
 export type WebEngineAntibot = "low" | "medium" | "high"
 export type WebEngineAccess = "direct" | "intl"
 
-/** 后端引擎目录（IPC web_engines）：设置页分组清单的唯一显示数据源 */
+/** 引擎可维护（增删改查）的存储（kv 键 fangcun-web-engine-store，后端轮首现读）：
+ *  内置引擎可编辑（字段级补丁，未覆盖字段以出厂表为基准）与物理删除；
+ *  自定义引擎固定锚点兜底解析 + GET 抓取，恢复出厂 = 清空本存储。 */
+export type WebEngineStore = {
+  version: 1
+  /** 已物理删除的内置引擎 id */
+  deleted: string[]
+  /** 内置引擎编辑补丁（id → 字段补丁） */
+  overrides: Record<string, WebEnginePatch>
+  /** 自定义引擎（id 强制 custom- 前缀，上限 20） */
+  custom: WebCustomEngine[]
+}
+
+export const WEB_ENGINE_STORE_VERSION = 1 as const
+
+/** 自定义引擎数量上限（后端 parse 同口径截断） */
+export const MAX_CUSTOM_WEB_ENGINES = 20
+
+export const DEFAULT_WEB_ENGINE_STORE: WebEngineStore = {
+  version: WEB_ENGINE_STORE_VERSION,
+  deleted: [],
+  overrides: {},
+  custom: [],
+}
+
+/** 内置引擎编辑补丁（全字段可选） */
+export type WebEnginePatch = {
+  name?: string
+  group?: WebEngineGroup
+  url?: string
+  note?: string
+  access?: WebEngineAccess
+  defaultOn?: boolean
+}
+
+/** 用户自定义引擎定义 */
+export type WebCustomEngine = {
+  /** custom- 前缀 + 小写字母 / 数字 / 连字符 */
+  id: string
+  name: string
+  group: WebEngineGroup
+  /** https GET 搜索页模板，{q} 恰好一个且在查询串 */
+  url: string
+  note: string
+  access: WebEngineAccess
+  defaultOn: boolean
+  createdAt: string
+}
+
+/** 后端引擎目录（IPC web_engines）：出厂表 + 用户维护存储的合并结果，
+ *  设置页分组清单的唯一显示数据源；url 供编辑回填，custom 供徽章与操作 */
 export type WebEngineInfo = {
   id: string
   name: string
   group: WebEngineGroup
+  url: string
   note: string
   antibot: WebEngineAntibot
   access: WebEngineAccess
   defaultOn: boolean
+  custom: boolean
+}
+
+/** 引擎 URL 模板校验（与后端 validate_engine_url 同口径）：
+ *  https、恰好一个 {q} 且在查询串、无凭据、host 非字面 IP / localhost、长度上限。 */
+export function validateWebEngineUrl(raw: string): string | null {
+  const value = raw.trim()
+  if (!value) return "URL 模板不能为空"
+  if (value.length > 2000) return "URL 过长（上限 2000 字符）"
+  const qIndex = value.indexOf("{q}")
+  if (qIndex < 0) return "URL 模板必须包含 {q} 查询占位符"
+  if (value.indexOf("{q}", qIndex + 1) >= 0) return "URL 模板只能包含一个 {q} 查询占位符"
+  const qMark = value.indexOf("?")
+  if (qMark >= 0 && value.slice(0, qMark).includes("{q}")) {
+    return "{q} 必须放在查询串（? 之后），路径需保持静态"
+  }
+  if (qMark < 0) return "{q} 必须放在查询串（URL 需带 ? 查询参数）"
+  let parsed: URL
+  try {
+    parsed = new URL(value.slice(0, qMark))
+  } catch {
+    return "URL 无法解析，请检查格式"
+  }
+  if (parsed.protocol !== "https:") return "URL 必须是 https 地址"
+  if (parsed.username || parsed.password) return "URL 不支持带用户名 / 密码的地址"
+  const host = parsed.hostname.toLowerCase()
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) {
+    return "不支持 localhost / 内网主机名"
+  }
+  if (/^\[[0-9a-f:]+\]$/.test(host) || /^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+    return "URL 主机必须是公网域名"
+  }
+  if (!host.includes(".")) return "无效主机名（缺少域名后缀）"
+  return null
+}
+
+/** 校验用户提交的自定义引擎字段；返回错误文案即拒绝入库（后端同口径终审） */
+export function validateWebCustomEngine(
+  id: string,
+  name: string,
+  url: string,
+  note: string,
+): string | null {
+  if (!id.startsWith("custom-") || !/^custom-[a-z0-9-]+$/.test(id) || id.length > 64) {
+    return "引擎 id 必须以 custom- 开头且只含小写字母 / 数字 / 连字符"
+  }
+  const trimmedName = name.trim()
+  if (!trimmedName) return "引擎名称不能为空"
+  if (trimmedName.length > 60) return "引擎名称过长（上限 60 字符）"
+  const urlError = validateWebEngineUrl(url)
+  if (urlError) return urlError
+  if (note.trim().length > 120) return "备注过长（上限 120 字符）"
+  return null
 }
 
 

@@ -62,7 +62,10 @@ import {
   useAutomations,
 } from "@/lib/automation-store"
 import { thinkingLabel } from "@/lib/format"
-import { THINKING_AUTO } from "@/lib/model-thinking"
+import {
+  defaultReasoningLevel,
+  normalizeReasoningLevel,
+} from "@/lib/model-reasoning"
 import { useWorkbench } from "@/lib/store"
 import type { Project, Provider } from "@/lib/types"
 
@@ -400,12 +403,9 @@ export function AutomationsPanel() {
             const reasoningLevels = model?.model.reasoningLevels ?? []
             const thinkingText =
               reasoningLevels.length > 0
-                ? ` · 推理 ${
-                    automation.thinking === THINKING_AUTO ||
-                    !reasoningLevels.includes(automation.thinking)
-                      ? "自动"
-                      : thinkingLabel(automation.thinking)
-                  }`
+                ? ` · 推理 ${thinkingLabel(
+                    normalizeReasoningLevel(reasoningLevels, automation.thinking)
+                  )}`
                 : ""
             const modelLabel = automation.modelId
               ? model
@@ -741,9 +741,7 @@ function AutomationDialog({
       return ""
     }
     const stored = automation?.thinking?.trim() ?? ""
-    return stored === THINKING_AUTO || levels.includes(stored)
-      ? stored
-      : THINKING_AUTO
+    return normalizeReasoningLevel(levels, stored)
   })
   const reasoningLevels = useMemo(
     () => findModel(providers, modelId)?.model.reasoningLevels ?? [],
@@ -756,19 +754,12 @@ function AutomationDialog({
   const [enabled, setEnabled] = useState(automation?.enabled ?? true)
   const [submitted, setSubmitted] = useState(false)
 
-  /** 换模型时把失效档位归一到「自动」，避免把源模型档位发给新模型 */
+  /** 换模型时把失效档位归一到新模型的默认最高档 */
   const handleModelChange = (nextModelId: string | null) => {
     setModelId(nextModelId)
     const nextLevels =
       findModel(providers, nextModelId)?.model.reasoningLevels ?? []
-    setThinking((current) => {
-      if (nextLevels.length === 0) {
-        return ""
-      }
-      return current === THINKING_AUTO || nextLevels.includes(current)
-        ? current
-        : THINKING_AUTO
-    })
+    setThinking((current) => normalizeReasoningLevel(nextLevels, current))
   }
 
   // 预览 / 校验用同一时间基准，避免打开弹窗后跨秒导致提示不一致
@@ -791,9 +782,7 @@ function AutomationDialog({
   const promptError = prompt.trim() ? null : "请填写提示词"
   const modelError = modelId ? null : "请选择执行模型"
   const thinkingError =
-    reasoningLevels.length > 0 &&
-    thinking !== THINKING_AUTO &&
-    !reasoningLevels.includes(thinking)
+    reasoningLevels.length > 0 && !reasoningLevels.includes(thinking)
       ? "请选择推理强度"
       : null
   const firstError =
@@ -966,18 +955,11 @@ function AutomationDialog({
               </span>
               <PopoverSelect
                 value={thinking}
-                options={[
-                  {
-                    value: THINKING_AUTO,
-                    label: "自动",
-                    desc: "按任务提示词的复杂度选择档位",
-                  },
-                  ...reasoningLevels.map((level) => ({
-                    value: level,
-                    label: thinkingLabel(level) || level,
-                    desc: level,
-                  })),
-                ]}
+                options={reasoningLevels.map((level) => ({
+                  value: level,
+                  label: thinkingLabel(level) || level,
+                  desc: level,
+                }))}
                 onChange={setThinking}
                 className="w-64"
                 triggerClassName="w-full"
@@ -988,7 +970,8 @@ function AutomationDialog({
                 </p>
               ) : (
                 <p className="text-caption leading-relaxed text-text-3">
-                  任务到点执行时使用该档位；自动档按提示词复杂度从模型可选档位中选择。
+                  任务到点执行时使用该档位；默认使用最高档「
+                  {thinkingLabel(defaultReasoningLevel(reasoningLevels))}」。
                 </p>
               )}
             </div>

@@ -24,7 +24,7 @@ import { createLocalMessage, estimateTokens } from "@/lib/chat-service"
 import { buildTurns, computeContextUsage } from "@/lib/context-usage"
 import { effectiveContextWindow, effectiveMaxOutput } from "@/lib/model-limits"
 import { notifyTurnFinished } from "@/lib/notifications"
-import { isNoThinkLevel, resolveAutoThinking, THINKING_AUTO } from "@/lib/model-thinking"
+import { isNoThinkLevel, normalizeReasoningLevel } from "@/lib/model-reasoning"
 import { runAgentFlow } from "@/lib/process-flow/agent-ipc"
 import { applyEvent, applyLocal, createRafDispatcher } from "@/lib/process-flow/reducer"
 import { turnAllowAll, useProcessFlow } from "@/lib/process-flow/store"
@@ -341,14 +341,10 @@ export function SubagentRunner({ children }: { children: React.ReactNode }) {
     const project = wb.projects.find((item) => item.id === session.projectId) ?? null
     const messages = session.messages
     const turns = buildTurns(messages)
-    const resolvedThinking =
-      target.thinking === THINKING_AUTO
-        ? resolveAutoThinking(target.model.reasoningLevels, {
-            message: "汇总后台子代理的结果并继续",
-            planMode: target.planMode,
-            hasContextRefs: false,
-          })
-        : target.thinking
+    const resolvedThinking = normalizeReasoningLevel(
+      target.model.reasoningLevels,
+      target.thinking
+    )
     const controller = new AbortController()
     abortControllers.set(sessionId, controller)
     pf.start(sessionId)
@@ -456,7 +452,6 @@ export function SubagentRunner({ children }: { children: React.ReactNode }) {
         provider: target.provider,
         model: target.model,
         thinking: resolvedThinking,
-        reasoningMapping: target.model.reasoningMapping,
         turns,
         skills: enabledSkills,
         todos: lastTodos,

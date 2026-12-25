@@ -500,10 +500,8 @@ export type AgentFlowInput = {
   provider?: Provider | null
   /** 模型配置 */
   model?: ModelConfig | null
-  /** 本轮思考档位（「自动」档已由前端解析为实际档位） */
+  /** 本轮思考档位（模型档位原文；空串 = 模型未配置档位） */
   thinking: string
-  /** 推理参数映射（统一模板：所有档位共用，{{level}} 占位符替换为档位原文） */
-  reasoningMapping?: string
   /** 完整请求上下文（历史 + 本轮 user 消息；压缩摘要 system 轮随行） */
   turns: ChatTurn[]
   /** 已启用技能（SKILL.md 原文随行） */

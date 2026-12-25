@@ -3,6 +3,11 @@ import * as React from "react"
 import { nextId } from "./local-store"
 import { appendBootLog } from "./boot-log"
 import { defaultComposer } from "./mock"
+import {
+  defaultReasoningLevel,
+  normalizeModelReasoning,
+  normalizeReasoningLevel,
+} from "./model-reasoning"
 import { shouldMarkUnread } from "./session-unread"
 import { pruneUsageStats, type UsagePruneResult } from "./usage-stats"
 import {
@@ -123,16 +128,21 @@ function normalizeProvider(raw: Provider): Provider {
     apiFormat: legacy.apiFormat,
     apiKey: legacy.apiKey,
     models: (legacy.models ?? []).map((model) => {
-      const partial = model as Partial<ModelConfig>
-      // 剥离已移除的旧版「每档独立映射」字段（思考配置已收敛为 reasoningMapping 单模板）
-      const clean: Record<string, unknown> = { ...model }
+      const partial = model as Partial<ModelConfig> & Record<string, unknown>
+      // 旧版推理字段一次性迁移（每档映射 / 单模板 / 思考模板）：
+      // 新口径是「档位表 + 表达式 + 保存时展开结果」，迁移后不再保留旧字段。
+      const clean: Record<string, unknown> = { ...partial }
       delete clean.reasoningLevelMappings
+      delete clean.reasoningMapping
+      delete clean.reasoningMap
+      delete clean.reasoningMaps
+      delete clean.thinkingTemplate
       return {
         ...clean,
         category: partial.category ?? "llm",
         inputTypes: defaultInputTypes(partial.category ?? "llm", partial.inputTypes),
         capabilities: partial.capabilities ?? [],
-        reasoningLevels: partial.reasoningLevels ?? [],
+        ...normalizeModelReasoning(partial),
       } as ModelConfig
     }),
   }
@@ -473,7 +483,6 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   )
   const [composer, setComposerState] = React.useState<ComposerState>(() => {
     const initial = { ...defaultComposer, ...(boot.composer ?? {}) }
-    composerPrefsSnapshot = initial
     // 模型引用失效（指向已删除的供应商 / 模型）时回退首个可用生成类模型，
     // 避免无效 id 流入请求与持久化；无可用模型时保持 null（由 UI 引导去设置里配置）
     const usable = (id: string | null) =>
@@ -482,21 +491,32 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         provider.enabled &&
         provider.models.some((model) => model.id === id && model.enabled && isGenerativeModel(model))
       )
+    let next: ComposerState
     if (usable(initial.modelId)) {
       const owner = boot.providers.find((provider) =>
         provider.models.some((model) => model.id === initial.modelId)
       )
-      return { ...initial, providerId: owner?.id ?? initial.providerId }
+      const selected = owner?.models.find((model) => model.id === initial.modelId)
+      next = {
+        ...initial,
+        providerId: owner?.id ?? initial.providerId,
+        // 旧 localStorage 的 "auto" / 已删除档位统一归一为默认最高档
+        thinking: normalizeReasoningLevel(selected?.reasoningLevels, initial.thinking),
+      }
+    } else {
+      const fallbackProvider = boot.providers.find((provider) => provider.enabled) ?? null
+      const fallbackModel =
+        fallbackProvider?.models.find((model) => model.enabled && isGenerativeModel(model)) ??
+        null
+      next = {
+        ...initial,
+        providerId: fallbackProvider?.id ?? null,
+        modelId: fallbackModel?.id ?? null,
+        thinking: defaultReasoningLevel(fallbackModel?.reasoningLevels),
+      }
     }
-    const fallbackProvider = boot.providers.find((provider) => provider.enabled) ?? null
-    const fallbackModel =
-      fallbackProvider?.models.find((model) => model.enabled && isGenerativeModel(model)) ?? null
-    return {
-      ...initial,
-      providerId: fallbackProvider?.id ?? null,
-      modelId: fallbackModel?.id ?? null,
-      thinking: "",
-    }
+    composerPrefsSnapshot = next
+    return next
   })
   const [settingsSection, setSettingsSection] =
     React.useState<SettingsSectionId | null>(null)
@@ -625,7 +645,14 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         input.config?.modelId !== undefined
           ? input.config.modelId
           : draft.modelId
-      const thinking = input.config?.thinking ?? draft.thinking
+      // 会话快照同样归一档位：模型编辑后旧草稿不会把失效档位带进新会话
+      const selectedModel = providers
+        .flatMap((provider) => provider.models)
+        .find((model) => model.id === modelId)
+      const thinking = normalizeReasoningLevel(
+        selectedModel?.reasoningLevels,
+        input.config?.thinking ?? draft.thinking
+      )
       const session: Session = {
         id: nextId("s"),
         title: fullTitle,
@@ -647,7 +674,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       }
       return session
     },
-    [setSelected]
+    [providers, setSelected]
   )
 
   /** 最新会话快照（异步轮次 / 队列泵不依赖渲染闭包） */
@@ -1133,9 +1160,24 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     setSelected((selected) => (selected === id ? null : selected))
   }, [setSelected])
 
-  const setComposer = React.useCallback((patch: Partial<ComposerState>) => {
-    setComposerState((current) => ({ ...current, ...patch }))
-  }, [])
+  const setComposer = React.useCallback(
+    (patch: Partial<ComposerState>) => {
+      setComposerState((current) => {
+        const next = { ...current, ...patch }
+        // 模型切换 / 档位表变化时在写入点归一，避免 effect 里同步 setState
+        const model = providers
+          .flatMap((provider) => provider.models)
+          .find((item) => item.id === next.modelId)
+        const thinking = model
+          ? normalizeReasoningLevel(model.reasoningLevels, next.thinking)
+          : patch.modelId !== undefined
+            ? ""
+            : next.thinking
+        return thinking === next.thinking ? next : { ...next, thinking }
+      })
+    },
+    [providers]
+  )
 
   /** 清除待自动首轮标记（首轮已启动，避免重入） */
   const clearAutoStart = React.useCallback((sessionId: string) => {
@@ -1189,12 +1231,15 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       const remaining = providers.filter((provider) => provider.id !== id && provider.enabled)
       const fallback = remaining[0]
       if (!fallback) {
-        return { ...current, providerId: null, modelId: null } as ComposerState
+        return { ...current, providerId: null, modelId: null, thinking: "" } as ComposerState
       }
+      const fallbackModel =
+        fallback.models.find((model) => isGenerativeModel(model) && model.enabled) ?? null
       return {
         ...current,
         providerId: fallback.id,
-        modelId: fallback.models.find((model) => isGenerativeModel(model) && model.enabled)?.id ?? null,
+        modelId: fallbackModel?.id ?? null,
+        thinking: defaultReasoningLevel(fallbackModel?.reasoningLevels),
       }
     })
   }, [providers])
@@ -1264,7 +1309,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         const remaining = provider?.models.filter(
           (model) => model.id !== configId && model.enabled && isGenerativeModel(model)
         )
-        return { ...current, modelId: remaining?.[0]?.id ?? null }
+        const nextModel = remaining?.[0] ?? null
+        return {
+          ...current,
+          modelId: nextModel?.id ?? null,
+          thinking: defaultReasoningLevel(nextModel?.reasoningLevels),
+        }
       })
     },
     [providers]

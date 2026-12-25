@@ -5,7 +5,7 @@ import { Switch } from "@workspace/ui/components/switch"
 import { PopoverSelect } from "@/components/popover-select"
 import { ModelSelect } from "@/components/settings/knowledge/shared"
 import { useLocalStateWith } from "@/lib/local-store"
-import { THINKING_AUTO } from "@/lib/model-thinking"
+import { normalizeReasoningLevel } from "@/lib/model-reasoning"
 import { thinkingLabel } from "@/lib/format"
 import { useWorkbench } from "@/lib/store"
 import {
@@ -135,7 +135,12 @@ export function SubagentsPanel() {
             ? providers.flatMap((provider) => provider.models).find((model) => model.id === rule.modelId)
             : undefined
           const levels = found?.reasoningLevels ?? []
-          const thinking = rule?.thinking ?? ""
+          // 空串 = 跟随会话；旧 auto / 换模型后的失效档位归一为新模型最高档
+          const rawThinking = rule?.thinking?.trim() ?? ""
+          const thinking =
+            rawThinking && rawThinking !== "auto"
+              ? normalizeReasoningLevel(levels, rawThinking)
+              : ""
           return (
             <div key={row.key} className="lite flex min-w-0 flex-col gap-3 rounded-xl px-5 py-4">
               <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
@@ -160,8 +165,7 @@ export function SubagentsPanel() {
                         .find((model) => model.id === modelId)
                       const levels = next?.reasoningLevels ?? []
                       const keep =
-                        rule?.thinking &&
-                        (levels.length === 0 || levels.includes(rule.thinking))
+                        rule?.thinking && levels.includes(rule.thinking)
                       updateRule(row.key, { modelId, thinking: keep ? rule!.thinking : "" })
                     }}
                     noneLabel="跟随会话"
@@ -170,10 +174,10 @@ export function SubagentsPanel() {
                 <div className="flex w-[12rem] shrink-0 flex-col gap-1.5">
                   <span className="text-caption font-medium text-text-2">思考档位</span>
                   <PopoverSelect
-                    value={thinking === "" ? THINKING_AUTO : thinking}
+                    value={thinking}
                     options={[
                       {
-                        value: THINKING_AUTO,
+                        value: "",
                         label: "跟随会话",
                         desc: "使用会话当前的思考档位（按模型档位归一）",
                       },
@@ -189,7 +193,7 @@ export function SubagentsPanel() {
                       }
                       updateRule(row.key, {
                         modelId: rule.modelId,
-                        thinking: value === THINKING_AUTO ? "" : value,
+                        thinking: value,
                       })
                     }}
                     triggerClassName="w-full"

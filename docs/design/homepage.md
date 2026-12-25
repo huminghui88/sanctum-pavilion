@@ -123,7 +123,7 @@ Enter 发送 / Shift+Enter 换行。主页模式发送 → 创建任务并进入
 
 **轮次删除**：footer 删除按钮二次确认后**一次删除该轮**（user + 其后的 assistant）；头部「批量管理」进入勾选模式 —— 每轮左侧 checkbox，底部操作条（已选 n / m 轮 · 全选 / 清除 / **删除所选**（弹 popover 二次确认，不可恢复提示） / 完成），Composer 暂被操作条替换。
 
-**思考过程**：模型返回 `reasoning_content / reasoning / thinking_delta` 时记录并实时打印；时间线中的模型思考步骤**惰性创建**（首个 reasoning 增量到达才建步骤，端点不返回思考时不会留下空的「思考 0.x 秒」块）；纯问答输入虽不触发工作流，但仍会生成一步确定性的「理解问题」思考（问句类型 + 作答策略），保证过程至少体现对用户的语义理解；请求时按所选档位合并**档位参数映射**（模型弹窗中由用户显式选择「思考配置」模板预填，不按模型 ID 自动识别；「无思考」档也有自己的关闭映射，档位真正生效）；思考强度档位来自所选模型的 `reasoningLevels` 配置（无配置则隐藏滑块、chip 不显示档位）。
+**思考过程**：模型返回 `reasoning_content / reasoning / thinking_delta` 时记录并实时打印；时间线中的模型思考步骤**惰性创建**（首个 reasoning 增量到达才建步骤，端点不返回思考时不会留下空的「思考 0.x 秒」块）；纯问答输入虽不触发工作流，但仍会生成一步确定性的「理解问题」思考（问句类型 + 作答策略），保证过程至少体现对用户的理解；请求时按所选档位读取该档已展开的映射结果（模型弹窗中维护一份受限表达式，保存时逐档展开；默认最高档，失效档位自动归一，不再有 `auto` 哨兵）；思考强度档位来自所选模型的 `reasoningLevels` 配置（无配置则隐藏整块、chip 不显示档位）。
 
 正文用轻量 Markdown 渲染（`md-lite`，除 KaTeX / Mermaid 外无第三方依赖）：代码块（语言标签 + 复制）、标题、列表、任务列表、表格、引用、行内加粗/代码/链接/图片、Mermaid 图、HTML 预览与 **KaTeX 公式**（行内 `$…$` 与 `\(…\)`、块级 `$$…$$` 与 `\[…\]`、`math/latex/tex/katex` 围栏；流式中未闭合的公式按已有内容渲染）。公式排版约束：**行内公式必须是普通 inline 盒**（不加 overflow / 不做 inline-block）——`overflow-x:auto` 会按规范连带把 `overflow-y` 变为 auto，包裹层就成了纵向滚动容器，分式上下溢出时冒出 y 轴滚动条，且 overflow 非 visible 的 inline-block 基线退化为下边距边缘、公式下沉压住下一行；块级公式容器用 `overflow-x:auto + overflow-y:hidden`（KaTeX 官方样式曾用口径）。
 
@@ -191,7 +191,7 @@ Enter 发送 / Shift+Enter 换行。主页模式发送 → 创建任务并进入
 ### 4.3 模型选择（两级）
 
 - 一级：供应商列表（品牌点标 + 名称 + `个人`/`API` 角标 + chevron）+ 底部「管理模型」占位。
-- 二级（同面板内切换，带返回头）：模型搜索框、模型列表（名称 + 旗舰/最新角标 + 当前 ✓）、**思考强度滑块（档位实时取所选模型的 reasoningLevels 配置并映射中文展示；未配置则隐藏滑块）**、`选择模型` 主按钮确认并收起。
+- 二级（同面板内切换，带返回头）：模型搜索框、模型列表（名称 + 旗舰/最新角标 + 当前 ✓）、**思考强度滑杆（档位实时取所选模型的 reasoningLevels；只有一档时显示静态值，多档用圆点刻度，无思考档不填充；未配置则隐藏）**、`选择模型` 主按钮确认并收起。
 
 Mock 供应商：BigModel（个人）· 阿里云百炼（API）· 魔塔部署（API）· 本地模型（API）。
 
@@ -245,7 +245,7 @@ Mock 供应商：BigModel（个人）· 阿里云百炼（API）· 魔塔部署�
 | 外观 · 界面设置 | 界面主题（下拉：**暗黑** / 明亮 / 跟随系统），即时生效、localStorage 记忆 |
 | 外观 · 界面缩放 | **50% / 75% / 100%（默认）/ 125% / 150%** 下拉；以根 `font-size`（rem 基准）缩放全局 UI，即时生效、localStorage 记忆 |
 | 外观 · **主题预览** | 双卡片并排（宣纸 / 玄墨），各含**迷你工作台缩影**（方印、新建任务按钮、模式 chip、任务列表条、composer）—— 缩影始终以各自主题配色绘制，不受当前全局主题影响；当前主题卡片标记「当前生效」朱砂角标 + 朱砂描边，**点击卡片可快速切换主题** |
-| **模型** | 双栏管理面板：左栏「供应商」**平铺列表**（色点 + 名称 + 启用状态点，不区分内置/自定义）；右栏详情 —— 头部（色点+名称+启用 Switch+⋯ 菜单：重命名/删除）、接入配置（Base URL / API 格式下拉 / API Key 密码框，托管/本地服务可留空）、模型列表（**类别徽章** + 名称 + 角标 + 上下文/维度/TopN 徽章 + **测试连接**（Zap，**真实 GET /models 探活**：成功含往返延迟与服务端模型数、模型是否在列表中；401/403 鉴权失败、404 端点不支持、超时 10s、CORS 提示）/ 编辑 / 删除 / 启用 Switch）；操作行「**同步模型**」（**真实拉取 GET /models**，解析 `data[].id` 映射为模型草稿，类别按命名启发式推断（embedding/rerank/ocr/vision 关键词），失败弹窗内红卡显示原因 + 重试；多选批量入库，**已存在的同 modelId 模型标记「已在列表」禁选，不被覆盖**）+「+ 添加模型」；添加/编辑模型弹窗含**类别 chips（LLM/VLM/OCR/Embedding/Reranker，参数组随类别切换）**：生成类（智能配置 toggle +「从端点识别」（未配置时上下文 128K / 输出 64K 运行时生效）、模型 ID、上下文窗口、最大输出 Token、高级折叠：**思考配置模板下拉（用户自选口径：不配置 / 各家族预设按映射 JSON 摘要分组 / 自定义，选中预填档位与统一映射，可继续编辑；不再按模型 ID 自动识别或预填）**/ 输入类型/模型能力/推理等级 chips（拖拽排序 / 双击改名）/ 统一推理参数映射 JSON + 请求预览，VLM 锁定 text+image）、OCR（输入类型 图片/PDF + 识别语言多选）、Embedding（向量化模态 文本 / 文本+视觉、向量维度、最大输入 Token、批量条数）、Reranker（最大输入 Token、批量条数、Top N）。数据持久化 SQLite（`providers` 表整包 JSON），与会话模型选择**实时联动**（聊天仅显示生成类 LLM/VLM） |
+| **模型** | 双栏管理面板：左栏「供应商」**平铺列表**（色点 + 名称 + 启用状态点，不区分内置/自定义）；右栏详情 —— 头部（色点+名称+启用 Switch+⋯ 菜单：重命名/删除）、接入配置（Base URL / API 格式下拉 / API Key 密码框，托管/本地服务可留空）、模型列表（**类别徽章** + 名称 + 角标 + 上下文/维度/TopN 徽章 + **测试连接**（Zap，**真实 GET /models 探活**：成功含往返延迟与服务端模型数、模型是否在列表中；401/403 鉴权失败、404 端点不支持、超时 10s、CORS 提示）/ 编辑 / 删除 / 启用 Switch）；操作行「**同步模型**」（**真实拉取 GET /models**，解析 `data[].id` 映射为模型草稿，类别按命名启发式推断（embedding/rerank/ocr/vision 关键词），失败弹窗内红卡显示原因 + 重试；多选批量入库，**已存在的同 modelId 模型标记「已在列表」禁选，不被覆盖**）+「+ 添加模型」；添加/编辑模型弹窗含**类别 chips（LLM/VLM/OCR/Embedding/Reranker，参数组随类别切换）**：生成类（智能配置 toggle +「从端点识别」（未配置时上下文 128K / 输出 64K 运行时生效）、模型 ID、上下文窗口、最大输出 Token、高级折叠：输入类型 / 模型能力 / **推理等级 chips（拖拽手柄排序 / 点击改名 / Alt+←→ 移动）** / **推理映射表达式 + 逐档预览**，VLM 锁定 text+image）、OCR（输入类型 图片/PDF + 识别语言多选）、Embedding（向量化模态 文本 / 文本+视觉、向量维度、最大输入 Token、批量条数）、Reranker（最大输入 Token、批量条数、Top N）。数据持久化 SQLite（`providers` 表整包 JSON），与会话模型选择**实时联动**（聊天仅显示生成类 LLM/VLM） |
 | **扩展** | 面板顶部二级页签：**技能 / 工具** —— 见下方「扩展面板」小节 |
 | 关于 | 应用（方寸阁 · SANCTUM PAVILION）、版本（v0.1.0） |
 
@@ -393,8 +393,9 @@ type ModelConfig = {
   maxOutput?: number           // 最大输出 Token
   inputTypes?: ModelInputType[]  // OCR 为 image/pdf；Embedding/Reranker 不涉及
   capabilities?: ModelCapability[]
-  reasoningLevels?: string[]   // 从低到高
-  reasoningMapping?: string    // 推理参数映射（JSON 原文）
+  reasoningLevels?: string[]   // 从低到高，最后一项为默认最高档
+  reasoningMap?: string        // 推理映射表达式（变量 reasoningLevel，返回 JSON 对象）
+  reasoningMaps?: Record<string, string> // 保存时逐档展开的请求体 JSON（派生字段）
   /** —— OCR 参数 —— */
   ocrLanguages?: OcrLanguage[]
   /** —— Embedding 参数 —— */
@@ -420,7 +421,7 @@ type Provider = {
 }
 ```
 
-Store（React Context）：`projects / sessions / providers / composer{projectId,mode,plan,providerId,modelId,thinking（所选模型 reasoningLevels 原文档位，空串=不支持思考）} / selectedSessionId` + 动作 `createProject / updateProject / deleteProject / createSession（可带 firstMessage 与 autoStart，主页发送时首条消息随任务入库、进入会话后自动发起首轮；标题截断 24 字） / deleteSession / selectSession / setComposer / clearAutoStart（首轮启动后清除标记） / appendMessage / updateMessage / deleteMessages（按轮 / 批量删消息） / setSessionModel（记录会话最近一次生成使用的模型配置 id 与推理强度） / addProvider / updateProvider / removeProvider / addModel / addModels（同步批量入库） / updateModel / removeModel`。providers 持久化于 localStorage（`fangcun-providers`，读取时经 `normalizeProvider` 归一化旧数据）；**sessions 持久化于 localStorage（`fangcun-sessions`，读取时把中断的 streaming/pending 消息归为 error，autoStart 强制归为 false 防刷新后重发）**；composer 的供应商/模型选择与设置页实时联动；**聊天模型选择只显示生成类（LLM/VLM）**；思考强度档位实时跟随所选模型的 reasoningLevels。**会话锁定模型**：会话发起对话后，其 `modelId / thinking` 随消息落库；切回该会话或刷新页面时，composer 自动恢复为该会话最近一次生成使用的模型与推理强度（未发起过对话的会话保持全局选择自由切换）。
+Store（React Context）：`projects / sessions / providers / composer{projectId,mode,plan,providerId,modelId,thinking（所选模型 reasoningLevels 原文档位，空串=模型未配置档位）} / selectedSessionId` + 动作 `createProject / updateProject / deleteProject / createSession（可带 firstMessage 与 autoStart，主页发送时首条消息随任务入库、进入会话后自动发起首轮；标题截断 24 字） / deleteSession / selectSession / setComposer / clearAutoStart（首轮启动后清除标记） / appendMessage / updateMessage / deleteMessages（按轮 / 批量删消息） / setSessionModel（记录会话最近一次生成使用的模型配置 id 与推理强度） / addProvider / updateProvider / removeProvider / addModel / addModels（同步批量入库） / updateModel / removeModel`。providers 持久化于 SQLite `providers` 表（读取时经 `normalizeProvider` 迁移旧数据）；**sessions 持久化于 localStorage（`fangcun-sessions`，读取时把中断的 streaming/pending 消息归为 error，autoStart 强制归为 false 防刷新后重发）**；composer 的供应商/模型选择与设置页实时联动；**聊天模型选择只显示生成类（LLM/VLM）**；思考强度档位实时跟随所选模型的 reasoningLevels。**会话锁定模型**：会话发起对话后，其 `modelId / thinking` 随消息落库；切回该会话或刷新页面时，composer 自动恢复为该会话最近一次生成使用的模型与推理强度（未发起过对话的会话保持全局选择自由切换）。
 
 **会话服务层**（`lib/chat-service.ts`）：`streamChat({ provider, model, turns, signal, onDelta })` 真实流式收发（OpenAI 兼容 / Anthropic 双协议 SSE），返回 content + usage 统计（缺失时估算）；**SSE 流内 error 事件会被解析并抛出**（部分网关以 HTTP 200 + 流内 error 拒绝请求，不解析则表现为空回复无反应），生成结束零内容也按失败处理；开发期 `console.debug` 输出完整请求体便于核对思考参数口径；`estimateTokens` CJK/字符混合估算；`resolveBaseUrl`（未填 baseUrl 时用预设官方端点）；`createLocalMessage` 本地消息工厂。
 

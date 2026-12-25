@@ -687,10 +687,8 @@ pub struct ModelStepRequest {
     pub model: Value,
     pub messages: Vec<ModelMessage>,
     pub tools: Vec<ToolSpec>,
-    /// 思考档位（reasoningLevels 原文档位）
+    /// 思考档位（reasoningLevels 原文档位；映射从 model.reasoningMaps 按档读取）
     pub thinking: String,
-    /// 统一推理参数映射（所有档位共用一份模板，支持 {{level}} 占位符）
-    pub reasoning_mapping: String,
 }
 
 /// 一次模型步的结果
@@ -758,11 +756,22 @@ enum AttemptError {
     Final(StepError),
 }
 
-/// 计算推理注入决策（统一映射口径，见 reasoning.rs）
-fn reasoning_injection(thinking: &str, mapping: &str) -> crate::reasoning::ReasoningInjection {
-    let injection = crate::reasoning::build_injection(thinking, mapping);
+/// 计算推理注入决策（按档读取 model.reasoningMaps，见 reasoning.rs）
+fn reasoning_injection(model: &Value, thinking: &str) -> crate::reasoning::ReasoningInjection {
+    let injection = crate::reasoning::build_injection(model, thinking);
     for warning in &injection.warnings {
         eprintln!("[reasoning] {warning}");
+    }
+    // 归一结果与请求档位不同但仍无 warning 的情况（例如无档位表的旧映射）也留一条痕
+    let requested = thinking.trim();
+    if !requested.is_empty()
+        && injection.level != requested
+        && injection.warnings.is_empty()
+    {
+        eprintln!(
+            "[reasoning] 请求档位「{requested}」已归一到「{}」",
+            injection.level
+        );
     }
     injection
 }
@@ -925,22 +934,12 @@ pub struct AuxModelOutput {
     pub usage: AuxUsage,
 }
 
-/// 辅助请求的推理注入参数（默认空 = 不注入；标题 sidecar 用于显式关闭思考）。
-/// 走与主循环同一套 `reasoning_injection`，保证双协议 / 统一映射口径一致：
-/// 标题请求把「关闭字段」当作统一映射原文传入（档位名用 `title`，不命中无思考档）。
-#[derive(Debug)]
+/// 辅助请求的推理注入参数（默认空 = 不注入）。
+/// 档位由调用方从模型档位表选出（优先无思考档，其次最低档），
+/// 映射仍从 model.reasoningMaps 按档读取，与主循环同一套注入逻辑。
+#[derive(Debug, Default)]
 pub struct AuxReasoning {
     pub thinking: String,
-    pub mapping: String,
-}
-
-impl Default for AuxReasoning {
-    fn default() -> Self {
-        Self {
-            thinking: String::new(),
-            mapping: String::new(),
-        }
-    }
 }
 
 /// 发起一次辅助模型请求：复用主循环的流式通道（双协议 / SSE 聚合 / 签名重试），
@@ -978,7 +977,6 @@ pub async fn aux_model_request(
         ],
         tools: Vec::new(),
         thinking: reasoning.thinking,
-        reasoning_mapping: reasoning.mapping,
     };
     let on_event = |_event: StepStreamEvent| {};
     let step = tokio::time::timeout(
@@ -1051,7 +1049,7 @@ async fn stream_attempt(
         .unwrap_or("")
         .to_string();
 
-    let injection = reasoning_injection(&request.thinking, &request.reasoning_mapping);
+    let injection = reasoning_injection(&request.model, &request.thinking);
     // 输出上限：未配置时按 64K 兜底（智能配置默认口径）；
     // Anthropic 硬约束：budget_tokens 必须 < max_tokens，偏小时抬到预算 + 1024
     let max_tokens = crate::reasoning::anthropic_max_tokens_with_budget(
@@ -2449,7 +2447,6 @@ mod tests {
             }],
             tools: Vec::new(),
             thinking: String::new(),
-            reasoning_mapping: String::new(),
         }
     }
 

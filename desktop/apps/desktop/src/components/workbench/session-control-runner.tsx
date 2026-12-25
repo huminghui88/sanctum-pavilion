@@ -152,7 +152,7 @@ export function SessionControlRunner({ children }: { children: React.ReactNode }
 
   /** 解析目标会话的模型 / 推理档位 / 工作区（会话记录优先，composer 回退） */
   const resolveTarget = React.useCallback(
-    (session: Session, prompt: string): ResolvedTarget | null => {
+    (session: Session): ResolvedTarget | null => {
       const { workbench: wb } = latestRef.current
       const prefs = loadComposerPrefs()
       const wantedModelId = session.modelId ?? prefs.modelId ?? null
@@ -173,8 +173,7 @@ export function SessionControlRunner({ children }: { children: React.ReactNode }
       const storedThinking = session.modelId ? session.thinking ?? "" : prefs.thinking ?? ""
       const thinking = resolveAutomationThinking(
         picked.model.reasoningLevels,
-        storedThinking,
-        prompt
+        storedThinking
       )
       const project: Project | null =
         wb.projects.find((item) => item.id === session.projectId) ?? null
@@ -201,7 +200,7 @@ export function SessionControlRunner({ children }: { children: React.ReactNode }
         record.finishedAt = Date.now()
         return
       }
-      const resolved = resolveTarget(target, record.prompt)
+      const resolved = resolveTarget(target)
       if (!resolved) {
         record.status = "failed"
         record.reason = "目标会话没有可用模型（供应商已停用或模型已删除）"
@@ -297,7 +296,6 @@ export function SessionControlRunner({ children }: { children: React.ReactNode }
             provider,
             model,
             thinking,
-            reasoningMapping: model.reasoningMapping,
             turns,
             skills,
             todos: [],
@@ -585,7 +583,7 @@ export function SessionControlRunner({ children }: { children: React.ReactNode }
           `目标会话 ${targetSessionId} 已归档；先让用户取消归档再投递`
         )
       }
-      if (!resolveTarget(target, prompt)) {
+      if (!resolveTarget(target)) {
         throw new Error(
           "目标会话没有可用模型（供应商已停用或模型已删除）；请先在设置 → 模型启用生成类模型"
         )
