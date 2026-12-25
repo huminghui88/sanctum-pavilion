@@ -14,6 +14,7 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::context::ContextualConfig;
 use crate::error::{AppError, AppResult};
 use crate::fts::{FtsDoc, FtsIndex};
 use crate::ingest;
@@ -120,26 +121,152 @@ pub fn find_model<'a>(
 /// 复用（数字字面量 1.4 此前被拆成散词、标题短语缺失等），按库里启用切片
 /// 全量重建一次——无需用户重新导入文档
 pub fn ensure_index_version(conn: &Connection, fts: &mut FtsIndex) -> AppResult<()> {
-    if crate::db::kv_get(conn, "fts-index-version")?.as_deref() == Some(crate::fts::INDEX_VERSION) {
+    let version_ok =
+        crate::db::kv_get(conn, "fts-index-version")?.as_deref() == Some(crate::fts::INDEX_VERSION);
+    // schema 变更导致目录被重建时即便版本号相同也必须回填（空索引无法检索）。
+    if version_ok && !fts.was_recreated() {
         return Ok(());
     }
     rebuild_index_now(conn, fts)
+}
+
+/* ============ 统一索引文本构造（检索增强 §4.4） ============ */
+
+/// 纯装配：由已读出的行数据组装 FTS 文档。doc_name 恒写入（来源信息参与检索）；
+/// context（所属分段的上下文卡）按 `use_cards` 门控——off / shadow 模式不参与检索。
+/// 全部 FTS 写入点（重建 / 导入重处理 / 启停 / 改名刷新）都必须经此装配，
+/// 防止新增字段后某处漏写。
+fn assemble_fts_doc(
+    chunk_id: &str,
+    doc_id: &str,
+    title: &str,
+    content: &str,
+    doc_name: &str,
+    context_card: Option<String>,
+    use_cards: bool,
+) -> FtsDoc {
+    FtsDoc {
+        chunk_id: chunk_id.to_string(),
+        doc_id: doc_id.to_string(),
+        title: title.to_string(),
+        content: content.to_string(),
+        doc_name: doc_name.to_string(),
+        context: match (context_card, use_cards) {
+            (Some(card), true) => card,
+            _ => String::new(),
+        },
+    }
+}
+
+/// 单切片装配（带查库）：切片启停 / 改名刷新等零散写入点使用；
+/// 批量写入点（重建 / 导入）用 JOIN 一次读出后走 [`assemble_fts_doc`]。
+fn make_fts_doc(
+    conn: &Connection,
+    config: &ContextualConfig,
+    chunk_id: &str,
+    chunk: &ChunkRow,
+) -> FtsDoc {
+    let doc_name: String = conn
+        .query_row(
+            "SELECT name FROM doc_nodes WHERE id = ?1",
+            params![chunk.doc_id],
+            |row| row.get(0),
+        )
+        .unwrap_or_default();
+    let context_card: Option<String> = match &chunk.segment_id {
+        Some(segment_id) => conn
+            .query_row(
+                "SELECT context_text FROM doc_segments WHERE id = ?1",
+                params![segment_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .ok()
+            .flatten(),
+        None => None,
+    };
+    assemble_fts_doc(
+        chunk_id,
+        &chunk.doc_id,
+        &chunk.title,
+        &chunk.content,
+        &doc_name,
+        context_card,
+        config.use_in_keyword_index(),
+    )
+}
+
+/// 统一嵌入文本构造器（替代 embed_doc 内联的「标题 + 正文」）：
+/// 文档名 + 章节路径 + 上下文卡 + 子切片正文。卡片缺失时回退现有
+/// 「标题 + 正文」口径（字节级不变——嵌入分布不漂移，相关性门槛无需重标定）。
+/// 向量仍按子切片逐条生成；卡片与文档名是同段所有子切片的公共前缀
+/// （卡片 ≤400 字，前缀不会过长而放大 token）。
+pub fn build_embedding_text(
+    doc_name: &str,
+    title: &str,
+    context: Option<&str>,
+    content: &str,
+) -> String {
+    match context.map(str::trim).filter(|card| !card.is_empty()) {
+        Some(card) => format!("{doc_name}\n{title}\n{card}\n{content}"),
+        None => format!("{title}\n{content}"),
+    }
+}
+
+/// 嵌入所需的上下文（锁库一次读出，随后的向量化无锁）：
+/// (文档名, 分段 seq → 上下文卡)。卡片仅在配置 on 且已生成时返回。
+pub fn load_embed_context(
+    conn: &Connection,
+    doc_id: &str,
+) -> AppResult<(String, HashMap<usize, String>)> {
+    let config = ContextualConfig::load(conn);
+    let doc_name: String = conn
+        .query_row(
+            "SELECT name FROM doc_nodes WHERE id = ?1",
+            params![doc_id],
+            |row| row.get(0),
+        )
+        .unwrap_or_default();
+    let mut cards = HashMap::new();
+    if config.use_in_embedding() {
+        let mut stmt = conn.prepare(
+            "SELECT seq, context_text FROM doc_segments
+             WHERE doc_id = ?1 AND enabled = 1
+               AND context_text IS NOT NULL AND context_text != ''",
+        )?;
+        let rows = stmt.query_map(params![doc_id], |row| {
+            Ok((row.get::<_, i64>(0)? as usize, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (seq, card) = row?;
+            cards.insert(seq, card);
+        }
+    }
+    Ok((doc_name, cards))
 }
 
 /// 无条件按库里启用切片全量重建全文索引，并写入版本标记。
 /// 迁移到新存储根后 cache/tantivy 为空，但库里版本标记仍是最新——若不强制重建，
 /// 检索会对着空索引返回空结果，故启动消费迁移标记时走这里。
 pub fn rebuild_index_now(conn: &Connection, fts: &mut FtsIndex) -> AppResult<()> {
+    // 文档名 JOIN doc_nodes；上下文卡 JOIN doc_segments（门控在 assemble 统一执行）
+    let config = ContextualConfig::load(conn);
     let mut stmt = conn.prepare(
-        "SELECT id, doc_id, title, content FROM doc_chunks WHERE enabled = 1",
+        "SELECT c.id, c.doc_id, c.title, c.content, COALESCE(n.name, ''), s.context_text
+         FROM doc_chunks c
+         LEFT JOIN doc_nodes n ON n.id = c.doc_id
+         LEFT JOIN doc_segments s ON s.id = c.segment_id
+         WHERE c.enabled = 1",
     )?;
     let rows = stmt.query_map(params![], |row| {
-        Ok(FtsDoc {
-            chunk_id: row.get(0)?,
-            doc_id: row.get(1)?,
-            title: row.get(2)?,
-            content: row.get(3)?,
-        })
+        Ok(assemble_fts_doc(
+            &row.get::<_, String>(0)?,
+            &row.get::<_, String>(1)?,
+            &row.get::<_, String>(2)?,
+            &row.get::<_, String>(3)?,
+            &row.get::<_, String>(4)?,
+            row.get::<_, Option<String>>(5)?,
+            config.use_in_keyword_index(),
+        ))
     })?;
     let mut docs: Vec<FtsDoc> = Vec::new();
     for row in rows {
@@ -219,6 +346,8 @@ pub(crate) struct Candidate {
     doc_name: String,
     title: String,
     content: String,
+    /// 所属分段的上下文卡（仅用于重排送审；空串 = 未启用或未生成）
+    context: String,
     tokens: usize,
     fused_score: f32,
     /// 有效查询词覆盖率（0~1）：用于相关性判定与展示
@@ -423,17 +552,21 @@ struct SegmentRow {
     title: String,
     content: String,
     tokens: usize,
+    /// 上下文卡（仅用于重排送审文本；不进入注入正文——卡片是检索辅助，
+    /// 不是答案内容）
+    context: String,
 }
 
 fn load_segment(conn: &Connection, segment_id: &str) -> AppResult<Option<SegmentRow>> {
     let mut stmt =
-        conn.prepare("SELECT title, content, tokens FROM doc_segments WHERE id = ?1")?;
+        conn.prepare("SELECT title, content, tokens, COALESCE(context_text, '') FROM doc_segments WHERE id = ?1")?;
     let mut rows = stmt.query(params![segment_id])?;
     match rows.next()? {
         Some(row) => Ok(Some(SegmentRow {
             title: row.get(0)?,
             content: row.get(1)?,
             tokens: row.get::<_, i64>(2)? as usize,
+            context: row.get(3)?,
         })),
         None => Ok(None),
     }
@@ -448,6 +581,8 @@ pub fn search_execute(
     input: &SearchInput,
     query_vectors: &HashMap<String, Vec<f32>>,
 ) -> AppResult<Vec<CandidateBatch>> {
+    // 重排送审是否携带上下文卡（配置门控一次读出；卡片不改变融合与红线逻辑）
+    let use_cards_in_rerank = ContextualConfig::load(conn).use_in_rerank();
     let mut batches: Vec<CandidateBatch> = Vec::new();
     for plan in plans {
         // —— 全文通道 ——
@@ -508,12 +643,16 @@ pub fn search_execute(
             let mut title = chunk.title;
             let mut content = chunk.content;
             let mut tokens = chunk.tokens;
+            let mut context = String::new();
             let segment_id = chunk.segment_id.clone();
             if let Some(seg_id) = &segment_id {
                 if let Some(segment) = load_segment(conn, seg_id)? {
                     title = segment.title;
                     content = segment.content;
                     tokens = segment.tokens;
+                    if use_cards_in_rerank {
+                        context = segment.context;
+                    }
                 }
             }
             // 相关性信号：分段标题 + 正文（小写归一）中的有效词覆盖率、标题短语命中
@@ -549,6 +688,7 @@ pub fn search_execute(
                 doc_name: plan.doc_names.get(&doc_id).cloned().unwrap_or_default(),
                 doc_id,
                 title,
+                context,
                 content,
                 tokens,
                 fused_score,
@@ -607,12 +747,19 @@ pub async fn search_rerank(
         let Some((provider, model)) = find_model(providers, model_id, false, None) else {
             continue;
         };
-        // 重排输入带分段标题（问题意图常直接命中标题，如「1.4 范围与边界 · 1.4.2 不涵盖范围」）
+        // 重排输入带分段标题（问题意图常直接命中标题，如「1.4 范围与边界 · 1.4.2 不涵盖范围」）；
+        // 有上下文卡时送审文本升级为「文档名 + 标题 + 卡片 + 正文」（§4.5）：
+        // 重排模型同样需要来源与主题语义；无卡片时保持旧口径不变
         let documents: Vec<String> = batch
             .items
             .iter()
-            .map(|c| format!("{}
-{}", c.title, c.content))
+            .map(|c| {
+                if c.context.is_empty() {
+                    format!("{}\n{}", c.title, c.content)
+                } else {
+                    format!("{}\n{}\n{}\n{}", c.doc_name, c.title, c.context, c.content)
+                }
+            })
             .collect();
         if let Ok(hits) =
             net::rerank_documents(client, provider, model, query, &documents, batch.items.len())
@@ -792,12 +939,33 @@ pub fn save_config(
         conn.execute("DELETE FROM doc_nodes WHERE id = ?1", params![folder])?;
     }
 
-    // 4) 节点 upsert
+    // 4) 节点 upsert（检测文档改名：doc_name 已入全文索引，改名需刷新该文档
+    //    全部切片的索引条目；上下文卡的输入指纹含文档名，补偿任务会自动重刷）
+    let mut renamed_docs: Vec<String> = Vec::new();
     for node in &payload.doc_nodes {
+        if node_kind(node) == "file" {
+            let old_name: Option<String> = conn
+                .query_row(
+                    "SELECT name FROM doc_nodes WHERE id = ?1",
+                    params![node_id(node)],
+                    |row| row.get(0),
+                )
+                .ok();
+            let new_name = node.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(old) = old_name {
+                if old != new_name && !renamed_docs.contains(&node_id(node)) {
+                    renamed_docs.push(node_id(node));
+                }
+            }
+        }
         insert_doc_node(conn, node)?;
     }
+    if !renamed_docs.is_empty() {
+        refresh_docs_fts(conn, fts, &renamed_docs)?;
+    }
 
-    // 5) 切片启用状态同步（差异处更新索引）
+    // 5) 切片启用状态同步（差异处更新索引；统一走 make_fts_doc 装配）
+    let config = ContextualConfig::load(conn);
     for flag in &payload.chunk_flags {
         let enabled_now: Option<i64> = conn
             .query_row("SELECT enabled FROM doc_chunks WHERE id = ?1", params![flag.id], |row| {
@@ -814,12 +982,7 @@ pub fn save_config(
         )?;
         if flag.enabled {
             if let Some(chunk) = load_chunk(conn, &flag.id)? {
-                fts.upsert_chunks(&[FtsDoc {
-                    chunk_id: flag.id.clone(),
-                    doc_id: chunk.doc_id,
-                    title: chunk.title,
-                    content: chunk.content,
-                }])?;
+                fts.upsert_chunks(&[make_fts_doc(conn, &config, &flag.id, &chunk)])?;
             }
         } else {
             fts.delete_chunks(&[flag.id.clone()])?;
@@ -948,6 +1111,46 @@ fn delete_docs_cascade(
     }
     vectors.delete_chunks(conn, &all_chunks)?;
     fts.delete_chunks(&all_chunks)?;
+    Ok(())
+}
+
+/// 文档改名后刷新其全部启用切片的全文索引条目（doc_name 字段即时更新；
+/// 向量侧内嵌的旧文档名接受异步延迟——卡片重刷后重处理才一致，
+/// 本地单用户场景下 FTS 先行已覆盖「按文档名提问」的主要路径）
+fn refresh_docs_fts(
+    conn: &Connection,
+    fts: &mut FtsIndex,
+    doc_ids: &[String],
+) -> AppResult<()> {
+    let config = ContextualConfig::load(conn);
+    for doc_id in doc_ids {
+        let mut stmt = conn.prepare(
+            "SELECT c.id, c.doc_id, c.title, c.content, c.segment_id,
+                    COALESCE(n.name, ''), s.context_text
+             FROM doc_chunks c
+             LEFT JOIN doc_nodes n ON n.id = c.doc_id
+             LEFT JOIN doc_segments s ON s.id = c.segment_id
+             WHERE c.doc_id = ?1 AND c.enabled = 1",
+        )?;
+        let rows = stmt.query_map(params![doc_id], |row| {
+            Ok(assemble_fts_doc(
+                &row.get::<_, String>(0)?,
+                &row.get::<_, String>(1)?,
+                &row.get::<_, String>(2)?,
+                &row.get::<_, String>(3)?,
+                &row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                config.use_in_keyword_index(),
+            ))
+        })?;
+        let mut docs: Vec<FtsDoc> = Vec::new();
+        for row in rows {
+            docs.push(row?);
+        }
+        if !docs.is_empty() {
+            fts.upsert_chunks(&docs)?;
+        }
+    }
     Ok(())
 }
 
@@ -1831,6 +2034,31 @@ fn write_doc_segments_once(
         let rows = stmt.query_map(params![doc_id], |row| row.get::<_, String>(0))?;
         rows.filter_map(Result::ok).collect()
     };
+    // 上下文卡跨版本复用：删除前先收走旧卡（hash → 卡片文本 + 生成器版本），
+    // 新分段按当前输入重算 hash，一致则直接继承旧卡（不再等补偿任务重生成）。
+    // 卡片输入含文档名：改名后 hash 必然失配 → 自动重刷，不会错拿旧名卡片。
+    let old_cards: HashMap<String, (String, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT context_hash, context_text, COALESCE(context_prompt_version, '')
+             FROM doc_segments
+             WHERE doc_id = ?1 AND context_status = 1
+               AND context_text IS NOT NULL AND context_text != ''
+               AND context_hash IS NOT NULL",
+        )?;
+        let rows = stmt.query_map(params![doc_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (hash, text, version) = row?;
+            map.insert(hash, (text, version));
+        }
+        map
+    };
     conn.execute("DELETE FROM doc_chunks WHERE doc_id = ?1", params![doc_id])?;
     conn.execute("DELETE FROM doc_segments WHERE doc_id = ?1", params![doc_id])?;
     if !old_chunk_ids.is_empty() {
@@ -1840,21 +2068,56 @@ fn write_doc_segments_once(
             .delete_chunks(conn, &old_chunk_ids)
             .map_err(|e| AppError::Index(format!("清理旧向量索引失败：{e}")))?;
     }
+    let config = ContextualConfig::load(conn);
+    let doc_name: String = conn
+        .query_row(
+            "SELECT name FROM doc_nodes WHERE id = ?1",
+            params![doc_id],
+            |row| row.get(0),
+        )
+        .unwrap_or_default();
 
     // 写入新分段与子切片
     let mut fts_docs: Vec<FtsDoc> = Vec::new();
-    for segment in segments {
+    for (index, segment) in segments.iter().enumerate() {
         let segment_id = format!("{doc_id}-seg-{}", segment.seq);
+        // 邻块标题（同文档内前后一段；与补偿任务的扫描口径一致）
+        let prev_title = index
+            .checked_sub(1)
+            .and_then(|i| segments.get(i))
+            .map(|prev| prev.title.as_str())
+            .unwrap_or("");
+        let next_title = segments
+            .get(index + 1)
+            .map(|next| next.title.as_str())
+            .unwrap_or("");
+        let hash = crate::context::card_hash(&crate::context::CardInput {
+            doc_name: &doc_name,
+            segment_title: &segment.title,
+            segment_content: &segment.content,
+            prev_title,
+            next_title,
+        });
+        let carried = old_cards.get(&hash);
+        let (context_text, prompt_version, context_status) = match carried {
+            Some((text, version)) => (Some(text.as_str()), Some(version.as_str()), 1),
+            None => (None, None, 0),
+        };
         conn.execute(
-            "INSERT INTO doc_segments (id, doc_id, seq, title, content, tokens, enabled)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
+            "INSERT INTO doc_segments (id, doc_id, seq, title, content, tokens, enabled,
+                context_text, context_hash, context_prompt_version, context_status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?10)",
             params![
                 segment_id,
                 doc_id,
                 segment.seq as i64,
                 segment.title,
                 segment.content,
-                segment.tokens as i64
+                segment.tokens as i64,
+                context_text,
+                hash,
+                prompt_version,
+                context_status,
             ],
         )?;
         for chunk in &segment.children {
@@ -1872,12 +2135,15 @@ fn write_doc_segments_once(
                     segment_id
                 ],
             )?;
-            fts_docs.push(FtsDoc {
-                chunk_id,
-                doc_id: doc_id.to_string(),
-                title: chunk.title.clone(),
-                content: chunk.content.clone(),
-            });
+            fts_docs.push(assemble_fts_doc(
+                &chunk_id,
+                doc_id,
+                &chunk.title,
+                &chunk.content,
+                &doc_name,
+                carried.map(|(text, _)| text.clone()),
+                config.use_in_keyword_index(),
+            ));
         }
     }
     fts.upsert_chunks(&fts_docs)
@@ -1944,20 +2210,25 @@ pub fn load_doc_segments(
 }
 
 /// 阶段五（无锁，async）：按 embedding 模型分批向量化。
-/// 返回 (model_id, pairs)（无 embedding 配置或全部失败时返回 None）。
+/// `doc_name` / `cards`（分段 seq → 上下文卡）由调用方锁库一次读出
+/// （[`load_embed_context`]）；卡片按配置门控，缺失的分段回退旧口径
+/// 「标题 + 正文」。返回 (model_id, pairs)（无 embedding 配置或全部失败时返回 None）。
 pub async fn embed_doc(
     client: &reqwest::Client,
     job: &DocJob,
     segments: &[ingest::SegmentChunk],
+    doc_name: &str,
+    cards: &HashMap<usize, String>,
 ) -> Option<DocEmbeddings> {
     let (model_id, provider, model, max_batch) = job.embedding.as_ref()?;
     let items: Vec<(String, String)> = segments
         .iter()
         .flat_map(|segment| {
+            let card = cards.get(&segment.seq).map(String::as_str);
             segment.children.iter().map(move |chunk| {
                 (
                     format!("{}-chunk-{}", job.doc_id, chunk.seq),
-                    format!("{}\n{}", chunk.title, chunk.content),
+                    build_embedding_text(doc_name, &chunk.title, card, &chunk.content),
                 )
             })
         })
@@ -2670,6 +2941,8 @@ mod tests {
                     doc_id: "d1".into(),
                     title: title.into(),
                     content: chunk_content.into(),
+                    doc_name: String::new(),
+                    context: String::new(),
                 });
             }
         }
@@ -2692,6 +2965,8 @@ mod tests {
                 doc_id: "d1".into(),
                 title: title.into(),
                 content: content.into(),
+                doc_name: String::new(),
+                context: String::new(),
             });
         }
         fts.upsert_chunks(&fts_docs).unwrap();
@@ -2826,6 +3101,8 @@ mod tests {
                     doc_id: "d1".into(),
                     title: title.into(),
                     content: chunk_content.into(),
+                    doc_name: String::new(),
+                    context: String::new(),
                 });
             }
         }
@@ -2946,6 +3223,8 @@ mod tests {
                 doc_id: "d1".into(),
                 title: "记录表单格式".into(),
                 content: "设计说明：表单总标题黑体。填写说明：判定方式允许设置是/否、合格/不合格。".into(),
+                doc_name: String::new(),
+                context: String::new(),
             },
         ];
         // d2：权限文档（只在正文里偶然提到「记录」「格式」）
@@ -2966,6 +3245,8 @@ mod tests {
             doc_id: "d2".into(),
             title: "第 2 章 现状分析 · 2.1 认证体系现状".into(),
             content: "登录日志记录审计信息；接口返回统一格式。权限判定全部在服务端完成。".into(),
+            doc_name: String::new(),
+            context: String::new(),
         });
         fts.upsert_chunks(&fts_docs).unwrap();
         // 向量通道关闭（不注入查询向量）→ 只靠词法 + 相关性门槛
@@ -3121,5 +3402,170 @@ mod tests {
         }
         let runs = load_process_runs(&db.lock(), "doc-4").expect("查询历史");
         assert_eq!(runs.len(), RUNS_KEPT_PER_DOC as usize);
+    }
+
+    #[test]
+    fn build_embedding_text_upgrades_with_card_and_falls_back_without() {
+        // 统一嵌入文本构造（§4.4.1）：有卡片 = 文档名 + 标题 + 卡片 + 正文；
+        // 无卡片（未启用 / 未生成）= 旧口径「标题 + 正文」，字节级不变——
+        // 嵌入分布不漂移，VECTOR_SIMILARITY_FLOOR 无需立即重标定
+        assert_eq!(
+            build_embedding_text("样本.md", "安装", None, "下载后解压"),
+            "安装\n下载后解压"
+        );
+        assert_eq!(
+            build_embedding_text("样本.md", "安装", Some("  "), "下载后解压"),
+            "安装\n下载后解压",
+            "空白卡片按缺失回退"
+        );
+        assert_eq!(
+            build_embedding_text("样本.md", "安装", Some("出自《样本.md》第一章，描述安装步骤。"), "下载后解压"),
+            "样本.md\n安装\n出自《样本.md》第一章，描述安装步骤。\n下载后解压"
+        );
+    }
+
+    #[test]
+    fn write_doc_segments_carries_context_cards_by_hash() {
+        // 上下文卡跨版本复用（§4.3 缓存）：重新处理（重复落库）时，输入指纹
+        // 未变的分段直接继承旧卡（status=1，不等补偿任务）；正文变化的分段
+        // 置 status=0 重新入队。on 模式下卡片的独有词必须能经 FTS context
+        // 字段命中子切片。
+        let conn = test_db();
+        insert_doc_row(&conn, "d1");
+        crate::db::kv_set(
+            &conn,
+            crate::context::CONTEXTUAL_KV_KEY,
+            Some(&serde_json::to_string(&json!({
+                "enabled": true, "mode": "on",
+                "useInEmbedding": true, "useInKeywordIndex": true, "useInRerank": true
+            }))
+            .unwrap()),
+        )
+        .unwrap();
+        let fts_dir = temp_dir("card-fts");
+        let vectors_dir = temp_dir("card-vecs");
+        let mut fts = FtsIndex::open(&fts_dir).expect("打开 FTS");
+        let mut vectors = VectorStore::new(vectors_dir.clone());
+
+        let segments = sample_doc();
+        write_doc_segments(&conn, &mut fts, &mut vectors, "d1", &segments).expect("首轮落库");
+
+        // 模拟补偿任务已生成分段 1 的卡片（按当前输入算出指纹）
+        let hash = crate::context::card_hash(&crate::context::CardInput {
+            doc_name: "样本.md",
+            segment_title: &segments[0].title,
+            segment_content: &segments[0].content,
+            prev_title: "",
+            next_title: &segments[1].title,
+        });
+        conn.execute(
+            "UPDATE doc_segments SET context_text = ?1, context_hash = ?2,
+                context_prompt_version = 'v1', context_status = 1
+             WHERE id = 'd1-seg-1'",
+            params!["出自《样本.md》第一章，描述安装步骤与解压要求。关键实体：安装包。", &hash],
+        )
+        .unwrap();
+
+        // 重写同内容（重新处理）：分段 1 继承卡片，分段 2 仍待生成
+        write_doc_segments(&conn, &mut fts, &mut vectors, "d1", &segments).expect("重复落库");
+        let (text, status): (String, i64) = conn
+            .query_row(
+                "SELECT context_text, context_status FROM doc_segments WHERE id = 'd1-seg-1'",
+                params![],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, 1, "指纹未变应继承旧卡");
+        assert!(text.contains("关键实体：安装包"), "{text}");
+        let status2: i64 = conn
+            .query_row(
+                "SELECT context_status FROM doc_segments WHERE id = 'd1-seg-2'",
+                params![],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(status2, 0, "无旧卡的分段应回到待生成");
+
+        // FTS context 字段：卡片独有词「安装包」命中该分段的子切片
+        let allow: Vec<String> = conn
+            .prepare("SELECT id FROM doc_chunks WHERE doc_id = 'd1' AND enabled = 1")
+            .unwrap()
+            .query_map(params![], |r| r.get::<_, String>(0))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        let hits = fts.search("安装包", &allow, 5).unwrap();
+        assert!(
+            hits.iter().any(|(id, _)| id == "d1-chunk-1" || id == "d1-chunk-2"),
+            "卡片独有词应经 context 字段召回，实际 {hits:?}"
+        );
+
+        // 正文变化 → 指纹失配 → 卡片失效回到待生成（不拿旧内容卡片污染新内容）
+        let mut edited = segments.clone();
+        edited[0].content = "安装全文：新版改为在线安装器，不再需要解压。".to_string();
+        edited[0].children[0].content = "新版改为在线安装器".to_string();
+        write_doc_segments(&conn, &mut fts, &mut vectors, "d1", &edited).expect("变更后落库");
+        let status: i64 = conn
+            .query_row(
+                "SELECT context_status FROM doc_segments WHERE id = 'd1-seg-1'",
+                params![],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, 0, "正文变化后旧卡必须失效");
+
+        let _ = std::fs::remove_dir_all(&fts_dir);
+        let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+
+    #[test]
+    fn save_config_rename_refreshes_fts_doc_name() {
+        // 生命周期（§4.7）：文档改名后 FTS 的 doc_name 字段即时刷新——
+        // 按新文档名提问立即可检；旧名不再命中
+        let conn = test_db();
+        insert_doc_row(&conn, "d1");
+        let fts_dir = temp_dir("rename-fts");
+        let vectors_dir = temp_dir("rename-vecs");
+        let mut fts = FtsIndex::open(&fts_dir).expect("打开 FTS");
+        let mut vectors = VectorStore::new(vectors_dir.clone());
+        let segments = sample_doc();
+        write_doc_segments(&conn, &mut fts, &mut vectors, "d1", &segments).expect("落库");
+
+        // 改名（前端镜像回写：同一节点 id，name 变化）
+        let renamed = json!({
+            "id": "d1", "kind": "file", "name": "部署手册.md",
+            "parentId": "root", "status": "ready", "createdAt": 0
+        });
+        let payload = KbConfigPayload {
+            bases: Vec::new(),
+            chunk_policies: Vec::new(),
+            recall_policies: Vec::new(),
+            doc_nodes: vec![renamed],
+            doc_models: None,
+            chunk_flags: Vec::new(),
+            segment_flags: Vec::new(),
+        };
+        save_config(&conn, &mut fts, &mut vectors, &payload).expect("保存配置");
+
+        let allow: Vec<String> = conn
+            .prepare("SELECT id FROM doc_chunks WHERE doc_id = 'd1' AND enabled = 1")
+            .unwrap()
+            .query_map(params![], |r| r.get::<_, String>(0))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        let hits = fts.search("部署手册", &allow, 5).unwrap();
+        assert!(
+            !hits.is_empty(),
+            "新文档名应经 doc_name 字段命中，实际 {hits:?}"
+        );
+        let hits_old = fts.search("样本", &allow, 5).unwrap();
+        assert!(
+            hits_old.is_empty(),
+            "旧文档名不应再命中（doc_name 已刷新），实际 {hits_old:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&fts_dir);
+        let _ = std::fs::remove_dir_all(&vectors_dir);
     }
 }

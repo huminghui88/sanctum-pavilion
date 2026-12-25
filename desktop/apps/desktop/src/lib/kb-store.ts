@@ -283,6 +283,15 @@ export async function bootKb(): Promise<void> {
   }
 }
 
+/** 幂等启动：知识域不再门禁进工作台（后台并行装载），StrictMode 双跑时
+ *  也不能重复拉一遍分段 / 切片正文。 */
+let bootKbPromise: Promise<void> | null = null
+
+export function bootKbOnce(): Promise<void> {
+  bootKbPromise ??= bootKb()
+  return bootKbPromise
+}
+
 /* ============ React 绑定 ============ */
 
 /** 订阅知识域状态（useSyncExternalStore 语义） */

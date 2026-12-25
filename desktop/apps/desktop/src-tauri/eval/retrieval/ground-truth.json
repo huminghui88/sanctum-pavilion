@@ -1,0 +1,40 @@
+{
+  "comment": "检索评测集（检索增强方案 §5.2 最小设施）。relevantTitles 按分段标题末段标注（harness 以包含匹配解析为分段 id）；relevantSegments 可直接标注分段 id（真实语料、切片策略固定时）。relevantSegments 与 relevantTitles 均为空的用例为负例（相关性红线：期望零命中）。评测基线与上下文卡对比：在 fangcun-kb-contextual off / on 两种配置下各跑一轮，对比 Recall@K / MRR / 失败率。",
+  "cases": [
+    {
+      "query": "报销流程需要哪些材料",
+      "kind": "章节定位",
+      "relevantTitles": ["报销流程"]
+    },
+    {
+      "query": "住宿标准是每晚多少钱",
+      "kind": "章节定位",
+      "relevantTitles": ["住宿标准"]
+    },
+    {
+      "query": "原文里不涵盖哪些范围",
+      "kind": "章节定位",
+      "relevantTitles": ["不涵盖范围"]
+    },
+    {
+      "query": "维保合同服务期限到什么时候",
+      "kind": "文档定位",
+      "relevantTitles": ["服务期限与费用"]
+    },
+    {
+      "query": "维保故障响应时效是多久",
+      "kind": "语义改写",
+      "relevantTitles": ["响应时效"]
+    },
+    {
+      "query": "什么是慢阻肺",
+      "kind": "无关查询（红线）",
+      "relevantTitles": []
+    },
+    {
+      "query": "公司年报什么时候发布",
+      "kind": "无关查询（红线）",
+      "relevantTitles": []
+    }
+  ]
+}

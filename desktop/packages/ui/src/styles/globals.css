@@ -122,23 +122,25 @@
 }
 
 /* ============ 明亮 · 宣纸 ============ */
+/* 背景、表面、文字与状态色采用原「纯色」配色的中性基座：纯白底、灰阶分层、
+   中性文字；不随个性化配色变化，配色只决定按钮、图标等组件的强调色。 */
 
 :root {
     color-scheme: light;
 
     /* 表面 */
-    --bg: #efeae1;
-    --surface-1: #f6f2ea;
-    --surface-2: #fdfaf4;
-    --surface-3: #fffdf8;
-    --surface-sunken: #f3eee5;
-    --overlay-bg: color-mix(in srgb, var(--surface-3) 90%, transparent);
+    --bg: #ffffff;
+    --surface-1: #f7f7f7;
+    --surface-2: #ffffff;
+    --surface-3: #ffffff;
+    --surface-sunken: #f2f2f2;
+    --overlay-bg: color-mix(in srgb, var(--surface-3) 92%, transparent);
 
     /* 文字 */
-    --text-1: #231f1b;
-    --text-2: #5a534b;
-    --text-3: #6c645a;
-    --text-placeholder: #8a8175;
+    --text-1: #111111;
+    --text-2: #565656;
+    --text-3: #6b6b6b;
+    --text-placeholder: #8b8b8b;
 
     /* 朱砂 */
     --accent: #b5371a;
@@ -147,10 +149,10 @@
     --on-accent: #fff6ee;
 
     /* 状态色 */
-    --status-success: #1b6f4d;
-    --status-warning: #8a5900;
-    --status-danger: #b81f3d;
-    --status-info: #1f6396;
+    --status-success: #126b45;
+    --status-warning: #7d5200;
+    --status-danger: #b31b38;
+    --status-info: #1a5f96;
     --danger-fill: #a8183a;
     --danger-hover: #b2203f;
 
@@ -169,29 +171,29 @@
     --chart-6: #8c3f6e;
 
     /* 边框与交互底色 */
-    --border: rgba(35, 31, 27, 0.11);
-    --border-strong: rgba(35, 31, 27, 0.22);
-    --surface-hover: rgba(35, 31, 27, 0.06);
-    --surface-selected: rgba(35, 31, 27, 0.09);
-    --surface-selected-hover: rgba(35, 31, 27, 0.13);
-    --surface-tint: rgba(35, 31, 27, 0.045);
-    --inset-shadow: rgba(35, 31, 27, 0.08);
-    --scrim: rgba(35, 31, 27, 0.42);
+    --border: rgba(0, 0, 0, 0.11);
+    --border-strong: rgba(0, 0, 0, 0.22);
+    --surface-hover: rgba(0, 0, 0, 0.06);
+    --surface-selected: rgba(0, 0, 0, 0.09);
+    --surface-selected-hover: rgba(0, 0, 0, 0.13);
+    --surface-tint: rgba(0, 0, 0, 0.045);
+    --inset-shadow: rgba(0, 0, 0, 0.08);
+    --scrim: rgba(0, 0, 0, 0.42);
 
     /* 投影 */
-    --shadow-card: 0 1px 2px rgba(60, 48, 36, 0.06),
-        0 8px 24px rgba(60, 48, 36, 0.08);
-    --shadow-overlay: 0 2px 8px rgba(60, 48, 36, 0.1),
-        0 16px 48px rgba(60, 48, 36, 0.2);
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.06),
+        0 8px 24px rgba(0, 0, 0, 0.08);
+    --shadow-overlay: 0 2px 8px rgba(0, 0, 0, 0.1),
+        0 16px 48px rgba(0, 0, 0, 0.2);
     --shadow-accent: inset 0 1px 0 rgba(255, 255, 255, 0.28),
         0 2px 8px rgba(194, 64, 31, 0.26);
 
     /* 背景场景 */
-    --grid-dot: rgba(35, 31, 27, 0.1);
+    --grid-dot: rgba(0, 0, 0, 0.1);
     --grain-opacity: 0.04;
 
     /* 其它 */
-    --scroll-thumb: rgba(35, 31, 27, 0.22);
+    --scroll-thumb: rgba(0, 0, 0, 0.22);
     --ring: color-mix(in srgb, var(--accent) 85%, transparent);
     --selection: color-mix(in srgb, var(--accent) 26%, transparent);
     --sheen: rgba(255, 255, 255, 0.6);
@@ -215,23 +217,25 @@
 }
 
 /* ============ 暗黑 · 玄墨（默认） ============ */
+/* 与明亮主题同一套中性基座：纯黑底、灰阶分层、中性文字与状态色，
+   不随个性化配色变化。 */
 
 .dark {
     color-scheme: dark;
 
     /* 表面 */
-    --bg: #121010;
-    --surface-1: #1a1715;
-    --surface-2: #221e1a;
-    --surface-3: #2a2520;
-    --surface-sunken: #141211;
-    --overlay-bg: color-mix(in srgb, var(--surface-3) 90%, transparent);
+    --bg: #0a0a0a;
+    --surface-1: #141414;
+    --surface-2: #1c1c1c;
+    --surface-3: #242424;
+    --surface-sunken: #101010;
+    --overlay-bg: color-mix(in srgb, var(--surface-3) 92%, transparent);
 
     /* 文字 */
-    --text-1: #ece4d8;
-    --text-2: #b5ab9d;
-    --text-3: #948b7e;
-    --text-placeholder: #7b7469;
+    --text-1: #f2f2f2;
+    --text-2: #b8b8b8;
+    --text-3: #949494;
+    --text-placeholder: #7a7a7a;
 
     /* 朱砂 */
     --accent: #ec6238;
@@ -240,10 +244,10 @@
     --on-accent: #fff6ee;
 
     /* 状态色 */
-    --status-success: #6fbf9a;
-    --status-warning: #e0a545;
-    --status-danger: #e5647c;
-    --status-info: #78a9d8;
+    --status-success: #5fd39b;
+    --status-warning: #e5b04a;
+    --status-danger: #f2687f;
+    --status-info: #7fb2e8;
     --danger-fill: #a3264a;
     --danger-hover: #b02c53;
 
@@ -262,29 +266,29 @@
     --chart-6: #d79bc0;
 
     /* 边框与交互底色 */
-    --border: rgba(236, 228, 216, 0.09);
-    --border-strong: rgba(236, 228, 216, 0.18);
-    --surface-hover: rgba(236, 228, 216, 0.06);
-    --surface-selected: rgba(236, 228, 216, 0.09);
-    --surface-selected-hover: rgba(236, 228, 216, 0.13);
-    --surface-tint: rgba(236, 228, 216, 0.045);
-    --inset-shadow: rgba(0, 0, 0, 0.28);
-    --scrim: rgba(0, 0, 0, 0.56);
+    --border: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.18);
+    --surface-hover: rgba(255, 255, 255, 0.06);
+    --surface-selected: rgba(255, 255, 255, 0.09);
+    --surface-selected-hover: rgba(255, 255, 255, 0.13);
+    --surface-tint: rgba(255, 255, 255, 0.045);
+    --inset-shadow: rgba(0, 0, 0, 0.3);
+    --scrim: rgba(0, 0, 0, 0.6);
 
     /* 投影 */
-    --shadow-card: inset 0 1px 0 rgba(236, 228, 216, 0.035),
-        0 8px 24px rgba(0, 0, 0, 0.32);
-    --shadow-overlay: inset 0 1px 0 rgba(236, 228, 216, 0.05),
-        0 2px 8px rgba(0, 0, 0, 0.36), 0 16px 48px rgba(0, 0, 0, 0.52);
+    --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.04),
+        0 8px 24px rgba(0, 0, 0, 0.4);
+    --shadow-overlay: inset 0 1px 0 rgba(255, 255, 255, 0.06),
+        0 2px 8px rgba(0, 0, 0, 0.5), 0 16px 48px rgba(0, 0, 0, 0.7);
     --shadow-accent: inset 0 1px 0 rgba(255, 255, 255, 0.22),
         0 2px 8px rgba(184, 64, 31, 0.3);
 
     /* 背景场景 */
-    --grid-dot: rgba(236, 228, 216, 0.055);
+    --grid-dot: rgba(255, 255, 255, 0.05);
     --grain-opacity: 0.04;
 
     /* 其它 */
-    --scroll-thumb: rgba(236, 228, 216, 0.16);
+    --scroll-thumb: rgba(255, 255, 255, 0.16);
     --ring: color-mix(in srgb, var(--accent) 85%, transparent);
     --selection: color-mix(in srgb, var(--accent) 32%, transparent);
     --sheen: rgba(255, 255, 255, 0.04);
@@ -307,180 +311,44 @@
     --input: var(--border);
 }
 
-/* ============ 个性化配色 · 纯色 ============
-   黑白灰的极简方案：强调色改用深/浅灰，去掉任何色相。 */
+/* ============ 个性化配色 ============
+   配色只改「强调色」：主按钮、选中标记、焦点环、图标等组件随配色变化；
+   背景、表面、文字、边框、状态色、图表分类色板（--chart-*）与投影
+   始终由明暗主题决定，切换配色不换纸面、不重排版面。
+   焦糖即主题默认强调色，无需额外覆盖。 */
+
+/* 纯色：黑白灰强调色，去掉任何色相 */
 :root[data-palette="mono"] {
-    color-scheme: light;
-    --bg: #ffffff;
-    --surface-1: #f7f7f7;
-    --surface-2: #ffffff;
-    --surface-3: #ffffff;
-    --surface-sunken: #f2f2f2;
-    --text-1: #111111;
-    --text-2: #565656;
-    --text-3: #6b6b6b;
-    --text-placeholder: #8b8b8b;
     --accent: #1f1f1f;
     --accent-fill: #1a1a1a;
     --accent-hover: #000000;
     --on-accent: #ffffff;
-    --status-success: #126b45;
-    --status-warning: #7d5200;
-    --status-danger: #b31b38;
-    --status-info: #1a5f96;
-    --danger-fill: #a8183a;
-    --danger-hover: #b2203f;
-    --border: rgba(0, 0, 0, 0.11);
-    --border-strong: rgba(0, 0, 0, 0.22);
-    --surface-hover: rgba(0, 0, 0, 0.06);
-    --surface-selected: rgba(0, 0, 0, 0.09);
-    --surface-selected-hover: rgba(0, 0, 0, 0.13);
-    --surface-tint: rgba(0, 0, 0, 0.045);
-    --inset-shadow: rgba(0, 0, 0, 0.08);
-    --scrim: rgba(0, 0, 0, 0.42);
-    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.06), 0 8px 24px rgba(0, 0, 0, 0.08);
-    --shadow-overlay: 0 2px 8px rgba(0, 0, 0, 0.1), 0 16px 48px rgba(0, 0, 0, 0.2);
     --shadow-accent: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 2px 8px rgba(0, 0, 0, 0.24);
-    --grid-dot: rgba(0, 0, 0, 0.1);
-    --scroll-thumb: rgba(0, 0, 0, 0.22);
-    --ring: color-mix(in srgb, var(--accent) 85%, transparent);
-    --selection: color-mix(in srgb, var(--accent) 26%, transparent);
-    --overlay-bg: color-mix(in srgb, var(--surface-3) 92%, transparent);
 }
 
 :root.dark[data-palette="mono"] {
-    color-scheme: dark;
-    --bg: #0a0a0a;
-    --surface-1: #141414;
-    --surface-2: #1c1c1c;
-    --surface-3: #242424;
-    --surface-sunken: #101010;
-    --text-1: #f2f2f2;
-    --text-2: #b8b8b8;
-    --text-3: #949494;
-    --text-placeholder: #7a7a7a;
     --accent: #d8d8d8;
     --accent-fill: #e8e8e8;
     --accent-hover: #f5f5f5;
     --on-accent: #0a0a0a;
-    --status-success: #5fd39b;
-    --status-warning: #e5b04a;
-    --status-danger: #f2687f;
-    --status-info: #7fb2e8;
-    --danger-fill: #a3264a;
-    --danger-hover: #b02c53;
-    --border: rgba(255, 255, 255, 0.09);
-    --border-strong: rgba(255, 255, 255, 0.18);
-    --surface-hover: rgba(255, 255, 255, 0.06);
-    --surface-selected: rgba(255, 255, 255, 0.09);
-    --surface-selected-hover: rgba(255, 255, 255, 0.13);
-    --surface-tint: rgba(255, 255, 255, 0.045);
-    --inset-shadow: rgba(0, 0, 0, 0.3);
-    --scrim: rgba(0, 0, 0, 0.6);
-    --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 8px 24px rgba(0, 0, 0, 0.4);
-    --shadow-overlay: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 2px 8px rgba(0, 0, 0, 0.5), 0 16px 48px rgba(0, 0, 0, 0.7);
     --shadow-accent: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 2px 8px rgba(0, 0, 0, 0.4);
-    --grid-dot: rgba(255, 255, 255, 0.05);
-    --scroll-thumb: rgba(255, 255, 255, 0.16);
-    --overlay-bg: color-mix(in srgb, var(--surface-3) 92%, transparent);
 }
 
-/* ============ 个性化配色 · 森林 ============
-   松绿主调的冷绿方案，强调色用苔绿，状态色保持克制。 */
+/* 森林：苔绿强调色，冷绿只落在组件上 */
 :root[data-palette="forest"] {
-    color-scheme: light;
-    --bg: #eef2ec;
-    --surface-1: #f5f8f4;
-    --surface-2: #fbfdf9;
-    --surface-3: #fdfffc;
-    --surface-sunken: #e9eee7;
-    --text-1: #1b221d;
-    --text-2: #4f5b52;
-    --text-3: #616d64;
-    --text-placeholder: #7d8a80;
     --accent: #1f6b46;
     --accent-fill: #226f4a;
     --accent-hover: #1a5f3e;
     --on-accent: #f4fbf6;
-    --status-success: #1b6f4d;
-    --status-warning: #7d5a0e;
-    --status-danger: #b81f3d;
-    --status-info: #1f6396;
-    --danger-fill: #a8183a;
-    --danger-hover: #b2203f;
-    --skill: #6b4fc0;
-    --doc-folder: #8a5809;
-    --doc-md: #1d5fbf;
-    --doc-zip: #8a5a12;
-    --chart-1: #1f6396;
-    --chart-2: #6b4fc0;
-    --chart-3: #1b6f4d;
-    --chart-4: #8a5900;
-    --chart-5: #176f6a;
-    --chart-6: #8c3f6e;
-    --border: rgba(27, 44, 33, 0.11);
-    --border-strong: rgba(27, 44, 33, 0.22);
-    --surface-hover: rgba(27, 44, 33, 0.06);
-    --surface-selected: rgba(27, 44, 33, 0.09);
-    --surface-selected-hover: rgba(27, 44, 33, 0.13);
-    --surface-tint: rgba(27, 44, 33, 0.045);
-    --inset-shadow: rgba(27, 44, 33, 0.08);
-    --scrim: rgba(16, 32, 22, 0.42);
-    --shadow-card: 0 1px 2px rgba(27, 54, 38, 0.06), 0 8px 24px rgba(27, 54, 38, 0.1);
-    --shadow-overlay: 0 2px 8px rgba(27, 54, 38, 0.1), 0 16px 48px rgba(27, 54, 38, 0.2);
     --shadow-accent: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 2px 8px rgba(34, 111, 74, 0.26);
-    --grid-dot: rgba(27, 44, 33, 0.1);
-    --scroll-thumb: rgba(27, 44, 33, 0.22);
-    --ring: color-mix(in srgb, var(--accent) 85%, transparent);
-    --selection: color-mix(in srgb, var(--accent) 26%, transparent);
-    --overlay-bg: color-mix(in srgb, var(--surface-3) 90%, transparent);
 }
 
 :root.dark[data-palette="forest"] {
-    color-scheme: dark;
-    --bg: #0d1210;
-    --surface-1: #141a17;
-    --surface-2: #1a221e;
-    --surface-3: #212a25;
-    --surface-sunken: #0f1512;
-    --text-1: #e6ece7;
-    --text-2: #aebbb2;
-    --text-3: #8c9a90;
-    --text-placeholder: #748378;
     --accent: #5cb98a;
     --accent-fill: #2f7d57;
     --accent-hover: #388c62;
     --on-accent: #f2fbf5;
-    --status-success: #6fbf9a;
-    --status-warning: #dfae55;
-    --status-danger: #e8788f;
-    --status-info: #7fb0d8;
-    --danger-fill: #a3264a;
-    --danger-hover: #b02c53;
-    --skill: #b49ae6;
-    --doc-folder: #d9a343;
-    --doc-md: #7aa7e6;
-    --doc-zip: #c98a2d;
-    --chart-1: #78a9d8;
-    --chart-2: #b49ae6;
-    --chart-3: #6fbf9a;
-    --chart-4: #e0a545;
-    --chart-5: #6fc2bd;
-    --chart-6: #d79bc0;
-    --border: rgba(230, 236, 231, 0.09);
-    --border-strong: rgba(230, 236, 231, 0.18);
-    --surface-hover: rgba(230, 236, 231, 0.06);
-    --surface-selected: rgba(230, 236, 231, 0.09);
-    --surface-selected-hover: rgba(230, 236, 231, 0.13);
-    --surface-tint: rgba(230, 236, 231, 0.045);
-    --inset-shadow: rgba(0, 0, 0, 0.3);
-    --scrim: rgba(0, 0, 0, 0.6);
-    --shadow-card: inset 0 1px 0 rgba(230, 236, 231, 0.035), 0 8px 24px rgba(0, 0, 0, 0.34);
-    --shadow-overlay: inset 0 1px 0 rgba(230, 236, 231, 0.05), 0 2px 8px rgba(0, 0, 0, 0.4), 0 16px 48px rgba(0, 0, 0, 0.55);
     --shadow-accent: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 2px 8px rgba(47, 125, 87, 0.3);
-    --grid-dot: rgba(230, 236, 231, 0.055);
-    --scroll-thumb: rgba(230, 236, 231, 0.16);
-    --overlay-bg: color-mix(in srgb, var(--surface-3) 90%, transparent);
 }
 
 /* ============ 基础样式 ============ */

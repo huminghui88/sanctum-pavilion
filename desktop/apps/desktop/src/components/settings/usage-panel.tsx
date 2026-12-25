@@ -15,6 +15,7 @@ import {
 import { cn } from "cn"
 
 import { GroupTitle, PanelTitle } from "@/components/settings/settings-page"
+import { AnimatedNumber } from "@/components/animated-number"
 import { useToast } from "@/components/toast"
 import { formatMessageTime, formatTokensCompact } from "@/lib/format"
 import { useWorkbench } from "@/lib/store"
@@ -29,26 +30,54 @@ import {
 const DAY_MS = 86_400_000
 const RANGES: UsageRangeDays[] = [7, 30]
 
-/** 指标卡数据（值 + 辅助说明） */
+const formatCount = (value: number) => String(Math.round(value))
+const formatPercent = (value: number) => `${Math.round(value)}%`
+const formatDays = (value: number) => `${Math.round(value)} 天`
+
+/** 指标卡数据（值 + 格式化 + 辅助说明） */
 function summaryCards(
   snapshot: ReturnType<typeof collectUsage>
-): { label: string; value: string; hint?: string }[] {
+): {
+  label: string
+  value: number
+  format: (value: number) => string
+  hint?: string
+}[] {
   const { summary } = snapshot
   return [
-    { label: "总 Tokens", value: formatTokensCompact(summary.totalTokens), hint: "输入 + 输出" },
-    { label: "输入（本轮）", value: formatTokensCompact(summary.inputTokens) },
-    { label: "输出", value: formatTokensCompact(summary.outputTokens) },
+    {
+      label: "总 Tokens",
+      value: summary.totalTokens,
+      format: formatTokensCompact,
+      hint: "输入 + 输出",
+    },
+    {
+      label: "输入（本轮）",
+      value: summary.inputTokens,
+      format: formatTokensCompact,
+    },
+    {
+      label: "输出",
+      value: summary.outputTokens,
+      format: formatTokensCompact,
+    },
     {
       label: "请求数",
-      value: String(summary.requests),
+      value: summary.requests,
+      format: formatCount,
       hint: summary.approxRequests > 0 ? `${summary.approxRequests} 条估算` : undefined,
     },
     {
       label: "缓存命中率",
-      value: `${summary.cacheHitRate}%`,
+      value: summary.cacheHitRate,
+      format: formatPercent,
       hint: summary.cacheReadTokens > 0 ? `${formatTokensCompact(summary.cacheReadTokens)} 命中` : undefined,
     },
-    { label: "活跃天数", value: `${summary.activeDays} 天` },
+    {
+      label: "活跃天数",
+      value: summary.activeDays,
+      format: formatDays,
+    },
   ]
 }
 
@@ -94,7 +123,7 @@ function DailyBars({
           </span>
         </div>
       </div>
-      <div className="flex h-40 items-end gap-1 overflow-x-auto">
+      <div className="flex h-40 items-end gap-1 overflow-x-auto overflow-y-hidden">
         {buckets.map((bucket, index) => {
           const totalPercent = (bucket.totalTokens / max) * 100
           const inputPercent =
@@ -107,9 +136,9 @@ function DailyBars({
               className="flex h-full min-w-[6px] flex-1 flex-col items-center justify-end gap-1"
               title={`${bucket.dateKey}：输入 ${formatTokensCompact(bucket.inputTokens)} / 输出 ${formatTokensCompact(bucket.outputTokens)}（${bucket.requests} 次请求）`}
             >
-              <div className="flex w-full flex-1 items-end">
+              <div className="flex w-full flex-1 items-end justify-center">
                 <div
-                  className="flex w-full flex-col-reverse overflow-hidden rounded-t-sm opacity-90 transition-opacity hover:opacity-100"
+                  className="flex w-full max-w-3 flex-col-reverse overflow-hidden rounded-t-sm opacity-90 transition-opacity hover:opacity-100"
                   style={{ height: `${totalPercent}%` }}
                 >
                   <div
@@ -122,7 +151,7 @@ function DailyBars({
                   />
                 </div>
               </div>
-              <span className="h-3 text-[10px] whitespace-nowrap text-text-3">
+              <span className="h-3 text-[10px] leading-none whitespace-nowrap text-text-3">
                 {showLabel ? bucket.label : ""}
               </span>
             </div>
@@ -285,7 +314,7 @@ export function UsagePanel() {
           <div key={card.label} className="lite rounded-xl px-4 py-3">
             <p className="text-label text-text-3">{card.label}</p>
             <p className="mt-1 font-heading text-title-sm font-semibold tabular-nums text-text-1">
-              {card.value}
+              <AnimatedNumber value={card.value} format={card.format} />
             </p>
             <p className="mt-0.5 h-4 text-caption text-text-3">{card.hint ?? ""}</p>
           </div>

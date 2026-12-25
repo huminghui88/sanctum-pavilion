@@ -49,10 +49,10 @@ function cssVarColor(name: string, fallback: string): string {
 
 /** 主题色从全局 CSS 变量读取：明暗切换时由 MutationObserver 重设 */
 function readTerminalTheme(): ITheme {
-  const background = cssVarColor("--surface-1", "#f6f2ea")
+  const background = cssVarColor("--surface-1", "#f7f7f7")
   return {
     background,
-    foreground: cssVarColor("--text-1", "#231f1b"),
+    foreground: cssVarColor("--text-1", "#111111"),
     cursor: cssVarColor("--accent", "#b5371a"),
     cursorAccent: background,
     selectionBackground: cssVarColor("--selection", "rgba(181, 55, 26, 0.26)"),

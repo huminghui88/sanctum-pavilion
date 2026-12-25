@@ -95,7 +95,7 @@ npm run tauri:build    # 打包 NSIS 安装包
 
 ### 2.2 前端状态管理
 
-- `lib/store.tsx`（`WorkbenchProvider`）：projects / sessions / messages / providers / models / composer / 视图路由 / 侧栏折叠；会话 CRUD、fork / rewind、队列、置顶 / 归档 / 未读、用量清理、持久化 effect。启动由 `bootWorkbench` 装载 `db_load_all`，BootGate 在装载失败时显示错误屏且不挂载 Provider。
+- `lib/store.tsx`（`WorkbenchProvider`）：projects / sessions / messages / providers / models / composer / 视图路由 / 侧栏折叠；会话 CRUD、fork / rewind、队列、置顶 / 归档 / 未读、用量清理、持久化 effect。启动由 `bootWorkbenchOnce` 装载 `db_load_all`（幂等，StrictMode 双跑不会重复拉全量），BootGate 在装载失败时显示错误屏且不挂载 Provider；知识域 `bootKbOnce` 不再门禁进入工作台，后台装载完成后经 `useSyncExternalStore` 自动刷新。
 - `lib/process-flow/store.tsx`（`ProcessFlowProvider`）：按会话索引的轮次过程流、审批（按会话 `pendingConfirms`）、生成态（`generatingSessionIds`，支持多会话并行）、SSE / 事件重连策略。
 - `lib/process-flow/reducer.ts`：过程流事件纯 reducer（seq 去重 / 乱序缓冲 / 终态丢弃 / rAF 合帧）。
 - `lib/automation-store.ts`：定时任务模块级单源 store（`useSyncExternalStore`）。
@@ -103,9 +103,9 @@ npm run tauri:build    # 打包 NSIS 安装包
 
 ### 2.3 IPC 契约
 
-`desktop/apps/desktop/src/lib/tauri.ts` 是前端唯一 IPC 出口，Rust 侧 85 个 `#[tauri::command]`。按能力分组：
+`desktop/apps/desktop/src/lib/tauri.ts` 是前端唯一 IPC 出口，Rust 侧 90 个 `#[tauri::command]`。按能力分组：
 
-- **持久化与启动**：`db_load_all`、`db_save_projects`、`db_save_sessions`、`db_delete_session`、`db_save_providers`、`kv_get`、`kv_set`。
+- **持久化与启动**：`db_load_all`、`db_save_projects`、`db_save_sessions`、`db_delete_session`、`db_save_providers`、`kv_get`、`kv_set`。启动门闩：`boot_state`（不取 `AppState`，数据层就绪前即可轮询）、`boot_exit`（启动层「退出应用」）；原生启动窗：`splash_handoff`（HTML 首帧后交棒、原生窗淡出）、`splash_ready`（回退路径：工作台首帧前触发收束）、`splash_fail`（失败时尽快淡出）、`ui_prefs_save`（下次启动的主题 / 配色预置）。
 - **智能体轮次**：`agent_run`、`agent_confirm`、`agent_abort`、`agent_steer`、`agent_aux_request`、`agent_send_to_subagent`、`agent_stop_subagent`、`subagent_list`、`session_control_reply`。
 - **知识库**：`kb_state`、`kb_save_config`、`kb_import`、`kb_reprocess`、`kb_search`、`kb_chunks`、`kb_process_history`、`doc_preview_doc`、`doc_preview_raw`。
 - **文件与附件**：`fs_list_files`、`fs_read_file`、`fs_write_file`、`fs_edit_file`、`fs_delete_file`、`fs_preview_file`、`fs_reveal_file`、`scratch_preview_file`、`pick_files`、`pick_directory`、`pick_attachments`、`attach_import`、`attachment_preview`、`attach_delete`、`checkpoint_preview`、`session_rewind`、`session_fork`。
@@ -416,7 +416,7 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 - 每步状态经 Channel 逐帧推送，同时经 `StepSink` 双写 `doc_process_runs`（一轮一行，步骤明细存 data JSON）；running 中间进度只刷内存，finish / failed 收口整轮；每文档保留最近 20 轮，启动清扫遗留 running。
 - `kb_reprocess(docId, fromStep)` 支持手动重处理与节点重跑：`extract` 复用已保存副本、`chunk` 复用 `doc_texts` 提取文本、`index / embed` 复用已落库分段；同一文档处理中拒绝再次触发。
 - 支持格式：md / txt / html / docx / xlsx / pptx / pdf / 图片（png / jpg / jpeg / gif / webp / bmp，≤8MB）。旧版 .doc / .ppt 提示另存为新格式。
-- 落库：`doc_nodes`（文档节点）、`doc_texts`（提取文本缓存）、`doc_segments`（父分段）、`doc_chunks`（子切片）、`doc_vectors`（向量 BLOB）、`doc_process_runs`（处理记录）。`write_doc_segments` 幂等替换（先清旧数据再写入，按受影响模型重建向量索引）。
+- 落库：`doc_nodes`（文档节点）、`doc_texts`（提取文本缓存）、`doc_segments`（父分段，含上下文卡四列 `context_text / context_hash / context_prompt_version / context_status`）、`doc_chunks`（子切片）、`doc_vectors`（向量 BLOB）、`doc_process_runs`（处理记录）。`write_doc_segments` 幂等替换（先清旧数据再写入，按受影响模型重建向量索引；删除前按 `context_hash` 收走旧卡，输入未变的分段跨处理版本直接继承卡片，正文 / 章节路径 / 文档名变化的分段自动失效重新生成）。
 
 ### 6.2 视觉转写（OCR / VLM）
 
@@ -435,14 +435,23 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 
 ### 6.4 索引与检索
 
-- **全文索引**（Tantivy）：CJK 双元分词（连续汉字 bigram + 拉丁整词小写化，数字 / 字母字面整词保留）；字段加权 `heading^3 / content^1`；索引版本升级自动按库内启用切片重建。
-- **查询递进**：① AND 全词作为候选池起点（不命中即返回）；② 剥离疑问词后展开 4→2 个 bigram 的连续子短语，短语覆盖标题 + 内容；③ 剔除文档频率 ≥30% 的高频词后按区分词命中数优先、加权 BM25 次之；④ 短语命中置顶、词法候选跟随。
+- **全文索引**（Tantivy）：CJK 双元分词（连续汉字 bigram + 拉丁整词小写化，数字 / 字母字面整词保留；拉丁 / 数字词遇 CJK 显式断开——「2024服务器维保合同」不再被吞成单个整词）；字段加权 `标题^3 / 文档名^3 / 上下文卡^2 / 内容^1`；索引版本（v3）升级自动按库内启用切片重建。
+- **查询递进**：① AND 全词作为候选池起点（不命中即返回）；② 剥离疑问词后展开 4→2 个 bigram 的连续子短语，短语覆盖标题 + 文档名 + 内容；③ 剔除文档频率 ≥30% 的高频词后按区分词命中数优先、加权 BM25 次之；④ 短语命中置顶、词法候选跟随。
 - **相关性红线**：候选须满足任一信号才保留——有效查询词覆盖率 ≥25%、标题整串短语命中、原向量精确余弦 ≥0.5；全库零候选时明确告知「知识库中没有找到相关信息」；整库最高覆盖率 ≥50% 时剔除覆盖率不足其一半的弱命中。
 - **向量检索**：SQLite BLOB 为事实源，MonaVec（Cosine + 4bit 量化）只做候选召回，排序与得分改用原始向量精确余弦；MonaVec 不支持删除，变更后按模型重建。
-- **融合与重排**：全文 + 向量加权 RRF（k=60，向量 0.7 / 词法 0.3；查询含数字字面时 0.6 / 0.4）→ 可选 Reranker（`/rerank`，失败回退）→「0.7 × 归一召回分 + 0.3 × 重排分」混合（标题整串命中 +0.15）→ 候选装配为所属分段全文 → 按预算装载。
+- **融合与重排**：全文 + 向量加权 RRF（k=60，向量 0.7 / 词法 0.3；查询含数字字面时 0.6 / 0.4）→ 可选 Reranker（`/rerank`，失败回退）→「0.7 × 归一召回分 + 0.3 × 重排分」混合（标题整串命中 +0.15）→ 候选装配为所属分段全文 → 按预算装载。重排送审文本在卡片可用时升级为「文档名 + 标题 + 上下文卡 + 正文」。
 - 未配置 Embedding 模型时全文通道照常工作，向量通道静默降级。
 
-### 6.5 文档管理与处理记录
+### 6.5 上下文卡（Context Card）
+
+- **是什么**：为每个分段生成「来源 + 主题 + 关键实体 + 指代消歧 + 适用范围」的摘要卡（≤400 字），与分段绑定后参与全文索引 / 向量嵌入 / 重排，解决切片脱离文档语义、文档名不参与召回的问题。卡片只作检索信号，不进入答案注入正文。
+- **生成**：文档模型 `llmModelId`（category=llm）离线逐段生成，复用辅助请求通道（思考关闭、90s 超时）；输出 JSON 五字段拼接为卡片正文，解析失败回退裸文本。默认 **off** 不生成；`shadow` 只生成落库不参与检索（评估成本 / 质量）；`on` 参与检索。配置存 kv `fangcun-kb-contextual`（enabled / mode / useInEmbedding / useInKeywordIndex / useInRerank / maxChars / maxInputTokens / batchSize）。
+- **幂等与调度**：输入指纹 `context_hash = sha256(文档名 + 标题 + 正文 + 邻块标题 + prompt 版本)`；常驻补偿任务每 30s 扫描待生成（未生成 / 失败重试 / 指纹失配）分段，单轮限量逐段请求，失败置 `context_status=2`（进程内重试上限 3 次），不阻塞处理主管线。`kb_context_stats` 命令回显配置与生成进度（总数 / 已生成 / 待生成 / 失败）。
+- **索引侧**：`context_status=1` 的分段卡随子切片写入 FTS `context` 字段（`useInKeywordIndex` 门控）；嵌入文本为「文档名 + 章节路径 + 卡片 + 子切片正文」（`useInEmbedding` 门控），卡片缺失时回退旧口径「标题 + 正文」字节级不变，余弦门槛分布不漂移。文档名恒入 FTS `doc_name` 字段（不受配置约束）。
+- **生命周期**：重新处理时指纹未变的分段继承旧卡；改名刷新 FTS `doc_name` 并因指纹失配自动重刷卡（向量侧接受异步延迟）；改名 / 移动 / 重处理 / 启停均不需要手工清理卡片。
+- **评测**：`cargo test retrieval_eval_from_fixtures -- --ignored --nocapture` 读取 `src-tauri/eval/retrieval/`（语料 + ground truth），按分段粒度输出 Recall@1/3/5/10、Precision@5、MRR、失败率、负例误注率（相关性红线回归）；上下文卡收益评测 = 同一 ground truth 在 off / on 两种配置下各跑一轮对比。
+
+### 6.6 文档管理与处理记录
 
 - 设置 → 知识大脑：知识库（新建 / 编辑 / 关联项目 / 绑定策略）、知识文档（文件树 / 导入 / 重处理 / 删除 / 切片管理 / 预览）、切片策略（分段 / 子片大小、重叠、标题处理）、召回策略（topK、通道权重、重排模型、上下文预算）。
 - 文档详情抽屉提供「原文档 / 解析结果」双视图：原件可内嵌渲染（PDF 走 WebView2 内置查看器、图片 dataUrl、HTML 沙箱、文本 pre），Office（docx / xlsx / pptx）用结构化版式渲染（块流 / 多 sheet 表格 / 分页幻灯片）；解析结果优先展示 `doc_texts` 入库正文（与检索命中同源）。
@@ -450,15 +459,15 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 - 规模约束：解析结果 blocks ≤4000、sheet ≤500×50、slides ≤200，超出标记 `meta.truncated`。
 - 预览与摄入共享解析路径（`blocks → blocks_to_markdown` 喂 `chunk_text`）；7MB 级 PDF 的预览为 async + `spawn_blocking`，不占 Tauri 主线程，「原文档」按需加载解析结果。
 
-### 6.6 PDF 结构化
+### 6.7 PDF 结构化
 
 - 按 pdf-extract 换页符 `\u{c}` 分页；多页 PDF 每页注入 `## {章节标签} · 第 N 页`（无新书签沿用上一节，标签截 20 字让页码留在标题尾段），单页不插页号。
 - 书签用 lopdf 读 `/Outlines`（直接目标 / `/A /D` / 命名目标，深度 ≤8、≤200 条、环检测）；无换页符退化为单页，不猜测页边界。
 - 扫描件（无文本层）继续走 §6.2 视觉转写。
 
-### 6.7 文档模型
+### 6.8 文档模型
 
-设置 → 模型 → 文档模型可分别配置：VLM（视觉转写优先）、OCR（兜底 / 逐字识别）、Embedding（切片向量化）、Reranker（召回重排）。模型删除或停用后，相关步骤给出明确原因；浏览器面板的视觉识别只认当前会话模型，不使用文档模型。
+设置 → 模型 → 文档模型可分别配置：LLM（上下文卡生成，见 §6.5）、VLM（视觉转写优先）、OCR（兜底 / 逐字识别）、Embedding（切片向量化）、Reranker（召回重排）。模型删除或停用后，相关步骤给出明确原因；浏览器面板的视觉识别只认当前会话模型，不使用文档模型。
 
 ---
 
@@ -470,7 +479,7 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 - **初始状态为空**：不再有出厂预设供应商 / 模型；全新库启动后由用户在设置 → 模型自行接入。初始为空是有意设计（避免假配置误导）。
 - 「同步模型」调用真实 `GET /models` 拉取并分类；「测试连接」做真实连通性测试；模型选择器只展示启用且属于生成类的模型，支持图片输入的模型带「视觉」徽章。
 - 推理强度：模型可配置档位与每档独立映射（逐档 JSON，支持 `{{level}}` 占位）；composer 支持「自动」档，发送时按任务特征启发式选档。
-- 文档模型（VLM / OCR / Embedding / Reranker）在「设置 → 模型」下方单独配置，详见 §6.7。
+- 文档模型（LLM / VLM / OCR / Embedding / Reranker）在「设置 → 模型」下方单独配置，详见 §6.8。
 
 ### 7.2 技能
 
@@ -525,13 +534,16 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 ### 8.1 窗口与布局
 
 - 无边框窗口 + 自绘标题栏（`TitleBar`，`decorations: false`）；窗口在 Rust 侧代码创建，标题「方寸阁 · 个人工作台」，默认 1280×800，最小 930×600；WebView 数据目录 `<R>/cache/webview`。
+- 启动顺序（B-27）：`setup` 先做轻量路径解析 → 读取 `<R>/data/ui-prefs.json` 的启动主题 → 创建原生启动窗（`WindowBuilder`，无 WebView；比主窗口四周各大 24px、无边框、置顶、skip_taskbar、NOACTIVATE；隐藏创建 → 设 `WS_EX_LAYERED` 后透明显示 → 画出首帧再恢复不透明，避免首帧闪烁；GDI+ 首帧 + 16ms 定时器）→ 建主窗口（底色按上次主题；建窗即可见——隐藏窗口会让 WebView2 渲染器晚启动，实测「等加载完成再 show」反而多出约 1s 纯黑窗口）→ 把启动窗 owner 设为主窗口、去掉全局置顶（仍在主窗口之上）；启动窗已完整覆盖主窗口外框时不做任何移动/缩放，否则按物理 rect 兜底对齐 → 数据层初始化交给工作线程。启动窗在 WebView2 环境创建期间靠消息泵继续绘制；HTML 启动层首帧后，主 bundle（`src/main.tsx`，Tauri IPC 已就绪）调用 `splash_handoff`，原生窗 220ms 淡出、把液态方印与剩余时间轴交给 HTML 层；命令不可用时回退旧路径（前端 `splash_ready` 后播收束段 + 停留 1s + 220ms 淡出）。`FANGCUN_NATIVE_SPLASH=0` 可关闭原生窗，回落到 HTML 启动层。启动各阶段耗时随 `boot.done` 写入诊断日志（`launchMs / pathsMs / windowMs / splashMs / nativeSplash / dbOpenMs / ftsMs / totalMs` + 前端 `bootBeginMs / backendReadyMs / dbLoadMs / shellMs` 与启动层首帧 `splash`）。
+- 启动层（两段式）：原生启动窗由 Rust + GDI+ 绘制，在 WebView2 就绪前显示方印描边 → 星火 → 字标 + 进度线；HTML 启动层首帧后由主 bundle（`src/main.tsx`）交棒（`splash_handoff`），HTML 层的液态方印（WebGL2，实现见 `src/lib/liquid-logo/` 与 `src/splash-liquid.ts`）接管入场、等待、收束、停留与淡出。原生窗只在交棒失败时走完自己的时间轴。HTML 层在 `index.html` 内联（同一时间轴，遵循 `prefers-reduced-motion`），`public/boot.js` 在首帧之前预置主题 / 配色 / 缩放并暴露 `window.__appSplash`；原生窗存在时注入 `__FGC_NATIVE_SPLASH__`，先静态待命，交棒成功后加 `is-handoff` 提前字标 / 进度入场，与原生窗 220ms 淡出重叠。WebGL2 不可用或着色器失败时保留静态方印。`ThemeProvider` 在启动层存在时跳过全局过渡/动画冻结，避免取消并重播启动动画。内联脚本被 CSP 禁止，`boot.js` 必须保持同源外部文件。
+- 启动主题预置：`ThemeProvider` 每次主题 / 配色变化把**原始主题**（含 `system`）与配色写入 `<R>/data/ui-prefs.json`；Rust 启动时读取，`system` 用注册表 `AppsUseLightTheme` 解析，供原生启动窗与主窗口 `background_color` 使用，避免浅色主题先黑后白。首次升级没有该文件时按默认暗色，下一次启动修正。
 - 品牌收敛为顶栏 logo（同时是侧栏折叠钮，`Ctrl+B` 等价）；顶栏含新建任务、返回主页（经侧栏未选中态 / 草稿态）。
 - 侧栏断点 `max-width: 1023px`：窄窗口自动折叠，展开以悬浮抽屉呈现（遮罩 + Esc 关闭）；折叠状态持久化 localStorage `fangcun-sidebar`。
-- 界面缩放 50% / 75% / 100% / 125% / 150%（`document.documentElement.style.fontSize`），禁止 CSS `zoom`；主题三态（暗黑 / 明亮 / 跟随系统）+ 三套个性化配色（焦糖 / 纯色 / 森林），见设计文档。
+- 界面缩放 50% / 75% / 100% / 125% / 150%（`document.documentElement.style.fontSize`），禁止 CSS `zoom`；主题三态（暗黑 / 明亮 / 跟随系统）+ 三套个性化配色（焦糖 / 纯色 / 森林，只覆盖按钮、图标等强调色组件；背景、表面与文字统一为中性纯白 / 纯黑基座），见设计文档。
 
 ### 8.2 单实例
 
-`tauri-plugin-single-instance` 最先注册；第二实例在插件初始化阶段（先于 `setup`）即退出，并把请求转给首实例唤起聚焦主窗口。启动数据层副作用（存储根折叠 / 迁移标记 / SQLite / Tantivy / MonaVec）全部在 `setup` 内执行，避免多开竞争 WAL 与索引锁。
+`tauri-plugin-single-instance` 最先注册；第二实例在插件初始化阶段（先于 `setup`）即退出，并把请求转给首实例唤起聚焦主窗口，因此不会出现第二个原生启动窗。启动数据层副作用（迁移标记 / SQLite / Tantivy / MonaVec）在 `setup` 拉起的工作线程内执行（路径解析、启动窗与建窗在先）；单实例拦截仍先于 `setup`，因此不会多开竞争 WAL 与索引锁。前端以 `boot_state` 为门闩：数据层未就绪前只轮询该命令（不取 `AppState`），就绪后才发 `db_load_all` / `kb_state`。
 
 ### 8.3 托盘与关闭行为
 
@@ -580,7 +592,7 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 
 ### 8.9 数据备份、恢复与配置审计
 
-- 启动快照：`bootstrap_state` 每次启动 `VACUUM INTO data/backups/startup-<ts>.db`（保留 12 份）。手动备份 `manual-*` 保留 20 份，恢复前自动生成 `pre-restore-*`。
+- 启动快照：每次启动在 `db::open` 成功后由后台线程用独立连接 `VACUUM INTO data/backups/startup-<ts>.db`（保留 12 份）。不再挡在建窗 / 启动层之前，但仍每次启动都做、且早于前端任何写入（门闩未放行时前端不会发命令）；启动清扫（遗留 running 处理记录 / 无引用附件 / 孤儿检查点）保留在门闩放行前同步执行——它们没有宽限期，与前端新写入并行会误删。手动备份 `manual-*` 保留 20 份，恢复前自动生成 `pre-restore-*`。
 - 设置 → 常规 → 数据备份：列出快照（类型 / 时间 / 大小）、立即创建、原生另存为导出、删除、恢复。恢复拒绝生成中轮次与活跃子代理；先校验快照（`quick_check` + 必备表），写 `.restore-pending.json` 后重启；下次启动在 `db::open` 前替换主库、删 WAL 边车、清空 Tantivy / MonaVec 并强制重建全文索引。快照只含 SQLite 数据库，不含 docs / attachments / skills 文件（UI 明示）。
 - 空覆盖守护：projects / providers 从「有」覆盖成「空」前强制留档，留档失败拒绝写入。
 - 配置审计：`config_audit` 表（保留 1000 条）记录供应商 / 模型字段级 diff（API Key 只记末四位）、空覆盖拦截 / 留档、备份恢复结果；设置页「配置变更记录」可查看 / 清空。
@@ -598,7 +610,7 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 | 分组 | 分区 | 内容 |
 | --- | --- | --- |
 | 基础设置 | 常规 | 数据存储路径（查看 / 迁移）、数据备份（创建 / 导出 / 恢复 / 删除 / 配置变更记录）、通知开关、关闭行为三选一 |
-| 基础设置 | 外观 | 主题（暗黑 / 明亮 / 跟随系统）、个性化配色（焦糖 / 纯色 / 森林）、界面缩放 50%–150% |
+| 基础设置 | 外观 | 主题（暗黑 / 明亮 / 跟随系统）、个性化配色（焦糖 / 纯色 / 森林，只改强调色，背景与文字为中性纯白 / 纯黑）、界面缩放 50%–150% |
 | 基础设置 | 模型 | 供应商接入（Base URL / 接口格式 / API Key）、模型同步与分类、推理强度映射、文档模型（VLM / OCR / Embedding / Reranker）、测试连接 |
 | 基础设置 | 用量 | 7 / 30 天指标卡、每日输入 / 输出堆叠柱状、模型分布 Top 6、30 天外统计清理 |
 | 知识大脑 | 知识库 | 知识库 CRUD、关联项目、绑定切片 / 召回策略 |
@@ -898,6 +910,9 @@ push / PR 到 main 触发；`docs/**`、`resource/**`、`README*.md` 变更不�
 | `lib/csp-report.ts` | CSP 违规上报 |
 | `lib/crash-status.ts` | 崩溃状态读取 / 订阅 |
 | `lib/runtime-errors.ts` | 全局 JS 错误面包屑 |
+| `lib/boot.ts` | 启动门闩轮询 / 原生启动窗信号（`splash_ready` / `splash_fail`）/ HTML 启动层交接 |
+| `lib/liquid-logo/` | 液态方印：`shader.ts` 着色器、`distance-field.ts` 距离场、`engine.ts` WebGL2 生命周期、`color.ts` 配色、`brand-mark.ts` 品牌贴图 |
+| `splash-liquid.ts` | HTML 启动层液态方印挂载入口（不依赖 React，按 `is-entering` / `is-idle` / `is-complete` 启停） |
 | `lib/boot-log.ts` | 启动 / 诊断日志（20 条上限） |
 | `lib/shell-events.ts` | 托盘 / 关窗 / 通知事件名 |
 | `lib/terminal.ts` | 终端尺寸 / base64 / resize 单飞 |
@@ -928,6 +943,8 @@ push / PR 到 main 触发；`docs/**`、`resource/**`、`README*.md` 变更不�
 | --- | --- |
 | `lib.rs` | Tauri 壳装配、`AppState`（TurnRuntime / PtyHub / BackgroundHub / SubagentHub）、bootstrap、窗口创建、IPC 注册 |
 | `main.rs` | 进程入口 |
+| `boot.rs` | 启动门闩（`boot_state` / `boot_exit`）与启动阶段耗时指标 |
+| `splash/` | 原生启动窗：`mod.rs` 生命周期 / owner / 命令（含 `splash_handoff` 交棒），`paint.rs` GDI+ 绘制，`timeline.rs` 两段时间轴 + 交棒淡出，`theme.rs` 启动主题预置 |
 | `commands.rs` | 主要 Tauri 命令（持久化 / 知识库 / 文件 / 附件 / 压缩 / 技能 / 备份 / 会话回退等） |
 | `db.rs` | SQLite 建表、读写、快照、KV |
 | `error.rs` | 统一错误类型 |

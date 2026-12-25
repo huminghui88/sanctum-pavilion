@@ -1,5 +1,7 @@
 import * as React from "react"
 
+import { uiPrefsSave } from "@/lib/tauri"
+
 type Theme = "dark" | "light" | "system"
 type ResolvedTheme = "dark" | "light"
 
@@ -143,27 +145,45 @@ export function ThemeProvider({
   React.useEffect(() => {
     const root = document.documentElement
     const next = resolveTheme(theme)
-    const restoreTransitions = disableTransitionsTemporarily()
+    // 启动层还在时不要注入 animation:none：那会取消并重播启动层的 CSS 动画
+    // （B-27 实机表现为方印刚画到一半就从头再来）。首帧主题已由 boot.js 预置，
+    // 这里的 class 切换本身没有可见过渡；等启动层移除后再恢复全局过渡冻结。
+    const splashVisible = document.getElementById("app-splash") !== null
+    const restoreTransitions = splashVisible
+      ? null
+      : disableTransitionsTemporarily()
 
     root.dataset.palette = palette
     root.classList.remove("light", "dark")
     root.classList.add(next)
 
+    // 切换动作到此完成，立即恢复过渡 / 动画：早期实现只在非 system 分支恢复，
+    // 「跟随系统」主题下 `animation:none!important` 会一直挂着，连启动层动画
+    // 与 animate-pulse 等全局动画都被冻住。
+    restoreTransitions?.()
+
+    // 下次进程启动时原生启动窗 / 主窗口底色要用它（localStorage 早于 WebView 读不到）
+    void uiPrefsSave(theme, palette).catch(() => undefined)
+
     if (theme !== "system") {
-      restoreTransitions()
       return undefined
     }
 
     const mediaQuery = window.matchMedia(COLOR_SCHEME_QUERY)
     const handleChange = () => {
+      // 跟随系统切换时同样临时禁用过渡，避免整页颜色过渡闪烁
+      const restoreOnChange =
+        document.getElementById("app-splash") === null
+          ? disableTransitionsTemporarily()
+          : null
       root.classList.remove("light", "dark")
       root.classList.add(getSystemTheme())
+      restoreOnChange?.()
     }
 
     mediaQuery.addEventListener("change", handleChange)
 
     return () => {
-      restoreTransitions()
       mediaQuery.removeEventListener("change", handleChange)
     }
   }, [theme, palette])

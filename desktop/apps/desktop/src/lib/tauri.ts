@@ -763,6 +763,59 @@ export function browserPanelHistory(direction: "back" | "forward"): Promise<void
   return invoke("browser_panel_history", { direction })
 }
 
+/* ============ 启动门闩（B-27） ============ */
+
+/** 启动各阶段耗时（毫秒，诊断日志用） */
+export type BootMetrics = {
+  /** 进程启动 → setup（插件初始化） */
+  launchMs: number
+  pathsMs: number
+  /** 主窗口创建完成（WebView2 环境 + 窗口） */
+  windowMs: number
+  /** 原生启动窗创建 + 首帧（0 = 未启用，HTML 启动层兜底） */
+  splashMs: number
+  /** 本次是否使用原生启动窗 */
+  nativeSplash: boolean
+  restoreMs: number
+  dbOpenMs: number
+  ftsMs: number
+  stateMs: number
+  totalMs: number
+  /** 启动快照是否已移出关键路径（后台线程执行） */
+  snapshotDeferred: boolean
+}
+
+export type BootSnapshot = {
+  ready: boolean
+  error: string | null
+  metrics: BootMetrics
+}
+
+/** 数据层就绪状态：命令不取 AppState，因此后端未就绪时也能轮询 */
+export function bootState(): Promise<BootSnapshot> {
+  return invoke("boot_state")
+}
+
+/** 工作台首帧前通知原生启动窗：走收束段 + 停留 + 淡出 */
+export function splashReady(): Promise<void> {
+  return invoke("splash_ready")
+}
+
+/** HTML 启动层已能接管：原生启动窗 220ms 淡出，液态方印与剩余时间轴交给 HTML */
+export function splashHandoff(): Promise<void> {
+  return invoke("splash_handoff")
+}
+
+/** 启动失败：让原生启动窗尽快淡出，露出错误屏 */
+export function splashFail(): Promise<void> {
+  return invoke("splash_fail")
+}
+
+/** 下次启动的空白帧预置：原始主题（含 system）与配色，供原生启动窗读取 */
+export function uiPrefsSave(theme: string, palette: string): Promise<void> {
+  return invoke("ui_prefs_save", { theme, palette })
+}
+
 /* ============ 崩溃捕获与恢复（B-23） ============ */
 
 /** Rust panic 记录（epoch 毫秒；backtrace 已裁剪） */

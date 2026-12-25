@@ -52,7 +52,7 @@ import { ChunkPoliciesPanel } from "@/components/settings/knowledge/chunk-polici
 import { RecallPoliciesPanel } from "@/components/settings/knowledge/recall-policies-panel"
 import { UsagePanel } from "@/components/settings/usage-panel"
 
-import { BrandLogo } from "@/components/brand"
+import { LiquidBrandLogo } from "@/components/liquid-brand-logo"
 import { ErrorBoundary } from "@/components/error-boundary"
 import { readBootLog, type BootLogEntry } from "@/lib/boot-log"
 import { SETTINGS_MODEL_PANE_HEIGHT_CLASS } from "@/lib/layout"
@@ -152,7 +152,7 @@ const SECTIONS: {
 
 const THEME_OPTIONS: PopoverSelectOption<Theme>[] = [
   { value: "dark", label: "暗黑", desc: "默认主题" },
-  { value: "light", label: "明亮", desc: "浅色玻璃" },
+  { value: "light", label: "明亮", desc: "纯白纸面" },
   { value: "system", label: "跟随系统", desc: "自动切换" },
 ]
 
@@ -608,50 +608,43 @@ function GeneralPanel() {
   )
 }
 
-/** 主题迷你预览色板（硬编码各自主题的关键色，不受当前全局主题影响） */
+/** 主题迷你预览色板（硬编码各明暗主题的关键色，不受当前全局主题影响） */
+/** 纸面、文字与容器固定为原「纯色」配色的中性基座——配色不改动它们 */
+const THEME_BASE_PREVIEWS: Record<"light" | "dark", Omit<PreviewPalette, "accent">> = {
+  light: {
+    name: "宣纸", sub: "明亮主题 · 纯白纸面", badge: "明亮",
+    bg: "#ffffff", panel: "#f7f7f7", panelLine: "rgba(0,0,0,.11)",
+    text: "rgba(17,17,17,.95)", text2: "rgba(86,86,86,.75)",
+    chip: "#ffffff", field: "#f2f2f2", fieldLine: "rgba(0,0,0,.22)",
+  },
+  dark: {
+    name: "玄墨", sub: "暗色主题 · 纯黑墨底", badge: "暗黑",
+    bg: "#0a0a0a", panel: "#141414", panelLine: "rgba(255,255,255,.09)",
+    text: "rgba(242,242,242,.95)", text2: "rgba(184,184,184,.7)",
+    chip: "#1c1c1c", field: "#101010", fieldLine: "rgba(255,255,255,.18)",
+  },
+}
+
+/** 各配色方案只决定强调色（按钮、图标等组件）：明暗两套取值 */
+const PALETTE_ACCENTS: Record<PaletteId, { light: string; dark: string }> = {
+  caramel: { light: "#b5371a", dark: "#ec6238" },
+  mono: { light: "#1a1a1a", dark: "#e8e8e8" },
+  forest: { light: "#226f4a", dark: "#2f7d57" },
+}
+
 /** 各配色方案下的主题预览色板：亮/暗两套，缩略图始终显示目标主题的样子 */
 const PALETTE_PREVIEWS: Record<PaletteId, { light: PreviewPalette; dark: PreviewPalette }> = {
   caramel: {
-    light: {
-      name: "宣纸", sub: "明亮主题 · 暖白纸面", badge: "明亮",
-      bg: "#efeae1", panel: "#f6f2ea", panelLine: "rgba(35,31,27,.11)",
-      text: "rgba(35,31,27,.95)", text2: "rgba(90,83,75,.75)",
-      chip: "#fdfaf4", field: "#f3eee5", fieldLine: "rgba(35,31,27,.22)", accent: "#b5371a",
-    },
-    dark: {
-      name: "玄墨", sub: "暗色主题 · 温润墨黑", badge: "暗黑",
-      bg: "#121010", panel: "#1a1715", panelLine: "rgba(236,228,216,.09)",
-      text: "rgba(236,228,216,.95)", text2: "rgba(181,171,157,.7)",
-      chip: "#221e1a", field: "#141211", fieldLine: "rgba(236,228,216,.18)", accent: "#ec6238",
-    },
+    light: { ...THEME_BASE_PREVIEWS.light, accent: PALETTE_ACCENTS.caramel.light },
+    dark: { ...THEME_BASE_PREVIEWS.dark, accent: PALETTE_ACCENTS.caramel.dark },
   },
   mono: {
-    light: {
-      name: "宣纸", sub: "明亮主题 · 纯白纸面", badge: "明亮",
-      bg: "#ffffff", panel: "#f7f7f7", panelLine: "rgba(0,0,0,.11)",
-      text: "rgba(17,17,17,.95)", text2: "rgba(86,86,86,.75)",
-      chip: "#ffffff", field: "#f2f2f2", fieldLine: "rgba(0,0,0,.22)", accent: "#1a1a1a",
-    },
-    dark: {
-      name: "玄墨", sub: "暗色主题 · 纯黑墨色", badge: "暗黑",
-      bg: "#0a0a0a", panel: "#141414", panelLine: "rgba(255,255,255,.09)",
-      text: "rgba(242,242,242,.95)", text2: "rgba(184,184,184,.7)",
-      chip: "#1c1c1c", field: "#101010", fieldLine: "rgba(255,255,255,.18)", accent: "#e8e8e8",
-    },
+    light: { ...THEME_BASE_PREVIEWS.light, accent: PALETTE_ACCENTS.mono.light },
+    dark: { ...THEME_BASE_PREVIEWS.dark, accent: PALETTE_ACCENTS.mono.dark },
   },
   forest: {
-    light: {
-      name: "宣纸", sub: "明亮主题 · 淡绿纸面", badge: "明亮",
-      bg: "#eef2ec", panel: "#f5f8f4", panelLine: "rgba(27,44,33,.11)",
-      text: "rgba(27,34,29,.95)", text2: "rgba(79,91,82,.75)",
-      chip: "#fbfdf9", field: "#e9eee7", fieldLine: "rgba(27,44,33,.22)", accent: "#226f4a",
-    },
-    dark: {
-      name: "玄墨", sub: "暗色主题 · 松绿墨色", badge: "暗黑",
-      bg: "#0d1210", panel: "#141a17", panelLine: "rgba(230,236,231,.09)",
-      text: "rgba(230,236,231,.95)", text2: "rgba(174,187,178,.7)",
-      chip: "#1a221e", field: "#0f1512", fieldLine: "rgba(230,236,231,.18)", accent: "#2f7d57",
-    },
+    light: { ...THEME_BASE_PREVIEWS.light, accent: PALETTE_ACCENTS.forest.light },
+    dark: { ...THEME_BASE_PREVIEWS.dark, accent: PALETTE_ACCENTS.forest.dark },
   },
 }
 
@@ -662,9 +655,9 @@ type PreviewPalette = {
 }
 
 const PALETTE_OPTIONS: PopoverSelectOption<PaletteId>[] = [
-  { value: "caramel", label: "焦糖", desc: "暖墨与朱砂 · 默认" },
-  { value: "mono", label: "纯色", desc: "黑白灰 · 极简" },
-  { value: "forest", label: "森林", desc: "松绿与苔色 · 自然" },
+  { value: "caramel", label: "焦糖", desc: "朱砂强调色 · 默认" },
+  { value: "mono", label: "纯色", desc: "黑白灰强调色 · 极简" },
+  { value: "forest", label: "森林", desc: "苔绿强调色 · 自然" },
 ]
 
 /** 单张主题预览卡：迷你工作台缩影（品牌位/渐变按钮/chip/列表/composer），点击切换主题 */
@@ -787,7 +780,7 @@ function AppearancePanel() {
         </SettingRow>
         <SettingRow
           label="个性化"
-          desc="选择配色方案，明亮与暗黑主题均可使用。"
+          desc="只更换按钮、图标等组件的强调色；背景使用纯白 / 纯黑中性纸面。"
         >
           <PopoverSelect
             value={palette}
@@ -809,7 +802,7 @@ function AppearancePanel() {
 
       <GroupTitle
         title="配色方案"
-        desc="焦糖是默认配色；纯色为黑白灰极简；森林为淡绿自然。点击卡片即时切换，本地记忆。"
+        desc="三套配色只改变强调色，不改动背景、表面与文字。点击卡片即时切换，本地记忆。"
       />
       <div className="grid grid-cols-1 gap-2.5 @min-[30rem]:grid-cols-3">
         {PALETTE_OPTIONS.map((option) => {
@@ -954,7 +947,7 @@ function AboutPanel() {
       <GroupCard>
         <SettingRow label="应用" desc="桌面端个人工作台">
           <span className="flex items-center gap-3">
-            <BrandLogo className="size-8" />
+            <LiquidBrandLogo />
             <span className="leading-tight">
               <span className="block text-body-sm font-bold text-text-1">
                 方寸阁

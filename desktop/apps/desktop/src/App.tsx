@@ -1,14 +1,19 @@
 import * as React from "react"
 
-import { ThemeProvider } from "@/components/theme-provider"
 import { ToastProvider } from "@/components/toast"
 import { TitleBar } from "@/components/title-bar"
 import { TooltipProvider } from "@workspace/ui/components/tooltip"
-import { bootKb } from "@/lib/kb-store"
+import {
+  markSplashDone,
+  markSplashFailed,
+  splashTiming,
+  waitBackendReady,
+} from "@/lib/boot"
+import { bootKbOnce } from "@/lib/kb-store"
 import { appendBootLog } from "@/lib/boot-log"
 import { loadCrashStatus } from "@/lib/crash-status"
 import { ProcessFlowProvider } from "@/lib/process-flow/store"
-import { bootWorkbench, WorkbenchProvider } from "@/lib/store"
+import { bootWorkbenchOnce, WorkbenchProvider } from "@/lib/store"
 import { AutomationRunner } from "@/components/workbench/automation-runner"
 import { CrashNotice } from "@/components/workbench/crash-notice"
 import { SessionControlRunner } from "@/components/workbench/session-control-runner"
@@ -28,7 +33,7 @@ function Scene() {
   )
 }
 
-/** 启动门：后端状态装载（SQLite 镜像 + 知识域）完成前不进入工作台。
+/** 启动门：等后端数据层就绪（启动层在此之前一直显示）+ 工作台镜像装载。
  * 各阶段经 kv_set 写入面包屑（诊断启动链路；上线可保留为排障手段）。 */
 function BootGate({ onBooted }: { onBooted: () => void }) {
   const [error, setError] = React.useState<string | null>(null)
@@ -40,7 +45,7 @@ function BootGate({ onBooted }: { onBooted: () => void }) {
     }
     breadcrumb("boot.begin")
     // B-23：上次异常退出检测与主装载并行，失败静默（不阻断启动）；
-    // panic 详情写进诊断日志，横幅由 CrashNotice 读取同一份模块状态
+    // crash_status 不取 AppState，启动门闩之前就能读
     void loadCrashStatus().then((status) => {
       const previous = status?.previous
       if (!previous?.unclean) {
@@ -52,24 +57,45 @@ function BootGate({ onBooted }: { onBooted: () => void }) {
         panics: previous.panics,
       })
     })
-    Promise.all([bootWorkbench(), bootKb()])
-      .then(() => {
-        breadcrumb("boot.done")
-        if (!cancelled) {
-          onBooted()
-        }
+
+    const run = async () => {
+      const bootBeginMs = Math.round(performance.now())
+      // 数据层在 Rust 工作线程里初始化：就绪前发命令会拿到 state not managed
+      const metrics = await waitBackendReady()
+      const backendReadyMs = Math.round(performance.now())
+      // 会话镜像决定工作台能否显示，必须等；知识域不门禁进工作台——
+      // 它体积大（分段 + 切片正文），装载完成后经 useSyncExternalStore 自动刷新
+      await bootWorkbenchOnce()
+      const dbLoadMs = Math.round(performance.now())
+      void bootKbOnce().catch((kbError: unknown) => {
+        breadcrumb("kb.failed", kbError)
+        console.error("[sanctum] 知识域装载失败", kbError)
       })
-      .catch((loadError: unknown) => {
-        breadcrumb("boot.failed", loadError)
-        console.error("[sanctum] 启动装载失败", loadError)
-        if (!cancelled) {
-          setError(
-            loadError instanceof Error
-              ? loadError.message
-              : "后端状态装载失败，请重启应用"
-          )
-        }
+      if (cancelled) {
+        return
+      }
+      const shellMs = Math.round(performance.now())
+      breadcrumb("boot.done", {
+        backend: metrics,
+        frontend: { bootBeginMs, backendReadyMs, dbLoadMs, shellMs },
+        splash: splashTiming(),
       })
+      onBooted()
+    }
+
+    run().catch((loadError: unknown) => {
+      const message =
+        loadError instanceof Error
+          ? loadError.message
+          : "后端状态装载失败，请重启应用"
+      breadcrumb("boot.failed", { message, error: loadError })
+      console.error("[sanctum] 启动装载失败", loadError)
+      // 启动层切到失败态（显示原因 + 退出按钮），错误屏随后在它下面渲染
+      markSplashFailed(message)
+      if (!cancelled) {
+        setError(message)
+      }
+    })
     return () => {
       cancelled = true
     }
@@ -96,17 +122,21 @@ export function App() {
   const [booted, setBooted] = React.useState(false)
   const handleBooted = React.useCallback(() => setBooted(true), [])
 
-  return (
-    <ThemeProvider>
-      {booted ? <AppShell /> : <BootGate onBooted={handleBooted} />}
-    </ThemeProvider>
-  )
+  // ThemeProvider 只由 main.tsx 提供一层（曾在此重复嵌套，导致启动期两套
+  // storage 监听 + 两次 disableTransitionsTemporarily 的强制样式重算）
+  return booted ? <AppShell /> : <BootGate onBooted={handleBooted} />
 }
 
 /** 已装载后的工作台壳：标题栏（无边框窗口自绘）+ Provider 组合 + 背景场景。
  * 标题栏在 TooltipProvider 之内——它承载侧栏折叠 / 新建任务 / 设置入口，
  * 需要 store 状态与 Tooltip；flex 列结构与 z 序不变 */
 function AppShell() {
+  // 启动层在这里淡出：layout effect 在 DOM 变更后、浏览器绘制前执行，
+  // 此时工作台首帧已经可以出现，交接不会露底（BootGate 的成功路径不碰启动层）
+  React.useLayoutEffect(() => {
+    markSplashDone()
+  }, [])
+
   return (
     <WorkbenchProvider>
       <ProcessFlowProvider>
