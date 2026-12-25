@@ -103,14 +103,14 @@ npm run tauri:build    # 打包 NSIS 安装包
 
 ### 2.3 IPC 契约
 
-`desktop/apps/desktop/src/lib/tauri.ts` 是前端唯一 IPC 出口，Rust 侧 90 个 `#[tauri::command]`。按能力分组：
+`desktop/apps/desktop/src/lib/tauri.ts` 是前端唯一 IPC 出口，Rust 侧 93 个 `#[tauri::command]`。按能力分组：
 
 - **持久化与启动**：`db_load_all`、`db_save_projects`、`db_save_sessions`、`db_delete_session`、`db_save_providers`、`kv_get`、`kv_set`。启动门闩：`boot_state`（不取 `AppState`，数据层就绪前即可轮询）、`boot_exit`（启动层「退出应用」）；原生启动窗：`splash_handoff`（HTML 首帧后交棒、原生窗淡出）、`splash_ready`（回退路径：工作台首帧前触发收束）、`splash_fail`（失败时尽快淡出）、`ui_prefs_save`（下次启动的主题 / 配色预置）。
 - **智能体轮次**：`agent_run`、`agent_confirm`、`agent_abort`、`agent_steer`、`agent_aux_request`、`agent_send_to_subagent`、`agent_stop_subagent`、`subagent_list`、`session_control_reply`。
 - **知识库**：`kb_state`、`kb_save_config`、`kb_import`、`kb_reprocess`、`kb_search`、`kb_chunks`、`kb_process_history`、`doc_preview_doc`、`doc_preview_raw`。
 - **文件与附件**：`fs_list_files`、`fs_read_file`、`fs_write_file`、`fs_edit_file`、`fs_delete_file`、`fs_preview_file`、`fs_reveal_file`、`scratch_preview_file`、`pick_files`、`pick_directory`、`pick_attachments`、`attach_import`、`attachment_preview`、`attach_delete`、`checkpoint_preview`、`session_rewind`、`session_fork`。
 - **供应商与模型**：`provider_list_models`、`provider_test_connection`。
-- **扩展**：`mcp_sync_tools`、`pick_skill_zip`、`skill_delete`、`permission_rules`、`permission_rule_delete`、`web_engines`、`memory_snapshot`、`memory_add`、`memory_delete`、`memory_clear`、`memory_save_settings`、`memory_extract`。
+- **扩展**：`mcp_sync_tools`、`pick_skill_zip`、`skill_delete`、`permission_rules`、`permission_rule_delete`、`web_engines`、`subagent_catalog`、`memory_snapshot`、`memory_add`、`memory_delete`、`memory_clear`、`memory_save_settings`、`memory_extract`。
 - **终端与浏览器**：`terminal_open`、`terminal_write`、`terminal_resize`、`terminal_close`、`browser_panel_attach`、`browser_panel_bounds`、`browser_panel_navigate`、`browser_panel_reload`、`browser_panel_history`、`browser_panel_reset`、`browser_panel_ready`。
 - **桌面与数据守护**：`storage_info`、`storage_migrate`、`backup_*`（概览 / 创建 / 导出 / 删除 / 恢复）、`config_audit_list`、`config_audit_clear`、`crash_status`、`debug_crash`（调试构建）、`show_task_notification`、`close_behavior_state`、`set_close_behavior`、`resolve_close_request`、`shell_frontend_ready`、`html_preview_publish`。
 
@@ -295,9 +295,10 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 
 - `agent` 工具启动独立子循环（独立历史 / 工具面 / 权限收敛），**总在后台**；父轮几秒内结束，报告经 `<task-notification>` 注入父会话下一轮（model-only），前端防抖发起汇总续轮。
 - 子代理不能唤起子代理；`enter_plan_mode` / `exit_plan_mode` 不进子代理面；explore 类型只读白名单；权限模式继承父会话，审批透传到父会话并标注 `origin`。
+- **类型**：内置 `general-purpose`（全部可委派工具）与 `explore`（只读白名单），另有设置中创建的自定义子代理（名称 / 描述 / 颜色 / 工具白名单 / 系统提示词 / 专属模型）。自定义系统提示词以「# 角色说明」段注入子代理提示词；工具面 = 白名单 ∩ registry − 递归 / 计划 / 会话控制，explore 再收缩为只读白名单。自定义类型缺省继承会话工具面（省略 `tools` = 默认所有权限）。
 - 续接三态：Running → steer 进当前轮；Parked → 下一轮；终态 → 带历史后台恢复。parked 表示子代理启动的后台命令仍在运行，轮末发中间报告与通知，任务完成后自动 resume。
-- 呈现：会话内单行摘要（类型 + 描述 + 状态 + 耗时，失败在行下补原因），点击打开该子代理的独立会话页签（委派任务、过程、逐轮报告、续接输入、停止）；消息区底部浮动胶囊显示活跃中子代理，全部结束即消失；完成 / parked 在摘要行下提供默认收起的「子代理结果」折叠块。
-- 类型专属模型：设置 → 扩展管理 → 子代理按类型配置模型与思考档位，缺省跟随会话；解析失败不静默回退（工具错误告知配置失效）。
+- 呈现：会话内单行摘要（类型 + 描述 + 状态 + 耗时，类型带身份色，失败在行下补原因），点击打开该子代理的独立会话页签（委派任务、过程、逐轮报告、续接输入、停止）；消息区底部浮动胶囊显示活跃中子代理，全部结束即消失；完成 / parked 在摘要行下提供默认收起的「子代理结果」折叠块。
+- 类型专属模型：设置 → 扩展管理 → 子代理按类型 / 自定义子代理配置模型与思考档位（自定义规则按稳定 id 索引，重命名不丢），缺省跟随会话；解析失败不静默回退（工具错误告知配置失效）。
 - 侧栏「工作中」：running / parked 的子代理也算会话运行中，呼吸点持续到子代理结束。
 
 ### 4.10 后台命令与后台任务
@@ -333,7 +334,7 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 
 ### 5.1 门控规则
 
-工具面按运行条件动态装配：无工作区（且无附件）不注册文件 / 命令工具；知识库关闭不注册 `kb_list / kb_search`；未启用技能不注册 `load_skill`；联网总开关关闭不注册 `web_fetch / web_search / browser_snapshot`；子代理关闭不注册 `agent / send_to_subagent`；会话控制默认关闭；记忆关闭不注册 `remember`；子代理内部强制剔除 `agent / send_to_subagent / 计划工具 / 会话控制三件`。MCP 工具按已启用服务器动态并入，命名空间 `mcp__<serverId>__<tool>`。
+工具面按运行条件动态装配：无工作区（且无附件）不注册文件 / 命令工具；知识库关闭不注册 `kb_list / kb_search`；未启用技能不注册 `load_skill`；联网总开关关闭不注册 `web_fetch / web_search / browser_snapshot`；子代理关闭不注册 `agent / send_to_subagent`；会话控制默认关闭；记忆关闭不注册 `remember`；子代理内部强制剔除 `agent / send_to_subagent / 计划工具 / 会话控制三件`。自定义子代理再按设置的工具白名单求交（`null` = 默认所有权限）；explore 固定只读白名单。MCP 工具按已启用服务器动态并入，命名空间 `mcp__<serverId>__<tool>`（不在自定义工具候选中单独勾选）。
 
 ### 5.2 工具清单
 
@@ -502,8 +503,14 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 
 ### 7.5 子代理类型
 
-- 内建类型（如 general-purpose / explore）决定工具白名单与系统提示词；设置 → 扩展管理 → 子代理提供能力开关与按类型的专属模型 / 思考档位（缺省跟随会话）。
-- 子代理运行与呈现详见 §4.9；类型专属模型解析失败不静默回退，工具调用直接报配置失效。
+- 内置两种：`general-purpose`（全部可委派工具、blue）与 `explore`（只读白名单、cyan）。内置定义不可改，只开放模型 / 思考档位覆盖。
+- 自定义子代理存 kv `fangcun-subagents` v3 的 `agents[]`：`{id, name, description, color, tools, prompt}`。
+  - `name` 3–50 个 ASCII 字母 / 数字 / 连字符，禁止内置保留名与重名（大小写不敏感）；保存后即 `agent` 工具的 `subagent_type`。
+  - `color` 为 8 色身份色（yellow / red / orange / green / cyan / blue / purple / pink），设置页、摘要行、浮动胶囊、右侧面板共用。
+  - `tools` 为 `null`（默认所有权限）或 14 个候选工具的白名单：`read_file / grep / glob / run_command / edit_file / write_file / web_fetch / web_search / kb_search / load_skill / todo_write / todo_read / task_output / task_stop`（目录由 `subagent_catalog` IPC 输出，与运行时同一事实源）。
+  - `prompt` 必填（≤20000 字），以「# 角色说明」段注入子代理系统提示词；不改变权限、审批与安全约束。
+- 模型规则按 `models` 键索引：内置用类型名，自定义用稳定 `id`（重命名不丢）；缺省跟随会话，解析失败不静默回退。运行中的子代理持有注册时快照，修改 / 删除定义从下一次 `agent` 调用生效。
+- **不支持 AGENTS.md 注入**：本项目没有主会话级的项目约定文件机制，只给子代理加开关会形成半套行为，因此不提供该字段；角色与项目约定请写入自定义系统提示词。
 
 ### 7.6 定时任务
 
@@ -623,7 +630,7 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 | 扩展管理 | 技能 | 手动导入 .md / zip、已安装管理、删除 |
 | 扩展管理 | 联网 | 总开关（默认关闭）、引擎分组清单与逐项开关、引擎增删改查与恢复出厂 |
 | 扩展管理 | 权限 | 项目级 allow 规则查看 / 删除 |
-| 扩展管理 | 子代理 | 能力开关、按类型的专属模型与思考档位、运行约定说明 |
+| 扩展管理 | 子代理 | 能力开关、已安装自定义子代理（新建 / 编辑 / 删除 / 搜索：名称、颜色、描述、工具白名单、系统提示词、模型与档位）、内置类型模型覆盖、运行约定 |
 | 扩展管理 | 会话控制 | 跨会话工具面开关（默认关闭） |
 | 扩展管理 | 记忆 | 注入 / 自动提取开关、手动添加、分组查看与删除、清空 |
 | 自动化 | 定时任务 | 任务列表、可视化排程编辑器、立即运行、运行记录、删除 |
@@ -651,7 +658,7 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 
 ### 10.2 kv 键清单
 
-后端权威键：`fangcun-mcp-servers`、`fangcun-web-tools`、`fangcun-memory`、`fangcun-permission-rules`、`fangcun-session-control`、`fangcun-subagents`、`fangcun-close-behavior`（旧 `fangcun-close-to-tray` 仅迁移用）、`fangcun-doc-models`、`boot-log`。
+后端权威键：`fangcun-mcp-servers`、`fangcun-web-tools`、`fangcun-memory`、`fangcun-permission-rules`、`fangcun-session-control`、`fangcun-subagents`（v3：`{version, enabled, models, agents[]}`）、`fangcun-close-behavior`（旧 `fangcun-close-to-tray` 仅迁移用）、`fangcun-doc-models`、`boot-log`。
 
 前端写入的扩展 / 偏好键：`fangcun-skills`、`fangcun-automations`、`fangcun-notifications`、`fangcun-composer`。
 

@@ -149,7 +149,8 @@ type FlowResult<T> = Result<T, Aborted>;
 /* ============ 子代理上下文（B-07） ============ */
 
 /// 子代理轮上下文：`agent` / `send_to_subagent` 启动的子循环携带，控制
-/// 工具面裁剪（防递归 / explore 只读）、提示词变体、步数上限与 parked 判定。
+/// 工具面裁剪（防递归 / explore 只读 / 自定义白名单）、提示词变体、步数上限与
+/// parked 判定。字段来自注册时的 profile 快照，运行中改配置不影响本轮。
 #[derive(Debug, Clone)]
 pub(crate) struct ChildContext {
     pub agent_id: String,
@@ -159,6 +160,10 @@ pub(crate) struct ChildContext {
     pub read_only: bool,
     /// 子循环轮次（1 起；seq / stepId 偏移基数，跨轮唯一）
     pub round: u32,
+    /// 自定义系统提示词（设置 → 子代理；None = 内置类型）
+    pub instructions: Option<String>,
+    /// 工具白名单（None = 默认所有权限）
+    pub tools: Option<Vec<String>>,
 }
 
 /// 轮次执行产物：`TurnResult` 供 agent_run IPC / 子代理 settle；history 供
@@ -2137,13 +2142,22 @@ pub(crate) async fn run_turn_with_sink(
     };
     let subagent_types = if subagents_enabled {
         let conn = state.db.lock();
+        let config = subagent::load_config(&conn);
         // 类型专属模型标注（B-07）：父模型可感知子代理将以不同模型运行
         let labels = subagent::model_labels_by_name(&conn);
-        subagent::available_profiles()
+        subagent::available_profiles(&config)
             .into_iter()
-            .map(|(name, desc)| match labels.get(&name) {
-                Some(model) => (name, format!("{desc}（专属模型 {model}）")),
-                None => (name, desc),
+            .map(|profile| {
+                // 工具口径与设置页同源：None = 全部工具；Some = 固定/自定义白名单
+                let tools = match &profile.tools {
+                    Some(tools) => format!("{} 个工具", tools.len()),
+                    None => "全部工具".to_string(),
+                };
+                let mut desc = format!("{}（{}）", profile.description, tools);
+                if let Some(model) = labels.get(&profile.name) {
+                    desc.push_str(&format!("（专属模型 {model}）"));
+                }
+                (profile.name, desc)
             })
             .collect()
     } else {
@@ -2187,6 +2201,7 @@ pub(crate) async fn run_turn_with_sink(
         agent_type: child.agent_type.as_str(),
         description: child.description.as_str(),
         read_only: child.read_only,
+        instructions: child.instructions.as_deref(),
     });
     let system = prompt::build_system_prompt(&prompt::PromptContext {
 
@@ -2457,9 +2472,9 @@ pub(crate) async fn run_turn_with_sink(
                 &ctx.mcp_specs,
             );
             // 子代理工具面裁剪（B-07）：剔除递归启动与计划审批；
-            // explore 再收缩为只读白名单
+            // explore 再收缩为只读白名单；自定义子代理按设置的白名单求交
             match &ctx.child {
-                Some(child) => subagent::filter_child_tools(registered, child.read_only),
+                Some(child) => subagent::filter_child_tools(registered, child),
                 None => registered,
             }
         } else {

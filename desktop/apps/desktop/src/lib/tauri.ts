@@ -453,6 +453,8 @@ export type SubagentListItem = {
   agentId: string
   agentType: string
   description: string
+  /** 身份色（8 色枚举；后端 profile 快照） */
+  color: string
   status: "running" | "parked" | "completed" | "failed" | "cancelled"
   statusLabel: string
   startedAtMs: number
@@ -462,6 +464,33 @@ export type SubagentListItem = {
   totalTokens: number | null
   report: string | null
   error: string | null
+}
+
+/** 设置页子代理目录（IPC `subagent_catalog`；与 Rust SubagentCatalog 对齐） */
+export type SubagentToolInfo = {
+  name: string
+  label: string
+  group: string
+  risk: "low" | "medium" | "high"
+}
+
+export type SubagentBuiltinInfo = {
+  name: string
+  description: string
+  color: string
+  /** null = 全部工具；数组 = 固定白名单 */
+  tools: string[] | null
+  readOnly: boolean
+}
+
+export type SubagentCatalog = {
+  tools: SubagentToolInfo[]
+  builtin: SubagentBuiltinInfo[]
+}
+
+/** 自定义子代理可用工具目录 + 内置类型信息（设置 → 扩展管理 → 子代理） */
+export function subagentCatalog(): Promise<SubagentCatalog> {
+  return invoke<SubagentCatalog>("subagent_catalog")
 }
 
 /** 停止一个子代理：活动循环在检查点收敛；parked 直接终态化 */

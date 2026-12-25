@@ -26,12 +26,16 @@ export function PopoverSelect<T extends string>({
   onChange,
   className,
   triggerClassName,
+  disabled = false,
+  ariaLabel,
 }: {
   value: T
   options: PopoverSelectOption<T>[]
   onChange: (value: T) => void
   className?: string
   triggerClassName?: string
+  disabled?: boolean
+  ariaLabel?: string
 }) {
   const [open, setOpen] = useState(false)
   const current = options.find((option) => option.value === value)
@@ -39,8 +43,11 @@ export function PopoverSelect<T extends string>({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
+        disabled={disabled}
+        aria-label={ariaLabel}
         className={cn(
           "field-surface focus-glow flex h-9 min-w-[9.375rem] cursor-pointer items-center justify-between gap-2.5 rounded-lg px-3 text-body-sm text-text-1 outline-none",
+          disabled && "cursor-not-allowed opacity-50",
           triggerClassName
         )}
       >

@@ -16,6 +16,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@workspace/ui/components/popover"
+import { SubagentAvatar } from "@/components/subagent-avatar"
 import { useSubagentActions } from "@/components/workbench/subagent-runner"
 import { formatDuration } from "@/lib/format"
 import type { ChatMessage, SubagentRunMeta, SubagentRunStatus } from "@/lib/types"
@@ -52,15 +53,19 @@ function CapsuleRow({
         aria-label={`打开子代理「${meta.description}」会话`}
         className="absolute inset-0 cursor-pointer rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
       />
-      <span className="pointer-events-none grid size-5 shrink-0 place-items-center rounded-full bg-status-success/12 text-status-success">
-        <Bot className="size-3" />
-      </span>
+      <SubagentAvatar
+        name={meta.agentType}
+        color={meta.color}
+        size="sm"
+        shape="circle"
+        className="pointer-events-none"
+      />
       <span className="pointer-events-none min-w-0 flex-1">
         <span className="flex min-w-0 items-center gap-1.5">
           <span className="min-w-0 flex-1 truncate text-body-sm font-medium text-text-1">
             {meta.description}
           </span>
-          <span className="shrink-0 text-caption font-semibold text-status-success">
+          <span className="shrink-0 text-caption font-semibold text-text-2">
             {meta.agentType}
           </span>
         </span>

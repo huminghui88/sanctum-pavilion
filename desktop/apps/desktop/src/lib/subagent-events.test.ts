@@ -66,6 +66,27 @@ describe("parseSubagentEvent", () => {
     expect(event.agent.prompt).toBeNull()
   })
 
+  it("started：解析身份色（非法值忽略，缺省不污染事件）", () => {
+    const colored = parseSubagentEvent({
+      sessionId: "s-1",
+      kind: "started",
+      resumed: false,
+      round: 1,
+      seqBase: 100_000,
+      agent: { ...agent, color: "pink", prompt: "审查" },
+    })
+    expect(colored?.kind === "started" && colored.agent.color).toBe("pink")
+    const unknown = parseSubagentEvent({
+      sessionId: "s-1",
+      kind: "started",
+      resumed: false,
+      round: 1,
+      seqBase: 100_000,
+      agent: { ...agent, color: "#ff0000" },
+    })
+    expect(unknown?.kind === "started" && unknown.agent.color).toBeUndefined()
+  })
+
   it("settled：终态载荷逐字段（null 字段保留 null）", () => {
     const event = parseSubagentEvent({
       sessionId: "s-1",

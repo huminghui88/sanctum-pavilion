@@ -27,6 +27,7 @@ import {
   Timer,
 } from "lucide-react"
 import { cn } from "cn"
+import { SubagentAvatar } from "@/components/subagent-avatar"
 
 import { Button } from "@workspace/ui/components/button"
 import { useSubagentActions } from "@/components/workbench/subagent-runner"
@@ -279,10 +280,8 @@ export function SubagentMessageBlock({
         title="在右侧查看子代理会话"
         className="group flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover focus-visible:bg-surface-hover"
       >
-        <span className="grid size-5 shrink-0 place-items-center rounded-md bg-status-success/12 text-status-success">
-          <Bot className="size-3.5" />
-        </span>
-        <span className="shrink-0 text-caption font-semibold text-status-success">
+        <SubagentAvatar name={meta.agentType} color={meta.color} size="sm" />
+        <span className="shrink-0 text-caption font-semibold text-text-2">
           {meta.agentType}
         </span>
         <span className="min-w-0 flex-1 truncate text-body-sm text-text-1" title={meta.description}>

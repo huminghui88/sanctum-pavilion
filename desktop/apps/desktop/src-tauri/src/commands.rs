@@ -352,6 +352,16 @@ pub fn web_engines(
     Ok(crate::agent::tools::web_search::engine_catalog(&store))
 }
 
+/* ============ 子代理设置（B-07 扩展） ============ */
+
+/// 子代理设置目录（设置 → 扩展管理 → 子代理）：自定义可用工具候选 + 内置类型
+/// 展示信息。与运行时工具白名单同一事实源（`CUSTOM_TOOL_CATALOG` /
+/// `builtin_profiles`），无副作用。
+#[tauri::command]
+pub fn subagent_catalog() -> crate::agent::subagent::SubagentCatalog {
+    crate::agent::subagent::catalog()
+}
+
 /* ============ 记忆（B-14） ============ */
 
 /// 记忆快照：开关 + 全部条目（设置页 / 消息操作入口用）。

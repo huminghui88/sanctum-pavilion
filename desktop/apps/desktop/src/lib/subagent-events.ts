@@ -15,7 +15,8 @@
  * 名称与载荷字段与 Rust `subagent.rs` 的 emit_started / emit_envelope / emit_settled 对齐。
  */
 import type { ProcessEnvelope } from "@/lib/process-flow/types"
-import type { SubagentRunStatus } from "@/lib/types"
+import { isSubagentColor } from "@/lib/subagent-agents"
+import type { SubagentColor, SubagentRunStatus } from "@/lib/types"
 
 export const SUBAGENT_EVENT = "subagent-event"
 
@@ -24,6 +25,8 @@ export type SubagentAgentRef = {
   agentId: string
   agentType: string
   description: string
+  /** 身份色（8 色枚举；内置 blue / cyan，自定义来自设置；旧后端缺省） */
+  color?: SubagentColor
   /** 运行模型展示名（modelId；跟随会话时即会话模型） */
   modelLabel?: string | null
   prompt?: string | null
@@ -101,6 +104,7 @@ export function parseSubagentEvent(payload: unknown): SubagentEvent | null {
         agentId: asString(agentRecord.agentId),
         agentType: asString(agentRecord.agentType),
         description: asString(agentRecord.description),
+        color: isSubagentColor(agentRecord.color) ? agentRecord.color : undefined,
         modelLabel:
           typeof agentRecord.modelLabel === "string" && agentRecord.modelLabel
             ? agentRecord.modelLabel

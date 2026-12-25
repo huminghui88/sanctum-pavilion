@@ -691,6 +691,8 @@ export function SubagentRunner({ children }: { children: React.ReactNode }) {
               content: "",
               subagent: {
                 ...meta,
+                color: event.agent.color ?? meta.color,
+                modelLabel: event.agent.modelLabel ?? meta.modelLabel,
                 status: "running",
                 round: event.round,
                 endedAt: undefined,
@@ -710,6 +712,7 @@ export function SubagentRunner({ children }: { children: React.ReactNode }) {
               agentId,
               agentType: event.agent.agentType,
               description: event.agent.description,
+              color: event.agent.color,
               modelLabel: event.agent.modelLabel ?? undefined,
               prompt: event.agent.prompt ?? "",
               parentMessageId: event.parentMessageId ?? "",
@@ -778,6 +781,7 @@ export function SubagentRunner({ children }: { children: React.ReactNode }) {
           ...(process ? { process } : {}),
           subagent: {
             ...meta,
+            color: event.agent.color ?? meta.color,
             status: event.status,
             round: event.round,
             endedAt: terminal ? now : undefined,

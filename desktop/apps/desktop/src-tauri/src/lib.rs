@@ -301,6 +301,7 @@ pub fn run() {
             commands::permission_rules,
             commands::permission_rule_delete,
             commands::web_engines,
+            commands::subagent_catalog,
             commands::memory_snapshot,
             commands::memory_add,
             commands::memory_delete,

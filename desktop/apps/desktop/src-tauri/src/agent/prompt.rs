@@ -74,6 +74,8 @@ pub struct SubagentPromptCtx<'a> {
     pub description: &'a str,
     /// explore 只读纪律段
     pub read_only: bool,
+    /// 自定义子代理的系统提示词（设置 → 子代理；None = 内置类型）
+    pub instructions: Option<&'a str>,
 }
 
 /// 系统提示词构建结果（B-08）：稳定段 + 动态段 + 后置 user 附件。
@@ -397,6 +399,15 @@ fn build_subagent_system_prompt(
             "命令默认在第一个有效工作区根目录执行"
         },
     ));
+
+    // 自定义子代理的角色说明（设置 → 子代理 → 系统提示词）：紧跟身份段，
+    // 让用户定义的角色 / 边界 / 规则先于通用纪律出现；空串不注入空段。
+    if let Some(instructions) = subagent.instructions {
+        let instructions = instructions.trim();
+        if !instructions.is_empty() {
+            sections.push(format!("# 角色说明\n{instructions}"));
+        }
+    }
 
     // explore 只读纪律（对标 ZCode explore.ts 的 CRITICAL READ-ONLY 段）
     if subagent.read_only {
@@ -854,6 +865,7 @@ mod tests {
             agent_type: "explore",
             description: "调研缓存实现",
             read_only: true,
+            instructions: None,
         });
         let prompt = build_system_prompt(&base);
         assert!(prompt.stable.contains("explore"), "{}", prompt.stable);
@@ -861,6 +873,28 @@ mod tests {
         assert!(!prompt.stable.contains("今天日期"), "{}", prompt.stable);
         assert!(prompt.dynamic.is_empty(), "{}", prompt.dynamic);
         assert!(prompt.attachment.unwrap_or_default().contains("今天日期："));
+    }
+
+    #[test]
+    fn prompt_subagent_injects_custom_instructions_after_identity() {
+        let roots = vec!["D:/proj".to_string()];
+        let mut base = ctx(&roots, &[], &[], false, false);
+        base.subagent = Some(SubagentPromptCtx {
+            agent_type: "code-reviewer",
+            description: "审查改动",
+            read_only: false,
+            instructions: Some("你是一名严格的审查员：按严重级别输出问题。"),
+        });
+        let prompt = build_system_prompt(&base);
+        assert!(prompt.stable.contains("# 角色说明"), "{}", prompt.stable);
+        assert!(prompt.stable.contains("严格的审查员"), "{}", prompt.stable);
+        assert!(
+            prompt.stable.find("# 角色说明").unwrap()
+                < prompt.stable.find("# 启动方消息").unwrap(),
+            "角色说明在启动方纪律之前：{}",
+            prompt.stable
+        );
+        assert!(!prompt.stable.contains("只读模式"), "{}", prompt.stable);
     }
 
     #[test]

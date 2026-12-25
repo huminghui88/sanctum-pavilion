@@ -118,11 +118,24 @@ export type SubagentRunStatus =
   | "failed"
   | "cancelled"
 
+/** 子代理身份色（与 Rust `SUBAGENT_COLORS` / ZCode AgentColor 同枚举） */
+export type SubagentColor =
+  | "yellow"
+  | "red"
+  | "orange"
+  | "green"
+  | "cyan"
+  | "blue"
+  | "purple"
+  | "pink"
+
 /** 子代理运行消息的元数据（ChatMessage.subagent） */
 export type SubagentRunMeta = {
   agentId: string
   agentType: string
   description: string
+  /** 身份色（8 色枚举；自定义子代理来自设置，内置为 blue / cyan） */
+  color?: SubagentColor
   /** 运行模型展示名（modelId；跟随会话时即会话模型） */
   modelLabel?: string
   /** 委派提示词（首轮；续接消息在 subagentTurns） */
@@ -161,15 +174,33 @@ export type SubagentModelRule = {
   thinking: string
 }
 
+/** 自定义子代理定义（设置 → 扩展管理 → 子代理；kv v3 的 agents[]） */
+export type SubagentAgent = {
+  /** 稳定 id（模型规则按它索引；重命名不丢模型） */
+  id: string
+  /** 模型可见类型名（agent 工具的 subagent_type；3–50 个 ASCII 字母/数字/连字符） */
+  name: string
+  /** 展示给模型的简短说明 */
+  description: string
+  /** 身份色 */
+  color: SubagentColor
+  /** 可用工具白名单；null = 默认所有权限（继承全部可委派工具） */
+  tools: string[] | null
+  /** 子代理系统提示词（注入子代理提示词的「角色说明」段） */
+  prompt: string
+}
+
 /**
  * 子代理设置（kv 键 fangcun-subagents；与 Rust SubagentConfig 对齐，默认开启）。
- * models 按类型键（内建 general-purpose / explore）配置专属模型；
- * 缺省 = 跟随会话模型。模型在设置层统一决定，不进 agent 工具入参（ZCode 同口径）。
+ * models 按类型键（内置 general-purpose / explore；自定义子代理用稳定 id）
+ * 配置专属模型；缺省 = 跟随会话模型。模型在设置层统一决定，不进 agent 工具入参
+ * （ZCode 同口径）。agents 为自定义子代理定义。
  */
 export type SubagentSettings = {
-  version: 2
+  version: 3
   enabled: boolean
   models: Record<string, SubagentModelRule>
+  agents: SubagentAgent[]
 }
 
 /** 会话控制能力门控（B-15）：kv `fangcun-session-control`；默认关闭 */

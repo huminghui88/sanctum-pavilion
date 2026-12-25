@@ -10,6 +10,7 @@ import { Bot, Loader2, XCircle } from "lucide-react"
 import { cn } from "cn"
 
 import { Button } from "@workspace/ui/components/button"
+import { SubagentAvatar } from "@/components/subagent-avatar"
 import { useSubagentActions, useSubagentFlow } from "@/components/workbench/subagent-runner"
 import { MdLite, type MdLinkHost } from "./md-lite"
 import { ProcessTimeline } from "./process-timeline"
@@ -129,7 +130,8 @@ function SubagentSession({
         <div className="mx-auto flex w-full max-w-[44rem] flex-col gap-3">
           {/* 元信息：类型 / 运行模型 / 状态 / 轮次 / 开始时刻 */}
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-text-3">
-            <span className="shrink-0 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 font-mono text-text-2">
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 font-mono text-text-2">
+              <SubagentAvatar name={meta.agentType} color={meta.color} size="xs" />
               {meta.agentType}
             </span>
             {meta.modelLabel ? (

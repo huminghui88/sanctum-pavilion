@@ -464,7 +464,7 @@ pub fn registry(
                 "properties": {
                     "description": { "type": "string", "description": "任务短描述（3-5 个词）" },
                     "prompt": { "type": "string", "description": "交给子代理的完整任务说明（它看不到当前对话历史）" },
-                    "subagent_type": { "type": "string", "description": "子代理类型（省略用 general-purpose；可用类型见系统提示词）" }
+                    "subagent_type": { "type": "string", "description": "子代理类型：内置 general-purpose / explore，或设置 → 扩展管理 → 子代理 中创建的自定义子代理名称（省略用 general-purpose；可用类型见系统提示词）" }
                 },
                 "required": ["description", "prompt"]
             }),

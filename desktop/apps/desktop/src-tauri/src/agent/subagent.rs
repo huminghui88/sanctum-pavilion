@@ -45,97 +45,258 @@ pub struct SubagentModelRule {
     pub thinking: String,
 }
 
+/// 自定义子代理定义（设置 → 扩展管理 → 子代理 → 新建 / 编辑）。
+/// 存 kv `fangcun-subagents` v3 的 `agents` 数组；后端每次启动子代理时现读，
+/// 修改从下一次 `agent` 调用生效（已运行的子代理持有注册时快照）。
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentAgentDef {
+    /// 稳定 id（前端生成；`models` 规则按它索引，重命名不丢模型）
+    #[serde(default)]
+    pub id: String,
+    /// 模型可见的类型名（也是 `agent` 工具的 subagent_type；3–50 个 ASCII 字母/数字/连字符）
+    #[serde(default)]
+    pub name: String,
+    /// 展示给模型的简短说明
+    #[serde(default)]
+    pub description: String,
+    /// 身份色（[`SUBAGENT_COLORS`]；非法值读取时回退 blue）
+    #[serde(default)]
+    pub color: String,
+    /// 可用工具白名单；None / 空 = 默认所有权限（继承全部可委派工具）
+    #[serde(default)]
+    pub tools: Option<Vec<String>>,
+    /// 子代理系统提示词（必填；注入子代理提示词的「角色说明」段）
+    #[serde(default)]
+    pub prompt: String,
+}
+
+/// 身份色枚举（对标 ZCode `AgentColor`；顺序即设置页色板顺序）
+pub const SUBAGENT_COLORS: &[&str] = &[
+    "yellow", "red", "orange", "green", "cyan", "blue", "purple", "pink",
+];
+
+/// 自定义子代理上限（防单个 kv 值无限膨胀）
+pub const MAX_CUSTOM_AGENTS: usize = 50;
+/// 自定义系统提示词上限（防御手改 kv；前端同样校验）
+pub const MAX_AGENT_PROMPT_CHARS: usize = 20_000;
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentConfig {
+    /// 读取时统一归一到当前版本（旧库无该字段也不影响反序列化）
+    #[serde(default = "current_config_version")]
     pub version: u8,
+    /// 缺字段视为开启（与无数据默认一致；坏形状不整体失效）
+    #[serde(default = "default_true")]
     pub enabled: bool,
-    /// 类型键 → 专属模型规则（内建类型用类型名；缺省 = 跟随会话）。
-    /// 对齐 ZCode：模型在设置 / profile 层统一决定，不进 Agent 工具入参——
-    /// 「若把调用级 model 暴露给父模型，历史 tool call 会持续生成旧 override
-    /// 并覆盖当前配置」（contracts/tools/agent.ts:27）。
+    /// 模型规则键 → 专属模型（内置类型用类型名；自定义子代理用稳定 id；
+    /// 缺省 = 跟随会话）。对齐 ZCode：模型在设置 / profile 层统一决定，
+    /// 不进 Agent 工具入参——「若把调用级 model 暴露给父模型，历史 tool call
+    /// 会持续生成旧 override 并覆盖当前配置」（contracts/tools/agent.ts:27）。
     #[serde(default)]
     pub models: std::collections::BTreeMap<String, SubagentModelRule>,
+    /// 自定义子代理定义（v3 新增；v1 / v2 读取时补空数组）
+    #[serde(default)]
+    pub agents: Vec<SubagentAgentDef>,
 }
 
 impl Default for SubagentConfig {
     fn default() -> Self {
         Self {
-            version: 2,
+            version: 3,
             enabled: true,
             models: Default::default(),
+            agents: Vec::new(),
         }
     }
 }
 
+fn current_config_version() -> u8 {
+    3
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// 读子代理配置：无数据 = 默认开启；坏 JSON / 坏形状回退默认（不整体失效）；
-/// 旧 v1（无 models）按缺省 rules 补齐
+/// 旧 v1 / v2（无 agents）按空列表补齐；自定义定义逐条归一（见 `normalize_agents`）
 pub fn load_config(conn: &rusqlite::Connection) -> SubagentConfig {
     let Ok(Some(raw)) = db::kv_get(conn, CONFIG_KEY) else {
         return SubagentConfig::default();
     };
     let mut config: SubagentConfig = serde_json::from_str(&raw).unwrap_or_default();
-    config.version = 2;
+    config.version = 3;
+    config.agents = normalize_agents(std::mem::take(&mut config.agents));
     config
 }
 
-/* ============ Profile（内建两种） ============ */
+/// 描述压成单行（父提示词按「- name: desc」逐行列出，换行会破坏格式）
+fn single_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 自定义子代理归一（后端防御手改 kv；前端保存前已做同样校验）：
+/// - 丢弃 name / description / prompt 为空或名称非法的条目；
+/// - 名称拒绝内置保留名与重复（大小写不敏感，先到先得）；
+/// - id 缺失用 `custom-<name>` 兜底，重复 id 先到先得；
+/// - 颜色非法回退 blue；tools 去空去重、空数组合并为 None；prompt 超长截断。
+fn normalize_agents(agents: Vec<SubagentAgentDef>) -> Vec<SubagentAgentDef> {
+    let mut out: Vec<SubagentAgentDef> = Vec::new();
+    let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for mut agent in agents {
+        agent.name = agent.name.trim().to_string();
+        agent.description = single_line(&agent.description);
+        agent.prompt = agent.prompt.trim().to_string();
+        if agent.name.is_empty() || agent.description.is_empty() || agent.prompt.is_empty() {
+            continue;
+        }
+        if agent.name.len() < 3
+            || agent.name.len() > 50
+            || !agent
+                .name
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+        {
+            eprintln!(
+                "[subagent] 忽略名称非法的自定义子代理「{}」（只允许 3–50 个字母 / 数字 / 连字符）",
+                agent.name
+            );
+            continue;
+        }
+        let lower = agent.name.to_ascii_lowercase();
+        if matches!(lower.as_str(), "general-purpose" | "explore") || !names.insert(lower) {
+            eprintln!(
+                "[subagent] 忽略与内置/其它自定义子代理重名的条目「{}」",
+                agent.name
+            );
+            continue;
+        }
+        agent.id = agent.id.trim().to_string();
+        if agent.id.is_empty() {
+            agent.id = format!("custom-{}", agent.name.to_ascii_lowercase());
+        }
+        if !ids.insert(agent.id.to_ascii_lowercase()) {
+            eprintln!(
+                "[subagent] 忽略重复 id「{}」的自定义子代理「{}」",
+                agent.id, agent.name
+            );
+            continue;
+        }
+        if !SUBAGENT_COLORS.contains(&agent.color.as_str()) {
+            agent.color = "blue".to_string();
+        }
+        let tools = agent.tools.take().map(|tools| {
+            let mut seen = std::collections::HashSet::new();
+            tools
+                .into_iter()
+                .map(|tool| tool.trim().to_string())
+                .filter(|tool| !tool.is_empty() && seen.insert(tool.clone()))
+                .collect::<Vec<_>>()
+        });
+        // 空数组与 None 同义：默认所有权限
+        agent.tools = tools.filter(|tools| !tools.is_empty());
+        if agent.prompt.chars().count() > MAX_AGENT_PROMPT_CHARS {
+            agent.prompt = truncate_chars(&agent.prompt, MAX_AGENT_PROMPT_CHARS);
+        }
+        out.push(agent);
+        if out.len() >= MAX_CUSTOM_AGENTS {
+            break;
+        }
+    }
+    out
+}
+
+/* ============ Profile（内建两种 + 自定义） ============ */
 
 /// 子代理类型解析结果（对标 ZCode `AgentProfile` 的方寸阁子集）
 #[derive(Debug, Clone)]
 pub struct SubagentProfile {
-    /// 模型可见类型名（general-purpose / explore）
+    /// 模型可见类型名（内置 general-purpose / explore；自定义 = 定义名）
     pub name: String,
-    /// 专属模型规则的配置键（内建类型 = 类型名；`fangcun-subagents`
-    /// kv 的 `models` 表按它查找；无规则 = 跟随会话）
+    /// 展示给父模型的简短说明
+    pub description: String,
+    /// 专属模型规则的配置键（内置类型 = 类型名；自定义 = 定义 id；
+    /// `fangcun-subagents` kv 的 `models` 表按它查找；无规则 = 跟随会话）
     pub model_key: String,
+    /// 身份色（8 色枚举；设置页与聊天摘要用）
+    pub color: String,
+    /// 工具白名单；None = 继承全部可委派工具（递归 / 计划 / 会话控制仍强制剔除）
+    pub tools: Option<Vec<String>>,
+    /// 自定义系统提示词（自定义子代理必填；内置为 None）
+    pub system_prompt: Option<String>,
+    /// explore 只读类型（工具白名单 + 只读纪律段）
+    pub read_only: bool,
 }
 
-/// 只读类型判定（单一真源：explore = 工具白名单 + 只读纪律段；启动时按类型名落
-/// 到 ChildContext.read_only）
-pub fn is_read_only_type(name: &str) -> bool {
-    name == "explore"
+fn general_purpose_profile() -> SubagentProfile {
+    SubagentProfile {
+        name: "general-purpose".to_string(),
+        description: "通用子代理：继承当前会话工具面（计划与递归启动除外），适合多步调研、跨文件分析与执行类子任务".to_string(),
+        model_key: "general-purpose".to_string(),
+        color: "blue".to_string(),
+        tools: None,
+        system_prompt: None,
+        read_only: false,
+    }
+}
+
+fn explore_profile() -> SubagentProfile {
+    SubagentProfile {
+        name: "explore".to_string(),
+        description:
+            "只读探索：快速检索文件 / 代码 / 知识库与联网查询，绝不写入或执行有副作用的命令"
+                .to_string(),
+        model_key: "explore".to_string(),
+        color: "cyan".to_string(),
+        tools: Some(EXPLORE_TOOLS.iter().map(|tool| tool.to_string()).collect()),
+        system_prompt: None,
+        read_only: true,
+    }
 }
 
 /// 内建类型清单（对标 ZCode `profile.ts::normalizeAgentProfiles` 的内建两条）
-pub fn builtin_profiles() -> Vec<(String, String)> {
-    vec![
-        (
-            "general-purpose".to_string(),
-            "通用子代理：继承当前会话工具面（计划与递归启动除外），适合多步调研、跨文件分析与执行类子任务".to_string(),
-        ),
-        (
-            "explore".to_string(),
-            "只读探索：快速检索文件 / 代码 / 知识库与联网查询，绝不写入或执行有副作用的命令".to_string(),
-        ),
-    ]
+pub fn builtin_profiles() -> Vec<SubagentProfile> {
+    vec![general_purpose_profile(), explore_profile()]
 }
 
-/// 可用类型清单（父会话系统提示词用）：内建两种（名称 / 描述）
-pub fn available_profiles() -> Vec<(String, String)> {
-    builtin_profiles()
+/// 可用类型清单：内置两种 + 配置中的自定义子代理（设置页 / 父提示词 / 启动解析共用）
+pub fn available_profiles(config: &SubagentConfig) -> Vec<SubagentProfile> {
+    let mut profiles = builtin_profiles();
+    profiles.extend(config.agents.iter().map(|agent| SubagentProfile {
+        name: agent.name.clone(),
+        description: agent.description.clone(),
+        model_key: agent.id.clone(),
+        color: agent.color.clone(),
+        tools: agent.tools.clone(),
+        system_prompt: Some(agent.prompt.clone()),
+        read_only: false,
+    }));
+    profiles
 }
 
-/// 解析 subagent_type：内建名 → 内建 profile；
-/// 未知类型报错并列出可用类型（ZCode UNKNOWN_AGENT_TYPE 口径）
-pub fn resolve_profile(subagent_type: &str) -> Result<SubagentProfile, String> {
+/// 解析 subagent_type：内置名 / 自定义名（均大小写不敏感）→ profile；
+/// 未知类型报错并列出可用类型（ZCode UNKNOWN_AGENT_TYPE 口径）。
+/// 名称由前端与 `normalize_agents` 双重约束（ASCII 字母 / 数字 / 连字符），
+/// 不存在空白注入提示词行的路径。
+pub fn resolve_profile(
+    config: &SubagentConfig,
+    subagent_type: &str,
+) -> Result<SubagentProfile, String> {
     let wanted = subagent_type.trim();
-    if wanted.is_empty() || wanted == "general-purpose" {
-        return Ok(SubagentProfile {
-            name: "general-purpose".to_string(),
-            model_key: "general-purpose".to_string(),
-        });
+    if wanted.is_empty() {
+        return Ok(general_purpose_profile());
     }
-    if wanted.eq_ignore_ascii_case("explore") {
-        return Ok(SubagentProfile {
-            name: "explore".to_string(),
-            model_key: "explore".to_string(),
-        });
+    let profiles = available_profiles(config);
+    if let Some(profile) = profiles
+        .iter()
+        .find(|profile| profile.name.eq_ignore_ascii_case(wanted))
+    {
+        return Ok(profile.clone());
     }
-    let known: Vec<String> = available_profiles()
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect();
+    let known: Vec<String> = profiles.into_iter().map(|profile| profile.name).collect();
     Err(format!(
         "未知的子代理类型「{wanted}」。可用类型：{}。",
         known.join(" / ")
@@ -250,7 +411,7 @@ pub fn resolve_profile_model(
 }
 
 /// 类型显示名 → 专属模型展示名（modelId）映射（父会话系统提示词的类型清单
-/// 标注用；未配置或配置不可用的类型不出现）。内建类型按类型名。
+/// 标注用；未配置或配置不可用的类型不出现）。内置与自定义统一按 profile.model_key。
 pub fn model_labels_by_name(
     conn: &rusqlite::Connection,
 ) -> std::collections::HashMap<String, String> {
@@ -262,19 +423,17 @@ pub fn model_labels_by_name(
         db::read_json_list(conn, "SELECT data FROM providers ORDER BY position", [])
             .unwrap_or_default();
     let mut labels = std::collections::HashMap::new();
-    let mut resolve = |key: &str, display: &str| {
-        if let Some(rule) = config.models.get(key) {
+    for profile in available_profiles(&config) {
+        if let Some(rule) = config.models.get(&profile.model_key) {
             if let Some((_, model)) = find_model_config(&providers, &rule.model_id) {
                 let name = model
                     .get("modelId")
                     .and_then(Value::as_str)
                     .unwrap_or(&rule.model_id);
-                labels.insert(display.to_string(), name.to_string());
+                labels.insert(profile.name, name.to_string());
             }
         }
-    };
-    resolve("general-purpose", "general-purpose");
-    resolve("explore", "explore");
+    }
     labels
 }
 
@@ -317,10 +476,13 @@ pub fn is_disallowed_in_child(name: &str) -> bool {
     )
 }
 
-/// 按子代理 profile 裁剪工具面（registry 产物 → 子代理可用面）
+/// 按子代理 profile 裁剪工具面（registry 产物 → 子代理可用面）：
+/// 强制剔除递归 / 计划 / 会话控制 → explore 只读白名单 → 自定义工具白名单
+/// （None = 默认所有权限）。未知工具名（如知识库关闭时的 kb_search）不会存在于
+/// registry，自然被忽略。
 pub fn filter_child_tools(
     specs: Vec<crate::net::ToolSpec>,
-    read_only: bool,
+    child: &super::r#loop::ChildContext,
 ) -> Vec<crate::net::ToolSpec> {
     specs
         .into_iter()
@@ -328,12 +490,95 @@ pub fn filter_child_tools(
             if is_disallowed_in_child(&spec.name) {
                 return false;
             }
-            if read_only && !EXPLORE_TOOLS.contains(&spec.name.as_str()) {
+            if child.read_only && !EXPLORE_TOOLS.contains(&spec.name.as_str()) {
                 return false;
             }
-            true
+            match &child.tools {
+                Some(allowed) => allowed.iter().any(|name| name == &spec.name),
+                None => true,
+            }
         })
         .collect()
+}
+
+/* ============ 设置页工具目录（自定义子代理） ============ */
+
+/// 自定义子代理可选工具目录（设置页 UI 与运行时白名单同一事实源）：
+/// ZCode 同款 9 个核心工具（Read / Grep / Glob / Bash / Edit / Write /
+/// WebFetch / WebSearch / TodoWrite）+ 知识库 / 技能 / 任务清单读取 /
+/// 后台任务输出控制。MCP 工具不在此列（随「默认所有权限」动态并入）。
+/// 元组：工具名 / 中文标签 / 分组 / 风险。
+pub const CUSTOM_TOOL_CATALOG: &[(&str, &str, &str, &str)] = &[
+    ("read_file", "读取文件", "文件", "low"),
+    ("grep", "内容检索", "文件", "low"),
+    ("glob", "文件匹配", "文件", "low"),
+    ("run_command", "执行命令", "执行", "medium"),
+    ("edit_file", "编辑文件", "写入", "medium"),
+    ("write_file", "写入文件", "写入", "medium"),
+    ("web_fetch", "抓取网页", "联网", "medium"),
+    ("web_search", "联网搜索", "联网", "low"),
+    ("kb_search", "知识库检索", "知识", "low"),
+    ("load_skill", "装载技能", "知识", "low"),
+    ("todo_write", "更新任务清单", "任务", "low"),
+    ("todo_read", "读取任务清单", "任务", "low"),
+    ("task_output", "读取后台输出", "任务", "low"),
+    ("task_stop", "停止后台任务", "任务", "low"),
+];
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentToolInfo {
+    pub name: String,
+    pub label: String,
+    pub group: String,
+    pub risk: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentBuiltinInfo {
+    pub name: String,
+    pub description: String,
+    pub color: String,
+    /// None = 全部工具（general-purpose）；Some = 固定白名单（explore）
+    pub tools: Option<Vec<String>>,
+    pub read_only: bool,
+}
+
+/// 设置页目录：工具候选 + 内置子智能体展示信息（名称 / 描述 / 颜色 / 工具口径）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentCatalog {
+    pub tools: Vec<SubagentToolInfo>,
+    pub builtin: Vec<SubagentBuiltinInfo>,
+}
+
+pub fn tool_catalog() -> Vec<SubagentToolInfo> {
+    CUSTOM_TOOL_CATALOG
+        .iter()
+        .map(|(name, label, group, risk)| SubagentToolInfo {
+            name: name.to_string(),
+            label: label.to_string(),
+            group: group.to_string(),
+            risk: risk.to_string(),
+        })
+        .collect()
+}
+
+pub fn catalog() -> SubagentCatalog {
+    SubagentCatalog {
+        tools: tool_catalog(),
+        builtin: builtin_profiles()
+            .into_iter()
+            .map(|profile| SubagentBuiltinInfo {
+                name: profile.name,
+                description: profile.description,
+                color: profile.color,
+                tools: profile.tools,
+                read_only: profile.read_only,
+            })
+            .collect(),
+    }
 }
 
 /* ============ 状态与注册表 ============ */
@@ -463,6 +708,14 @@ pub struct SubagentTask {
     pub agent_type: String,
     pub description: String,
     pub parent_tool_call_id: String,
+    /// 身份色（注册时 profile 快照；事件 / 列表 / 聊天摘要用）
+    pub color: String,
+    /// 自定义系统提示词（注册时快照；续接轮沿用）
+    pub instructions: Option<String>,
+    /// 工具白名单（注册时快照；None = 默认所有权限）
+    pub tools: Option<Vec<String>>,
+    /// explore 只读类型（注册时快照）
+    pub read_only: bool,
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
     pub notify: Arc<Notify>,
     /// 当前活动子循环的审批通道发送端（每次 start_child_turn 替换；前端
@@ -487,6 +740,8 @@ pub struct SubagentListItem {
     pub agent_id: String,
     pub agent_type: String,
     pub description: String,
+    /// 身份色（8 色枚举；前端摘要 / 面板着色）
+    pub color: String,
     /// 运行模型展示名（modelId；跟随会话时即会话模型）
     pub model_label: Option<String>,
     pub status: &'static str,
@@ -546,6 +801,7 @@ impl SubagentTask {
             agent_id: self.id.clone(),
             agent_type: self.agent_type.clone(),
             description: self.description.clone(),
+            color: self.color.clone(),
             model_label: self
                 .base_input
                 .model
@@ -650,12 +906,13 @@ impl SubagentHub {
     }
 
     /// 注册新子代理（调用方保证容量检查已通过）。`base_input` 是首轮子轮
-    /// 入参（build_child_input 产物），续接轮以此为执行上下文基底。
+    /// 入参（build_child_input 产物），续接轮以此为执行上下文基底；
+    /// `profile` 的提示词 / 工具白名单 / 身份色 / 只读纪律落成任务快照。
     pub fn register(
         &self,
         id: String,
         session_id: String,
-        agent_type: String,
+        profile: &SubagentProfile,
         description: String,
         parent_tool_call_id: String,
         base_input: AgentRunInput,
@@ -667,9 +924,13 @@ impl SubagentHub {
         let task = Arc::new(SubagentTask {
             id: id.clone(),
             session_id,
-            agent_type,
+            agent_type: profile.name.clone(),
             description,
             parent_tool_call_id,
+            color: profile.color.clone(),
+            instructions: profile.system_prompt.clone(),
+            tools: profile.tools.clone(),
+            read_only: profile.read_only,
             cancel: cancel.clone(),
             notify: notify.clone(),
             confirm_tx: Mutex::new(confirm_tx),
@@ -1210,6 +1471,8 @@ impl SubagentHub {
                     "agentId": task.id,
                     "agentType": task.agent_type,
                     "description": task.description,
+                    // 身份色（设置页配置；内置为 blue / cyan）
+                    "color": task.color,
                     // 运行模型（跟随会话时即会话模型；专属模型时为配置的模型）
                     "modelLabel": task
                         .base_input
@@ -1232,12 +1495,12 @@ impl SubagentHub {
     }
 
     fn emit_settled(&self, notice: &SubagentNotice, session_id: &str) {
-        let round = {
+        let (round, color) = {
             let tasks = self.tasks.lock();
             tasks
                 .get(&notice.agent_id)
-                .map(|task| task.state.lock().round)
-                .unwrap_or(0)
+                .map(|task| (task.state.lock().round, task.color.clone()))
+                .unwrap_or((0, "blue".to_string()))
         };
         let payload = json!({
             "sessionId": session_id,
@@ -1246,6 +1509,7 @@ impl SubagentHub {
                 "agentId": notice.agent_id,
                 "agentType": notice.agent_type,
                 "description": notice.description,
+                "color": color,
             },
             "status": notice.status.as_str(),
             "round": round,
@@ -1356,8 +1620,10 @@ fn start_child_turn(
         agent_id: task.id.clone(),
         agent_type: task.agent_type.clone(),
         description: task.description.clone(),
-        read_only: is_read_only_type(&task.agent_type),
+        read_only: task.read_only,
         round,
+        instructions: task.instructions.clone(),
+        tools: task.tools.clone(),
     };
     let sink = super::r#loop::EventSink::for_subagent(hub.clone(), &task.id, round);
     let rt = runtime.clone();
@@ -1438,7 +1704,7 @@ pub fn spawn_tool(
         .get("subagent_type")
         .and_then(Value::as_str)
         .unwrap_or("general-purpose");
-    let profile = match resolve_profile(subagent_type) {
+    let profile = match resolve_profile(&config, subagent_type) {
         Ok(profile) => profile,
         Err(message) => return super::tools::ToolOutcome::error(message),
     };
@@ -1466,7 +1732,7 @@ pub fn spawn_tool(
     state.subagents.register(
         agent_id.clone(),
         input.session_id.clone(),
-        profile.name.clone(),
+        &profile,
         description.clone(),
         parent_tool_call_id.to_string(),
         child_input.clone(),
@@ -1794,6 +2060,11 @@ mod tests {
         conn
     }
 
+    /// 测试用 profile：内置名解析（注册表测试只关心通道/状态，不关心白名单）。
+    fn test_profile(name: &str) -> SubagentProfile {
+        resolve_profile(&SubagentConfig::default(), name).unwrap()
+    }
+
     #[test]
     fn session_control_tools_are_disallowed_in_child() {
         for name in ["list_sessions", "send_to_session", "wait_sessions"] {
@@ -1809,9 +2080,10 @@ mod tests {
         assert_eq!(
             load_config(&c),
             SubagentConfig {
-                version: 2,
+                version: 3,
                 enabled: true,
-                models: Default::default()
+                models: Default::default(),
+                agents: Vec::new(),
             },
             "无数据默认开启"
         );
@@ -1822,7 +2094,7 @@ mod tests {
         )
         .unwrap();
         assert!(!load_config(&c).enabled, "显式关闭生效");
-        // 旧 v1（无 models 字段）兼容读取，版本号归一到 2
+        // 旧 v1 / v2（无 agents 字段）兼容读取，版本号归一到 3
         db::kv_set(
             &c,
             CONFIG_KEY,
@@ -1830,23 +2102,119 @@ mod tests {
         )
         .unwrap();
         let migrated = load_config(&c);
-        assert_eq!(migrated.version, 2);
+        assert_eq!(migrated.version, 3);
         assert!(migrated.models.is_empty(), "v1 无专属模型规则");
+        assert!(migrated.agents.is_empty(), "v1 无自定义子代理");
         db::kv_set(&c, CONFIG_KEY, Some("坏 JSON")).unwrap();
         assert!(load_config(&c).enabled, "坏 JSON 回退默认");
+        // 部分字段缺失：version / enabled 取默认，agents 仍保留
+        db::kv_set(
+            &c,
+            CONFIG_KEY,
+            Some(
+                &json!({
+                    "agents": [{
+                        "id": "agt-9",
+                        "name": "code-reviewer",
+                        "description": "代码审查",
+                        "prompt": "你是审查员"
+                    }]
+                })
+                .to_string(),
+            ),
+        )
+        .unwrap();
+        let partial = load_config(&c);
+        assert_eq!(partial.version, 3);
+        assert!(partial.enabled, "缺 enabled 视为开启");
+        assert_eq!(partial.agents.len(), 1, "缺 version / enabled 不影响 agents");
     }
 
     #[test]
-    fn resolve_profile_builtin_and_unknown() {
-        let general = resolve_profile("").unwrap();
+    fn custom_agents_are_normalized_and_reserved_names_dropped() {
+        let c = conn();
+        db::kv_set(
+            &c,
+            CONFIG_KEY,
+            Some(
+                &json!({
+                    "version": 3,
+                    "enabled": true,
+                    "agents": [
+                        {
+                            "id": "agt-1",
+                            "name": "code-reviewer",
+                            "description": "代码审查\n第二行",
+                            "color": "yellow",
+                            "tools": ["read_file", "read_file", " ", "grep"],
+                            "prompt": "  你是审查员  "
+                        },
+                        { "id": "agt-2", "name": "General-Purpose", "description": "撞内置", "prompt": "x" },
+                        { "id": "agt-3", "name": "Code-Reviewer", "description": "重名", "prompt": "x" },
+                        { "id": "agt-4", "name": "bad name", "description": "非法名", "prompt": "x" },
+                        { "id": "agt-7", "name": "ab", "description": "名称太短", "prompt": "x" },
+                        { "id": "agt-5", "name": "empty-prompt", "description": "空提示词", "prompt": "  " },
+                        { "id": "agt-1", "name": "dup-id", "description": "重复 id", "prompt": "x" },
+                        {}
+                    ]
+                })
+                .to_string(),
+            ),
+        )
+        .unwrap();
+        let config = load_config(&c);
+        assert_eq!(config.version, 3);
+        assert_eq!(config.agents.len(), 1, "只保留合法且不重复的条目");
+        let agent = &config.agents[0];
+        assert_eq!(agent.id, "agt-1");
+        assert_eq!(agent.name, "code-reviewer");
+        assert_eq!(agent.description, "代码审查 第二行", "描述压成单行");
+        assert_eq!(agent.prompt, "你是审查员");
+        assert_eq!(
+            agent.tools,
+            Some(vec!["read_file".to_string(), "grep".to_string()]),
+            "工具去空去重"
+        );
+        assert_eq!(agent.color, "yellow");
+    }
+
+    #[test]
+    fn resolve_profile_builtin_custom_and_unknown() {
+        let mut config = SubagentConfig::default();
+        config.agents.push(SubagentAgentDef {
+            id: "agt-review".to_string(),
+            name: "code-reviewer".to_string(),
+            description: "代码审查".to_string(),
+            color: "pink".to_string(),
+            tools: Some(vec!["read_file".to_string()]),
+            prompt: "你是审查员".to_string(),
+        });
+        let general = resolve_profile(&config, "").unwrap();
         assert_eq!(general.name, "general-purpose");
-        assert!(!is_read_only_type(&general.name));
-        let explore = resolve_profile("Explore").unwrap();
-        assert!(is_read_only_type(&explore.name), "explore 大小写不敏感");
-        let error = resolve_profile("不存在").unwrap_err();
+        assert!(!general.read_only);
+        assert!(general.system_prompt.is_none());
+        let explore = resolve_profile(&config, "Explore").unwrap();
+        assert!(explore.read_only, "explore 大小写不敏感且只读");
+        assert_eq!(explore.color, "cyan");
         assert!(
-            error.contains("general-purpose") && error.contains("explore"),
-            "未知类型报错带可用清单"
+            explore
+                .tools
+                .as_ref()
+                .is_some_and(|tools| tools.contains(&"read_file".to_string())),
+            "explore 固定只读白名单"
+        );
+        let custom = resolve_profile(&config, "CODE-REVIEWER").unwrap();
+        assert_eq!(custom.name, "code-reviewer");
+        assert_eq!(custom.model_key, "agt-review", "自定义模型规则按稳定 id");
+        assert_eq!(custom.color, "pink");
+        assert_eq!(custom.system_prompt.as_deref(), Some("你是审查员"));
+        assert!(!custom.read_only);
+        let error = resolve_profile(&config, "不存在").unwrap_err();
+        assert!(
+            error.contains("general-purpose")
+                && error.contains("explore")
+                && error.contains("code-reviewer"),
+            "未知类型报错带可用清单（含自定义）：{error}"
         );
     }
 
@@ -1872,7 +2240,16 @@ mod tests {
             spec("exit_plan_mode"),
             spec("mcp__srv__tool"),
         ];
-        let general = names(filter_child_tools(full.clone(), false));
+        let child = |read_only: bool, tools: Option<Vec<&str>>| crate::agent::r#loop::ChildContext {
+            agent_id: "sub-1".to_string(),
+            agent_type: "test".to_string(),
+            description: "测试".to_string(),
+            read_only,
+            round: 1,
+            instructions: None,
+            tools: tools.map(|tools| tools.into_iter().map(str::to_string).collect()),
+        };
+        let general = names(filter_child_tools(full.clone(), &child(false, None)));
         assert!(general.contains(&"mcp__srv__tool".to_string()));
         assert!(general.contains(&"write_file".to_string()));
         assert!(!general.contains(&"agent".to_string()), "递归启动剔除");
@@ -1882,12 +2259,56 @@ mod tests {
         );
         assert!(!general.contains(&"enter_plan_mode".to_string()));
         assert!(!general.contains(&"exit_plan_mode".to_string()));
-        let explore = names(filter_child_tools(full, true));
+        let explore = names(filter_child_tools(full.clone(), &child(true, None)));
         assert!(explore.contains(&"read_file".to_string()));
         assert!(explore.contains(&"web_search".to_string()));
         assert!(!explore.contains(&"write_file".to_string()));
         assert!(!explore.contains(&"run_command".to_string()));
         assert!(!explore.contains(&"mcp__srv__tool".to_string()));
+        // 自定义白名单：只保留勾选且不在强制剔除列表里的工具
+        let custom = names(filter_child_tools(
+            full,
+            &child(false, Some(vec!["read_file", "run_command", "agent"])),
+        ));
+        assert_eq!(custom, vec!["read_file", "run_command"], "白名单求交");
+    }
+
+    #[test]
+    fn custom_tool_catalog_is_subset_of_full_registry() {
+        let registry = crate::agent::tools::registry(
+            true, true, true, true, true, true, true, true, true, true, &[],
+        );
+        let names: std::collections::HashSet<&str> =
+            registry.iter().map(|spec| spec.name.as_str()).collect();
+        assert_eq!(CUSTOM_TOOL_CATALOG.len(), 14, "候选目录 14 项");
+        for (name, label, group, risk) in CUSTOM_TOOL_CATALOG {
+            assert!(names.contains(name), "目录工具 {name} 必须在 registry 中");
+            assert!(!label.is_empty() && !group.is_empty(), "{name} 缺少标签/分组");
+            assert!(
+                matches!(*risk, "low" | "medium" | "high"),
+                "{name} 风险级别非法"
+            );
+        }
+    }
+
+    #[test]
+    fn subagent_catalog_serializes_camel_case_for_ipc() {
+        let value = serde_json::to_value(catalog()).unwrap();
+        assert_eq!(value["tools"].as_array().unwrap().len(), 14);
+        assert!(value["tools"][0]["name"].is_string());
+        assert!(value["tools"][0]["label"].is_string());
+        assert!(value["tools"][0]["group"].is_string());
+        assert!(value["tools"][0]["risk"].is_string());
+        let builtin = value["builtin"].as_array().unwrap();
+        assert_eq!(builtin.len(), 2);
+        assert_eq!(builtin[0]["name"], "general-purpose");
+        assert_eq!(builtin[0]["color"], "blue");
+        assert!(builtin[0]["tools"].is_null(), "general-purpose = 全部工具");
+        assert_eq!(builtin[0]["readOnly"], false);
+        assert_eq!(builtin[1]["name"], "explore");
+        assert_eq!(builtin[1]["color"], "cyan");
+        assert!(builtin[1]["tools"].as_array().unwrap().len() >= 10);
+        assert_eq!(builtin[1]["readOnly"], true);
     }
 
     #[test]
@@ -2010,7 +2431,7 @@ mod tests {
             hub.register(
                 id.to_string(),
                 session.to_string(),
-                "general-purpose".to_string(),
+                &test_profile("general-purpose"),
                 format!("任务{id}"),
                 "call-1".to_string(),
                 base,
@@ -2088,7 +2509,7 @@ mod tests {
             hub.register(
                 id.to_string(),
                 "s-1".to_string(),
-                "general-purpose".to_string(),
+                &test_profile("general-purpose"),
                 format!("任务{id}"),
                 "call-1".to_string(),
                 base_input.clone(),
@@ -2203,7 +2624,7 @@ mod tests {
         hub.register(
             "sub-9".to_string(),
             "s-9".to_string(),
-            "explore".to_string(),
+            &test_profile("explore"),
             "调研".to_string(),
             "call-1".to_string(),
             base_input,
@@ -2278,7 +2699,7 @@ mod tests {
         hub.register(
             "sub-1".to_string(),
             "s-1".to_string(),
-            "general-purpose".to_string(),
+            &test_profile("general-purpose"),
             "任务".to_string(),
             "call-1".to_string(),
             base_input,
@@ -2336,12 +2757,66 @@ mod tests {
     #[test]
     fn profile_model_follows_session_when_unconfigured() {
         let c = conn();
-        let profile = resolve_profile("general-purpose").unwrap();
+        let profile = resolve_profile(&SubagentConfig::default(), "general-purpose").unwrap();
         assert!(
             resolve_profile_model(&c, &profile, "high")
                 .unwrap()
                 .is_none(),
             "无规则 = 跟随会话"
+        );
+    }
+
+    #[test]
+    fn custom_agent_model_rule_is_keyed_by_stable_id() {
+        let c = conn();
+        seed_providers(
+            &c,
+            json!([
+                {
+                    "id": "p1", "name": "P1", "enabled": true,
+                    "models": [
+                        { "id": "m-a", "modelId": "a", "category": "llm", "enabled": true,
+                          "reasoningLevels": ["low", "high"] }
+                    ]
+                }
+            ]),
+        );
+        db::kv_set(
+            &c,
+            CONFIG_KEY,
+            Some(
+                &json!({
+                    "version": 3,
+                    "enabled": true,
+                    "models": { "agt-review": { "modelId": "m-a", "thinking": "low" } },
+                    "agents": [{
+                        "id": "agt-review",
+                        "name": "code-reviewer",
+                        "description": "代码审查",
+                        "color": "pink",
+                        "prompt": "你是审查员"
+                    }]
+                })
+                .to_string(),
+            ),
+        )
+        .unwrap();
+        let config = load_config(&c);
+        let profile = resolve_profile(&config, "code-reviewer").unwrap();
+        let over = resolve_profile_model(&c, &profile, "high")
+            .unwrap()
+            .expect("按稳定 id 命中自定义模型规则");
+        assert_eq!(over.model.get("id").and_then(Value::as_str), Some("m-a"));
+        assert_eq!(over.thinking, "low");
+        // 重命名不影响规则键（id 不变）
+        let mut renamed = config;
+        renamed.agents[0].name = "reviewer-2".to_string();
+        let profile = resolve_profile(&renamed, "reviewer-2").unwrap();
+        assert!(
+            resolve_profile_model(&c, &profile, "high")
+                .unwrap()
+                .is_some(),
+            "名称变化后仍按 id 命中模型规则"
         );
     }
 
@@ -2388,7 +2863,7 @@ mod tests {
         .unwrap();
 
         // explore → m-a：配置档位「mid」不在档位表 → 回退默认最高档
-        let explore = resolve_profile("explore").unwrap();
+        let explore = resolve_profile(&SubagentConfig::default(), "explore").unwrap();
         let over = resolve_profile_model(&c, &explore, "high")
             .unwrap()
             .unwrap();
@@ -2397,7 +2872,7 @@ mod tests {
         assert_eq!(over.thinking, "high", "档位不在新模型档位表 → 默认最高档");
 
         // general-purpose → m-b 所在供应商停用 → 解析失败不静默回退（ZCode 口径）
-        let general = resolve_profile("general-purpose").unwrap();
+        let general = resolve_profile(&SubagentConfig::default(), "general-purpose").unwrap();
         let error = resolve_profile_model(&c, &general, "high").unwrap_err();
         assert!(error.contains("general-purpose") && error.contains("不可用"));
     }
@@ -2430,7 +2905,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let explore = resolve_profile("explore").unwrap();
+        let explore = resolve_profile(&SubagentConfig::default(), "explore").unwrap();
         // 规则档位合法 → 直接用（不看父档位）
         let over = resolve_profile_model(&c, &explore, "low").unwrap().unwrap();
         assert_eq!(over.thinking, "high");
