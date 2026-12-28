@@ -437,6 +437,7 @@ export type SettingsSectionId =
   | "chunk-policies"
   | "recall-policies"
   | "index-enhance"
+  | "retrieval-debug"
   | "skills"
   | "web"
   | "permissions"

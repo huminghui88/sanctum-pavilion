@@ -232,6 +232,8 @@ export type KbSearchInput = {
   topN: number
   budgetTokens: number
   mode: "explicit" | "auto"
+  /** 诊断模式：随结果返回保留 / 被剔除候选的信号与原因（调试面板用，零开销） */
+  diagnose?: boolean
 }
 
 export function kbSearch(input: KbSearchInput): Promise<Record<string, unknown>> {

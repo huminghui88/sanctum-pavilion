@@ -30,6 +30,7 @@ import {
   Plus,
   Radar,
   RefreshCw,
+  ScanSearch,
   Scissors,
   Settings2,
   ShieldCheck,
@@ -56,6 +57,7 @@ import { KnowledgeDocsPanel } from "@/components/settings/knowledge/knowledge-do
 import { ChunkPoliciesPanel } from "@/components/settings/knowledge/chunk-policies-panel"
 import { IndexEnhancePanel } from "@/components/settings/knowledge/index-enhance-panel"
 import { RecallPoliciesPanel } from "@/components/settings/knowledge/recall-policies-panel"
+import { RetrievalDebugPanel } from "@/components/settings/knowledge/retrieval-debug-panel"
 import { UsagePanel } from "@/components/settings/usage-panel"
 
 import { LiquidBrandLogo } from "@/components/liquid-brand-logo"
@@ -146,6 +148,7 @@ const SECTIONS: {
       { id: "chunk-policies", name: "切片策略", icon: Scissors },
       { id: "recall-policies", name: "召回策略", icon: Radar },
       { id: "index-enhance", name: "索引增强", icon: Sparkles },
+      { id: "retrieval-debug", name: "检索调试", icon: ScanSearch },
     ],
   },
   {
@@ -286,6 +289,7 @@ export function SettingsPage({
               {active === "chunk-policies" ? <ChunkPoliciesPanel /> : null}
               {active === "recall-policies" ? <RecallPoliciesPanel /> : null}
               {active === "index-enhance" ? <IndexEnhancePanel /> : null}
+              {active === "retrieval-debug" ? <RetrievalDebugPanel /> : null}
               {active === "skills" ? <SkillsPanel /> : null}
               {active === "web" ? <WebPanel /> : null}
               {active === "permissions" ? <PermissionsPanel /> : null}
