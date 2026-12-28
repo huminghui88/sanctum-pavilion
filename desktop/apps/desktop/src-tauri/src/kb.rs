@@ -5621,6 +5621,14 @@ mod tests {
         save_config(&conn, &mut fts, &mut vectors, &renamed).expect("保存配置");
         assert_eq!(dirty("d1-seg-1"), 0);
 
+        // 文档移出库（docIds 清空）：库覆盖仍为 on，d1 生效 on→off → 置脏
+        save_config(&conn, &mut fts, &mut vectors, &payload("on")).expect("保存配置");
+        conn.execute("UPDATE doc_segments SET index_dirty = 0", params![]).unwrap();
+        let mut moved = payload("on");
+        moved.bases[0]["docIds"] = json!([]);
+        save_config(&conn, &mut fts, &mut vectors, &moved).expect("保存配置");
+        assert_eq!((dirty("d1-seg-1"), dirty("d2-seg-1")), (1, 0));
+
         let _ = std::fs::remove_dir_all(&fts_dir);
         let _ = std::fs::remove_dir_all(&vectors_dir);
     }
