@@ -290,6 +290,19 @@ pub(crate) fn init_schema(conn: &Connection) -> AppResult<()> {
             "ALTER TABLE doc_segments ADD COLUMN context_attempts INTEGER NOT NULL DEFAULT 0;\n",
         );
     }
+    // 阶段 1：生成成本与缓存命中（运维观测：shadow 实测的单文档成本基线）
+    // - context_tokens：生成该卡实际消耗 tokens（端点未回传用量时按估算口径）
+    // - context_reused：卡片由重新处理继承（缓存命中），生成时为 0
+    if missing("context_tokens") {
+        migration.push_str(
+            "ALTER TABLE doc_segments ADD COLUMN context_tokens INTEGER NOT NULL DEFAULT 0;\n",
+        );
+    }
+    if missing("context_reused") {
+        migration.push_str(
+            "ALTER TABLE doc_segments ADD COLUMN context_reused INTEGER NOT NULL DEFAULT 0;\n",
+        );
+    }
     if !migration.is_empty() {
         conn.execute_batch(&migration)?;
     }
@@ -959,6 +972,8 @@ mod migration_tests {
             "fts_card_hash",
             "index_dirty",
             "context_attempts",
+            "context_tokens",
+            "context_reused",
         ] {
             assert!(
                 columns(&conn, "doc_segments").iter().any(|name| name == column),
@@ -971,20 +986,38 @@ mod migration_tests {
                 "doc_chunks 缺列 {column}"
             );
         }
-        // 存量行默认值即现状：未置脏、未带卡、无失败计数
-        let (dirty, attempts, fts_hash, embed_hash): (i64, i64, Option<String>, Option<String>) = conn
+        // 存量行默认值即现状：未置脏、未带卡、无失败计数、无成本记录
+        let (dirty, attempts, fts_hash, embed_hash, tokens, reused): (
+            i64,
+            i64,
+            Option<String>,
+            Option<String>,
+            i64,
+            i64,
+        ) = conn
             .query_row(
-                "SELECT s.index_dirty, s.context_attempts, s.fts_card_hash, c.embed_card_hash
+                "SELECT s.index_dirty, s.context_attempts, s.fts_card_hash, c.embed_card_hash,
+                        s.context_tokens, s.context_reused
                  FROM doc_segments s JOIN doc_chunks c ON c.doc_id = s.doc_id
                  WHERE s.id = 's1'",
                 [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
             )
             .unwrap();
         assert_eq!(dirty, 0, "存量行不得被误判为脏");
         assert_eq!(attempts, 0);
         assert_eq!(fts_hash, None);
         assert_eq!(embed_hash, None);
+        assert_eq!((tokens, reused), (0, 0), "存量行无成本记录");
         // 旧数据不变
         let (title, content): (String, String) = conn
             .query_row("SELECT title, content FROM doc_segments WHERE id = 's1'", [], |row| {

@@ -2,7 +2,7 @@ import { useState } from "react"
 import { AlertTriangle, BookOpen, FolderOpen, Pencil, Plus, Trash2 } from "lucide-react"
 
 import { useToast } from "@/components/toast"
-import { PopoverSelect } from "@/components/popover-select"
+import { PopoverSelect, type PopoverSelectOption } from "@/components/popover-select"
 import { Badge } from "@workspace/ui/components/badge"
 import {
   Dialog,
@@ -26,11 +26,24 @@ import {
   type TreeSelection,
 } from "@/lib/doc-tree"
 import { nextId, nowStamp } from "@/lib/local-store"
+import { CONTEXT_MODE_DESCS, CONTEXT_MODE_LABELS } from "@/lib/kb-context-config"
 import { useDocNodes, useKnowledgeBases, useRecallPolicies } from "@/lib/use-knowledge"
-import type { KnowledgeBase } from "@/lib/types"
+import type { ContextMode, KnowledgeBase } from "@/lib/types"
 
 /** 知识库卡片上最多直接列出的关联项数量 */
 const MAX_LINK_CHIPS = 4
+
+/** 索引增强下拉的「跟随全局」占位值（不与模式取值冲突） */
+const INHERIT_MODE = "inherit"
+
+const CONTEXT_MODE_OPTIONS: PopoverSelectOption<string>[] = [
+  { value: INHERIT_MODE, label: "跟随全局", desc: "使用「索引增强」页的全局模式" },
+  ...(["off", "shadow", "on"] as const).map((mode) => ({
+    value: mode,
+    label: CONTEXT_MODE_LABELS[mode],
+    desc: CONTEXT_MODE_DESCS[mode],
+  })),
+]
 
 /**
  * 知识库页：知识库的增删改、绑定召回策略，并通过树列表关联「知识文档」中的文档 / 文件夹。
@@ -69,6 +82,30 @@ export function KnowledgeBasesPanel() {
       policy
         ? `知识库「${base.name}」检索时将使用「${policy.name}」`
         : `知识库「${base.name}」暂未绑定召回策略`
+    )
+  }
+
+  const bindContextMode = (base: KnowledgeBase, mode: ContextMode | null) => {
+    setBases((current) =>
+      current.map((item) => {
+        if (item.id !== base.id) {
+          return item
+        }
+        const next = { ...item }
+        if (mode) {
+          next.contextMode = mode
+        } else {
+          delete next.contextMode
+        }
+        return next
+      })
+    )
+    toast(
+      "success",
+      "索引增强模式已保存",
+      mode
+        ? `知识库「${base.name}」的索引增强将使用「${CONTEXT_MODE_LABELS[mode]}」`
+        : `知识库「${base.name}」的索引增强跟随全局设置`
     )
   }
 
@@ -216,6 +253,24 @@ export function KnowledgeBasesPanel() {
                     }
                     className="w-48"
                     triggerClassName="h-8 w-full text-body-sm"
+                  />
+                </div>
+
+                {/* 索引增强灰度为库级覆盖：多库归属取最宽松者 */}
+                <div className="flex items-center justify-between gap-3 border-t border-border pt-2.5">
+                  <span className="text-body-sm text-text-2">索引增强</span>
+                  <PopoverSelect
+                    value={base.contextMode ?? INHERIT_MODE}
+                    options={CONTEXT_MODE_OPTIONS}
+                    onChange={(value) =>
+                      bindContextMode(
+                        base,
+                        value === INHERIT_MODE ? null : (value as ContextMode)
+                      )
+                    }
+                    className="w-48"
+                    triggerClassName="h-8 w-full text-body-sm"
+                    ariaLabel={`设置知识库 ${base.name} 的索引增强模式`}
                   />
                 </div>
               </div>

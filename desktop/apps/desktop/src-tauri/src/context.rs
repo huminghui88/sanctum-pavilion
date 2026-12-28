@@ -13,12 +13,14 @@
 //! - **忠实原文**：prompt 强约束只写原文可验证信息；卡片只作检索信号，
 //!   不进入最终答案注入正文。
 
-use rusqlite::{params, Connection};
+use std::collections::HashMap;
+
+use rusqlite::{params, params_from_iter, Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use serde_json::Value;
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::ingest;
 
 /// 上下文卡生成器版本（参与 context_hash：升级 prompt 后旧卡自动失效重刷）
@@ -32,6 +34,14 @@ pub const CARD_INPUT_MAX_TOKENS: usize = 4096;
 
 /// kv 配置键：上下文卡开关（默认 off——不生成、不参与索引）
 pub const CONTEXTUAL_KV_KEY: &str = "fangcun-kb-contextual";
+
+/// 上下文卡模式（宽严等级 off < shadow < on）：全局与知识库覆盖共用同一组取值
+pub const MODE_OFF: &str = "off";
+pub const MODE_SHADOW: &str = "shadow";
+pub const MODE_ON: &str = "on";
+
+/// Tauri 事件名：补偿任务每轮有产出时推送轻量计数（设置页「索引增强」进度）
+pub const CONTEXT_PROGRESS_EVENT: &str = "kb-context-progress";
 
 /// 补偿扫描的轮询间隔：本地单用户场景下 30s 足够及时，且天然限速
 const WORKER_INTERVAL_SECS: u64 = 30;
@@ -84,6 +94,8 @@ pub struct ContextualConfig {
     pub max_input_tokens: usize,
     /// 单轮补偿扫描最多生成的卡片数
     pub batch_size: usize,
+    /// 回填暂停：生成与补齐都暂停（配置持久化，重启后保持；不影响检索现有索引）
+    pub paused: bool,
 }
 
 impl Default for ContextualConfig {
@@ -97,6 +109,7 @@ impl Default for ContextualConfig {
             max_chars: CARD_MAX_CHARS,
             max_input_tokens: CARD_INPUT_MAX_TOKENS,
             batch_size: DEFAULT_BATCH_SIZE,
+            paused: false,
         }
     }
 }
@@ -130,9 +143,21 @@ impl ContextualConfig {
         self.mode_on() && self.use_in_rerank
     }
 
-    /// 补偿任务是否需要生成（off 模式不生成）
-    pub fn generating(&self) -> bool {
-        self.enabled && self.mode != "off"
+    /// 全局生效模式：总开关关闭 / 非法 mode 一律为 off
+    pub fn global_mode(&self) -> &str {
+        if self.enabled && mode_rank(&self.mode).is_some() {
+            self.mode.as_str()
+        } else {
+            MODE_OFF
+        }
+    }
+
+    /// 以指定生效模式派生的配置（知识库覆盖 / 全局共用同一组子开关与数值参数）
+    pub fn for_mode(&self, mode: &str) -> Self {
+        let mut config = self.clone();
+        config.mode = if mode_rank(mode).is_some() { mode.to_string() } else { MODE_OFF.to_string() };
+        config.enabled = config.mode != MODE_OFF;
+        config
     }
 
     pub fn batch_size(&self) -> usize {
@@ -146,6 +171,250 @@ impl ContextualConfig {
     pub fn max_input_tokens(&self) -> usize {
         self.max_input_tokens.clamp(512, 32_768)
     }
+}
+
+/* ============ 生效模式（全局 + 知识库覆盖） ============ */
+
+/// 模式宽严等级：off < shadow < on；非法值返回 None
+fn mode_rank(mode: &str) -> Option<u8> {
+    match mode {
+        MODE_OFF => Some(0),
+        MODE_SHADOW => Some(1),
+        MODE_ON => Some(2),
+        _ => None,
+    }
+}
+
+/// 某文档的生效模式：知识库覆盖优先，多库取最宽松者（on > shadow > off）；
+/// 未关联库 / 覆盖值非法时跟随全局。全局非法同样回退 off（与 `generating` 一致）
+pub fn effective_mode(global_mode: &str, overrides: &[&str]) -> String {
+    let broadest = overrides
+        .iter()
+        .filter_map(|mode| mode_rank(mode).map(|rank| (*mode, rank)))
+        .max_by_key(|(_, rank)| *rank);
+    match broadest {
+        Some((mode, _)) => mode.to_string(),
+        None if mode_rank(global_mode).is_some() => global_mode.to_string(),
+        None => MODE_OFF.to_string(),
+    }
+}
+
+/// 文档 → 生效模式（批量 / 单文档两种装载方式）。索引侧所有「读全局配置」的
+/// 位置改为按文档取配置：知识库灰度的最小单元是文档，库覆盖优先于全局。
+#[derive(Debug, Clone)]
+pub struct DocModes {
+    /// 全局配置（子开关 / 数值参数）
+    config: ContextualConfig,
+    /// 未关联任何知识库（或覆盖值非法）时的生效模式
+    global: String,
+    by_doc: HashMap<String, String>,
+}
+
+impl DocModes {
+    /// 由已读出的知识库 / 文档归属构造（批量与预演共用）
+    fn from_parts(
+        config: &ContextualConfig,
+        bases: &[Value],
+        owners: &HashMap<String, Vec<String>>,
+        global_mode: &str,
+    ) -> Self {
+        let base_modes = base_mode_map(bases);
+        let mut by_doc = HashMap::with_capacity(owners.len());
+        for (doc_id, base_ids) in owners {
+            let overrides: Vec<&str> = base_ids
+                .iter()
+                .filter_map(|id| base_modes.get(id.as_str()).copied())
+                .collect();
+            by_doc.insert(doc_id.clone(), effective_mode(global_mode, &overrides));
+        }
+        Self { config: config.clone(), global: global_mode.to_string(), by_doc }
+    }
+
+    /// 批量装载：读全部知识库与文档树，反查文档归属（配置变更置脏 / 补齐 / 统计）。
+    /// 快速路径：没有任何知识库设置覆盖时所有文档跟随全局，无需装载文档树
+    pub fn load(conn: &Connection, config: &ContextualConfig) -> AppResult<Self> {
+        let bases: Vec<Value> =
+            crate::db::read_json_list(conn, "SELECT data FROM kb_bases", params![])?;
+        if base_mode_map(&bases).is_empty() {
+            return Ok(Self {
+                config: config.clone(),
+                global: config.global_mode().to_string(),
+                by_doc: HashMap::new(),
+            });
+        }
+        let nodes: Vec<Value> =
+            crate::db::read_json_list(conn, "SELECT data FROM doc_nodes", params![])?;
+        let owners = crate::kb::bases_by_doc(&bases, &nodes);
+        Ok(Self::from_parts(config, &bases, &owners, config.global_mode()))
+    }
+
+    /// 预演装载：按假设的全局模式解析各文档生效模式（切 on 前的预计影响）
+    pub fn load_projected(
+        conn: &Connection,
+        config: &ContextualConfig,
+        global_mode: &str,
+    ) -> AppResult<Self> {
+        let bases: Vec<Value> =
+            crate::db::read_json_list(conn, "SELECT data FROM kb_bases", params![])?;
+        let nodes: Vec<Value> =
+            crate::db::read_json_list(conn, "SELECT data FROM doc_nodes", params![])?;
+        let owners = crate::kb::bases_by_doc(&bases, &nodes);
+        Ok(Self::from_parts(config, &bases, &owners, global_mode))
+    }
+
+    /// 单文档装载：只查父链与知识库配置，不装载整棵文档树（导入 / 嵌入路径）
+    pub fn for_doc(conn: &Connection, config: &ContextualConfig, doc_id: &str) -> AppResult<Self> {
+        let bases: Vec<Value> =
+            crate::db::read_json_list(conn, "SELECT data FROM kb_bases", params![])?;
+        let base_modes = base_mode_map(&bases);
+        let owners = crate::kb::bases_of_doc_with(conn, &bases, doc_id)?;
+        let global_mode = config.global_mode().to_string();
+        let overrides: Vec<&str> = owners
+            .iter()
+            .filter_map(|id| base_modes.get(id.as_str()).copied())
+            .collect();
+        let mode = effective_mode(&global_mode, &overrides);
+        let mut by_doc = HashMap::new();
+        by_doc.insert(doc_id.to_string(), mode);
+        Ok(Self { config: config.clone(), global: global_mode, by_doc })
+    }
+
+    /// 文档生效模式（未登记的文档跟随全局）
+    pub fn mode(&self, doc_id: &str) -> &str {
+        self.by_doc.get(doc_id).map(String::as_str).unwrap_or(&self.global)
+    }
+
+    /// 文档生效配置（子开关 / 数值参数沿用全局，模式按文档覆盖）
+    pub fn config_for(&self, doc_id: &str) -> ContextualConfig {
+        self.config.for_mode(self.mode(doc_id))
+    }
+
+    /// 是否有任何文档需要生成卡片（全 off 时补偿任务空转，不扫库）
+    pub fn any_generating(&self) -> bool {
+        self.global != MODE_OFF || self.by_doc.values().any(|mode| mode != MODE_OFF)
+    }
+
+    /// 文档是否需要生成卡片（暂停由调用方另判）
+    pub fn generating(&self, doc_id: &str) -> bool {
+        self.mode(doc_id) != MODE_OFF
+    }
+
+    /// 全局生效模式（统计 / 面板展示用）
+    pub fn global(&self) -> &str {
+        &self.global
+    }
+}
+
+/// 知识库 id → 覆盖模式（缺省 / 非法值不登记 = 跟随全局）
+fn base_mode_map(bases: &[Value]) -> HashMap<&str, &str> {
+    bases
+        .iter()
+        .filter_map(|base| {
+            let id = base.get("id")?.as_str()?;
+            let mode = base.get("contextMode")?.as_str()?;
+            mode_rank(mode)?;
+            Some((id, mode))
+        })
+        .collect()
+}
+
+/* ============ 配置快照与置脏范围 ============ */
+
+/// 一次配置变更前后的世界状态（全局配置 + 知识库 + 文档树）。
+/// 索引口径 = 生效模式 ∧ 子开关，按文档比较前后差异决定置脏范围：
+/// 全局 shadow→on 不动「库覆盖 off」的文档；库覆盖变化只影响该库文档。
+#[derive(Debug, Clone)]
+pub struct ContextSnapshot {
+    pub config: ContextualConfig,
+    pub bases: Vec<Value>,
+    pub nodes: Vec<Value>,
+}
+
+impl ContextSnapshot {
+    pub fn capture(conn: &Connection) -> AppResult<Self> {
+        Ok(Self {
+            config: ContextualConfig::load(conn),
+            bases: crate::db::read_json_list(conn, "SELECT data FROM kb_bases", params![])?,
+            nodes: crate::db::read_json_list(conn, "SELECT data FROM doc_nodes", params![])?,
+        })
+    }
+
+    /// 文档 → 知识库 id（快照内文档树）
+    fn owners(&self) -> HashMap<String, Vec<String>> {
+        crate::kb::bases_by_doc(&self.bases, &self.nodes)
+    }
+
+    /// 该文档的索引口径（FTS 是否带卡 / 向量是否带卡）
+    fn gate(&self, doc_id: &str, owners: &HashMap<String, Vec<String>>) -> (bool, bool) {
+        let overrides: Vec<&str> = owners
+            .get(doc_id)
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(|id| {
+                        self.bases
+                            .iter()
+                            .find(|base| base.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                            .and_then(|base| base.get("contextMode").and_then(Value::as_str))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mode = effective_mode(self.config.global_mode(), &overrides);
+        let config = self.config.for_mode(&mode);
+        (config.use_in_keyword_index(), config.use_in_embedding())
+    }
+
+    fn file_ids(&self) -> Vec<String> {
+        self.nodes
+            .iter()
+            .filter(|node| node.get("kind").and_then(Value::as_str) == Some("file"))
+            .filter_map(|node| node.get("id").and_then(Value::as_str).map(String::from))
+            .collect()
+    }
+}
+
+/// 前后快照之间「索引口径发生变化」的文档 id（纯函数，可单测）
+pub fn docs_with_gate_change(before: &ContextSnapshot, after: &ContextSnapshot) -> Vec<String> {
+    let before_owners = before.owners();
+    let after_owners = after.owners();
+    let mut ids: std::collections::HashSet<String> =
+        before.file_ids().into_iter().collect();
+    ids.extend(after.file_ids());
+    let mut changed: Vec<String> = ids
+        .into_iter()
+        .filter(|doc_id| {
+            before.gate(doc_id, &before_owners) != after.gate(doc_id, &after_owners)
+        })
+        .collect();
+    changed.sort();
+    changed
+}
+
+/// 置脏指定文档中「已有卡片 / FTS 带卡 / 向量带卡」的分段：指数口径变化后需要
+/// 补齐的只是这些分段（超集无害，补齐阶段再算精确差异）
+pub fn mark_dirty_docs(conn: &Connection, doc_ids: &[String]) -> AppResult<usize> {
+    let mut total = 0usize;
+    for batch in doc_ids.chunks(500) {
+        let placeholders = std::iter::repeat("?").take(batch.len()).collect::<Vec<_>>().join(",");
+        total += conn.execute(
+            &format!(
+                "UPDATE doc_segments SET index_dirty = 1
+                 WHERE doc_id IN ({placeholders}) AND {INDEX_FOOTPRINT_WHERE}"
+            ),
+            params_from_iter(batch.iter()),
+        )?;
+    }
+    Ok(total)
+}
+
+/// 配置变更（全局或知识库覆盖）后按文档口径差异置脏
+pub fn mark_dirty_between(
+    conn: &Connection,
+    before: &ContextSnapshot,
+    after: &ContextSnapshot,
+) -> AppResult<usize> {
+    let docs = docs_with_gate_change(before, after);
+    mark_dirty_docs(conn, &docs)
 }
 
 /* ============ 输入指纹（幂等 + 跨版本复用） ============ */
@@ -329,19 +598,46 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 
 /* ============ 补偿扫描 Worker（常驻） ============ */
 
-/// 启动常驻补偿任务（finish_startup 阶段调用一次）：每 30s 扫描一轮
-/// `doc_segments`，为「未生成 / 失败重试 / 输入已变化」的启用分段生成上下文卡，
-/// 随后把已生成完毕的文档的 FTS / 向量对齐到当前卡片与配置。
+/// 手动唤醒补偿任务（「立即补齐」不必等 30s 轮询）。`notify_one` 在 worker
+/// 正忙时保留一次许可，本轮结束后立即再跑一轮。
+static WORKER_WAKE: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
+
+fn wake_handle() -> &'static tokio::sync::Notify {
+    WORKER_WAKE.get_or_init(tokio::sync::Notify::new)
+}
+
+/// 立即触发一轮补偿（设置页「立即补齐」/ 配置变更后可选加速）
+pub fn wake_worker() {
+    wake_handle().notify_one();
+}
+
+/// 启动常驻补偿任务（finish_startup 阶段调用一次）：每 30s 或收到唤醒信号时
+/// 扫描一轮 `doc_segments`，为「未生成 / 失败重试 / 输入已变化」的启用分段生成
+/// 上下文卡，随后把已生成完毕的文档的 FTS / 向量对齐到当前卡片与配置。
+/// 每轮有产出时推送 `kb-context-progress` 轻量计数（设置页进度用）。
 /// 锁纪律：与全局 db 锁一致——锁作用域内只做同步读写，HTTP 调用在锁外。
-pub fn spawn_worker(runtime: crate::agent::TurnRuntime) {
+pub fn spawn_worker(runtime: crate::agent::TurnRuntime, app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(WORKER_INTERVAL_SECS));
         // 休眠恢复后不补发积压 tick（卡片生成慢一轮无碍）
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            ticker.tick().await;
-            if let Err(error) = process_due_batch(&runtime).await {
-                eprintln!("[sanctum] 上下文卡补偿任务异常（下一轮重试）：{error}");
+            tokio::select! {
+                _ = ticker.tick() => {}
+                _ = wake_handle().notified() => {}
+            }
+            match process_due_batch(&runtime).await {
+                Ok((generated, reconciled)) if generated > 0 || reconciled > 0 => {
+                    let payload = {
+                        let conn = runtime.db.lock();
+                        context_progress(&conn).unwrap_or(Value::Null)
+                    };
+                    let _ = tauri::Emitter::emit(&app, CONTEXT_PROGRESS_EVENT, payload);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!("[sanctum] 上下文卡补偿任务异常（下一轮重试）：{error}");
+                }
             }
         }
     });
@@ -352,14 +648,20 @@ struct DueCard {
     segment_id: String,
     input_text: String,
     expected_hash: String,
+    /// 该文档的卡片会进索引（on + 任一子开关开）→ 生成后置脏
+    affects_index: bool,
 }
 
-/// 一轮补偿：阶段一生成卡片 → 阶段二索引补齐。
-/// 返回本轮生成的卡片数（0 = 无待生成或配置关闭）。
-async fn process_due_batch(runtime: &crate::agent::TurnRuntime) -> AppResult<usize> {
+/// 一轮补偿：阶段一生成卡片 → 阶段二索引补齐。返回 (生成数, 补齐段数)
+async fn process_due_batch(runtime: &crate::agent::TurnRuntime) -> AppResult<(usize, usize)> {
     let (generated, pending_docs) = generate_due_cards(runtime).await?;
-    reconcile_dirty(runtime, &pending_docs).await?;
-    Ok(generated)
+    let reconciled = reconcile_dirty(runtime, &pending_docs).await?;
+    Ok((generated, reconciled))
+}
+
+/// 本轮是否值得扫描：暂停 / 全部文档生效 off 时补偿任务空转（不扫库不联网）
+pub fn should_run(config: &ContextualConfig, modes: &DocModes) -> bool {
+    !config.paused && modes.any_generating()
 }
 
 /// 阶段一（生成）：锁库取待生成清单 → 锁外逐段请求 → 锁库回写结果。
@@ -369,22 +671,21 @@ async fn generate_due_cards(
     runtime: &crate::agent::TurnRuntime,
 ) -> AppResult<(usize, std::collections::HashSet<String>)> {
     let empty = std::collections::HashSet::new();
-    // —— 锁库：读配置 + 解析模型 + 扫描待生成清单 ——
+    // —— 锁库：读配置（暂停 / 无任何库开启则空转）+ 解析模型 + 扫描待生成清单 ——
     let (config, plan, due, pending_docs) = {
         let conn = runtime.db.lock();
         let config = ContextualConfig::load(&conn);
-        if !config.generating() {
+        let modes = DocModes::load(&conn, &config)?;
+        if !should_run(&config, &modes) {
             return Ok((0, empty));
         }
         let Some(plan) = resolve_card_model(&conn) else { return Ok((0, empty)) };
-        let (due, pending_docs) = scan_due_segments(&conn, &config)?;
+        let (due, pending_docs) = scan_due_segments(&conn, &config, &modes)?;
         (config, plan, due, pending_docs)
     };
     if due.is_empty() {
         return Ok((0, pending_docs));
     }
-    // 卡片进索引（on 且任一子开关开）才需要置脏；shadow 只落库，不触发补齐
-    let affects_index = config.use_in_keyword_index() || config.use_in_embedding();
 
     // —— 锁外：逐段生成（失败隔离到段；不阻断其他段与主管线） ——
     let mut processed = 0usize;
@@ -408,10 +709,18 @@ async fn generate_due_cards(
         match outcome {
             Ok(output) => {
                 let card = parse_card_text(&output.text, config.max_chars());
+                let tokens = output.usage.input_tokens + output.usage.output_tokens;
                 let guard = runtime.db.lock();
                 match card {
                     Some(card) => {
-                        write_card(&guard, &item.segment_id, &card, &item.expected_hash, affects_index)?;
+                        write_card(
+                            &guard,
+                            &item.segment_id,
+                            &card,
+                            &item.expected_hash,
+                            item.affects_index,
+                            tokens,
+                        )?;
                     }
                     None => {
                         // 空输出 / 不可解析：按失败记（重试上限内下一轮再试）
@@ -442,6 +751,14 @@ async fn reconcile_dirty(
     runtime: &crate::agent::TurnRuntime,
     busy_docs: &std::collections::HashSet<String>,
 ) -> AppResult<usize> {
+    // 暂停回填：置脏保留，恢复后继续（配置 / 手动置脏不因暂停丢失）
+    let paused = {
+        let conn = runtime.db.lock();
+        ContextualConfig::load(&conn).paused
+    };
+    if paused {
+        return Ok(0);
+    }
     let plan = {
         let conn = runtime.db.lock();
         crate::kb::reconcile_plan(&conn, busy_docs, RECONCILE_MAX_DOCS_PER_TICK)?
@@ -495,17 +812,19 @@ pub fn resolve_card_model(conn: &Connection) -> Option<CardModelPlan> {
     })
 }
 
-/// 扫描待生成卡片分段：启用 ∧ 所属文档 ready ∧ 无当前有效卡片（未生成 / 失败 /
-/// 指纹与当前输入不一致）∧ 失败次数未达上限。
+/// 扫描待生成卡片分段：启用 ∧ 所属文档 ready ∧ 生效模式非 off ∧ 无当前有效
+/// 卡片（未生成 / 失败 / 指纹与当前输入不一致）∧ 失败次数未达上限。
 /// 指纹经 `kb::load_segment_cards` 在 Rust 侧重算（改名 / 重切 / prompt 升级都会
-/// 在此显形），与索引装配共用同一口径。按 doc_id, seq 顺序取前 `batch_size` 条
-/// （同一文档的分段优先做完），并返回全部「仍有待生成分段」的文档集合供补齐门控。
+/// 在此显形），与索引装配共用同一口径。文档按 created_at 倒序（新文档优先），
+/// 同文档内按 seq 整批推进；返回全部「仍有待生成分段」的文档集合供补齐门控。
 fn scan_due_segments(
     conn: &Connection,
     config: &ContextualConfig,
+    modes: &DocModes,
 ) -> AppResult<(Vec<DueCard>, std::collections::HashSet<String>)> {
     let ready_docs: Vec<String> = {
-        let mut stmt = conn.prepare("SELECT id FROM doc_nodes WHERE status = 'ready' ORDER BY id")?;
+        let mut stmt = conn
+            .prepare("SELECT id FROM doc_nodes WHERE status = 'ready' ORDER BY created_at DESC, id")?;
         let rows = stmt.query_map(params![], |row| row.get::<_, String>(0))?;
         rows.filter_map(Result::ok).collect()
     };
@@ -513,6 +832,13 @@ fn scan_due_segments(
     let mut due = Vec::new();
     let mut pending_docs = std::collections::HashSet::new();
     for doc_id in &ready_docs {
+        // 全 off 的库内文档不生成（库覆盖优先于全局）
+        if !modes.generating(doc_id) {
+            continue;
+        }
+        let doc_config = modes.config_for(doc_id);
+        // 卡片进索引（on 且任一子开关开）才需要置脏；shadow 只落库不触发补齐
+        let affects_index = doc_config.use_in_keyword_index() || doc_config.use_in_embedding();
         let Some(segments) = states.get(doc_id) else { continue };
         // segments 已按 seq 升序：邻块标题即列表前后一项，与指纹计算口径一致
         for (index, segment) in segments.iter().enumerate() {
@@ -551,29 +877,32 @@ fn scan_due_segments(
                 segment_id: segment.id.clone(),
                 input_text: card_input_text(&input, config.max_input_tokens()),
                 expected_hash: segment.current_hash.clone(),
+                affects_index,
             });
         }
     }
     Ok((due, pending_docs))
 }
 
-/// 回写生成的卡片（status=1；重复回写幂等）。失败计数归零；
-/// `mark_dirty`（卡片会进索引）时置脏，交由补齐阶段把 FTS / 向量跟上
+/// 回写生成的卡片（status=1；重复回写幂等）。失败计数归零，记录生成消耗
+/// tokens（成本统计）；`mark_dirty`（卡片会进索引）时置脏，交由补齐阶段把
+/// FTS / 向量跟上
 fn write_card(
     conn: &Connection,
     segment_id: &str,
     card: &str,
     hash: &str,
     mark_dirty: bool,
+    tokens: i64,
 ) -> AppResult<()> {
     conn.execute(
         "UPDATE doc_segments
          SET context_text = ?2, context_hash = ?3,
              context_prompt_version = ?4, context_status = 1,
-             context_attempts = 0,
+             context_attempts = 0, context_tokens = ?6, context_reused = 0,
              index_dirty = CASE WHEN ?5 THEN 1 ELSE index_dirty END
          WHERE id = ?1",
-        params![segment_id, card, hash, CONTEXT_PROMPT_VERSION, mark_dirty],
+        params![segment_id, card, hash, CONTEXT_PROMPT_VERSION, mark_dirty, tokens.max(0)],
     )?;
     Ok(())
 }
@@ -591,35 +920,54 @@ fn mark_card_failed(conn: &Connection, segment_id: &str) -> AppResult<i64> {
     Ok(attempts)
 }
 
-/// 索引口径相关的配置变化（两个子开关任一翻转）→ 置脏可能受影响的分段：
-/// 已有卡片的（shadow→on / 开子开关时要补进索引）或索引里带卡片的
-/// （on→off·shadow / 关子开关时要退出索引）。补齐阶段再算精确差异，超集无害；
-/// 两个子开关都没变（如只改 batch_size）不动索引
+/// 全局配置变化 → 按文档口径差异置脏（命令层已改用 `mark_dirty_between`，
+/// 此处保留 0.1 的入口供单测直接验证置脏口径）
+#[cfg(test)]
 pub fn mark_dirty_for_config_change(
     conn: &Connection,
     old: &ContextualConfig,
     new: &ContextualConfig,
 ) -> AppResult<()> {
-    if old.use_in_keyword_index() == new.use_in_keyword_index()
-        && old.use_in_embedding() == new.use_in_embedding()
-    {
-        return Ok(());
-    }
-    conn.execute(
-        "UPDATE doc_segments SET index_dirty = 1
-         WHERE (context_status = 1 AND context_text IS NOT NULL AND context_text != '')
-            OR fts_card_hash IS NOT NULL
-            OR EXISTS (
-                SELECT 1 FROM doc_chunks c
-                WHERE c.segment_id = doc_segments.id AND c.embed_card_hash IS NOT NULL
-            )",
-        params![],
-    )?;
+    let current = ContextSnapshot::capture(conn)?;
+    let before = ContextSnapshot { config: old.clone(), ..current.clone() };
+    let after = ContextSnapshot { config: new.clone(), ..current };
+    mark_dirty_between(conn, &before, &after)?;
     Ok(())
 }
 
+/// 校验并保存配置（设置页的唯一写入口）：非法 mode 拒绝；数值 clamp；
+/// enabled 由 mode 归一。写前写后比较索引口径，只置脏受影响的文档
+pub fn save_config(conn: &Connection, config: ContextualConfig) -> AppResult<Value> {
+    let mode = config.mode.trim().to_ascii_lowercase();
+    if mode_rank(&mode).is_none() {
+        return Err(AppError::msg(format!(
+            "非法的上下文卡模式：{}（可选 off / shadow / on）",
+            config.mode
+        )));
+    }
+    let before = ContextSnapshot::capture(conn)?;
+    let mut next = config;
+    next.mode = mode;
+    next.enabled = next.mode != MODE_OFF;
+    next.max_chars = next.max_chars();
+    next.max_input_tokens = next.max_input_tokens();
+    next.batch_size = next.batch_size();
+    crate::db::kv_set(conn, CONTEXTUAL_KV_KEY, Some(&serde_json::to_string(&next)?))?;
+    let after = ContextSnapshot::capture(conn)?;
+    mark_dirty_between(conn, &before, &after)?;
+    context_stats(conn)
+}
+
+/// 分段「已有索引足迹」的判定（置脏与预演共用）：已有卡片（进入索引）或
+/// 索引里带卡片（退出索引）才需要补齐，超集无害
+const INDEX_FOOTPRINT_WHERE: &str = "((context_status = 1 AND context_text IS NOT NULL AND context_text != '')
+     OR fts_card_hash IS NOT NULL
+     OR EXISTS (
+         SELECT 1 FROM doc_chunks c
+         WHERE c.segment_id = doc_segments.id AND c.embed_card_hash IS NOT NULL
+     ))";
+
 /// 手动置脏（设置页「立即补齐」用；`doc_ids = None` 为全部文档）
-#[allow(dead_code)] // 设置页接入前仅由单测消费（1.3「立即补齐」）
 pub fn mark_dirty(conn: &Connection, doc_ids: Option<&[String]>) -> AppResult<()> {
     match doc_ids {
         None => {
@@ -637,19 +985,265 @@ pub fn mark_dirty(conn: &Connection, doc_ids: Option<&[String]>) -> AppResult<()
     Ok(())
 }
 
-/// 上下文卡生成进度统计（运维观测：shadow 模式评估成本 / 失败率用）
+/// 失败重试：把失败分段重新入队（清零失败计数），下一轮补偿任务重试。
+/// 返回重置的分段数（「重试失败」按钮）
+pub fn retry_failed(conn: &Connection) -> AppResult<usize> {
+    Ok(conn.execute(
+        "UPDATE doc_segments SET context_status = 0, context_attempts = 0
+         WHERE context_status = 2",
+        params![],
+    )?)
+}
+
+/// 单个文档的卡片计数（按库聚合的输入）
+#[derive(Debug, Default, Clone, Copy)]
+struct DocCounts {
+    total: i64,
+    generated: i64,
+    pending: i64,
+    failed: i64,
+    dirty: i64,
+    tokens: i64,
+    reused: i64,
+}
+
+impl DocCounts {
+    fn add(&mut self, other: &DocCounts) {
+        self.total += other.total;
+        self.generated += other.generated;
+        self.pending += other.pending;
+        self.failed += other.failed;
+        self.dirty += other.dirty;
+        self.tokens += other.tokens;
+        self.reused += other.reused;
+    }
+
+    fn json(&self) -> Value {
+        serde_json::json!({
+            "segments": self.total,
+            "generated": self.generated,
+            "pending": self.pending,
+            "failed": self.failed,
+            "indexDirty": self.dirty,
+            "tokens": self.tokens,
+            "reused": self.reused,
+        })
+    }
+}
+
+/// 按文档聚合的启用分段计数（一条 SQL，避免逐库多次查询）。
+/// 待生成 / 失败只统计「生效模式非 off」的文档——off 库的待生成分段不会入队，
+/// 计进进度会让人误以为还有回填任务在跑；总数 / 已生成 / 待补齐仍是全量口径。
+fn doc_counts(conn: &Connection, modes: &DocModes) -> AppResult<HashMap<String, DocCounts>> {
+    let mut stmt = conn.prepare(
+        "SELECT doc_id,
+                COUNT(*),
+                COALESCE(SUM(CASE WHEN context_status = 1 AND context_text IS NOT NULL
+                                        AND context_text != '' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN context_status = 0 OR context_status IS NULL THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN context_status = 2 THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(index_dirty), 0),
+                COALESCE(SUM(context_tokens), 0),
+                COALESCE(SUM(context_reused), 0)
+           FROM doc_segments WHERE enabled = 1 GROUP BY doc_id",
+    )?;
+    let rows = stmt.query_map(params![], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            DocCounts {
+                total: row.get(1)?,
+                generated: row.get(2)?,
+                pending: row.get(3)?,
+                failed: row.get(4)?,
+                dirty: row.get(5)?,
+                tokens: row.get(6)?,
+                reused: row.get(7)?,
+            },
+        ))
+    })?;
+    let mut map = HashMap::new();
+    for row in rows {
+        let (doc_id, mut counts) = row?;
+        if !modes.generating(&doc_id) {
+            counts.pending = 0;
+            counts.failed = 0;
+        }
+        map.insert(doc_id, counts);
+    }
+    Ok(map)
+}
+
+/// 预计需要重嵌入的子切片数与需重写 FTS 的分段数（给定生效口径）。
+/// 精确口径：逐段重算当前卡片指纹，与索引记录的 hash 比对（面板切 on 前预演）
+pub fn preview_reembed(conn: &Connection, modes: &DocModes) -> AppResult<(usize, usize)> {
+    let states = crate::kb::load_segment_cards(conn, None)?;
+    let embed_docs = crate::kb::docs_with_embedding_model(conn)?;
+    let mut carried: HashMap<String, Vec<Option<String>>> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT c.segment_id, c.embed_card_hash FROM doc_chunks c
+             WHERE c.enabled = 1 AND c.segment_id IS NOT NULL",
+        )?;
+        let rows =
+            stmt.query_map(params![], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)))?;
+        for row in rows {
+            let (segment_id, hash) = row?;
+            carried.entry(segment_id).or_default().push(hash);
+        }
+    }
+    let mut reembed = 0usize;
+    let mut fts_segments = 0usize;
+    for (doc_id, segments) in &states {
+        let config = modes.config_for(doc_id);
+        let has_embedding = embed_docs.contains(doc_id);
+        for segment in segments.iter().filter(|segment| segment.enabled) {
+            if segment.fts_card_hash.as_deref() != segment.expected_fts_hash(&config) {
+                fts_segments += 1;
+            }
+            if !has_embedding {
+                continue;
+            }
+            let expected = segment.expected_embed_hash(&config);
+            if let Some(hashes) = carried.get(&segment.id) {
+                reembed += hashes.iter().filter(|hash| hash.as_deref() != expected).count();
+            }
+        }
+    }
+    Ok((reembed, fts_segments))
+}
+
+/// 指定文档中「已有索引足迹」的分段数（预演置脏范围）
+fn index_footprint_segments(conn: &Connection, doc_ids: &[String]) -> AppResult<usize> {
+    let mut total = 0usize;
+    for batch in doc_ids.chunks(500) {
+        let placeholders = std::iter::repeat("?").take(batch.len()).collect::<Vec<_>>().join(",");
+        total += conn.query_row(
+            &format!(
+                "SELECT COUNT(*) FROM doc_segments WHERE doc_id IN ({placeholders}) AND {INDEX_FOOTPRINT_WHERE}"
+            ),
+            rusqlite::params_from_iter(batch.iter()),
+            |row| row.get::<_, i64>(0),
+        )? as usize;
+    }
+    Ok(total)
+}
+
+/// 模式预演（切 on 前的确认弹窗）：以假设的全局模式重算需要重嵌入的子切片数、
+/// 需重写 FTS 的分段数与置脏分段数
+pub fn preview_mode(conn: &Connection, mode: &str) -> AppResult<Value> {
+    let mode = mode.trim().to_ascii_lowercase();
+    if mode_rank(&mode).is_none() {
+        return Err(AppError::msg(format!(
+            "非法的上下文卡模式：{mode}（可选 off / shadow / on）"
+        )));
+    }
+    let config = ContextualConfig::load(conn);
+    let projected_config = config.for_mode(&mode);
+    let modes = DocModes::load_projected(conn, &config, projected_config.global_mode())?;
+    let (reembed_chunks, fts_segments) = preview_reembed(conn, &modes)?;
+    let current = ContextSnapshot::capture(conn)?;
+    let after = ContextSnapshot { config: projected_config, ..current.clone() };
+    let changed = docs_with_gate_change(&current, &after);
+    let dirty_segments = index_footprint_segments(conn, &changed)?;
+    Ok(serde_json::json!({
+        "mode": mode,
+        "reembedChunks": reembed_chunks,
+        "ftsSegments": fts_segments,
+        "dirtySegments": dirty_segments,
+    }))
+}
+
+/// 轻量进度计数（`kb-context-progress` 事件载荷；不含成本预演等重查询）。
+/// 待生成 / 失败与 `context_stats` 同口径（只统计生效模式非 off 的文档）
+pub fn context_progress(conn: &Connection) -> AppResult<Value> {
+    let config = ContextualConfig::load(conn);
+    let modes = DocModes::load(conn, &config)?;
+    let counts = doc_counts(conn, &modes)?;
+    let mut totals = DocCounts::default();
+    for counts in counts.values() {
+        totals.add(counts);
+    }
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or(0);
+    Ok(serde_json::json!({
+        "generated": totals.generated,
+        "pending": totals.pending,
+        "failed": totals.failed,
+        "indexDirty": totals.dirty,
+        "tokensTotal": totals.tokens,
+        "at": at,
+    }))
+}
+
+/// 上下文卡生成进度与成本统计（运维观测：shadow 模式评估成本 / 失败率用）：
+/// 总量 / 生成 / 失败 / 待补齐、累计 tokens 与缓存命中、预计重嵌入量、按库统计
 pub fn context_stats(conn: &Connection) -> AppResult<Value> {
     let config = ContextualConfig::load(conn);
-    let count = |sql: &str| -> i64 {
-        conn.query_row(sql, params![], |row| row.get::<_, i64>(0))
-            .unwrap_or(0)
-    };
-    let total = count("SELECT COUNT(*) FROM doc_segments WHERE enabled = 1");
-    let generated = count("SELECT COUNT(*) FROM doc_segments WHERE enabled = 1 AND context_status = 1 AND context_text IS NOT NULL AND context_text != ''");
-    let pending = count("SELECT COUNT(*) FROM doc_segments WHERE enabled = 1 AND (context_status = 0 OR context_status IS NULL)");
-    let failed = count("SELECT COUNT(*) FROM doc_segments WHERE enabled = 1 AND context_status = 2");
-    let index_dirty = count("SELECT COUNT(*) FROM doc_segments WHERE index_dirty = 1");
+    let modes = DocModes::load(conn, &config)?;
+    let counts = doc_counts(conn, &modes)?;
+    let mut totals = DocCounts::default();
+    for counts in counts.values() {
+        totals.add(counts);
+    }
+    let (pending_embed, pending_fts) = preview_reembed(conn, &modes).unwrap_or((0, 0));
     let model_ready = resolve_card_model(conn).is_some();
+
+    // 按库聚合：文档归属来自知识库镜像（忽略文档状态，与生效模式判定一致）
+    let snapshot = ContextSnapshot::capture(conn)?;
+    let owners = snapshot.owners();
+    let mut base_docs: HashMap<String, Vec<String>> = HashMap::new();
+    for (doc_id, base_ids) in &owners {
+        for base_id in base_ids {
+            base_docs.entry(base_id.clone()).or_default().push(doc_id.clone());
+        }
+    }
+    let mut bases: Vec<Value> = Vec::new();
+    for base in &snapshot.bases {
+        let Some(id) = base.get("id").and_then(Value::as_str) else { continue };
+        let name = base.get("name").and_then(Value::as_str).unwrap_or(id);
+        let override_mode = base
+            .get("contextMode")
+            .and_then(Value::as_str)
+            .filter(|mode| mode_rank(mode).is_some());
+        let overrides: Vec<&str> = override_mode.into_iter().collect();
+        let docs = base_docs.get(id).cloned().unwrap_or_default();
+        let mut aggregate = DocCounts::default();
+        for doc_id in &docs {
+            if let Some(counts) = counts.get(doc_id) {
+                aggregate.add(counts);
+            }
+        }
+        let mut row = aggregate.json();
+        row["id"] = serde_json::json!(id);
+        row["name"] = serde_json::json!(name);
+        row["docs"] = serde_json::json!(docs.len());
+        row["override"] = serde_json::json!(override_mode);
+        let effective =
+            effective_mode(modes.global(), &overrides);
+        row["effective"] = serde_json::json!(effective);
+        bases.push(row);
+    }
+    bases.sort_by(|a, b| {
+        a["name"].as_str().unwrap_or("").cmp(b["name"].as_str().unwrap_or(""))
+    });
+
+    // 未关联任何知识库的文档单独成桶
+    let mut unassigned = DocCounts::default();
+    let mut unassigned_docs = 0usize;
+    for doc_id in snapshot.file_ids() {
+        if owners.contains_key(&doc_id) {
+            continue;
+        }
+        unassigned_docs += 1;
+        if let Some(counts) = counts.get(&doc_id) {
+            unassigned.add(counts);
+        }
+    }
+    let mut unassigned_row = unassigned.json();
+    unassigned_row["docs"] = serde_json::json!(unassigned_docs);
+
     Ok(serde_json::json!({
         "config": {
             "enabled": config.enabled,
@@ -657,14 +1251,25 @@ pub fn context_stats(conn: &Connection) -> AppResult<Value> {
             "useInEmbedding": config.use_in_embedding,
             "useInKeywordIndex": config.use_in_keyword_index,
             "useInRerank": config.use_in_rerank,
+            "maxChars": config.max_chars(),
+            "maxInputTokens": config.max_input_tokens(),
+            "batchSize": config.batch_size(),
+            "paused": config.paused,
         },
         "promptVersion": CONTEXT_PROMPT_VERSION,
         "modelReady": model_ready,
-        "total": total,
-        "generated": generated,
-        "pending": pending,
-        "failed": failed,
-        "indexDirty": index_dirty,
+        "paused": config.paused,
+        "total": totals.total,
+        "generated": totals.generated,
+        "pending": totals.pending,
+        "failed": totals.failed,
+        "indexDirty": totals.dirty,
+        "tokensTotal": totals.tokens,
+        "cardsReused": totals.reused,
+        "pendingEmbedChunks": pending_embed,
+        "pendingFtsSegments": pending_fts,
+        "bases": bases,
+        "unassigned": unassigned_row,
     }))
 }
 
@@ -754,12 +1359,12 @@ mod tests {
         let config = ContextualConfig::default();
         assert!(!config.enabled);
         assert_eq!(config.mode, "off");
-        assert!(!config.generating(), "默认 off 不生成");
+        assert_eq!(config.global_mode(), "off", "默认 off 不生成");
         assert!(!config.use_in_embedding(), "默认不参与嵌入");
 
         // shadow：只生成落库，不参与索引 / 嵌入 / 重排
         let shadow = ContextualConfig { enabled: true, mode: "shadow".into(), ..Default::default() };
-        assert!(shadow.generating());
+        assert_eq!(shadow.global_mode(), "shadow");
         assert!(!shadow.use_in_embedding() && !shadow.use_in_keyword_index() && !shadow.use_in_rerank());
 
         // on：参与检索；子开关可以单独关闭
@@ -786,8 +1391,17 @@ mod tests {
     fn seed_doc(conn: &Connection, doc_id: &str, name: &str, status: &str, titles: &[&str]) {
         conn.execute(
             "INSERT INTO doc_nodes (id, kind, name, parent_id, status, created_at, data)
-             VALUES (?1, 'file', ?2, 'root', ?3, 0, '{}')",
-            params![doc_id, name, status],
+             VALUES (?1, 'file', ?2, 'root', ?3, 0, ?4)",
+            params![
+                doc_id,
+                name,
+                status,
+                serde_json::json!({
+                    "id": doc_id, "kind": "file", "name": name,
+                    "parentId": "root", "status": status, "createdAt": 0,
+                })
+                .to_string()
+            ],
         )
         .unwrap();
         for (index, title) in titles.iter().enumerate() {
@@ -824,8 +1438,9 @@ mod tests {
         seed_doc(&conn, "d2", "乙.md", "ready", &["一"]);
         seed_doc(&conn, "d3", "丙.md", "processing", &["一"]);
         let config = ContextualConfig { enabled: true, mode: "on".into(), batch_size: 2, ..Default::default() };
+        let modes = DocModes::load(&conn, &config).unwrap();
 
-        let (due, pending) = scan_due_segments(&conn, &config).unwrap();
+        let (due, pending) = scan_due_segments(&conn, &config, &modes).unwrap();
         assert_eq!(due.len(), 2, "batch_size = 2");
         assert!(due.iter().all(|item| item.segment_id.starts_with("d1-seg-")), "同一文档的分段优先做完");
         assert_eq!(
@@ -841,19 +1456,19 @@ mod tests {
 
         // 失败达上限的段：不入队、也不算「待生成」
         conn.execute("UPDATE doc_segments SET context_attempts = 3 WHERE doc_id = 'd1'", params![]).unwrap();
-        let (due, pending) = scan_due_segments(&conn, &config).unwrap();
+        let (due, pending) = scan_due_segments(&conn, &config, &modes).unwrap();
         assert!(due.iter().all(|item| item.segment_id == "d2-seg-0"));
         assert_eq!(pending, ["d2".to_string()].into_iter().collect());
 
         // 已有有效卡片的段不再生成
         conn.execute("UPDATE doc_segments SET context_attempts = 0 WHERE doc_id = 'd1'", params![]).unwrap();
-        write_card(&conn, "d1-seg-0", "卡", &current_hash(&conn, "d1-seg-0"), true).unwrap();
-        let (due, _) = scan_due_segments(&conn, &config).unwrap();
+        write_card(&conn, "d1-seg-0", "卡", &current_hash(&conn, "d1-seg-0"), true, 42).unwrap();
+        let (due, _) = scan_due_segments(&conn, &config, &modes).unwrap();
         assert!(due.iter().all(|item| item.segment_id != "d1-seg-0"));
 
         // 停用分段不生成
         conn.execute("UPDATE doc_segments SET enabled = 0 WHERE id = 'd2-seg-0'", params![]).unwrap();
-        let (due, pending) = scan_due_segments(&conn, &config).unwrap();
+        let (due, pending) = scan_due_segments(&conn, &config, &modes).unwrap();
         assert!(due.iter().all(|item| item.segment_id != "d2-seg-0"));
         assert!(!pending.contains("d2"));
     }
@@ -869,10 +1484,12 @@ mod tests {
         .unwrap();
         let hash = current_hash(&conn, "d1-seg-0");
 
-        write_card(&conn, "d1-seg-0", "卡", &hash, true).unwrap();
+        write_card(&conn, "d1-seg-0", "卡", &hash, true, 42).unwrap();
         assert_eq!(column(&conn, "context_status", "d1-seg-0"), 1);
         assert_eq!(column(&conn, "context_attempts", "d1-seg-0"), 0, "成功归零失败计数");
         assert_eq!(column(&conn, "index_dirty", "d1-seg-0"), 1, "卡片进索引 → 置脏");
+        assert_eq!(column(&conn, "context_tokens", "d1-seg-0"), 42, "记录生成消耗 tokens");
+        assert_eq!(column(&conn, "context_reused", "d1-seg-0"), 0, "新生成不是缓存命中");
         let stored: String = conn
             .query_row("SELECT context_hash FROM doc_segments WHERE id = 'd1-seg-0'", params![], |row| row.get(0))
             .unwrap();
@@ -880,7 +1497,7 @@ mod tests {
 
         // 不影响索引（shadow）：重复回写不改变脏标记
         conn.execute("UPDATE doc_segments SET index_dirty = 0 WHERE id = 'd1-seg-0'", params![]).unwrap();
-        write_card(&conn, "d1-seg-0", "卡", &hash, false).unwrap();
+        write_card(&conn, "d1-seg-0", "卡", &hash, false, 42).unwrap();
         assert_eq!(column(&conn, "index_dirty", "d1-seg-0"), 0);
 
         // 失败计数持久累加
@@ -941,7 +1558,445 @@ mod tests {
         conn.execute("UPDATE doc_segments SET index_dirty = 1 WHERE id = 'd1-seg-0'", params![]).unwrap();
         let stats = context_stats(&conn).unwrap();
         assert_eq!(stats["indexDirty"], 1);
-        assert_eq!(stats["pending"], 2);
+        assert_eq!(stats["total"], 2, "总数是启用分段全量口径");
+        assert_eq!(stats["pending"], 0, "off 模式下的待生成不入队，不计入进度");
         assert_eq!(stats["config"]["mode"], "off");
+    }
+
+    /* ============ 生效模式与按库灰度（阶段 1 · 1.1） ============ */
+
+    /// 写入带完整 data 的文档节点（成员判定读 doc_nodes.data 的 kind / id）
+    fn seed_file_doc(
+        conn: &Connection,
+        doc_id: &str,
+        name: &str,
+        created_at: i64,
+        parent_id: &str,
+        titles: &[&str],
+    ) {
+        conn.execute(
+            "INSERT INTO doc_nodes (id, kind, name, parent_id, status, created_at, data)
+             VALUES (?1, 'file', ?2, ?3, 'ready', ?4, ?5)",
+            params![
+                doc_id,
+                name,
+                parent_id,
+                created_at,
+                serde_json::json!({
+                    "id": doc_id, "kind": "file", "name": name,
+                    "parentId": parent_id, "status": "ready", "createdAt": created_at,
+                })
+                .to_string()
+            ],
+        )
+        .unwrap();
+        for (index, title) in titles.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO doc_segments (id, doc_id, seq, title, content, tokens, enabled)
+                 VALUES (?1, ?2, ?3, ?4, '正文', 10, 1)",
+                params![format!("{doc_id}-seg-{index}"), doc_id, index as i64, title],
+            )
+            .unwrap();
+        }
+    }
+
+    fn seed_folder(conn: &Connection, folder_id: &str, name: &str) {
+        conn.execute(
+            "INSERT INTO doc_nodes (id, kind, name, parent_id, status, created_at, data)
+             VALUES (?1, 'folder', ?2, 'root', 'ready', 0, ?3)",
+            params![
+                folder_id,
+                name,
+                serde_json::json!({
+                    "id": folder_id, "kind": "folder", "name": name, "parentId": "root",
+                })
+                .to_string()
+            ],
+        )
+        .unwrap();
+    }
+
+    fn seed_base(
+        conn: &Connection,
+        base_id: &str,
+        mode: Option<&str>,
+        doc_ids: &[&str],
+        folder_ids: &[&str],
+    ) {
+        let mut base = serde_json::json!({
+            "id": base_id, "name": base_id, "desc": "",
+            "recallPolicyId": null, "docIds": doc_ids, "folderIds": folder_ids,
+            "createdAt": 0,
+        });
+        if let Some(mode) = mode {
+            base["contextMode"] = serde_json::json!(mode);
+        }
+        conn.execute(
+            "INSERT INTO kb_bases (id, name, data) VALUES (?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, data = excluded.data",
+            params![base_id, base_id, base.to_string()],
+        )
+        .unwrap();
+    }
+
+    fn write_card_rows(conn: &Connection, segment_id: &str) {
+        conn.execute(
+            "UPDATE doc_segments SET context_text = '卡', context_status = 1 WHERE id = ?1",
+            params![segment_id],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn effective_mode_prefers_broadest_base_override() {
+        assert_eq!(effective_mode("off", &[]), "off");
+        assert_eq!(effective_mode("shadow", &[]), "shadow");
+        assert_eq!(effective_mode("off", &["shadow"]), "shadow");
+        assert_eq!(effective_mode("on", &["shadow"]), "shadow", "库覆盖优先于全局");
+        assert_eq!(effective_mode("off", &["off", "on"]), "on", "多库取最宽松者");
+        assert_eq!(effective_mode("on", &["bogus"]), "on", "非法覆盖值忽略");
+        assert_eq!(effective_mode("bogus", &[]), "off", "非法全局回退 off");
+        assert_eq!(effective_mode("on", &["off", "shadow", "on"]), "on");
+
+        let config = ContextualConfig { enabled: true, mode: "shadow".into(), ..Default::default() };
+        assert_eq!(config.global_mode(), "shadow");
+        let on = config.for_mode("on");
+        assert!(on.enabled && on.mode == "on");
+        let off = config.for_mode("off");
+        assert!(!off.enabled && off.mode == "off");
+        assert_eq!(off.global_mode(), "off");
+    }
+
+    #[test]
+    fn doc_modes_resolve_base_override_including_folders() {
+        let conn = test_db();
+        seed_folder(&conn, "f1", "制度");
+        seed_file_doc(&conn, "d1", "甲.md", 10, "root", &["一"]);
+        seed_file_doc(&conn, "d2", "乙.md", 20, "f1", &["一"]);
+        seed_file_doc(&conn, "d3", "丙.md", 30, "root", &["一"]);
+        seed_base(&conn, "kb-on", Some("on"), &["d1"], &[]);
+        seed_base(&conn, "kb-shadow", Some("shadow"), &["d2"], &["f1"]);
+        seed_base(&conn, "kb-inherit", None, &["d3"], &[]);
+        let global = ContextualConfig { enabled: true, mode: "shadow".into(), ..Default::default() };
+
+        let modes = DocModes::load(&conn, &global).unwrap();
+        assert_eq!(modes.mode("d1"), "on", "docIds 直接关联");
+        assert_eq!(modes.mode("d2"), "shadow", "folderIds 子树关联");
+        assert_eq!(modes.mode("d3"), "shadow", "未设覆盖 → 跟随全局");
+        assert_eq!(modes.mode("missing"), "shadow", "未登记文档跟随全局");
+        assert!(modes.any_generating());
+
+        for doc_id in ["d1", "d2", "d3"] {
+            let single = DocModes::for_doc(&conn, &global, doc_id).unwrap();
+            assert_eq!(single.mode(doc_id), modes.mode(doc_id), "单文档与批量口径一致");
+        }
+        // 多库归属取最宽松：同一文档再进一个 off 库不改变 on
+        seed_base(&conn, "kb-off", Some("off"), &["d1"], &[]);
+        let modes = DocModes::load(&conn, &global).unwrap();
+        assert_eq!(modes.mode("d1"), "on");
+
+        // 全部覆盖 off + 全局 off → 补偿任务空转
+        let all_off = ContextualConfig::default();
+        for (base_id, doc_ids, folder_ids) in [
+            ("kb-on", vec!["d1"], vec![]),
+            ("kb-shadow", vec![], vec!["f1"]),
+            ("kb-inherit", vec!["d3"], vec![]),
+        ] {
+            seed_base(&conn, base_id, Some("off"), &doc_ids, &folder_ids);
+        }
+        let off_modes = DocModes::load(&conn, &all_off).unwrap();
+        assert_eq!(off_modes.mode("d1"), "off");
+        assert!(!off_modes.any_generating());
+    }
+
+    #[test]
+    fn config_change_marks_dirty_only_where_effective_gate_changes() {
+        let conn = test_db();
+        seed_file_doc(&conn, "d1", "甲.md", 10, "root", &["一"]);
+        seed_file_doc(&conn, "d2", "乙.md", 20, "root", &["一"]);
+        seed_base(&conn, "kb-off", Some("off"), &["d1"], &[]);
+        write_card_rows(&conn, "d1-seg-0");
+        write_card_rows(&conn, "d2-seg-0");
+        let dirty = |id: &str| column(&conn, "index_dirty", id);
+
+        // shadow → on：覆盖 off 的 d1 口径不变，未关联的 d2 进入索引
+        let shadow = ContextualConfig { enabled: true, mode: "shadow".into(), ..Default::default() };
+        let on = ContextualConfig { enabled: true, mode: "on".into(), ..Default::default() };
+        mark_dirty_for_config_change(&conn, &shadow, &on).unwrap();
+        assert_eq!((dirty("d1-seg-0"), dirty("d2-seg-0")), (0, 1));
+
+        // on → off：d1 仍不受影响（覆盖 off），d2 退出索引
+        conn.execute("UPDATE doc_segments SET index_dirty = 0", params![]).unwrap();
+        mark_dirty_for_config_change(&conn, &on, &ContextualConfig::default()).unwrap();
+        assert_eq!((dirty("d1-seg-0"), dirty("d2-seg-0")), (0, 1));
+
+        // 知识库覆盖变化：只影响该库文档（d1 从 off 改为 on）
+        conn.execute("UPDATE doc_segments SET index_dirty = 0", params![]).unwrap();
+        let before = ContextSnapshot::capture(&conn).unwrap();
+        conn.execute(
+            "UPDATE kb_bases SET data = ?2 WHERE id = ?1",
+            params![
+                "kb-off",
+                serde_json::json!({
+                    "id": "kb-off", "name": "kb-off", "docIds": ["d1"], "folderIds": [],
+                    "contextMode": "on",
+                })
+                .to_string()
+            ],
+        )
+        .unwrap();
+        let after = ContextSnapshot::capture(&conn).unwrap();
+        let changed = docs_with_gate_change(&before, &after);
+        assert_eq!(changed, vec!["d1".to_string()], "仅覆盖变化的库内文档");
+        mark_dirty_between(&conn, &before, &after).unwrap();
+        assert_eq!((dirty("d1-seg-0"), dirty("d2-seg-0")), (1, 0));
+    }
+
+    #[test]
+    fn mark_dirty_docs_skips_segments_without_index_footprint() {
+        let conn = test_db();
+        seed_file_doc(&conn, "d1", "甲.md", 10, "root", &["一", "二", "三"]);
+        write_card_rows(&conn, "d1-seg-0");
+        conn.execute("UPDATE doc_segments SET fts_card_hash = 'x' WHERE id = 'd1-seg-1'", params![]).unwrap();
+        conn.execute(
+            "INSERT INTO doc_chunks (id, doc_id, seq, title, content, tokens, enabled, segment_id)
+             VALUES ('c3', 'd1', 3, '三', '正文', 10, 1, 'd1-seg-2')",
+            params![],
+        )
+        .unwrap();
+        conn.execute("UPDATE doc_chunks SET embed_card_hash = 'y' WHERE id = 'c3'", params![]).unwrap();
+        let dirty = |id: &str| column(&conn, "index_dirty", id);
+
+        let changed = mark_dirty_docs(&conn, &["d1".to_string()]).unwrap();
+        assert_eq!(changed, 3, "有卡片 / FTS 带卡 / 向量带卡的三段都置脏");
+        assert_eq!((dirty("d1-seg-0"), dirty("d1-seg-1"), dirty("d1-seg-2")), (1, 1, 1));
+
+        conn.execute("UPDATE doc_segments SET index_dirty = 0", params![]).unwrap();
+        mark_dirty_docs(&conn, &[]).unwrap();
+        assert_eq!(dirty("d1-seg-0"), 0, "空集合不置脏");
+    }
+
+    #[test]
+    fn save_config_validates_mode_and_clamps_numbers() {
+        let conn = test_db();
+        let stats = save_config(
+            &conn,
+            ContextualConfig { mode: "On".into(), ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(stats["config"]["mode"], "on", "mode 归一为小写并接受合法值");
+        assert_eq!(stats["config"]["enabled"], true);
+        let stored = ContextualConfig::load(&conn);
+        assert!(stored.enabled && stored.mode == "on");
+
+        let stats = save_config(
+            &conn,
+            ContextualConfig {
+                mode: "shadow".into(),
+                max_chars: 5,
+                max_input_tokens: 10,
+                batch_size: 999,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(stats["config"]["maxChars"], 80);
+        assert_eq!(stats["config"]["maxInputTokens"], 512);
+        assert_eq!(stats["config"]["batchSize"], 32);
+
+        let error = save_config(
+            &conn,
+            ContextualConfig { mode: "bogus".into(), ..Default::default() },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("非法的上下文卡模式"), "{error}");
+        assert_eq!(ContextualConfig::load(&conn).mode, "shadow", "非法写入不落库");
+    }
+
+    /* ============ 回填管控 / 成本 / 预演（阶段 1 · 1.2） ============ */
+
+    fn seed_chunk(conn: &Connection, chunk_id: &str, doc_id: &str, segment_id: &str, seq: usize) {
+        conn.execute(
+            "INSERT INTO doc_chunks (id, doc_id, seq, title, content, tokens, enabled, segment_id)
+             VALUES (?1, ?2, ?3, '切片', '正文', 10, 1, ?4)",
+            params![chunk_id, doc_id, seq as i64, segment_id],
+        )
+        .unwrap();
+    }
+
+    /// 为文档绑定可解析的 embedding 模型（成本预演只统计这些文档的子切片）
+    fn bind_embedding(conn: &Connection, doc_id: &str) {
+        conn.execute(
+            "INSERT INTO providers (id, name, position, data) VALUES ('p1', 'P', 0, ?1)",
+            params![
+                serde_json::json!({
+                    "id": "p1", "name": "P", "enabled": true,
+                    "models": [{ "id": "emb-1", "modelId": "text-emb", "category": "embedding", "enabled": true }],
+                })
+                .to_string()
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO kb_chunk_policies (id, name, data) VALUES ('cp1', '默认', ?1)",
+            params![
+                serde_json::json!({ "id": "cp1", "name": "默认", "embeddingModelId": "emb-1" })
+                    .to_string()
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE doc_nodes SET data = json_set(data, '$.chunkPolicyId', 'cp1') WHERE id = ?1",
+            params![doc_id],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn worker_skips_paused_and_all_off() {
+        let conn = test_db();
+        seed_file_doc(&conn, "d1", "甲.md", 10, "root", &["一"]);
+        let paused = ContextualConfig {
+            enabled: true,
+            mode: "shadow".into(),
+            paused: true,
+            ..Default::default()
+        };
+        let modes = DocModes::load(&conn, &paused).unwrap();
+        assert!(!should_run(&paused, &modes), "暂停时补偿任务空转");
+        let resumed = ContextualConfig { paused: false, ..paused };
+        assert!(should_run(&resumed, &modes), "恢复后继续回填");
+
+        let off = ContextualConfig::default();
+        let off_modes = DocModes::load(&conn, &off).unwrap();
+        assert!(!should_run(&off, &off_modes), "全局 off 且无库覆盖时空转");
+    }
+
+    #[test]
+    fn scan_prefers_newest_docs() {
+        let conn = test_db();
+        seed_file_doc(&conn, "d-old", "旧.md", 10, "root", &["一", "二"]);
+        seed_file_doc(&conn, "d-new", "新.md", 20, "root", &["一", "二"]);
+        let config =
+            ContextualConfig { enabled: true, mode: "on".into(), batch_size: 2, ..Default::default() };
+        let modes = DocModes::load(&conn, &config).unwrap();
+        let (due, _) = scan_due_segments(&conn, &config, &modes).unwrap();
+        assert_eq!(due.len(), 2, "本轮批量上限");
+        assert!(due.iter().all(|item| item.segment_id.starts_with("d-new")), "新文档优先");
+    }
+
+    #[test]
+    fn retry_failed_requeues_exhausted_segments() {
+        let conn = test_db();
+        seed_file_doc(&conn, "d1", "甲.md", 10, "root", &["一", "二"]);
+        conn.execute(
+            "UPDATE doc_segments SET context_status = 2, context_attempts = 3 WHERE id = 'd1-seg-0'",
+            params![],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE doc_segments SET context_status = 1, context_text = '卡' WHERE id = 'd1-seg-1'",
+            params![],
+        )
+        .unwrap();
+        assert_eq!(retry_failed(&conn).unwrap(), 1);
+        assert_eq!(column(&conn, "context_status", "d1-seg-0"), 0);
+        assert_eq!(column(&conn, "context_attempts", "d1-seg-0"), 0, "重试清零失败计数");
+        assert_eq!(column(&conn, "context_status", "d1-seg-1"), 1, "已生成的分段不受影响");
+    }
+
+    #[test]
+    fn context_stats_aggregates_costs_and_bases() {
+        let conn = test_db();
+        seed_folder(&conn, "f1", "制度");
+        seed_file_doc(&conn, "d1", "甲.md", 10, "f1", &["一", "二"]);
+        seed_file_doc(&conn, "d2", "乙.md", 20, "root", &["一"]);
+        seed_base(&conn, "kb-1", Some("on"), &[], &["f1"]);
+        conn.execute(
+            "UPDATE doc_segments SET context_status = 1, context_text = '卡', context_hash = 'h',
+                context_tokens = 100
+             WHERE id = 'd1-seg-0'",
+            params![],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE doc_segments SET context_status = 2, context_attempts = 1 WHERE id = 'd1-seg-1'",
+            params![],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE doc_segments SET context_status = 1, context_text = '旧卡', context_hash = 'h',
+                context_reused = 1
+             WHERE id = 'd2-seg-0'",
+            params![],
+        )
+        .unwrap();
+
+        let stats = context_stats(&conn).unwrap();
+        assert_eq!(stats["total"], 3);
+        assert_eq!(stats["generated"], 2);
+        assert_eq!(stats["failed"], 1);
+        assert_eq!(stats["tokensTotal"], 100);
+        assert_eq!(stats["cardsReused"], 1);
+        assert_eq!(stats["pendingEmbedChunks"], 0, "无 embedding 模型的库不产生重嵌");
+        let bases = stats["bases"].as_array().unwrap();
+        assert_eq!(bases.len(), 1);
+        assert_eq!(bases[0]["id"], "kb-1");
+        assert_eq!(bases[0]["docs"], 1, "文件夹子树的文档计入");
+        assert_eq!(bases[0]["segments"], 2);
+        assert_eq!(bases[0]["generated"], 1);
+        assert_eq!(bases[0]["failed"], 1);
+        assert_eq!(bases[0]["tokens"], 100);
+        assert_eq!(bases[0]["override"], "on");
+        assert_eq!(bases[0]["effective"], "on");
+        assert_eq!(stats["unassigned"]["docs"], 1);
+        assert_eq!(stats["unassigned"]["reused"], 1);
+
+        let progress = context_progress(&conn).unwrap();
+        assert_eq!(progress["generated"], 2);
+        assert_eq!(progress["failed"], 1);
+        assert_eq!(progress["tokensTotal"], 100);
+    }
+
+    #[test]
+    fn preview_mode_counts_reembed_and_dirty_scope() {
+        let conn = test_db();
+        seed_file_doc(&conn, "d1", "甲.md", 10, "root", &["一"]);
+        bind_embedding(&conn, "d1");
+        seed_chunk(&conn, "c1", "d1", "d1-seg-0", 1);
+        let hash = current_hash(&conn, "d1-seg-0");
+        conn.execute(
+            "UPDATE doc_segments SET context_text = '卡', context_hash = ?1,
+                context_prompt_version = 'v1', context_status = 1
+             WHERE id = 'd1-seg-0'",
+            params![&hash],
+        )
+        .unwrap();
+        let shadow = ContextualConfig { enabled: true, mode: "shadow".into(), ..Default::default() };
+        crate::db::kv_set(&conn, CONTEXTUAL_KV_KEY, Some(&serde_json::to_string(&shadow).unwrap()))
+            .unwrap();
+
+        let preview = preview_mode(&conn, "on").unwrap();
+        assert_eq!(preview["mode"], "on");
+        assert_eq!(preview["reembedChunks"], 1, "启用子切片需要按带卡口径重嵌");
+        assert_eq!(preview["ftsSegments"], 1);
+        assert_eq!(preview["dirtySegments"], 1, "已有卡片的分段置脏");
+
+        // 模拟补齐完成：索引已带卡 → 再预演无差异
+        conn.execute(
+            "UPDATE doc_segments SET fts_card_hash = ?1, index_dirty = 0 WHERE id = 'd1-seg-0'",
+            params![&hash],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE doc_chunks SET embed_card_hash = ?1 WHERE id = 'c1'",
+            params![&hash],
+        )
+        .unwrap();
+        let preview = preview_mode(&conn, "on").unwrap();
+        assert_eq!(preview["reembedChunks"], 0);
+        assert_eq!(preview["ftsSegments"], 0);
+
+        assert!(preview_mode(&conn, "bogus").is_err(), "非法模式拒绝预演");
     }
 }

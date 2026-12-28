@@ -19,6 +19,8 @@ const WIDE_SECTIONS: ReadonlySet<SettingsSectionId> = new Set([
   "knowledge-docs",
   "chunk-policies",
   "recall-policies",
+  "index-enhance",
+  "retrieval-debug",
   "skills",
   "web",
   "permissions",

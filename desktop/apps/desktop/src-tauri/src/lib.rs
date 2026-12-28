@@ -242,8 +242,8 @@ fn finish_startup(handle: &tauri::AppHandle, booted: BackendBoot) {
     state.browser.attach(handle.clone());
     state.session_control.attach(handle.clone());
     state.subagents.attach(handle.clone());
-    // 检索增强：上下文卡补偿任务（常驻低频扫描；off 模式下空转，不读模型不联网）
-    context::spawn_worker(state.turn_runtime());
+    // 检索增强：上下文卡补偿任务（常驻低频扫描 + 手动唤醒；全 off 时空转，不读模型不联网）
+    context::spawn_worker(state.turn_runtime(), handle.clone());
     {
         let runtime = state.turn_runtime();
         state.background.set_on_finished(Arc::new(move |info| {
@@ -321,6 +321,10 @@ pub fn run() {
             commands::kb_chunks,
             commands::kb_process_history,
             commands::kb_context_stats,
+            commands::kb_context_configure,
+            commands::kb_context_preview,
+            commands::kb_context_retry_failed,
+            commands::kb_context_reconcile_now,
             commands::pick_files,
             commands::pick_directory,
             commands::pick_attachments,

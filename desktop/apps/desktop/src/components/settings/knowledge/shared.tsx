@@ -262,17 +262,19 @@ export function PolicyRow({
   )
 }
 
-/** 删除等不可逆操作的确认弹窗 */
+/** 删除等不可逆操作的确认弹窗（`confirmVariant` 可改为非破坏性主操作，如「启用」） */
 export function ConfirmDialog({
   title,
   message,
   confirmLabel = "确认删除",
+  confirmVariant = "destructive",
   onConfirm,
   onClose,
 }: {
   title: string
   message: ReactNode
   confirmLabel?: string
+  confirmVariant?: "destructive" | "default"
   onConfirm: () => void
   onClose: () => void
 }) {
@@ -292,7 +294,7 @@ export function ConfirmDialog({
           <Button variant="ghost" onClick={onClose}>
             取消
           </Button>
-          <Button variant="destructive" onClick={onConfirm}>
+          <Button variant={confirmVariant} onClick={onConfirm}>
             {confirmLabel}
           </Button>
         </DialogFooter>

@@ -1,6 +1,6 @@
 # 方寸阁 · 功能手册与架构说明
 
-> 适用版本：0.1.0 · 更新：2026-12-24
+> 适用版本：0.1.0 · 更新：2026-12-28
 > 本文档是桌面端（`desktop/`）的功能与架构权威说明：既描述用户可见的能力与入口，也记录关键实现机制、数据契约与边界。设计侧文档见 [docs/design/](./design/README.md)。
 
 ## 目录
@@ -103,11 +103,11 @@ npm run tauri:build    # 打包 NSIS 安装包
 
 ### 2.3 IPC 契约
 
-`desktop/apps/desktop/src/lib/tauri.ts` 是前端唯一 IPC 出口，Rust 侧 93 个 `#[tauri::command]`。按能力分组：
+`desktop/apps/desktop/src/lib/tauri.ts` 是前端唯一 IPC 出口，Rust 侧 99 个 `#[tauri::command]`。按能力分组：
 
 - **持久化与启动**：`db_load_all`、`db_save_projects`、`db_save_sessions`、`db_delete_session`、`db_save_providers`、`kv_get`、`kv_set`、`usage_query`（用量账本聚合）、`usage_prune`（清理 30 天外账本记录）。启动门闩：`boot_state`（不取 `AppState`，数据层就绪前即可轮询）、`boot_exit`（启动层「退出应用」）；原生启动窗：`splash_handoff`（HTML 首帧后交棒、原生窗淡出）、`splash_ready`（回退路径：工作台首帧前触发收束）、`splash_fail`（失败时尽快淡出）、`ui_prefs_save`（下次启动的主题 / 配色预置）。
 - **智能体轮次**：`agent_run`、`agent_confirm`、`agent_abort`、`agent_steer`、`agent_aux_request`、`agent_send_to_subagent`、`agent_stop_subagent`、`subagent_list`、`session_control_reply`。
-- **知识库**：`kb_state`、`kb_save_config`、`kb_import`、`kb_reprocess`、`kb_search`、`kb_chunks`、`kb_process_history`、`doc_preview_doc`、`doc_preview_raw`。
+- **知识库**：`kb_state`、`kb_save_config`、`kb_import`、`kb_reprocess`、`kb_search`、`kb_chunks`、`kb_process_history`、`kb_context_stats`、`kb_context_configure`、`kb_context_preview`、`kb_context_retry_failed`、`kb_context_reconcile_now`、`doc_preview_doc`、`doc_preview_raw`。
 - **文件与附件**：`fs_list_files`、`fs_read_file`、`fs_write_file`、`fs_edit_file`、`fs_delete_file`、`fs_preview_file`、`fs_reveal_file`、`scratch_preview_file`、`pick_files`、`pick_directory`、`pick_attachments`、`attach_import`、`attachment_preview`、`attach_delete`、`checkpoint_preview`、`session_rewind`、`session_fork`。
 - **供应商与模型**：`provider_list_models`、`provider_test_connection`。
 - **扩展**：`mcp_sync_tools`、`pick_skill_zip`、`skill_delete`、`permission_rules`、`permission_rule_delete`、`web_engines`、`subagent_catalog`、`memory_snapshot`、`memory_add`、`memory_delete`、`memory_clear`、`memory_save_settings`、`memory_extract`。
@@ -440,7 +440,7 @@ SQLite 表：`projects`、`sessions`、`messages`、`usage_events`、`providers`
 - **全文索引**（Tantivy）：CJK 双元分词（连续汉字 bigram + 拉丁整词小写化，数字 / 字母字面整词保留；拉丁 / 数字词遇 CJK 显式断开——「2024服务器维保合同」不再被吞成单个整词）；字段加权 `标题^3 / 文档名^3 / 上下文卡^2 / 内容^1`；索引版本（v3）升级自动按库内启用切片重建。
 - **查询递进**：① AND 全词作为候选池起点（不命中即返回）；② 剥离疑问词后展开 4→2 个 bigram 的连续子短语，短语覆盖标题 + 文档名 + 内容；③ 剔除文档频率 ≥30% 的高频词后按区分词命中数优先、加权 BM25 次之；④ 短语命中置顶、词法候选跟随。
 - **相关性红线**：候选须满足任一信号才保留——有效查询词覆盖率 ≥25%（haystack = 文档名 + 分段标题 + 正文）、标题整串短语命中、文档名整串短语命中（「XX 报告说了什么」）、原向量精确余弦 ≥0.5；全库零候选时明确告知「知识库中没有找到相关信息」；整库最高覆盖率 ≥50% 时剔除覆盖率不足其一半的弱命中（标题 / 文档名短语与语义达标信号豁免）。文档名短语命中只放行不加排序分（RRF 加成按评测决定）；卡片是模型生成物，不进红线 haystack。
-- **检索诊断**：`kb_search` 入参 `diagnose=true` 时随结果返回 `diagnosis`——各库保留 / 被剔除候选的覆盖率、标题 / 文档名短语、精确余弦、融合分、命中分片序号与终态原因（红线 / 范围收敛 / topK 与 topN 数量截断 / 预算），并回带有效查询词与意图片段作为覆盖率分母口径；关闭诊断时零开销、结果不含该字段（调试面板与阈值标定使用）。
+- **检索诊断**：`kb_search` 入参 `diagnose=true` 时随结果返回 `diagnosis`——各库保留 / 被剔除候选的覆盖率、标题 / 文档名短语、精确余弦、融合分、命中分片序号与终态原因（红线 / 范围收敛 / topK 与 topN 数量截断 / 预算），并回带有效查询词与意图片段作为覆盖率分母口径；关闭诊断时零开销、结果不含该字段。设置 → 知识大脑 → 检索调试面板用它逐候选查看信号与剔除原因（阈值标定与灰度验收）。
 - **向量检索**：SQLite BLOB 为事实源，MonaVec（Cosine + 4bit 量化）只做候选召回，排序与得分改用原始向量精确余弦；MonaVec 不支持删除，变更后按模型重建。
 - **融合与重排**：全文 + 向量加权 RRF（k=60，向量 0.7 / 词法 0.3；查询含数字字面时 0.6 / 0.4）→ 可选 Reranker（`/rerank`，失败回退）→「0.7 × 归一召回分 + 0.3 × 重排分」混合（标题整串命中 +0.15）→ 候选装配为所属分段全文 → 按预算装载。重排送审文本在卡片可用时升级为「文档名 + 标题 + 上下文卡 + 正文」。
 - 未配置 Embedding 模型时全文通道照常工作，向量通道静默降级。
@@ -448,8 +448,10 @@ SQLite 表：`projects`、`sessions`、`messages`、`usage_events`、`providers`
 ### 6.5 上下文卡（Context Card）
 
 - **是什么**：为每个分段生成「来源 + 主题 + 关键实体 + 指代消歧 + 适用范围」的摘要卡（≤400 字），与分段绑定后参与全文索引 / 向量嵌入 / 重排，解决切片脱离文档语义、文档名不参与召回的问题。卡片只作检索信号，不进入答案注入正文。
-- **生成**：文档模型 `llmModelId`（category=llm）离线逐段生成，复用辅助请求通道（思考关闭、90s 超时）；输出 JSON 五字段拼接为卡片正文，解析失败回退裸文本。默认 **off** 不生成；`shadow` 只生成落库不参与检索（评估成本 / 质量）；`on` 参与检索。配置存 kv `fangcun-kb-contextual`（enabled / mode / useInEmbedding / useInKeywordIndex / useInRerank / maxChars / maxInputTokens / batchSize）。
-- **幂等与调度**：输入指纹 `context_hash = sha256(文档名 + 标题 + 正文 + 邻块标题 + prompt 版本)`；常驻补偿任务每 30s 扫描待生成（未生成 / 失败重试 / 指纹失配）分段，单轮限量逐段请求，失败置 `context_status=2`（`context_attempts` 持久化累计，上限 3 次，重启不清零），不阻塞处理主管线。`kb_context_stats` 命令回显配置与生成进度（总数 / 已生成 / 待生成 / 失败 / 待补齐 `indexDirty`）。
+- **生成**：文档模型 `llmModelId`（category=llm）离线逐段生成，复用辅助请求通道（思考关闭、90s 超时）；输出 JSON 五字段拼接为卡片正文，解析失败回退裸文本。默认 **off** 不生成；`shadow` 只生成落库不参与检索（评估成本 / 质量）；`on` 参与检索。配置存 kv `fangcun-kb-contextual`（enabled / mode / useInEmbedding / useInKeywordIndex / useInRerank / maxChars / maxInputTokens / batchSize / paused），唯一写入口是 `kb_context_configure`（校验 mode、clamp 数值、归一 enabled，并按文档比较写前后索引口径置脏）。
+- **灰度**：全局模式 + 知识库覆盖（`KnowledgeBase.contextMode`，设置 → 知识库行内选择）；多库归属取最宽松者（off < shadow < on），未关联库的文档跟随全局。库覆盖 / 关联范围 / 文档移动只置脏受影响库中已有索引足迹的分段，其他库索引不变。
+- **幂等与调度**：输入指纹 `context_hash = sha256(文档名 + 标题 + 正文 + 邻块标题 + prompt 版本)`；常驻补偿任务每 30s（或收到「立即补齐」唤醒信号）扫描待生成（未生成 / 失败重试 / 指纹失配）分段，文档按 `created_at` 倒序（新文档优先），单轮限量逐段请求，失败置 `context_status=2`（`context_attempts` 持久化累计，上限 3 次，重启不清零），不阻塞处理主管线。`paused` 暂停生成与补齐并保留脏标记；「重试失败」清零失败计数重新入队。
+- **观测**：`kb_context_stats` 返回配置回显、总数 / 已生成 / 待生成 / 失败 / 待补齐、累计 tokens 与缓存命中（重新处理继承卡）、预计重嵌入子切片数、待重写 FTS 分段数，以及按库统计与「未关联知识库」桶；`kb_context_preview(mode)` 在切 on 前预演影响面；补偿任务每轮有产出时推送 `kb-context-progress` 轻量计数（设置页「索引增强」实时进度）。
 - **索引侧**：索引只采用 hash 与当前输入一致的卡片——`context_status=1 ∧ context_hash == 当前指纹`（`kb::load_segment_cards` 统一重算，改名 / 重切 / prompt 升级后的旧卡自动退出索引），`doc_segments.fts_card_hash` / `doc_chunks.embed_card_hash` 记录索引当前携带的卡片。卡随子切片写入 FTS `context` 字段（`useInKeywordIndex` 门控）；嵌入文本为「文档名 + 章节路径 + 卡片 + 子切片正文」（`useInEmbedding` 门控），卡片缺失时回退旧口径「标题 + 正文」字节级不变，余弦门槛分布不漂移。文档名恒入 FTS `doc_name` 字段（不受配置约束）。
 - **索引补齐**：卡片就绪（`on` 模式）、配置子开关翻转（`index_dirty` 置脏）、手动触发后，补偿任务的补齐阶段按文档把 FTS 与向量对齐到当前卡片与配置（每轮限量文档数、每模型攒成一次向量写入；无 Embedding 模型只补 FTS；失败保持脏下一轮重试）。文档的卡片未生成完不补齐，因此每文档只发生一次；`on→off / shadow` 切换同样经补齐把卡片移出索引。
 - **生命周期**：重新处理时指纹未变的分段继承旧卡；改名刷新 FTS `doc_name` 并因指纹失配自动重刷卡（向量侧接受异步延迟），同时同步 `fts_card_hash`；切片启停走即时刷新并同步 hash；改名 / 移动 / 重处理 / 启停均不需要手工清理卡片。
@@ -457,7 +459,7 @@ SQLite 表：`projects`、`sessions`、`messages`、`usage_events`、`providers`
 
 ### 6.6 文档管理与处理记录
 
-- 设置 → 知识大脑：知识库（新建 / 编辑 / 关联项目 / 绑定策略）、知识文档（文件树 / 导入 / 重处理 / 删除 / 切片管理 / 预览）、切片策略（分段 / 子片大小、重叠、标题处理）、召回策略（topK、通道权重、重排模型、上下文预算）。
+- 设置 → 知识大脑：知识库（新建 / 编辑 / 关联文档 / 绑定召回策略 / 索引增强覆盖）、知识文档（文件树 / 导入 / 重处理 / 删除 / 切片管理 / 预览 / 模型设置）、切片策略（分段 / 子片大小、重叠、标题处理、Embedding 模型）、召回策略（topK、通道权重、重排模型、上下文预算）、索引增强（上下文卡模式与子开关、回填进度与成本、暂停 / 重试失败 / 立即补齐、按库生效模式、高级参数）、检索调试（选库 + 查询 → 候选信号与剔除原因）。
 - 文档详情抽屉提供「原文档 / 解析结果」双视图：原件可内嵌渲染（PDF 走 WebView2 内置查看器、图片 dataUrl、HTML 沙箱、文本 pre），Office（docx / xlsx / pptx）用结构化版式渲染（块流 / 多 sheet 表格 / 分页幻灯片）；解析结果优先展示 `doc_texts` 入库正文（与检索命中同源）。
 - 处理进度 / 处理记录弹窗：本轮实时步骤 + 历史轮次（起止时间、耗时、状态、说明），节点支持「从此步重跑」；错误原因逐轮留档。
 - 规模约束：解析结果 blocks ≤4000、sheet ≤500×50、slides ≤200，超出标记 `meta.truncated`。
@@ -786,8 +788,8 @@ cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml   # 后端
 
 ### 12.2 测试构成
 
-- **前端**：Vitest 4.1（Node 环境），覆盖 `src/**/*.test.ts` 纯函数——过程流 reducer、上下文用量与构成、文档树、会话搜索 / 编辑 / 未读 / 列表、用量统计、自动化排程、备份格式、通知文案、终端尺寸、子代理视图、记忆、设置布局等。不引入 jsdom / Testing Library / E2E，组件行为由 GUI 验收覆盖。
-- **后端**：`src-tauri/src` 内 52 个文件含 `mod tests`，`cargo test --lib` 当前 **487 passed / 5 ignored**；`#[ignore]` 项为本机真实网络 / 外部进程协议级验收（MCP filesystem、真实网页抓取、扫描 PDF 夹具等）。数据库测试使用真实 SQLite 文件与临时目录。
+- **前端**：Vitest 4.1（Node 环境），覆盖 `src/**/*.test.ts` 纯函数——过程流 reducer、上下文用量与构成、文档树、会话搜索 / 编辑 / 未读 / 列表、用量统计、自动化排程、备份格式、通知文案、终端尺寸、子代理视图、记忆、设置布局、索引增强配置归一与检索诊断解析等。不引入 jsdom / Testing Library / E2E，组件行为由 GUI 验收覆盖。
+- **后端**：`src-tauri/src` 内 52 个文件含 `mod tests`，`cargo test --lib` 当前 **499 passed / 5 ignored**；`#[ignore]` 项为本机真实网络 / 外部进程协议级验收（MCP filesystem、真实网页抓取、扫描 PDF 夹具等）。数据库测试使用真实 SQLite 文件与临时目录。
 - 测试职责互补：前端验证纯函数与协议形状，后端验证存储 / 检索 / 解析 / 工具 / 进程 / 安全守卫。
 
 ### 12.3 CI
