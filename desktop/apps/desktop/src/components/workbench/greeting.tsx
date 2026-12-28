@@ -21,10 +21,10 @@ export function Greeting() {
 
   return (
     <header className="page-in flex flex-col items-center gap-2 text-center">
-      <h1 className="font-heading text-display leading-tight font-semibold tracking-[0.01em] text-text-1">
+      <h1 className="font-heading text-display leading-tight font-semibold tracking-[0.01em] text-foreground">
         {greeting.title}
       </h1>
-      <p className="text-label tracking-[0.08em] text-text-3">
+      <p className="text-label tracking-[0.08em] text-subtle-foreground">
         方寸之间 · 掌控一切
       </p>
     </header>

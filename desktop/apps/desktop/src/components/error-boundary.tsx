@@ -120,7 +120,7 @@ function ErrorFallback({
     <div
       role="alert"
       className={cn(
-        "flex min-h-0 w-full items-center justify-center overflow-y-auto bg-surface-1 p-6",
+        "flex min-h-0 w-full items-center justify-center overflow-y-auto bg-sidebar p-6",
         isPage ? "h-dvh" : "h-full",
         className
       )}
@@ -131,10 +131,10 @@ function ErrorFallback({
             <AlertTriangle className="size-5" />
           </div>
           <div className="min-w-0">
-            <h1 className="font-heading text-title-sm font-semibold text-text-1">
+            <h1 className="font-heading text-title-sm font-semibold text-foreground">
               {isPage ? "界面遇到问题" : "这个区域暂时无法显示"}
             </h1>
-            <p className="mt-1 text-body-sm leading-relaxed text-text-2">
+            <p className="mt-1 text-body-sm leading-relaxed text-muted-foreground">
               {isPage
                 ? "应用界面渲染时发生异常。可以先重试；如果仍然失败，请重载应用。"
                 : "该区域渲染时发生异常，其他功能仍可继续使用。可以重试或切换到别的区域。"}
@@ -142,33 +142,33 @@ function ErrorFallback({
           </div>
         </div>
 
-        <div className="mt-4 flex flex-wrap items-center gap-2 text-label text-text-3">
+        <div className="mt-4 flex flex-wrap items-center gap-2 text-label text-subtle-foreground">
           <span className="rounded-full border border-border px-2 py-0.5 font-mono">
             scope: {scope}
           </span>
           <span>错误记录已写入本地诊断日志</span>
         </div>
 
-        <div className="mt-3 rounded-lg border border-border bg-surface-1 px-3 py-2 font-mono text-body-sm leading-5 break-words text-text-2">
+        <div className="mt-3 rounded-lg border border-border bg-sidebar px-3 py-2 font-mono text-body-sm leading-5 break-words text-muted-foreground">
           {error.name}: {error.message.trim() || "未知渲染错误"}
         </div>
 
         {componentStack.trim() ? (
-          <details className="mt-3 rounded-lg border border-border bg-surface-1 px-3 py-2">
-            <summary className="cursor-pointer text-body-sm font-medium text-text-2">
+          <details className="mt-3 rounded-lg border border-border bg-sidebar px-3 py-2">
+            <summary className="cursor-pointer text-body-sm font-medium text-muted-foreground">
               查看组件堆栈
             </summary>
-            <pre className="mt-2 max-h-[28vh] overflow-auto text-label leading-5 whitespace-pre-wrap break-words text-text-3">
+            <pre className="mt-2 max-h-[28vh] overflow-auto text-label leading-5 whitespace-pre-wrap break-words text-subtle-foreground">
               {componentStack.trim()}
             </pre>
           </details>
         ) : null}
 
-        <details className="mt-3 rounded-lg border border-border bg-surface-1 px-3 py-2">
-          <summary className="cursor-pointer text-body-sm font-medium text-text-2">
+        <details className="mt-3 rounded-lg border border-border bg-sidebar px-3 py-2">
+          <summary className="cursor-pointer text-body-sm font-medium text-muted-foreground">
             完整错误报告
           </summary>
-          <pre className="mt-2 max-h-[28vh] overflow-auto text-label leading-5 whitespace-pre-wrap break-words text-text-3">
+          <pre className="mt-2 max-h-[28vh] overflow-auto text-label leading-5 whitespace-pre-wrap break-words text-subtle-foreground">
             {report}
           </pre>
         </details>
@@ -199,7 +199,7 @@ function ErrorFallback({
             剪贴板不可用，请展开「完整错误报告」手动选择复制。
           </p>
         ) : (
-          <p className="mt-3 text-label text-text-3">
+          <p className="mt-3 text-label text-subtle-foreground">
             重载后可到「设置 → 关于 → 诊断日志」查看本次错误。
           </p>
         )}

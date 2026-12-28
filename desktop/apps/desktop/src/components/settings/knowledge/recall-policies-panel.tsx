@@ -123,11 +123,11 @@ export function RecallPoliciesPanel() {
 
       {/* 召回与上下文余量的关系 */}
       <div className="lite mb-3 flex flex-col gap-2 rounded-xl px-3.5 py-3">
-        <p className="flex items-center gap-1.5 text-body-sm font-semibold text-text-1">
-          <Gauge className="size-3.5 text-accent" />
+        <p className="flex items-center gap-1.5 text-body-sm font-semibold text-foreground">
+          <Gauge className="size-3.5 text-brand" />
           召回受上下文余量约束
         </p>
-        <ul className="flex flex-col gap-1 text-body-sm leading-relaxed text-text-3">
+        <ul className="flex flex-col gap-1 text-body-sm leading-relaxed text-subtle-foreground">
           <li>· 策略只决定召回多少候选、是否重排；最终注入多少内容，由当时上下文的可用余量决定。</li>
           <li>· 可用余量 = 上下文窗口 − 已用 − 输出预留 − 后续步骤预留。</li>
           <li>
@@ -147,8 +147,8 @@ export function RecallPoliciesPanel() {
 
       {policies.length === 0 ? (
         <div className="lite flex flex-col items-center justify-center gap-1.5 rounded-xl px-4 py-10 text-center">
-          <Gauge className="size-5 text-text-3" />
-          <p className="text-body-sm text-text-3">
+          <Gauge className="size-5 text-subtle-foreground" />
+          <p className="text-body-sm text-subtle-foreground">
             暂无召回策略。知识库需要绑定召回策略后才能检索，请先创建。
           </p>
         </div>
@@ -304,8 +304,8 @@ function RecallPolicyDialog({
             />
           </Field>
           <div className="lite flex flex-col gap-3 rounded-lg px-3.5 py-3">
-            <p className="text-body-sm font-semibold text-text-1">相关性阈值</p>
-            <p className="text-body-sm leading-relaxed text-text-3">
+            <p className="text-body-sm font-semibold text-foreground">相关性阈值</p>
+            <p className="text-body-sm leading-relaxed text-subtle-foreground">
               缺省使用后端常量（覆盖率 {formatPercent(DEFAULT_RECALL_THRESHOLDS.coverageFloor)} · 余弦{" "}
               {formatCosine(DEFAULT_RECALL_THRESHOLDS.vectorFloor)}）。卡片口径指嵌入携带文档名 +
               上下文卡；灰度前建议先用「检索调试」批量导出的实测数据跑阈值扫描，再按库调整。
@@ -350,7 +350,7 @@ function RecallPolicyDialog({
               />
             </Field>
           </div>
-          <div className="lite flex items-start gap-2 rounded-lg px-3.5 py-3 text-body-sm text-text-3">
+          <div className="lite flex items-start gap-2 rounded-lg px-3.5 py-3 text-body-sm text-subtle-foreground">
             <Info className="mt-0.5 size-3.5 shrink-0" />
             <span className="leading-relaxed">
               重排后保留的条数（Top N）与最终注入的内容，由调用方按业务需要传入，并受当时上下文余量的限制。

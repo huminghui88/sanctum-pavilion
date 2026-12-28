@@ -199,9 +199,9 @@ function formatDuration(ms: number): string {
 function UsageRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-center justify-between gap-4 py-0.5">
-      <span className="shrink-0 whitespace-nowrap text-[var(--text-3)]">{label}</span>
+      <span className="shrink-0 whitespace-nowrap text-subtle-foreground">{label}</span>
       <span
-        className="min-w-0 truncate text-right font-semibold text-[var(--text-1)]"
+        className="min-w-0 truncate text-right font-semibold text-foreground"
         title={value}
       >
         {value}
@@ -235,22 +235,22 @@ function UsageChip({ message }: { message: ChatMessage }) {
           type="button"
           aria-label={`查看消息用量明细：本轮输入 ${input} tokens、输出 ${output} tokens，合计 ${total}`}
           title={`本轮输入 ${formatTokensCompact(input)} · 输出 ${formatTokensCompact(output)}（合计 ${formatTokensCompact(total)}；上下文环形只计输入侧）`}
-          className="mt-0.5 flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-transparent px-2 py-1 text-label font-medium text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring aria-expanded:border-border aria-expanded:bg-surface-selected aria-expanded:text-text-1"
+          className="mt-0.5 flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-transparent px-2 py-1 text-label font-medium text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:border-border aria-expanded:bg-accent-strong aria-expanded:text-foreground"
         >
           <Database className="size-3" />
           <span className="tabular-nums">
             ↑{formatTokensCompact(input)} ↓{formatTokensCompact(output)}
           </span>
-          {stats.interrupted ? <span className="text-[var(--text-3)]">· 已中断</span> : null}
+          {stats.interrupted ? <span className="text-subtle-foreground">· 已中断</span> : null}
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-64">
         <div className="flex items-center justify-between gap-4 px-1 pb-1.5">
-          <span className="flex items-center gap-1.5 font-heading text-body-sm font-semibold text-text-1">
+          <span className="flex items-center gap-1.5 font-heading text-body-sm font-semibold text-foreground">
             <Database className="size-3.5" />
             Token 用量
           </span>
-          <span className="font-heading text-body-sm font-semibold text-text-1">
+          <span className="font-heading text-body-sm font-semibold text-foreground">
             {formatTokensCompact(total)} tok
           </span>
         </div>
@@ -286,12 +286,12 @@ function UsageChip({ message }: { message: ChatMessage }) {
           ) : null}
         </div>
         {stats.approx ? (
-          <p className="px-1 pt-1.5 text-label leading-relaxed text-text-3">
+          <p className="px-1 pt-1.5 text-label leading-relaxed text-subtle-foreground">
             {stats.interrupted ? "生成被中断；" : ""}接口未返回 usage，tokens
             为本地估算值。
           </p>
         ) : stats.roundInputTokens !== undefined ? (
-          <p className="px-1 pt-1.5 text-label leading-relaxed text-text-3">
+          <p className="px-1 pt-1.5 text-label leading-relaxed text-subtle-foreground">
             本轮输入按新增内容（消息 + 注入上下文）估算；请求上下文为接口上报的完整
             prompt（含历史）。输入与输出合计为本轮用量，上下文环形只计输入侧。
           </p>
@@ -343,7 +343,7 @@ function MessageFooter({
         aria-label={`复制消息 ${message.id}`}
         onClick={() => void copy(message.content)}
         className={cn(
-          "text-text-3",
+          "text-subtle-foreground",
           copied && "text-status-success"
         )}
       >
@@ -357,7 +357,7 @@ function MessageFooter({
           title={lockedTitle ?? (busy ? "生成中无法编辑" : "编辑并重新发送")}
           disabled={busy || locked}
           onClick={onEditUserMessage}
-          className="text-text-3"
+          className="text-subtle-foreground"
         >
           <Pencil className="size-3.5" />
         </Button>
@@ -369,7 +369,7 @@ function MessageFooter({
           aria-label="记住这一点（保存为跨会话记忆）"
           title="记住这一点（保存为跨会话记忆）"
           onClick={onRemember}
-          className="text-text-3"
+          className="text-subtle-foreground"
         >
           <BookmarkPlus className="size-3.5" />
         </Button>
@@ -381,7 +381,7 @@ function MessageFooter({
         title={lockedTitle ?? "回退到本轮之前"}
         disabled={busy || locked}
         onClick={onRewindRound}
-        className="text-text-3"
+        className="text-subtle-foreground"
       >
         <Undo2 className="size-3.5" />
       </Button>
@@ -392,7 +392,7 @@ function MessageFooter({
         title={lockedTitle ?? "从本轮创建分支"}
         disabled={busy || locked}
         onClick={onForkRound}
-        className="text-text-3"
+        className="text-subtle-foreground"
       >
         <GitBranch className="size-3.5" />
       </Button>
@@ -404,15 +404,15 @@ function MessageFooter({
             aria-label={`删除消息 ${message.id} 所在轮次`}
             title={lockedTitle}
             disabled={locked}
-            className="text-text-3 transition-colors hover:text-status-danger"
+            className="text-subtle-foreground transition-colors hover:text-status-danger"
           >
             <Trash2 className="size-3.5" />
           </Button>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-52">
           <div className="flex flex-col gap-2.5">
-            <p className="font-heading text-body-sm font-semibold text-text-1">删除该轮对话？</p>
-            <p className="text-label leading-relaxed text-text-3">
+            <p className="font-heading text-body-sm font-semibold text-foreground">删除该轮对话？</p>
+            <p className="text-label leading-relaxed text-subtle-foreground">
               将移除这一轮的全部 {roundSize} 条消息，删除后不可恢复。
             </p>
             <div className="flex justify-end gap-1.5">
@@ -434,7 +434,7 @@ function MessageFooter({
         </PopoverContent>
       </Popover>
       {!isUser && message.stats ? <UsageChip message={message} /> : null}
-      <span className="mx-1.5 shrink-0 whitespace-nowrap text-label text-text-3">
+      <span className="mx-1.5 shrink-0 whitespace-nowrap text-label text-subtle-foreground">
         {formatMessageTime(message.createdAt)}
       </span>
       {copied ? (
@@ -457,22 +457,22 @@ function ReasoningBlock({ message }: { message: ChatMessage }) {
         type="button"
         onClick={() => setOpen((current) => !current)}
         aria-expanded={open}
-        className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-label font-medium text-text-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-label font-medium text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <Brain className="size-3.5 text-text-3" />
+        <Brain className="size-3.5 text-subtle-foreground" />
         {streaming && !message.content ? "思考中…" : "思考过程"}
         {streaming && message.reasoning ? (
-          <span className="font-normal text-text-3">实时输出中</span>
+          <span className="font-normal text-subtle-foreground">实时输出中</span>
         ) : null}
         <ChevronDown
           className={cn(
-            "ml-auto size-3.5 text-text-3 transition-transform duration-(--duration-shift) ease-spring",
+            "ml-auto size-3.5 text-subtle-foreground transition-transform duration-(--duration-shift) ease-spring",
             open && "rotate-180"
           )}
         />
       </button>
       {open ? (
-        <div className="max-h-48 overflow-y-auto border-t border-border px-3 py-2 text-body-sm leading-relaxed whitespace-pre-wrap text-text-3">
+        <div className="max-h-48 overflow-y-auto border-t border-border px-3 py-2 text-body-sm leading-relaxed whitespace-pre-wrap text-subtle-foreground">
           {message.reasoning || "…"}
         </div>
       ) : null}
@@ -547,8 +547,8 @@ function RoundNavigator({
             className={cn(
               "pointer-events-auto h-[3px] cursor-pointer rounded-full outline-none transition-all duration-(--duration-fast) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
               active
-                ? "w-4 bg-text-1"
-                : "w-2 bg-text-3/45 hover:w-3 hover:bg-text-2"
+                ? "w-4 bg-foreground"
+                : "w-2 bg-subtle-foreground/45 hover:w-3 hover:bg-muted-foreground"
             )}
           />
         )
@@ -592,21 +592,21 @@ function RetrievalSources({
     return null
   }
   return (
-    <div className="mt-1 rounded-lg border border-border bg-surface-tint px-3 py-2">
+    <div className="mt-1 rounded-lg border border-border bg-muted px-3 py-2">
       <button
         type="button"
         onClick={() => setOpen((current) => !current)}
         aria-expanded={open}
         className="group flex w-full cursor-pointer flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-md text-left text-label outline-none transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <BookMarked className="size-3.5 shrink-0 text-text-2" />
-        <span className="font-semibold text-text-2 group-hover:text-text-1">证据来源</span>
-        <span className="text-text-3">
+        <BookMarked className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="font-semibold text-muted-foreground group-hover:text-foreground">证据来源</span>
+        <span className="text-subtle-foreground">
           知识库 {record.bases.join("、") || "—"} · {chunks.length} 个分段
         </span>
         <ChevronDown
           className={cn(
-            "ml-auto size-3 shrink-0 text-text-3 transition-transform duration-(--duration-shift) ease-spring",
+            "ml-auto size-3 shrink-0 text-subtle-foreground transition-transform duration-(--duration-shift) ease-spring",
             open && "rotate-180"
           )}
         />
@@ -619,7 +619,7 @@ function RetrievalSources({
               // 行内两个独立动作（预览 / 定位）：外层用 div，避免 button 嵌套
               <div
                 key={retrievalHitKey(hit) || index}
-                className="group flex min-w-0 items-center gap-1 rounded-md pr-1 transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover"
+                className="group flex min-w-0 items-center gap-1 rounded-md pr-1 transition-colors duration-(--duration-instant) ease-glass hover:bg-accent"
               >
                 <button
                   type="button"
@@ -627,21 +627,21 @@ function RetrievalSources({
                   title="点击预览该分段原文"
                   className="flex min-w-0 flex-1 cursor-pointer items-baseline gap-1.5 rounded-md px-1.5 py-1 text-left text-body-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <span className="shrink-0 font-medium text-text-2 group-hover:text-text-1">
+                  <span className="shrink-0 font-medium text-muted-foreground group-hover:text-foreground">
                     {hit.docName}
                   </span>
-                  <span aria-hidden className="shrink-0 text-text-3">
+                  <span aria-hidden className="shrink-0 text-subtle-foreground">
                     ·
                   </span>
-                  <span className="min-w-0 truncate text-text-3 group-hover:text-text-2">
+                  <span className="min-w-0 truncate text-subtle-foreground group-hover:text-muted-foreground">
                     {hit.title?.trim() || "分段正文"}
                   </span>
                   {position ? (
-                    <span className="shrink-0 text-label text-text-3 tabular-nums">
+                    <span className="shrink-0 text-label text-subtle-foreground tabular-nums">
                       分片 {position}
                     </span>
                   ) : null}
-                  <span className="ml-auto shrink-0 text-label text-text-3 tabular-nums">
+                  <span className="ml-auto shrink-0 text-label text-subtle-foreground tabular-nums">
                     相关度 {Math.round(hit.score * 100)}%
                   </span>
                 </button>
@@ -651,7 +651,7 @@ function RetrievalSources({
                   disabled={!onLocateChunk}
                   title="在文档切片中定位该命中"
                   aria-label={`在文档切片中定位「${hit.docName}」的命中分片`}
-                  className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-tint hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-40"
+                  className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-40"
                 >
                   <LocateFixed className="size-3.5" />
                 </button>
@@ -774,10 +774,10 @@ function MessageRow({
         className="flex flex-col items-end gap-0.5"
         data-message-id={message.id}
       >
-        <div className="max-w-[82%] rounded-xl rounded-br-md border border-border-strong bg-surface-2 px-4 py-2.5 text-body leading-relaxed break-words whitespace-pre-wrap text-text-1">
+        <div className="max-w-[82%] rounded-xl rounded-br-md border border-input bg-card px-4 py-2.5 text-body leading-relaxed break-words whitespace-pre-wrap text-foreground">
           {/* B-15：会话控制投递的消息标记来源（只影响展示，不改变请求历史） */}
           {message.source ? (
-            <div className="mb-1 flex items-center gap-1 text-label text-text-3">
+            <div className="mb-1 flex items-center gap-1 text-label text-subtle-foreground">
               <MessagesSquare className="size-3" />
               来自会话「{message.source.title}」
             </div>
@@ -819,11 +819,11 @@ function MessageRow({
   return (
     <div className="flex flex-col gap-1" data-message-id={message.id}>
       <div className="flex items-center gap-1.5">
-        <span className="font-heading text-label font-semibold text-text-2">
+        <span className="font-heading text-label font-semibold text-muted-foreground">
           {message.modelLabel ?? "助手"}
         </span>
         {message.status === "streaming" ? (
-          <span className="text-label text-text-3">生成中…</span>
+          <span className="text-label text-subtle-foreground">生成中…</span>
         ) : null}
       </div>
 
@@ -853,7 +853,7 @@ function MessageRow({
           {[0, 1, 2].map((i) => (
             <span
               key={i}
-              className="size-1.5 animate-bounce rounded-full bg-[var(--text-3)]"
+              className="size-1.5 animate-bounce rounded-full bg-subtle-foreground"
               style={{ animationDelay: `${-0.45 + i * 0.15}s` }}
             />
           ))}
@@ -880,12 +880,12 @@ function MessageRow({
       ) : null}
 
       {message.status === "streaming" ? (
-        <span className="mt-0.5 inline-block h-4 w-0.5 animate-pulse rounded-sm bg-text-1" />
+        <span className="mt-0.5 inline-block h-4 w-0.5 animate-pulse rounded-sm bg-foreground" />
       ) : null}
 
       {message.status === "error" ? (
         <div className="mt-1 flex flex-col gap-2 rounded-lg border border-status-danger/40 bg-status-danger/8 p-3">
-          <div className="flex items-start gap-2 text-body-sm leading-relaxed whitespace-pre-line text-text-2">
+          <div className="flex items-start gap-2 text-body-sm leading-relaxed whitespace-pre-line text-muted-foreground">
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-status-danger" />
             <span className="min-w-0 flex-1 break-all">{message.error ?? "请求失败"}</span>
           </div>
@@ -972,7 +972,7 @@ function CompactionCard({ message }: { message: ChatMessage }) {
       open={open}
       onToggle={() => setOpen((current) => !current)}
     >
-      <div className="max-h-56 overflow-y-auto rounded-md border border-border bg-surface-sunken px-2.5 py-2 text-body-sm leading-relaxed whitespace-pre-wrap text-text-3">
+      <div className="max-h-56 overflow-y-auto rounded-md border border-border bg-field px-2.5 py-2 text-body-sm leading-relaxed whitespace-pre-wrap text-subtle-foreground">
         {message.content}
       </div>
     </CompactionDivider>
@@ -998,10 +998,10 @@ function PlanApprovalCard({ req }: { req: ActiveConfirm }) {
     <div className="rounded-xl border border-status-info/40 bg-status-info/8 p-3 animate-in fade-in slide-in-from-bottom-1 duration-(--duration-fast) ease-glass">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <Lightbulb className="size-4 shrink-0 text-status-info" />
-        <span className="font-heading text-body-sm font-semibold text-text-1">计划审批</span>
-        <span className="text-label text-text-3">{req.title}</span>
+        <span className="font-heading text-body-sm font-semibold text-foreground">计划审批</span>
+        <span className="text-label text-subtle-foreground">{req.title}</span>
       </div>
-      <pre className="mt-2 overflow-x-auto rounded-md border border-border bg-surface-sunken px-2.5 py-2 font-mono text-caption leading-relaxed whitespace-pre-wrap text-text-2">
+      <pre className="mt-2 overflow-x-auto rounded-md border border-border bg-field px-2.5 py-2 font-mono text-caption leading-relaxed whitespace-pre-wrap text-muted-foreground">
         {req.detail}
       </pre>
       <div className="mt-2 flex items-center gap-1.5">
@@ -1024,15 +1024,15 @@ function ChangeConfirmCard({ req }: { req: ActiveConfirm }) {
     <div className="rounded-xl border border-status-warning/45 bg-status-warning/8 p-3 animate-in fade-in slide-in-from-bottom-1 duration-(--duration-fast) ease-glass">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <ShieldAlert className="size-4 shrink-0 text-status-warning" />
-        <span className="font-heading text-body-sm font-semibold text-text-1">变更前确认</span>
+        <span className="font-heading text-body-sm font-semibold text-foreground">变更前确认</span>
         {req.risk === "high" ? (
           <span className="rounded-md border border-status-warning/50 bg-status-warning/12 px-1.5 py-0.5 text-caption font-medium text-status-warning">
             高风险
           </span>
         ) : null}
-        <span className="text-label text-text-3">{req.title}</span>
+        <span className="text-label text-subtle-foreground">{req.title}</span>
       </div>
-      <pre className="mt-2 overflow-x-auto rounded-md border border-border bg-surface-sunken px-2.5 py-2 font-mono text-caption leading-relaxed whitespace-pre-wrap text-text-2">
+      <pre className="mt-2 overflow-x-auto rounded-md border border-border bg-field px-2.5 py-2 font-mono text-caption leading-relaxed whitespace-pre-wrap text-muted-foreground">
         {req.detail}
       </pre>
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -1054,7 +1054,7 @@ function ChangeConfirmCard({ req }: { req: ActiveConfirm }) {
         </Button>
       </div>
       {req.rule ? (
-        <p className="mt-1.5 text-caption leading-relaxed text-text-3">
+        <p className="mt-1.5 text-caption leading-relaxed text-subtle-foreground">
           将记住：{req.rule.label}。仅对本项目后续匹配的请求生效；危险命令仍会逐次询问。
         </p>
       ) : null}
@@ -1106,8 +1106,8 @@ function QuestionConfirmCard({ req }: { req: ActiveConfirm }) {
     <div className="rounded-xl border border-status-info/40 bg-status-info/8 p-3 animate-in fade-in slide-in-from-bottom-1 duration-(--duration-fast) ease-glass">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <FileQuestion className="size-4 shrink-0 text-status-info" />
-        <span className="font-heading text-body-sm font-semibold text-text-1">请确认</span>
-        <span className="text-label text-text-3">
+        <span className="font-heading text-body-sm font-semibold text-foreground">请确认</span>
+        <span className="text-label text-subtle-foreground">
           {answeredCount}/{questions.length} 题已作答，未答题将按跳过处理
         </span>
       </div>
@@ -1117,12 +1117,12 @@ function QuestionConfirmCard({ req }: { req: ActiveConfirm }) {
           return (
             <div key={index} className="flex flex-col gap-1.5">
               <div className="flex flex-wrap items-center gap-x-2">
-                <span className="rounded-md border border-border-strong bg-surface-sunken px-1.5 py-0.5 text-caption font-medium text-text-2">
+                <span className="rounded-md border border-input bg-field px-1.5 py-0.5 text-caption font-medium text-muted-foreground">
                   {question.header}
                 </span>
-                <span className="text-body-sm font-medium text-text-1">{question.question}</span>
+                <span className="text-body-sm font-medium text-foreground">{question.question}</span>
                 {question.multiSelect ? (
-                  <span className="text-caption text-text-3">可多选</span>
+                  <span className="text-caption text-subtle-foreground">可多选</span>
                 ) : null}
               </div>
               <div className="flex flex-col gap-1">
@@ -1137,22 +1137,22 @@ function QuestionConfirmCard({ req }: { req: ActiveConfirm }) {
                       className={cn(
                         "flex cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors duration-(--duration-instant) ease-glass",
                         active
-                          ? "border-accent/60 bg-surface-selected"
-                          : "border-border bg-surface-sunken hover:bg-surface-hover"
+                          ? "border-brand/60 bg-accent-strong"
+                          : "border-border bg-field hover:bg-accent"
                       )}
                     >
                       <span
                         className={cn(
                           "mt-0.5 flex size-3.5 shrink-0 items-center justify-center rounded-full border",
-                          active ? "border-accent bg-accent-fill text-[var(--on-accent)]" : "border-border-strong"
+                          active ? "border-brand bg-primary text-primary-foreground" : "border-input"
                         )}
                       >
                         {active ? <Check className="size-2.5" /> : null}
                       </span>
                       <span className="flex flex-col">
-                        <span className="text-body-sm font-medium text-text-1">{option.label}</span>
+                        <span className="text-body-sm font-medium text-foreground">{option.label}</span>
                         {option.description ? (
-                          <span className="text-label leading-relaxed text-text-3">{option.description}</span>
+                          <span className="text-label leading-relaxed text-subtle-foreground">{option.description}</span>
                         ) : null}
                       </span>
                     </button>
@@ -1162,7 +1162,7 @@ function QuestionConfirmCard({ req }: { req: ActiveConfirm }) {
                   value={other[index] ?? ""}
                   onChange={(event) => setOther((current) => ({ ...current, [index]: event.target.value }))}
                   placeholder="其他：补充说明（可选）"
-                  className="field-surface h-8 rounded-lg px-2.5 text-body-sm text-text-1 outline-none placeholder:text-text-3"
+                  className="field-surface h-8 rounded-lg px-2.5 text-body-sm text-foreground outline-none placeholder:text-subtle-foreground"
                 />
               </div>
             </div>
@@ -1177,7 +1177,7 @@ function QuestionConfirmCard({ req }: { req: ActiveConfirm }) {
         <Button variant="ghost" size="xs" onClick={req.onSkip}>
           全部跳过
         </Button>
-        <span className="ml-1 text-caption text-text-3">助手会按你的选择继续；跳过不等于拒绝</span>
+        <span className="ml-1 text-caption text-subtle-foreground">助手会按你的选择继续；跳过不等于拒绝</span>
       </div>
     </div>
   )
@@ -1198,8 +1198,8 @@ function ConfirmCard({ req }: { req: ActiveConfirm }) {
   }
   return (
     <div className="flex flex-col gap-1">
-      <div className="flex items-center gap-1.5 text-caption text-text-3">
-        <Bot className="size-3.5 text-accent" />
+      <div className="flex items-center gap-1.5 text-caption text-subtle-foreground">
+        <Bot className="size-3.5 text-brand" />
         <span>
           子代理「{req.origin.description}」（{req.origin.agentType}）请求确认——允许 / 拒绝作用于它的这次操作
         </span>
@@ -1514,11 +1514,11 @@ const FILE_KIND_META: Record<FileViewerKind, { Icon: LucideIcon; color: string }
   svg: { Icon: Image, color: "text-status-success" },
   table: { Icon: FileSpreadsheet, color: "text-status-success" },
   richtext: { Icon: FileText, color: "text-doc-md" },
-  slides: { Icon: Presentation, color: "text-[#e8734a]" },
-  pdf: { Icon: FileText, color: "text-[#b3382a]" },
-  image: { Icon: Image, color: "text-[#6f55a8]" },
-  code: { Icon: FileCode2, color: "text-[#b07df6]" },
-  placeholder: { Icon: FileQuestion, color: "text-text-3" },
+  slides: { Icon: Presentation, color: "text-doc-slides" },
+  pdf: { Icon: FileText, color: "text-file-pdf" },
+  image: { Icon: Image, color: "text-file-image" },
+  code: { Icon: FileCode2, color: "text-doc-code" },
+  placeholder: { Icon: FileQuestion, color: "text-subtle-foreground" },
 }
 
 /** 产出页签：按对话轮次分组的文件卡片（分组名 = 该轮用户输入，一行截断），点击经右侧抽屉预览 */
@@ -1548,11 +1548,11 @@ function ArtifactsView({
       <div className={`mx-auto flex ${CONVERSATION_COLUMN_CLASS} flex-col gap-4`}>
         {rounds.length === 0 ? (
           <div className="flex flex-col items-center gap-2 py-20 text-center">
-            <span className="grid size-10 place-items-center rounded-xl border border-border bg-surface-2 text-text-3">
+            <span className="grid size-10 place-items-center rounded-xl border border-border bg-card text-subtle-foreground">
               <Package className="size-5" />
             </span>
-            <p className="font-heading text-body font-semibold text-text-2">还没有产出文件</p>
-            <p className="text-label text-text-3">
+            <p className="font-heading text-body font-semibold text-muted-foreground">还没有产出文件</p>
+            <p className="text-label text-subtle-foreground">
               回复中的代码块会以文件卡片挂载在这里，点击可在侧边栏预览
             </p>
           </div>
@@ -1566,21 +1566,21 @@ function ArtifactsView({
                   onClick={() => toggleRound(round.key)}
                   aria-expanded={expanded}
                   aria-label={expanded ? "收起该轮产出" : "展开该轮产出"}
-                  className="group/round flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
+                  className="group/round flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <ChevronDown
                     className={cn(
-                      "size-3.5 shrink-0 text-text-3 transition-transform duration-(--duration-shift) ease-spring",
+                      "size-3.5 shrink-0 text-subtle-foreground transition-transform duration-(--duration-shift) ease-spring",
                       !expanded && "-rotate-90"
                     )}
                   />
                   <span
-                    className="min-w-0 flex-1 truncate font-heading text-body-sm font-medium text-text-2"
+                    className="min-w-0 flex-1 truncate font-heading text-body-sm font-medium text-muted-foreground"
                     title={round.title}
                   >
                     {round.title}
                   </span>
-                  <span className="shrink-0 text-label text-text-3 tabular-nums">
+                  <span className="shrink-0 text-label text-subtle-foreground tabular-nums">
                     {round.artifacts.length} 个文件 · {formatMessageTime(round.createdAt)}
                   </span>
                 </button>
@@ -1595,12 +1595,12 @@ function ArtifactsView({
                   type="button"
                   aria-label={`预览文件 ${artifact.name}`}
                   onClick={() => onPreviewFile(artifact)}
-                  className="lite group flex cursor-pointer flex-col gap-2 rounded-xl p-3 text-left outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
+                  className="lite group flex cursor-pointer flex-col gap-2 rounded-xl p-3 text-left outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <span className="flex items-center gap-2">
                     <Icon className={cn("size-4 shrink-0", color)} />
                     <span
-                      className="min-w-0 flex-1 truncate text-body-sm font-semibold text-text-1"
+                      className="min-w-0 flex-1 truncate text-body-sm font-semibold text-foreground"
                       title={artifact.name}
                     >
                       {artifact.name}
@@ -1620,7 +1620,7 @@ function ArtifactsView({
                         }
                       }}
                       className={cn(
-                        "grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-selected hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring",
+                        "grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
                         copiedId === artifact.id && "text-status-success"
                       )}
                     >
@@ -1631,16 +1631,16 @@ function ArtifactsView({
                       )}
                     </span>
                   </span>
-                  <span className="flex items-center gap-1.5 text-caption text-text-3">
-                    <span className="rounded-md border border-border px-1.5 py-0.5 font-medium text-text-2">
+                  <span className="flex items-center gap-1.5 text-caption text-subtle-foreground">
+                    <span className="rounded-md border border-border px-1.5 py-0.5 font-medium text-muted-foreground">
                       {FILE_KIND_LABEL[kind]}
                     </span>
-                    <span className="rounded-md border border-border px-1.5 py-0.5 font-medium text-text-2">
+                    <span className="rounded-md border border-border px-1.5 py-0.5 font-medium text-muted-foreground">
                       {artifact.language}
                     </span>
                     <span className="tabular-nums">{artifact.lines} 行</span>
                     <span className="min-w-0 flex-1" />
-                    <span className="flex items-center gap-0.5 font-medium text-text-2 opacity-0 transition-opacity duration-(--duration-instant) ease-glass group-hover:opacity-100">
+                    <span className="flex items-center gap-0.5 font-medium text-muted-foreground opacity-0 transition-opacity duration-(--duration-instant) ease-glass group-hover:opacity-100">
                       预览
                       <PanelRight className="size-3" />
                     </span>
@@ -3842,7 +3842,7 @@ export function ChatView({
   if (!session) {
     return (
       <main className="flex min-w-0 flex-1 items-center justify-center">
-        <p className="text-body-sm text-text-3">该任务已被删除</p>
+        <p className="text-body-sm text-subtle-foreground">该任务已被删除</p>
       </main>
     )
   }
@@ -4659,7 +4659,7 @@ export function ChatView({
           onClick={() => toggleRound(round.key)}
           className={cn(
             "mt-1 grid size-4 shrink-0 place-items-center rounded-sm border transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            selected ? "border-transparent bg-text-1 text-background" : "border-border-strong"
+            selected ? "border-transparent bg-foreground text-background" : "border-input"
           )}
         >
           {selected ? <Check className="size-3" /> : null}
@@ -4684,7 +4684,7 @@ export function ChatView({
         )}
       >
         {/* 头部：视图页签（会话/轨迹/产出）+ 标题信息 + 批量管理 / 侧边栏开关 */}
-        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-surface-1 px-3">
+        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-sidebar px-3">
           <nav aria-label="会话视图页签" className="flex h-full shrink-0 items-center gap-0.5">
             {VIEW_TABS.map((tab) => {
               const active = activeView === tab.id
@@ -4697,8 +4697,8 @@ export function ChatView({
                   className={cn(
                     "relative flex h-full cursor-pointer items-center gap-1.5 px-2.5 text-body-sm font-medium transition-colors duration-(--duration-instant) ease-glass outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                     active
-                      ? "text-text-1 after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-t-full after:bg-accent"
-                      : "text-text-3 hover:bg-surface-hover hover:text-text-1"
+                      ? "text-foreground after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-t-full after:bg-accent"
+                      : "text-subtle-foreground hover:bg-accent hover:text-foreground"
                   )}
                 >
                   <tab.icon className="size-4" />
@@ -4708,11 +4708,11 @@ export function ChatView({
             })}
           </nav>
           <span
-            className="mx-0.5 h-4 w-px shrink-0 bg-border-strong"
+            className="mx-0.5 h-4 w-px shrink-0 bg-input"
             aria-hidden="true"
           />
           <h2
-            className="min-w-0 flex-1 truncate font-heading text-body font-semibold text-text-1"
+            className="min-w-0 flex-1 truncate font-heading text-body font-semibold text-foreground"
             title="双击重命名"
             onDoubleClick={() => setRenameOpen(true)}
           >
@@ -4724,17 +4724,17 @@ export function ChatView({
             aria-label="重命名任务"
             title="重命名任务"
             onClick={() => setRenameOpen(true)}
-            className="shrink-0 text-text-3"
+            className="shrink-0 text-subtle-foreground"
           >
             <Pencil className="size-3.5" />
           </Button>
           {project ? (
-            <span className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-border bg-surface-tint px-2 py-0.5 text-label font-medium text-text-2">
+            <span className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-border bg-muted px-2 py-0.5 text-label font-medium text-muted-foreground">
               <Folder className="size-3 shrink-0" />
               <span className="max-w-[8rem] truncate">{project.name}</span>
             </span>
           ) : null}
-          <span className="shrink-0 whitespace-nowrap rounded-md border border-border bg-surface-tint px-2 py-0.5 text-label font-medium text-text-2">
+          <span className="shrink-0 whitespace-nowrap rounded-md border border-border bg-muted px-2 py-0.5 text-label font-medium text-muted-foreground">
             {rounds.length} 轮对话
           </span>
           <Button
@@ -4744,8 +4744,8 @@ export function ChatView({
             aria-pressed={manageMode}
             onClick={() => (manageMode ? exitManage() : setManageMode(true))}
             className={cn(
-              "text-text-2",
-              manageMode && "bg-surface-selected text-text-1"
+              "text-muted-foreground",
+              manageMode && "bg-accent-strong text-foreground"
             )}
           >
             <ListChecks className="size-4" />
@@ -4757,8 +4757,8 @@ export function ChatView({
             aria-pressed={drawerOpen}
             onClick={toggleDrawer}
             className={cn(
-              "text-text-2",
-              drawerOpen && "bg-surface-selected text-text-1"
+              "text-muted-foreground",
+              drawerOpen && "bg-accent-strong text-foreground"
             )}
           >
             {drawerOpen ? (
@@ -4797,13 +4797,13 @@ export function ChatView({
                 >
                   {messages.length === 0 ? (
                     <div className="flex flex-col items-center gap-2 py-20 text-center">
-                      <span className="grid size-10 place-items-center rounded-xl border border-border bg-surface-2 text-text-3">
+                      <span className="grid size-10 place-items-center rounded-xl border border-border bg-card text-subtle-foreground">
                         <MessagesSquare className="size-5" />
                       </span>
-                      <p className="font-heading text-body font-semibold text-text-2">
+                      <p className="font-heading text-body font-semibold text-muted-foreground">
                         还没有消息
                       </p>
-                      <p className="text-label text-text-3">
+                      <p className="text-label text-subtle-foreground">
                         在下方输入，开始与方寸阁对话
                       </p>
                     </div>
@@ -4823,7 +4823,7 @@ export function ChatView({
                   aria-label="回到底部"
                   title="回到底部"
                   onClick={scrollToBottom}
-                  className="absolute right-6 bottom-4 grid size-9 cursor-pointer place-items-center rounded-full border border-border-strong bg-surface-2 text-text-2 shadow-lg outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                  className="absolute right-6 bottom-4 grid size-9 cursor-pointer place-items-center rounded-full border border-input bg-card text-muted-foreground shadow-lg outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <ArrowDown className="size-4" />
                 </button>
@@ -4839,7 +4839,7 @@ export function ChatView({
             {/* 底部：批量删除操作条 / 输入区 */}
             {manageMode ? (
               <div className="flex h-12 shrink-0 items-center gap-1.5 border-t border-border px-4">
-                <span className="flex-1 text-body-sm font-semibold text-text-1">
+                <span className="flex-1 text-body-sm font-semibold text-foreground">
                   已选 {selectedRounds.size} / {rounds.length} 轮
                 </span>
                 <Button
@@ -4870,10 +4870,10 @@ export function ChatView({
                   </PopoverTrigger>
                   <PopoverContent align="end" className="w-56">
                     <div className="flex flex-col gap-2.5">
-                      <p className="font-heading text-body-sm font-semibold text-text-1">
+                      <p className="font-heading text-body-sm font-semibold text-foreground">
                         删除所选的 {selectedRounds.size} 轮对话？
                       </p>
-                      <p className="text-label leading-relaxed text-text-3">
+                      <p className="text-label leading-relaxed text-subtle-foreground">
                         将移除这些轮次的全部消息，删除后不可恢复。
                       </p>
                       <div className="flex justify-end gap-1.5">
@@ -4995,7 +4995,7 @@ export function ChatView({
               onDoubleClick={resetDrawerWidth}
               className="group/grip absolute inset-y-0 -left-1.5 z-10 flex w-3 cursor-col-resize items-center justify-center"
             >
-              <span className="h-12 w-1 rounded-full bg-[var(--text-3)] opacity-0 transition-opacity duration-200 group-hover/grip:opacity-60" />
+              <span className="h-12 w-1 rounded-full bg-subtle-foreground opacity-0 transition-opacity duration-200 group-hover/grip:opacity-60" />
             </div>
           )}
         </div>

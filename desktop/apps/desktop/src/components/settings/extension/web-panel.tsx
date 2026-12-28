@@ -327,11 +327,11 @@ export function WebPanel() {
       <div className="lite overflow-hidden rounded-xl">
         <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-5 py-4">
           <div className="min-w-[10rem] flex-1">
-            <p className="flex items-center gap-1.5 text-body-sm font-semibold text-text-1">
-              <Globe className="size-4 text-text-2" />
+            <p className="flex items-center gap-1.5 text-body-sm font-semibold text-foreground">
+              <Globe className="size-4 text-muted-foreground" />
               启用联网
             </p>
-            <p className="mt-1 text-body-sm leading-relaxed text-text-3">
+            <p className="mt-1 text-body-sm leading-relaxed text-subtle-foreground">
               开启后模型可抓取网页（web_fetch）并用引擎搜索（web_search）；
               关闭后两个工具都从工具面移除。
             </p>
@@ -347,24 +347,24 @@ export function WebPanel() {
           </div>
         </div>
       </div>
-      <p className="mt-2 text-body-xs leading-relaxed text-text-3">
+      <p className="mt-2 text-body-xs leading-relaxed text-subtle-foreground">
         总开关是工具面级管控，不是系统级断网：命令、MCP 与技能脚本仍可能自行访问网络。
         {settings.enabled ? null : " 当前关闭，以下引擎配置暂不生效。"}
       </p>
 
       <div className="mb-2 mt-7 flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
         <div>
-          <h2 className="flex items-center gap-1.5 text-title-sm font-bold text-text-1">
-            <Search className="size-4 text-text-2" />
+          <h2 className="flex items-center gap-1.5 text-title-sm font-bold text-foreground">
+            <Search className="size-4 text-muted-foreground" />
             搜索引擎
             {catalog ? (
-              <span className="text-label font-normal text-text-3">
+              <span className="text-label font-normal text-subtle-foreground">
                 {enabledCount}/{catalog.length} 启用
                 {customCount > 0 ? ` · 自定义 ${customCount}` : null}
               </span>
             ) : null}
           </h2>
-          <p className="mt-1 text-body-sm text-text-3">
+          <p className="mt-1 text-body-sm text-subtle-foreground">
             默认组合：必应中国 · 百度 · DuckDuckGo（关闭后自动顺延）；单次最多 4 个。
           </p>
         </div>
@@ -405,13 +405,13 @@ export function WebPanel() {
       </div>
 
       {catalog === null ? (
-        <div className="lite flex items-center gap-2 rounded-xl px-4 py-6 text-body-sm text-text-3">
+        <div className="lite flex items-center gap-2 rounded-xl px-4 py-6 text-body-sm text-subtle-foreground">
           <RefreshCw className="size-3.5 animate-spin" />
           正在读取搜索引擎目录…
         </div>
       ) : failed ? (
         <div className="lite flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-6">
-          <p className="text-body-sm text-text-3">引擎清单加载失败，请重试。</p>
+          <p className="text-body-sm text-subtle-foreground">引擎清单加载失败，请重试。</p>
           <Button
             variant="secondary"
             size="xs"
@@ -433,10 +433,10 @@ export function WebPanel() {
             return (
               <section key={group.id} className="min-w-0">
                 <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
-                  <h3 className="text-label font-semibold text-text-2">
+                  <h3 className="text-label font-semibold text-muted-foreground">
                     {group.title}（{engines.length}）
                   </h3>
-                  <span className="text-caption text-text-3">{group.desc}</span>
+                  <span className="text-caption text-subtle-foreground">{group.desc}</span>
                 </div>
                 <div
                   className={cn(
@@ -454,10 +454,10 @@ export function WebPanel() {
                     >
                       <div className="min-w-[12rem] flex-1">
                         <p className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-body-sm font-semibold text-text-1">
+                          <span className="text-body-sm font-semibold text-foreground">
                             {engine.name}
                           </span>
-                          <code className="rounded bg-surface-tint px-1 py-0.5 font-mono text-caption text-text-3">
+                          <code className="rounded bg-muted px-1 py-0.5 font-mono text-caption text-subtle-foreground">
                             {engine.id}
                           </code>
                           {engine.custom ? <Badge variant="info">自定义</Badge> : null}
@@ -471,7 +471,7 @@ export function WebPanel() {
                             <Badge variant="warning">反爬高</Badge>
                           ) : null}
                         </p>
-                        <p className="mt-0.5 text-label text-text-3">{engine.note}</p>
+                        <p className="mt-0.5 text-label text-subtle-foreground">{engine.note}</p>
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
                         <Button
@@ -506,7 +506,7 @@ export function WebPanel() {
         </div>
       )}
 
-      <p className="mt-4 text-body-xs leading-relaxed text-text-3">
+      <p className="mt-4 text-body-xs leading-relaxed text-subtle-foreground">
         说明：所有引擎都支持编辑与删除——内置引擎的改动以补丁保存（可经「恢复出厂」找回，
         未改动的字段继续随应用升级更新）；自定义引擎用全页锚点兜底解析、不支持时间过滤，
         其域名会加入搜索白名单，请只添加可信站点。搜索会把查询直接发往所选引擎

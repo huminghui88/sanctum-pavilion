@@ -70,7 +70,7 @@ export function CloseConfirmDialog({ onCancel }: { onCancel: () => void }) {
         </DialogHeader>
 
         <DialogBody className="gap-3">
-          <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-surface-2 px-3 py-2.5 text-body-sm text-text-2 select-none">
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-card px-3 py-2.5 text-body-sm text-muted-foreground select-none">
             <input
               type="checkbox"
               checked={remember}
@@ -79,17 +79,17 @@ export function CloseConfirmDialog({ onCancel }: { onCancel: () => void }) {
               className="mt-0.5 size-4 shrink-0 cursor-pointer accent-text-1 disabled:cursor-not-allowed"
             />
             <span className="min-w-0 flex-1">
-              <span className="block font-medium text-text-1">
+              <span className="block font-medium text-foreground">
                 记住我的选择
               </span>
-              <span className="mt-0.5 block text-label leading-relaxed text-text-3">
+              <span className="mt-0.5 block text-label leading-relaxed text-subtle-foreground">
                 下次关闭不再询问；可在 设置 → 常规 → 窗口 中修改。
               </span>
             </span>
           </label>
 
           {error ? (
-            <div className="flex items-start gap-2 rounded-lg border border-status-danger/40 bg-status-danger/8 p-2.5 text-label leading-relaxed text-text-2">
+            <div className="flex items-start gap-2 rounded-lg border border-status-danger/40 bg-status-danger/8 p-2.5 text-label leading-relaxed text-muted-foreground">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-status-danger" />
               <span className="min-w-0 flex-1 break-all">{error}</span>
             </div>

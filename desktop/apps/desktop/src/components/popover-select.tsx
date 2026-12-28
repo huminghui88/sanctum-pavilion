@@ -46,7 +46,7 @@ export function PopoverSelect<T extends string>({
         disabled={disabled}
         aria-label={ariaLabel}
         className={cn(
-          "field-surface focus-glow flex h-9 min-w-[9.375rem] cursor-pointer items-center justify-between gap-2.5 rounded-lg px-3 text-body-sm text-text-1 outline-none",
+          "field-surface focus-glow flex h-9 min-w-[9.375rem] cursor-pointer items-center justify-between gap-2.5 rounded-lg px-3 text-body-sm text-foreground outline-none",
           disabled && "cursor-not-allowed opacity-50",
           triggerClassName
         )}
@@ -54,7 +54,7 @@ export function PopoverSelect<T extends string>({
         <span className="truncate">{current?.label ?? value}</span>
         <ChevronDown
           className={cn(
-            "size-3.5 shrink-0 text-text-3 transition-transform duration-(--duration-fast) ease-spring",
+            "size-3.5 shrink-0 text-subtle-foreground transition-transform duration-(--duration-fast) ease-spring",
             open && "rotate-180"
           )}
         />
@@ -90,9 +90,9 @@ export function PopoverSelect<T extends string>({
                 }}
               >
                 <span className="min-w-0 flex-1">
-                  <span className="block text-text-1">{option.label}</span>
+                  <span className="block text-foreground">{option.label}</span>
                   {option.desc ? (
-                    <span className="block text-label text-text-3">
+                    <span className="block text-label text-subtle-foreground">
                       {option.desc}
                     </span>
                   ) : null}

@@ -153,11 +153,11 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                 )}
               />
               <div className="min-w-0 flex-1">
-                <p className="text-body-sm leading-snug font-semibold text-text-1">
+                <p className="text-body-sm leading-snug font-semibold text-foreground">
                   {item.title}
                 </p>
                 {item.desc ? (
-                  <p className="mt-1 text-label leading-relaxed whitespace-pre-line text-text-2">
+                  <p className="mt-1 text-label leading-relaxed whitespace-pre-line text-muted-foreground">
                     {item.desc}
                   </p>
                 ) : null}
@@ -166,7 +166,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                 type="button"
                 aria-label="关闭通知"
                 onClick={() => dismiss(item.id)}
-                className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 [&_svg]:size-3.5"
+                className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground [&_svg]:size-3.5"
               >
                 <X />
               </button>

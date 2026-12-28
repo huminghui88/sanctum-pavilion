@@ -238,7 +238,7 @@ export function MemoryPanel() {
             className="min-h-[4.5rem] resize-y text-body-sm"
           />
           <div className="flex items-center justify-between gap-3">
-            <span className="text-caption text-text-3">
+            <span className="text-caption text-subtle-foreground">
               {Array.from(draft.trim()).length}/{MEMORY_MAX_ENTRY_CHARS} 字 ·
               保存前会脱敏疑似凭据
             </span>
@@ -286,17 +286,17 @@ export function MemoryPanel() {
       </div>
 
       {loading && !snapshot ? (
-        <div className="lite flex items-center gap-2 rounded-xl px-4 py-6 text-body-sm text-text-3">
+        <div className="lite flex items-center gap-2 rounded-xl px-4 py-6 text-body-sm text-subtle-foreground">
           <Loader2 className="size-4 animate-spin" />
           正在读取记忆…
         </div>
       ) : groups.length === 0 ? (
         <div className="lite flex flex-col items-start gap-1.5 rounded-xl px-4 py-6">
-          <p className="flex items-center gap-1.5 text-body-sm font-semibold text-text-1">
-            <Brain className="size-4 text-text-2" />
+          <p className="flex items-center gap-1.5 text-body-sm font-semibold text-foreground">
+            <Brain className="size-4 text-muted-foreground" />
             还没有保存任何记忆
           </p>
-          <p className="text-body-sm leading-relaxed text-text-3">
+          <p className="text-body-sm leading-relaxed text-subtle-foreground">
             在上方添加，或在会话消息 footer 点书签按钮「记住这一点」；开启自动提取后，
             成功完成的对话也会自动沉淀长期事实。
           </p>
@@ -306,10 +306,10 @@ export function MemoryPanel() {
           {groups.map((group) => (
             <div key={group.projectId ?? "global"} className="lite min-w-0 overflow-hidden rounded-xl">
               <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-                <p className="min-w-0 truncate text-body-sm font-bold text-text-1">
+                <p className="min-w-0 truncate text-body-sm font-bold text-foreground">
                   {group.label}
                 </p>
-                <span className="shrink-0 text-caption text-text-3">
+                <span className="shrink-0 text-caption text-subtle-foreground">
                   {group.entries.length} 条
                 </span>
               </div>
@@ -320,11 +320,11 @@ export function MemoryPanel() {
                     className="flex items-start gap-2 border-b border-border px-4 py-2.5 last:border-b-0"
                   >
                     <div className="flex min-w-0 flex-1 flex-col gap-1">
-                      <p className="text-body-sm leading-relaxed break-words whitespace-pre-wrap text-text-1">
+                      <p className="text-body-sm leading-relaxed break-words whitespace-pre-wrap text-foreground">
                         {entry.text}
                       </p>
-                      <div className="flex flex-wrap items-center gap-1.5 text-caption text-text-3">
-                        <span className="rounded-md border border-border bg-surface-tint px-1.5 py-0.5 font-medium text-text-2">
+                      <div className="flex flex-wrap items-center gap-1.5 text-caption text-subtle-foreground">
+                        <span className="rounded-md border border-border bg-muted px-1.5 py-0.5 font-medium text-muted-foreground">
                           {MEMORY_KIND_META[entry.kind].label}
                         </span>
                         <span
@@ -332,7 +332,7 @@ export function MemoryPanel() {
                             "rounded-md px-1.5 py-0.5 font-medium",
                             entry.source === "auto"
                               ? "bg-status-info/10 text-status-info"
-                              : "border border-border bg-surface-2 text-text-3"
+                              : "border border-border bg-card text-subtle-foreground"
                           )}
                         >
                           {entry.source === "auto" ? (
@@ -347,7 +347,7 @@ export function MemoryPanel() {
                       variant="ghost"
                       size="icon-xs"
                       aria-label="删除这条记忆"
-                      className="text-text-3 hover:text-status-danger"
+                      className="text-subtle-foreground hover:text-status-danger"
                       disabled={deletingId === entry.id}
                       onClick={() => void remove(entry.id)}
                     >
@@ -365,7 +365,7 @@ export function MemoryPanel() {
         </div>
       )}
 
-      <p className="mt-3 text-caption leading-relaxed text-text-3">
+      <p className="mt-3 text-caption leading-relaxed text-subtle-foreground">
         共 {entries.length} 条上限 {MEMORY_MAX_ENTRIES} 条；每条 {MEMORY_MAX_ENTRY_CHARS} 字以内。
         注入时按注入预算（约 8000 字）取最新条目；记忆反映保存当时的情况，模型会先核实再引用。
         自动提取与模型保存落库前会脱敏疑似凭据（API Key / 密码 / 长 token）。
@@ -381,7 +381,7 @@ export function MemoryPanel() {
             <DialogCloseButton disabled={clearing} />
           </DialogHeader>
           <DialogBody>
-            <p className="text-body-sm leading-relaxed text-text-2">
+            <p className="text-body-sm leading-relaxed text-muted-foreground">
               将删除全部 {entries.length} 条记忆（全局与项目），不可恢复；开关设置保持不变。
             </p>
           </DialogBody>

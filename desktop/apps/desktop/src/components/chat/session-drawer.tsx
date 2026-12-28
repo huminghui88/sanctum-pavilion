@@ -216,10 +216,10 @@ function ToolIcon({ tool, className }: { tool: DrawerTool; className?: string })
     return <FileCode className={cn("size-4 text-skill", className)} />
   }
   if (tool === "mermaid") {
-    return <Workflow className={cn("size-4 text-text-2", className)} />
+    return <Workflow className={cn("size-4 text-muted-foreground", className)} />
   }
   if (tool === "file") {
-    return <FileCode2 className={cn("size-4 text-[#b07df6]", className)} />
+    return <FileCode2 className={cn("size-4 text-skill", className)} />
   }
   return <Globe className={cn("size-4 text-status-info", className)} />
 }
@@ -274,18 +274,18 @@ function DrawerHome({ onOpenTool }: { onOpenTool: (tool: DrawerTool) => void }) 
               key={tool}
               type="button"
               onClick={() => onOpenTool(tool)}
-              className="lite flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3.5 text-left transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
+              className="lite flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3.5 text-left transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
             >
               <ToolIcon tool={tool} className="size-[1.15rem] shrink-0" />
               <span className="min-w-0 flex-1">
-                <span className="block text-body font-semibold text-text-1">
+                <span className="block text-body font-semibold text-foreground">
                   {meta.label}
                 </span>
-                <span className="mt-0.5 block truncate text-label text-text-3">
+                <span className="mt-0.5 block truncate text-label text-subtle-foreground">
                   {meta.desc}
                 </span>
               </span>
-              <span className="shrink-0 text-label text-text-3">
+              <span className="shrink-0 text-label text-subtle-foreground">
                 {meta.shortcut}
               </span>
             </button>
@@ -335,7 +335,7 @@ function FilesPanel({
         aria-label={navVisible ? "收起文件导航" : "显示文件导航"}
         title={navVisible ? "收起文件导航" : "显示文件导航"}
         onClick={() => setNavVisible((current) => !current)}
-        className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+        className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
       >
         {navVisible ? (
           <PanelLeftClose className="size-3.5" />
@@ -372,11 +372,11 @@ function FilesPanel({
             <div className="flex min-h-0 flex-1 flex-col">
               <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-3">
                 {navToggle}
-                <span className="min-w-0 flex-1 truncate text-body-sm font-semibold text-text-2">
+                <span className="min-w-0 flex-1 truncate text-body-sm font-semibold text-muted-foreground">
                   工作区文件
                 </span>
               </div>
-              <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 text-text-3">
+              <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 text-subtle-foreground">
                 <FolderOpen className="size-6" aria-hidden="true" />
                 <span className="text-body-sm">从目录中选择一个文件</span>
               </div>
@@ -397,7 +397,7 @@ function FilesPanel({
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border px-3">
         <span
-          className="min-w-0 flex-1 truncate text-body-sm text-text-2"
+          className="min-w-0 flex-1 truncate text-body-sm text-muted-foreground"
           title={path ?? undefined}
         >
           {path ?? "未关联项目工作区"}
@@ -414,7 +414,7 @@ function FilesPanel({
             }}
             placeholder="搜索文件"
             aria-label="搜索工作区文件"
-            className="h-[1.625rem] w-36 rounded-md border border-border bg-surface-sunken px-2.5 text-body-sm text-text-1 outline-none placeholder:text-text-3 focus-visible:border-border-strong"
+            className="h-[1.625rem] w-36 rounded-md border border-border bg-field px-2.5 text-body-sm text-foreground outline-none placeholder:text-subtle-foreground focus-visible:border-input"
           />
         ) : null}
         <Button
@@ -422,7 +422,7 @@ function FilesPanel({
           size="icon-xs"
           aria-label="刷新文件列表"
           onClick={refresh}
-          className="text-text-3"
+          className="text-subtle-foreground"
         >
           <RefreshCw className={cn("size-3.5", spinning && "animate-spin")} />
         </Button>
@@ -431,7 +431,7 @@ function FilesPanel({
           size="icon-xs"
           aria-label="搜索文件"
           onClick={() => setSearchOpen(true)}
-          className="text-text-3"
+          className="text-subtle-foreground"
         >
           <Search className="size-3.5" />
         </Button>
@@ -439,11 +439,11 @@ function FilesPanel({
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
         {entries.length === 0 ? (
           keyword ? (
-            <p className="py-10 text-center text-body-sm text-text-3">
+            <p className="py-10 text-center text-body-sm text-subtle-foreground">
               未找到匹配的文件
             </p>
           ) : (
-            <div className="flex h-full min-h-[8rem] flex-col items-center justify-center gap-2 text-text-3">
+            <div className="flex h-full min-h-[8rem] flex-col items-center justify-center gap-2 text-subtle-foreground">
               <FolderOpen className="size-6" aria-hidden="true" />
               <span className="text-body-sm">未关联项目工作区</span>
               <span className="text-label">
@@ -465,11 +465,11 @@ function FilesPanel({
                   }
                   className={cn(
                     "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors duration-(--duration-instant) ease-glass outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    entry.kind !== "folder" && onOpenFile && "cursor-pointer hover:bg-surface-hover"
+                    entry.kind !== "folder" && onOpenFile && "cursor-pointer hover:bg-accent"
                   )}
                 >
                   <EntryIcon kind={entry.kind} />
-                  <span className="min-w-0 flex-1 truncate text-body-sm text-text-1">
+                  <span className="min-w-0 flex-1 truncate text-body-sm text-foreground">
                     {entry.name}
                   </span>
                 </button>
@@ -763,7 +763,7 @@ function BrowserPanel({
           onClick={() => {
             void browserPanelHistory("back").catch(() => undefined)
           }}
-          className="text-text-3"
+          className="text-subtle-foreground"
         >
           <ArrowLeft className="size-3.5" />
         </Button>
@@ -775,7 +775,7 @@ function BrowserPanel({
           onClick={() => {
             void browserPanelHistory("forward").catch(() => undefined)
           }}
-          className="text-text-3"
+          className="text-subtle-foreground"
         >
           <ArrowRight className="size-3.5" />
         </Button>
@@ -787,7 +787,7 @@ function BrowserPanel({
           onClick={() => {
             void browserPanelReload().catch(() => undefined)
           }}
-          className="text-text-3"
+          className="text-subtle-foreground"
         >
           <RefreshCw className="size-3.5" />
         </Button>
@@ -805,7 +805,7 @@ function BrowserPanel({
             aria-label="浏览器地址"
             spellCheck={false}
             autoComplete="off"
-            className="h-[1.75rem] w-full rounded-md border border-border bg-surface-sunken px-3 text-body-sm text-text-1 outline-none transition-colors placeholder:text-text-3 focus-visible:border-border-strong"
+            className="h-[1.75rem] w-full rounded-md border border-border bg-field px-3 text-body-sm text-foreground outline-none transition-colors placeholder:text-subtle-foreground focus-visible:border-input"
           />
         </form>
         {current && /^https?:\/\//i.test(current) ? (
@@ -814,31 +814,31 @@ function BrowserPanel({
             target="_blank"
             rel="noreferrer"
             aria-label="在外部浏览器打开"
-            className="grid size-6 shrink-0 place-items-center rounded-md text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+            className="grid size-6 shrink-0 place-items-center rounded-md text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             <ExternalLink className="size-3.5" />
           </a>
         ) : null}
       </div>
-      <div className="relative flex min-h-0 flex-1 flex-col bg-white">
+      <div className="relative flex min-h-0 flex-1 flex-col bg-preview-paper">
         {/* 原生子 WebView 覆盖此占位区；未创建页面时显示空态 */}
         <div ref={containerRef} className="min-h-0 w-full flex-1" />
         {!attached ? (
-          <p className="pointer-events-none absolute inset-0 flex items-center justify-center bg-surface-1 text-body-sm text-text-3">
+          <p className="pointer-events-none absolute inset-0 flex items-center justify-center bg-sidebar text-body-sm text-subtle-foreground">
             输入 HTTP(S) 地址开始浏览
           </p>
         ) : null}
         {failed ? (
-          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-surface-1 px-4 text-center">
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-sidebar px-4 text-center">
             <p className="text-body-sm font-medium text-status-danger">浏览器页面进程异常</p>
-            <p className="max-w-[22rem] text-caption text-text-3">{failed}</p>
+            <p className="max-w-[22rem] text-caption text-subtle-foreground">{failed}</p>
             <Button variant="ghost" size="xs" onClick={reopen}>
               重新打开
             </Button>
           </div>
         ) : null}
       </div>
-      <p className="shrink-0 px-3 py-1.5 text-center text-caption text-text-3">
+      <p className="shrink-0 px-3 py-1.5 text-center text-caption text-subtle-foreground">
         网页在独立原生视图中运行（只读）；设置页或弹层打开时页面会暂时隐藏。
       </p>
     </div>
@@ -854,7 +854,7 @@ function HtmlPanel({ html }: { html: HtmlBlockRef }) {
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-3">
         <span
-          className="min-w-0 flex-1 truncate text-body-sm font-semibold text-text-1"
+          className="min-w-0 flex-1 truncate text-body-sm font-semibold text-foreground"
           title={html.title || undefined}
         >
           {html.title || "未命名页面"}
@@ -867,7 +867,7 @@ function HtmlPanel({ html }: { html: HtmlBlockRef }) {
             size="icon-xs"
             aria-label="重新加载预览"
             onClick={reload}
-            className="shrink-0 text-text-3"
+            className="shrink-0 text-subtle-foreground"
           >
             <RefreshCw className="size-3.5" />
           </Button>
@@ -879,7 +879,7 @@ function HtmlPanel({ html }: { html: HtmlBlockRef }) {
       {view === "preview" ? (
         <HtmlPreviewView url={url} error={error} title="HTML 侧边栏预览" />
       ) : (
-        <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-body-sm leading-relaxed whitespace-pre text-text-1">
+        <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-body-sm leading-relaxed whitespace-pre text-foreground">
           <code>{html.code}</code>
         </pre>
       )}
@@ -944,13 +944,13 @@ function LineCodeView({ code }: { code: string }) {
   const lines = code.replace(/\n$/, "").split("\n")
   return (
     <div className="min-h-0 flex-1 overflow-auto px-3 py-2.5">
-      <pre className="font-mono text-body-sm leading-relaxed whitespace-pre text-text-1">
+      <pre className="font-mono text-body-sm leading-relaxed whitespace-pre text-foreground">
         <code>
           {lines.map((line, index) => (
             <span key={index} className="flex">
               <span
                 aria-hidden="true"
-                className="mr-3 w-8 shrink-0 select-none text-right text-text-3 tabular-nums"
+                className="mr-3 w-8 shrink-0 select-none text-right text-subtle-foreground tabular-nums"
               >
                 {index + 1}
               </span>
@@ -979,7 +979,7 @@ function RichTextPanel({ code }: { code: string }) {
             <p
               key={i}
               className={cn(
-                "font-heading font-semibold text-text-1",
+                "font-heading font-semibold text-foreground",
                 heading[1].length === 1 ? "text-body" : "text-body-sm",
                 i > 0 && "mt-3"
               )}
@@ -989,7 +989,7 @@ function RichTextPanel({ code }: { code: string }) {
           )
         }
         return (
-          <p key={i} className="mt-1.5 text-body-sm leading-relaxed whitespace-pre-wrap text-text-2">
+          <p key={i} className="mt-1.5 text-body-sm leading-relaxed whitespace-pre-wrap text-muted-foreground">
             {block}
           </p>
         )
@@ -1013,13 +1013,13 @@ function PlaceholderPanel({
 }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 py-10 text-center">
-      <span className="grid size-12 place-items-center rounded-2xl border border-border bg-surface-2 text-text-3">
+      <span className="grid size-12 place-items-center rounded-2xl border border-border bg-card text-subtle-foreground">
         <FileQuestion className="size-6" />
       </span>
-      <p className="font-heading text-body font-semibold text-text-2">
+      <p className="font-heading text-body font-semibold text-muted-foreground">
         {kindLabel}暂不支持内容预览
       </p>
-      <p className="max-w-[20rem] text-label leading-relaxed text-text-3">
+      <p className="max-w-[20rem] text-label leading-relaxed text-subtle-foreground">
         {reason ?? `「${file.name}」为 ${file.language || kindLabel} 内容，暂无法内联解析，可下载原文件查看。`}
       </p>
     </div>
@@ -1040,7 +1040,7 @@ function PreviewToggle({
     <div
       role="group"
       aria-label="切换预览与源码"
-      className="flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-surface-tint p-0.5"
+      className="flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-muted p-0.5"
     >
       {(["preview", "source"] as const).map((mode) => {
         const label = mode === "preview" ? previewLabel : "源码"
@@ -1055,8 +1055,8 @@ function PreviewToggle({
             className={cn(
               "flex size-[1.375rem] cursor-pointer items-center justify-center rounded text-caption font-semibold transition-colors duration-(--duration-instant) ease-glass outline-none focus-visible:ring-2 focus-visible:ring-ring",
               view === mode
-                ? "bg-surface-selected text-text-1 shadow-sm"
-                : "text-text-3 hover:text-text-1"
+                ? "bg-accent-strong text-foreground shadow-sm"
+                : "text-subtle-foreground hover:text-foreground"
             )}
           >
             {mode === "preview" ? <Eye className="size-3" /> : <FileCode className="size-3" />}
@@ -1093,7 +1093,7 @@ function RevealAction({ roots, path }: { roots: string[]; path: string }) {
       aria-label="在资源管理器查看"
       title="在资源管理器查看"
       onClick={reveal}
-      className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+      className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
     >
       <FolderSearch className="size-3.5" />
     </button>
@@ -1139,7 +1139,7 @@ function FilePanel({
   let content: React.ReactNode
   if (file.pending) {
     content = (
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 text-text-3">
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 text-subtle-foreground">
         <Loader2 className="size-5 animate-spin" aria-hidden="true" />
         <span className="text-caption">解析中…</span>
       </div>
@@ -1179,7 +1179,7 @@ function FilePanel({
     )
   } else if (view === "preview" && kind === "svg") {
     content = (
-      <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-surface-sunken p-4">
+      <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-field p-4">
         <img src={svgUrl} alt={file.name} className="max-h-full max-w-full" />
       </div>
     )
@@ -1202,9 +1202,9 @@ function FilePanel({
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-3">
         {leading}
-        <FileCode2 className="size-3.5 shrink-0 text-[#b07df6]" />
+        <FileCode2 className="size-3.5 shrink-0 text-skill" />
         <span
-          className="min-w-0 flex-1 truncate text-body-sm font-semibold text-text-1"
+          className="min-w-0 flex-1 truncate text-body-sm font-semibold text-foreground"
           title={file.name}
         >
           {file.name}
@@ -1218,7 +1218,7 @@ function FilePanel({
             download={file.name}
             aria-label="保存图片"
             title="保存图片"
-            className="grid size-6 shrink-0 place-items-center rounded-md text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+            className="grid size-6 shrink-0 place-items-center rounded-md text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             <Download className="size-3.5" />
           </a>
@@ -1235,7 +1235,7 @@ function FilePanel({
       </div>
       {content}
       {/* 行数 / 摘要信息放在 footer，避免与切换按钮争挤 */}
-      <div className="flex h-7 shrink-0 items-center gap-2 border-t border-border px-3 text-caption text-text-3">
+      <div className="flex h-7 shrink-0 items-center gap-2 border-t border-border px-3 text-caption text-subtle-foreground">
         <span>{file.language || "text"}</span>
         <span className="tabular-nums">
           {file.pending ? "解析中…" : doc ? docSummary(doc) : `${lines.length} 行`}
@@ -1335,7 +1335,7 @@ export function SessionDrawer({
       ref={asideRef}
       aria-label="会话侧边栏"
       className={cn(
-        "flex min-w-0 flex-none flex-col border-l border-border bg-surface-1",
+        "flex min-w-0 flex-none flex-col border-l border-border bg-sidebar",
         className
       )}
     >
@@ -1350,19 +1350,19 @@ export function SessionDrawer({
                 type="button"
                 aria-label="页签列表"
                 title={activeTab ? tabLabel(activeTab) : "页签列表"}
-                className="flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border-strong bg-surface-selected px-2 text-body-sm font-medium text-text-1 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-input bg-accent-strong px-2 text-body-sm font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {activeTab ? (
                   <ToolIcon tool={activeTab.tool} className="size-3.5" />
                 ) : (
                   <Compass className="size-3.5" />
                 )}
-                <ChevronDown className="size-3 text-text-3" />
+                <ChevronDown className="size-3 text-subtle-foreground" />
               </button>
             </PopoverTrigger>
             <PopoverContent align="start" className="w-56">
               {tabs.length === 0 ? (
-                <p className="px-2 py-3 text-center text-label text-text-3">
+                <p className="px-2 py-3 text-center text-label text-subtle-foreground">
                   还没有打开的页签
                 </p>
               ) : (
@@ -1374,13 +1374,13 @@ export function SessionDrawer({
                         key={tab.id}
                         className={cn(
                           "flex items-center gap-1 rounded-md pr-1 transition-colors duration-(--duration-instant) ease-glass",
-                          active ? "bg-surface-selected" : "hover:bg-surface-hover"
+                          active ? "bg-accent-strong" : "hover:bg-accent"
                         )}
                       >
                         <button
                           type="button"
                           onClick={() => onSelectTab(tab.id)}
-                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm text-text-1 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
                           <ToolIcon tool={tab.tool} className="size-3.5 shrink-0" />
                           <span className="min-w-0 flex-1 truncate">
@@ -1394,7 +1394,7 @@ export function SessionDrawer({
                           type="button"
                           aria-label={`关闭 ${TOOL_META[tab.tool].label} 页签`}
                           onClick={() => onCloseTab(tab.id)}
-                          className="grid size-5 shrink-0 cursor-pointer place-items-center rounded text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                          className="grid size-5 shrink-0 cursor-pointer place-items-center rounded text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                         >
                           <X className="size-3" />
                         </button>
@@ -1408,7 +1408,7 @@ export function SessionDrawer({
         ) : (
           <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {tabs.length === 0 ? (
-              <span className="flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border-strong bg-surface-selected px-2.5 text-body-sm font-semibold text-text-1">
+              <span className="flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-input bg-accent-strong px-2.5 text-body-sm font-semibold text-foreground">
                 <Compass className="size-3.5" />
                 {barMode === "full" ? "开始" : null}
               </span>
@@ -1424,8 +1424,8 @@ export function SessionDrawer({
                       className={cn(
                         "flex h-7 shrink-0 items-center gap-0.5 rounded-md border pl-1.5 pr-1 transition-colors duration-(--duration-instant) ease-glass",
                         active
-                          ? "border-border-strong bg-surface-selected text-text-1"
-                          : "border-transparent text-text-2 hover:bg-surface-hover"
+                          ? "border-input bg-accent-strong text-foreground"
+                          : "border-transparent text-muted-foreground hover:bg-accent"
                       )}
                     >
                       <button
@@ -1442,7 +1442,7 @@ export function SessionDrawer({
                           type="button"
                           aria-label={`关闭 ${TOOL_META[tab.tool].label} 页签`}
                           onClick={() => onCloseTab(tab.id)}
-                          className="grid size-4 cursor-pointer place-items-center rounded text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                          className="grid size-4 cursor-pointer place-items-center rounded text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                         >
                           <X className="size-3" />
                         </button>
@@ -1456,8 +1456,8 @@ export function SessionDrawer({
                     className={cn(
                       "flex h-7 shrink-0 items-center gap-1 rounded-md border pl-2.5 pr-1 text-body-sm font-medium transition-colors duration-(--duration-instant) ease-glass",
                       active
-                        ? "border-border-strong bg-surface-selected text-text-1"
-                        : "border-transparent text-text-2 hover:bg-surface-hover"
+                        ? "border-input bg-accent-strong text-foreground"
+                        : "border-transparent text-muted-foreground hover:bg-accent"
                     )}
                   >
                     <button
@@ -1474,7 +1474,7 @@ export function SessionDrawer({
                       type="button"
                       aria-label={`关闭 ${TOOL_META[tab.tool].label} 页签`}
                       onClick={() => onCloseTab(tab.id)}
-                      className="grid size-4 cursor-pointer place-items-center rounded text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                      className="grid size-4 cursor-pointer place-items-center rounded text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <X className="size-3" />
                     </button>
@@ -1497,7 +1497,7 @@ export function SessionDrawer({
                 variant="ghost"
                 size="icon-xs"
                 aria-label="打开工具页签"
-                className="text-text-3"
+                className="text-subtle-foreground"
               >
                 <Plus className="size-4" />
               </Button>
@@ -1509,7 +1509,7 @@ export function SessionDrawer({
                     key={tool}
                     type="button"
                     onClick={() => onOpenTool(tool)}
-                    className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm text-text-1 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
+                    className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm text-foreground transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <ToolIcon tool={tool} className="size-3.5" />
                     {TOOL_META[tool].label}
@@ -1525,7 +1525,7 @@ export function SessionDrawer({
                   variant="ghost"
                   size="icon-xs"
                   aria-label="更多操作"
-                  className="text-text-3"
+                  className="text-subtle-foreground"
                 >
                   <Ellipsis className="size-4" />
                 </Button>
@@ -1536,7 +1536,7 @@ export function SessionDrawer({
                     <button
                       type="button"
                       onClick={onToggleFull}
-                      className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm text-text-1 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
+                      className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm text-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       {full ? (
                         <Minimize2 className="size-3.5" />
@@ -1549,7 +1549,7 @@ export function SessionDrawer({
                   <button
                     type="button"
                     onClick={onClose}
-                    className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm text-text-1 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
+                    className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm text-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <PanelRightClose className="size-3.5" />
                     收起侧边栏
@@ -1567,8 +1567,8 @@ export function SessionDrawer({
                   aria-pressed={full}
                   onClick={onToggleFull}
                   className={cn(
-                    "text-text-2",
-                    full && "bg-surface-selected text-text-1"
+                    "text-muted-foreground",
+                    full && "bg-accent-strong text-foreground"
                   )}
                 >
                   {full ? (
@@ -1583,7 +1583,7 @@ export function SessionDrawer({
                 size="icon-xs"
                 aria-label="收起侧边栏"
                 onClick={onClose}
-                className="text-text-2"
+                className="text-muted-foreground"
               >
                 <PanelRightClose className="size-4" />
               </Button>

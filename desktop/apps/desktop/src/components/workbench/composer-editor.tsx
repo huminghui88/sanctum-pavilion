@@ -446,7 +446,7 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
         {empty ? (
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-2.5 truncate text-body text-text-placeholder"
+            className="pointer-events-none absolute inset-x-0 top-2.5 truncate text-body text-placeholder"
           >
             {placeholder}
           </span>
@@ -472,7 +472,7 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
           onDrop={handleDrop}
           onBlur={onBlur}
           className={cn(
-            "relative w-full min-h-[5.75rem] overflow-y-auto py-2.5 text-body break-words whitespace-pre-wrap text-text-1 outline-none",
+            "relative w-full min-h-[5.75rem] overflow-y-auto py-2.5 text-body break-words whitespace-pre-wrap text-foreground outline-none",
             "overscroll-contain [&::-webkit-scrollbar]:w-1.5"
           )}
           style={{ maxHeight }}

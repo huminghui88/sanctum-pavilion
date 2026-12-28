@@ -178,7 +178,7 @@ export function SkillsPanel() {
       />
 
       {/* 子页签：技能 / MCP */}
-      <div className="mb-4 flex w-fit items-center gap-0.5 rounded-full border border-border bg-surface-tint p-0.5">
+      <div className="mb-4 flex w-fit items-center gap-0.5 rounded-full border border-border bg-muted p-0.5">
         {(
           [
             { id: "skill", label: "技能" },
@@ -195,8 +195,8 @@ export function SkillsPanel() {
               className={cn(
                 "flex h-7 cursor-pointer items-center rounded-full px-3 text-label font-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 active
-                  ? "bg-surface-selected text-text-1"
-                  : "text-text-3 hover:text-text-2"
+                  ? "bg-accent-strong text-foreground"
+                  : "text-subtle-foreground hover:text-muted-foreground"
               )}
             >
               {item.label}
@@ -327,7 +327,7 @@ function SkillSection() {
       {/* 手动导入 + 已安装列表 */}
       <section className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-          <h2 className="text-title-sm font-semibold text-text-1">
+          <h2 className="text-title-sm font-semibold text-foreground">
             已安装技能（{skills.length}）
           </h2>
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -353,7 +353,7 @@ function SkillSection() {
         </div>
 
         {skills.length === 0 ? (
-          <div className="lite flex items-center gap-2 rounded-lg px-3.5 py-3 text-body-sm text-text-3">
+          <div className="lite flex items-center gap-2 rounded-lg px-3.5 py-3 text-body-sm text-subtle-foreground">
             <Info className="size-3.5 shrink-0" />
             暂无已安装技能；请上传 SKILL.md 或导入 zip 技能包。
           </div>
@@ -371,14 +371,14 @@ function SkillSection() {
                 )}
                 <div className="min-w-0 flex-1">
                   <div className="flex min-w-0 items-center gap-1.5">
-                    <span className="truncate text-body-sm font-semibold text-text-1">
+                    <span className="truncate text-body-sm font-semibold text-foreground">
                       {skill.name}
                     </span>
                     <Badge>{SOURCE_LABELS[skill.source] ?? "导入技能"}</Badge>
                     {skill.enabled ? <Badge variant="brand">使用中</Badge> : null}
                   </div>
                   {skill.description ? (
-                    <p className="mt-0.5 truncate text-label text-text-3">
+                    <p className="mt-0.5 truncate text-label text-subtle-foreground">
                       {skill.description}
                     </p>
                   ) : null}
@@ -418,7 +418,7 @@ function SkillSection() {
                     size="icon-xs"
                     aria-label={`删除技能 ${skill.name}`}
                     onClick={() => setDeleteTarget(skill)}
-                    className="text-text-3 transition-colors hover:text-status-danger"
+                    className="text-subtle-foreground transition-colors hover:text-status-danger"
                   >
                     <Trash2 className="size-3.5" />
                   </Button>
@@ -440,7 +440,7 @@ function SkillSection() {
               </DialogClose>
             </DialogHeader>
             <DialogBody>
-              <pre className="field-surface max-h-[min(60dvh,40rem)] overflow-auto rounded-lg p-3 font-mono text-body-sm leading-relaxed whitespace-pre-wrap text-text-2">
+              <pre className="field-surface max-h-[min(60dvh,40rem)] overflow-auto rounded-lg p-3 font-mono text-body-sm leading-relaxed whitespace-pre-wrap text-muted-foreground">
                 {viewSkill.content ?? ""}
               </pre>
             </DialogBody>
@@ -476,7 +476,7 @@ function SkillSection() {
               </DialogClose>
             </DialogHeader>
             <DialogBody className="gap-3">
-              <p className="text-body-sm leading-relaxed text-text-2">
+              <p className="text-body-sm leading-relaxed text-muted-foreground">
                 确认删除技能「{deleteTarget.name}」？删除后不可恢复。
               </p>
             </DialogBody>
@@ -524,7 +524,7 @@ function SkillEditDialog({
         </DialogHeader>
         <DialogBody className="gap-3">
           <label className="flex flex-col gap-1.5">
-            <span className="text-body-sm font-semibold text-text-2">名称</span>
+            <span className="text-body-sm font-semibold text-muted-foreground">名称</span>
             <Input
               autoFocus
               value={name}
@@ -532,7 +532,7 @@ function SkillEditDialog({
             />
           </label>
           <label className="flex flex-col gap-1.5">
-            <span className="text-body-sm font-semibold text-text-2">描述</span>
+            <span className="text-body-sm font-semibold text-muted-foreground">描述</span>
             <Input
               value={description}
               onChange={(event) => setDescription(event.target.value)}
@@ -611,13 +611,13 @@ function McpSection({
       <div className="lite @container grid grid-cols-1 gap-y-0 divide-y divide-border rounded-xl @min-[36rem]:grid-cols-3 @min-[36rem]:gap-y-0 @min-[36rem]:divide-x @min-[36rem]:divide-y-0">
         {MCP_STEPS.map((step, index) => (
           <div key={step.title} className="flex flex-col gap-1 px-3.5 py-3">
-            <span className="flex items-center gap-1.5 text-body-sm font-semibold text-text-1">
-              <span className="grid size-4 shrink-0 place-items-center rounded-full bg-accent-fill text-caption font-semibold text-on-accent">
+            <span className="flex items-center gap-1.5 text-body-sm font-semibold text-foreground">
+              <span className="grid size-4 shrink-0 place-items-center rounded-full bg-primary text-caption font-semibold text-primary-foreground">
                 {index + 1}
               </span>
               {step.title}
             </span>
-            <p className="text-caption leading-relaxed text-text-3">
+            <p className="text-caption leading-relaxed text-subtle-foreground">
               {step.desc}
             </p>
           </div>
@@ -625,7 +625,7 @@ function McpSection({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-        <h2 className="text-title-sm font-semibold text-text-1">
+        <h2 className="text-title-sm font-semibold text-foreground">
           已接入的服务器（{servers.length}）
         </h2>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -646,9 +646,9 @@ function McpSection({
 
       {servers.length === 0 ? (
         <div className="lite flex flex-col items-center justify-center gap-1.5 rounded-xl px-4 py-10 text-center">
-          <Server className="size-5 shrink-0 text-text-3" />
-          <p className="text-body-sm text-text-3">暂未接入外部 MCP 服务器。</p>
-          <p className="text-caption leading-relaxed text-text-3">
+          <Server className="size-5 shrink-0 text-subtle-foreground" />
+          <p className="text-body-sm text-subtle-foreground">暂未接入外部 MCP 服务器。</p>
+          <p className="text-caption leading-relaxed text-subtle-foreground">
             点击「接入 MCP 服务器」填入外部服务提供的地址或启动命令，或通过「导入配置」批量接入。
           </p>
         </div>
@@ -659,7 +659,7 @@ function McpSection({
             return (
               <div
                 key={server.id}
-                className="lite flex min-h-11 min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-3 py-1.5 transition-colors hover:bg-surface-hover"
+                className="lite flex min-h-11 min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-3 py-1.5 transition-colors hover:bg-accent"
                 onClick={() => onShowDetail(server.id)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {
@@ -669,10 +669,10 @@ function McpSection({
                 role="button"
                 tabIndex={0}
               >
-                <Server className="size-4 shrink-0 text-accent" />
+                <Server className="size-4 shrink-0 text-brand" />
                 <div className="min-w-0 flex-1">
                   <div className="flex min-w-0 items-center gap-1.5">
-                    <span className="truncate text-body-sm font-semibold text-text-1">
+                    <span className="truncate text-body-sm font-semibold text-foreground">
                       {server.name}
                     </span>
                     <Badge>{TRANSPORT_LABELS[server.transport]}</Badge>
@@ -682,7 +682,7 @@ function McpSection({
                       <Badge>未同步</Badge>
                     )}
                   </div>
-                  <p className="mt-0.5 truncate font-mono text-label text-text-3">
+                  <p className="mt-0.5 truncate font-mono text-label text-subtle-foreground">
                     {mcpServerTarget(server)}
                   </p>
                 </div>
@@ -719,7 +719,7 @@ function McpSection({
                     size="icon-xs"
                     aria-label={`移除 MCP ${server.name}`}
                     onClick={() => onDelete(server)}
-                    className="text-text-3 transition-colors hover:text-status-danger"
+                    className="text-subtle-foreground transition-colors hover:text-status-danger"
                   >
                     <Trash2 className="size-3.5" />
                   </Button>
@@ -755,17 +755,17 @@ function McpSection({
             <DialogBody className="gap-3">
               <div className="lite flex items-center gap-2 rounded-lg px-3 py-2 text-label">
                 <Badge>{TRANSPORT_LABELS[detail.transport]}</Badge>
-                <span className="min-w-0 flex-1 truncate font-mono text-text-2">
+                <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">
                   {mcpServerTarget(detail)}
                 </span>
-                <span className="shrink-0 text-text-3">
+                <span className="shrink-0 text-subtle-foreground">
                   {detail.tools.length > 0
                     ? `${detail.tools.length} 个工具`
                     : "尚未同步工具"}
                 </span>
               </div>
               {detail.tools.length === 0 ? (
-                <div className="flex items-center gap-2 rounded-lg px-3 py-3 text-body-sm text-text-3">
+                <div className="flex items-center gap-2 rounded-lg px-3 py-3 text-body-sm text-subtle-foreground">
                   <Info className="size-3.5 shrink-0" />
                   还没有工具列表，先在卡片上点击同步按钮获取。
                 </div>
@@ -774,14 +774,14 @@ function McpSection({
                   {detail.tools.map((tool: McpToolMeta) => (
                     <div key={tool.name} className="lite rounded-lg px-3 py-2">
                       <div className="flex items-center gap-1.5">
-                        <span className="font-mono text-body-sm font-semibold text-text-1">
+                        <span className="font-mono text-body-sm font-semibold text-foreground">
                           {tool.name}
                         </span>
                         {tool.readOnly ? (
                           <Badge variant="info">只读</Badge>
                         ) : null}
                       </div>
-                      <p className="mt-1 text-caption leading-relaxed text-text-3">
+                      <p className="mt-1 text-caption leading-relaxed text-subtle-foreground">
                         {tool.description}
                       </p>
                       {tool.params.length > 0 ? (
@@ -789,7 +789,7 @@ function McpSection({
                           {tool.params.map((param) => (
                             <span
                               key={param}
-                              className="rounded-md border border-border px-1.5 py-0.5 font-mono text-caption text-text-2"
+                              className="rounded-md border border-border px-1.5 py-0.5 font-mono text-caption text-muted-foreground"
                             >
                               {param}
                             </span>
@@ -879,7 +879,7 @@ function McpImportDialog({
           </DialogClose>
         </DialogHeader>
         <DialogBody className="gap-3">
-          <p className="text-body-sm leading-relaxed text-text-2">
+          <p className="text-body-sm leading-relaxed text-muted-foreground">
             粘贴外部 MCP 服务的 JSON
             配置（兼容 Claude Desktop、Cursor 等工具的 mcpServers 格式），解析后批量接入。
           </p>
@@ -896,7 +896,7 @@ function McpImportDialog({
             <Button variant="ghost" size="xs" onClick={() => setText(MCP_IMPORT_SAMPLE)}>
               填入示例
             </Button>
-            <span className="text-body-sm text-text-3">
+            <span className="text-body-sm text-subtle-foreground">
               {text.trim() ? `识别到 ${entries.length} 个服务器` : "尚未填写配置"}
             </span>
           </div>
@@ -904,14 +904,14 @@ function McpImportDialog({
           {importError ? (
             <div className="flex items-start gap-2 rounded-lg border border-status-danger/35 bg-status-danger/8 px-3.5 py-3">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-status-danger" />
-              <span className="text-body-sm leading-relaxed text-text-2">
+              <span className="text-body-sm leading-relaxed text-muted-foreground">
                 配置不是合法的 JSON：{importError}
               </span>
             </div>
           ) : null}
 
           {!importError && text.trim() && entries.length === 0 ? (
-            <div className="lite flex items-center gap-2 rounded-lg px-3.5 py-3 text-body-sm text-text-3">
+            <div className="lite flex items-center gap-2 rounded-lg px-3.5 py-3 text-body-sm text-subtle-foreground">
               <Info className="size-3.5 shrink-0" />
               未识别到可接入的服务器：每个条目需要 command（本机进程）或 url（远程端点）。
             </div>
@@ -921,18 +921,18 @@ function McpImportDialog({
             <div className="flex flex-col gap-1.5">
               {entries.map((entry) => (
                 <div key={entry.name} className="lite flex items-center gap-2 rounded-lg px-3 py-2">
-                  <span className="shrink-0 text-body-sm font-semibold text-text-1">
+                  <span className="shrink-0 text-body-sm font-semibold text-foreground">
                     {entry.name}
                   </span>
                   <Badge>{TRANSPORT_LABELS[entry.transport]}</Badge>
-                  <span className="min-w-0 flex-1 truncate font-mono text-label text-text-3">
+                  <span className="min-w-0 flex-1 truncate font-mono text-label text-subtle-foreground">
                     {mcpServerTarget(entry)}
                   </span>
                   {existingNames.has(entry.name) ? <Badge>已接入</Badge> : null}
                 </div>
               ))}
               {skipped > 0 ? (
-                <p className="text-label text-text-3">
+                <p className="text-label text-subtle-foreground">
                   另有 {skipped} 个条目缺少启动命令或服务地址，已跳过。
                 </p>
               ) : null}

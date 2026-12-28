@@ -8,22 +8,22 @@ const badgeVariants = cva(
     variants: {
       variant: {
         /** 轻底默认徽章 */
-        default: "border-border bg-surface-tint text-text-2",
+        default: "border-border bg-muted text-muted-foreground",
         /** 强调徽章：中性实底，不用朱砂（徽章常成组出现） */
-        brand: "border-transparent bg-surface-selected text-text-1",
+        brand: "border-transparent bg-accent-strong text-foreground",
         /** 成功 */
         success:
-          "border-[color-mix(in_srgb,var(--status-success)_40%,transparent)] bg-[color-mix(in_srgb,var(--status-success)_12%,transparent)] text-status-success",
+          "border-status-success/40 bg-status-success/12 text-status-success",
         /** 警告 */
         warning:
-          "border-[color-mix(in_srgb,var(--status-warning)_40%,transparent)] bg-[color-mix(in_srgb,var(--status-warning)_12%,transparent)] text-status-warning",
+          "border-status-warning/40 bg-status-warning/12 text-status-warning",
         /** 危险 */
         danger:
-          "border-[color-mix(in_srgb,var(--status-danger)_40%,transparent)] bg-[color-mix(in_srgb,var(--status-danger)_12%,transparent)] text-status-danger",
+          "border-status-danger/40 bg-status-danger/12 text-status-danger",
         /** 信息 */
-        info: "border-[color-mix(in_srgb,var(--status-info)_40%,transparent)] bg-[color-mix(in_srgb,var(--status-info)_12%,transparent)] text-status-info",
+        info: "border-status-info/40 bg-status-info/12 text-status-info",
         /** 主文件夹标记（实底小徽章） */
-        solid: "border-transparent bg-surface-selected-hover text-text-1",
+        solid: "border-transparent bg-accent-strong-hover text-foreground",
       },
     },
     defaultVariants: {

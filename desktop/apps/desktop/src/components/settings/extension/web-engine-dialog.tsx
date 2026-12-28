@@ -85,13 +85,13 @@ export function WebEngineDialog({
         </DialogHeader>
         <DialogBody className="gap-3">
           {mode === "create" ? (
-            <p className="text-body-sm leading-relaxed text-text-3">
+            <p className="text-body-sm leading-relaxed text-subtle-foreground">
               搜索会把查询词填入 URL 模板的 {"{q}"} 占位后抓取公开结果页，
               用全页锚点兜底解析（无需适配特定站点结构）。
             </p>
           ) : null}
           <div className="flex flex-col gap-1.5">
-            <span className="text-body-sm font-semibold text-text-2">名称</span>
+            <span className="text-body-sm font-semibold text-muted-foreground">名称</span>
             <Input
               autoFocus
               value={name}
@@ -100,7 +100,7 @@ export function WebEngineDialog({
             />
           </div>
           <div className="flex flex-col gap-1.5">
-            <span className="text-body-sm font-semibold text-text-2">所属分组</span>
+            <span className="text-body-sm font-semibold text-muted-foreground">所属分组</span>
             <PopoverSelect
               value={group}
               options={GROUP_OPTIONS}
@@ -110,14 +110,14 @@ export function WebEngineDialog({
             />
           </div>
           <div className="flex flex-col gap-1.5">
-            <span className="text-body-sm font-semibold text-text-2">URL 模板</span>
+            <span className="text-body-sm font-semibold text-muted-foreground">URL 模板</span>
             <Input
               value={url}
               onChange={(event) => setUrl(event.target.value)}
               placeholder="https://searx.example.com/search?q={q}"
               className="h-9 rounded-lg font-mono text-body-sm"
             />
-            <span className="text-label leading-relaxed text-text-3">
+            <span className="text-label leading-relaxed text-subtle-foreground">
               https 地址，{"{q}"} 为查询占位符（必须放在 ? 之后的查询串里）。
               该域名将加入搜索白名单，请只添加可信站点。
             </span>
@@ -126,7 +126,7 @@ export function WebEngineDialog({
             ) : null}
           </div>
           <div className="flex flex-col gap-1.5">
-            <span className="text-body-sm font-semibold text-text-2">备注（可选）</span>
+            <span className="text-body-sm font-semibold text-muted-foreground">备注（可选）</span>
             <Input
               value={note}
               onChange={(event) => setNote(event.target.value)}
@@ -138,8 +138,8 @@ export function WebEngineDialog({
           </div>
           <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2.5">
             <div className="min-w-0">
-              <p className="text-body-sm font-semibold text-text-1">需要国际网络</p>
-              <p className="mt-0.5 text-label leading-relaxed text-text-3">
+              <p className="text-body-sm font-semibold text-foreground">需要国际网络</p>
+              <p className="mt-0.5 text-label leading-relaxed text-subtle-foreground">
                 仅作提示徽章（不可达时该引擎记为失败），不改变请求行为。
               </p>
             </div>
@@ -147,8 +147,8 @@ export function WebEngineDialog({
           </div>
           <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2.5">
             <div className="min-w-0">
-              <p className="text-body-sm font-semibold text-text-1">默认启用</p>
-              <p className="mt-0.5 text-label leading-relaxed text-text-3">
+              <p className="text-body-sm font-semibold text-foreground">默认启用</p>
+              <p className="mt-0.5 text-label leading-relaxed text-subtle-foreground">
                 开关缺省时的状态（已有显式开关的用户配置不受影响）。
               </p>
             </div>

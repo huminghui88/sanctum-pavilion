@@ -123,14 +123,14 @@ export function PermissionsPanel() {
 
       <div className="mb-2 mt-7 flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
         <div>
-          <h2 className="flex items-center gap-1.5 text-title-sm font-bold text-text-1">
-            <ShieldCheck className="size-4 text-text-2" />
+          <h2 className="flex items-center gap-1.5 text-title-sm font-bold text-foreground">
+            <ShieldCheck className="size-4 text-muted-foreground" />
             已授权的项目规则
             {rules ? (
-              <span className="text-label font-normal text-text-3">{total} 条</span>
+              <span className="text-label font-normal text-subtle-foreground">{total} 条</span>
             ) : null}
           </h2>
-          <p className="mt-1 text-body-sm text-text-3">
+          <p className="mt-1 text-body-sm text-subtle-foreground">
             同一项目的所有会话共享；规则主体按 ZCode 口径匹配（`:*` 为命令前缀，`*` 为通配）。
           </p>
         </div>
@@ -151,7 +151,7 @@ export function PermissionsPanel() {
 
       {failed ? (
         <div className="lite flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-6">
-          <p className="text-body-sm text-text-3">权限规则加载失败，请重试。</p>
+          <p className="text-body-sm text-subtle-foreground">权限规则加载失败，请重试。</p>
           <Button
             variant="secondary"
             size="xs"
@@ -165,15 +165,15 @@ export function PermissionsPanel() {
           </Button>
         </div>
       ) : rules === null ? (
-        <div className="lite flex items-center gap-2 rounded-xl px-4 py-6 text-body-sm text-text-3">
+        <div className="lite flex items-center gap-2 rounded-xl px-4 py-6 text-body-sm text-subtle-foreground">
           <Loader2 className="size-3.5 animate-spin" />
           正在读取权限规则…
         </div>
       ) : groups.length === 0 ? (
         <div className="lite flex flex-col items-center gap-1.5 rounded-xl px-4 py-10 text-center">
-          <ShieldCheck className="size-5 text-text-3" />
-          <p className="text-body-sm font-medium text-text-2">还没有记住任何权限规则</p>
-          <p className="text-label leading-relaxed text-text-3">
+          <ShieldCheck className="size-5 text-subtle-foreground" />
+          <p className="text-body-sm font-medium text-muted-foreground">还没有记住任何权限规则</p>
+          <p className="text-label leading-relaxed text-subtle-foreground">
             在项目会话的审批卡上选择「始终允许（本项目）」后会出现在这里。
           </p>
         </div>
@@ -182,11 +182,11 @@ export function PermissionsPanel() {
           {groups.map((group) => (
             <section key={group.projectId} className="min-w-0">
               <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
-                <h3 className="text-label font-semibold text-text-2">
+                <h3 className="text-label font-semibold text-muted-foreground">
                   {group.name}
-                  <span className="ml-1.5 font-normal text-text-3">（{group.rules.length}）</span>
+                  <span className="ml-1.5 font-normal text-subtle-foreground">（{group.rules.length}）</span>
                 </h3>
-                <span className="truncate text-caption text-text-3" title={group.projectId}>
+                <span className="truncate text-caption text-subtle-foreground" title={group.projectId}>
                   {projectNames.has(group.projectId) ? group.projectId : "项目已删除，可清理"}
                 </span>
               </div>
@@ -205,12 +205,12 @@ export function PermissionsPanel() {
                       <div className="min-w-[12rem] flex-1">
                         <p className="flex flex-wrap items-center gap-1.5">
                           <Badge variant={meta.variant}>{meta.label}</Badge>
-                          <span className="text-body-sm font-semibold text-text-1">
+                          <span className="text-body-sm font-semibold text-foreground">
                             {rule.label || rule.tool}
                           </span>
                         </p>
-                        <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-label text-text-3">
-                          <code className="rounded bg-surface-tint px-1 py-0.5 font-mono text-caption text-text-2">
+                        <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-label text-subtle-foreground">
+                          <code className="rounded bg-muted px-1 py-0.5 font-mono text-caption text-muted-foreground">
                             {rule.ruleContent ?? "整个工具"}
                           </code>
                           {formatCreatedAt(rule.createdAt) ? (
@@ -236,7 +236,7 @@ export function PermissionsPanel() {
         </div>
       )}
 
-      <p className="mt-4 text-body-xs leading-relaxed text-text-3">
+      <p className="mt-4 text-body-xs leading-relaxed text-subtle-foreground">
         规则匹配口径：「命令前缀」只放行同一命令族（如 `git status:*` 不会允许 `git commit`）；
         「写入文件」按目录前缀生效。危险命令（删除 / 推送 / 提权 / 全局安装 / 关机等）永远不会
         被规则放行；删除规则后从下一次审批起恢复询问。

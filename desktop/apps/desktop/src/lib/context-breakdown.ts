@@ -178,7 +178,7 @@ export function breakdownRows(
     return {
       source: item.source,
       label: meta?.label ?? item.source,
-      color: meta?.color ?? "var(--text-3)",
+      color: meta?.color ?? "var(--subtle-foreground)",
       percent: total > 0 ? tokens / total : 0,
       tokens,
     }

@@ -82,7 +82,7 @@ function ContextRing({ ratio, threshold }: { ratio: number; threshold: number })
       ? "var(--status-danger)"
       : clamped > 0.7
         ? "var(--status-warning)"
-        : "var(--text-3)"
+        : "var(--subtle-foreground)"
   return (
     <svg viewBox="0 0 16 16" className="size-3.5 -rotate-90" aria-hidden="true">
         <circle
@@ -90,7 +90,7 @@ function ContextRing({ ratio, threshold }: { ratio: number; threshold: number })
           cy="8"
           r="6"
           fill="none"
-          stroke="var(--border-strong)"
+          stroke="var(--input)"
           strokeWidth="2.5"
         />
       <circle
@@ -140,7 +140,7 @@ function ContextUsageChip({
           type="button"
           aria-label={`上下文已用 ${percent}%，查看明细`}
           title={`上下文已用 ${approxMark}${percent}%`}
-          className="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-label font-medium text-text-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 aria-expanded:bg-surface-hover"
+          className="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-label font-medium text-muted-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground aria-expanded:bg-accent"
         >
           <ContextRing ratio={ratio} threshold={thresholdRatio} />
           <span className="@max-[36rem]:hidden">
@@ -151,11 +151,11 @@ function ContextUsageChip({
       </PopoverTrigger>
       <PopoverContent align="end" className="w-72">
         <div className="flex items-center justify-between gap-4 px-1">
-          <span className="text-body-sm font-semibold text-text-1">
+          <span className="text-body-sm font-semibold text-foreground">
             上下文已用 {approxMark}
             {percent}%
           </span>
-          <span className="text-label font-medium text-text-2">
+          <span className="text-label font-medium text-muted-foreground">
             {approxMark}
             {formatTokensCompact(contextInfo.used)} / {formatTokensCompact(contextInfo.total)}
           </span>
@@ -165,7 +165,7 @@ function ContextUsageChip({
           {breakdown.length > 0 ? (
             <ContextBreakdownBar rows={breakdown} ratio={ratio} />
           ) : (
-            <div className="h-1.5 overflow-hidden rounded-full bg-surface-tint">
+            <div className="h-1.5 overflow-hidden rounded-full bg-muted">
               <div
                 className={cn(
                   "h-full rounded-full transition-[width] duration-500",
@@ -173,7 +173,7 @@ function ContextUsageChip({
                     ? "bg-status-danger"
                     : ratio > 0.7
                       ? "bg-status-warning"
-                      : "bg-text-2"
+                      : "bg-muted-foreground"
                 )}
                 style={{ width: `${percent}%` }}
               />
@@ -181,11 +181,11 @@ function ContextUsageChip({
           )}
           <span
             aria-hidden="true"
-            className="absolute -inset-y-1 w-px bg-text-3 opacity-70"
+            className="absolute -inset-y-1 w-px bg-subtle-foreground opacity-70"
             style={{ left: `${thresholdPercent}%` }}
           />
         </div>
-        <div className="mt-1.5 flex items-center justify-between px-1 text-label text-text-3">
+        <div className="mt-1.5 flex items-center justify-between px-1 text-label text-subtle-foreground">
           <span>自动压缩阈值 {thresholdPercent}%</span>
           <span>
             剩余 {formatTokensCompact(remaining)} tok
@@ -197,16 +197,16 @@ function ContextUsageChip({
           ) : (
             <>
               <div className="flex items-center justify-between py-0.5">
-                <span className="text-text-3">消息正文</span>
-                <span className="font-medium text-text-1">
+                <span className="text-subtle-foreground">消息正文</span>
+                <span className="font-medium text-foreground">
                   {formatTokensCompact(contextInfo.messageTokens)} tok
                 </span>
               </div>
               <div className="flex items-center justify-between py-0.5">
                 {/* 总量与消息正文之差：系统提示、工具定义与工作过程中的工具往返
                     （读入的文件内容 / 写入的完整内容 / 命令输出都在后端请求历史里） */}
-                <span className="text-text-3">工作过程与系统提示</span>
-                <span className="font-medium text-text-1">
+                <span className="text-subtle-foreground">工作过程与系统提示</span>
+                <span className="font-medium text-foreground">
                   {formatTokensCompact(
                     Math.max(0, contextInfo.used - contextInfo.messageTokens)
                   )}{" "}
@@ -216,29 +216,29 @@ function ContextUsageChip({
             </>
           )}
           <div className="flex items-center justify-between py-0.5">
-            <span className="text-text-3">上下文窗口</span>
-            <span className="font-medium text-text-1">
+            <span className="text-subtle-foreground">上下文窗口</span>
+            <span className="font-medium text-foreground">
               {formatTokensCompact(contextInfo.total)} tok
             </span>
           </div>
           <div className="flex items-center justify-between py-0.5">
-            <span className="text-text-3">剩余余量</span>
-            <span className="font-medium text-text-1">
+            <span className="text-subtle-foreground">剩余余量</span>
+            <span className="font-medium text-foreground">
               {formatTokensCompact(remaining)} tok
             </span>
           </div>
         </div>
         {breakdown.length > 0 ? (
-          <p className="mt-1 px-1 text-caption text-text-3">
+          <p className="mt-1 px-1 text-caption text-subtle-foreground">
             分项按字符占比折算到最近一次真实用量
           </p>
         ) : null}
         {onCompact || onAutoCompactChange ? <PopoverSeparator /> : null}
         {onCompact ? (
           <PopoverItem onClick={onCompact} aria-label="压缩上下文">
-            <Scissors className="size-4 text-text-2" />
+            <Scissors className="size-4 text-muted-foreground" />
             压缩上下文
-            <span className="ml-auto text-label font-normal text-text-3">
+            <span className="ml-auto text-label font-normal text-subtle-foreground">
               按预算保留最近轮次
             </span>
           </PopoverItem>
@@ -246,7 +246,7 @@ function ContextUsageChip({
         {onAutoCompactChange ? (
           <div className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5">
             <Zap className="size-4 shrink-0 text-status-warning" />
-            <span className="min-w-0 flex-1 text-body-sm text-text-2">
+            <span className="min-w-0 flex-1 text-body-sm text-muted-foreground">
               达到 {thresholdPercent}% 自动压缩
             </span>
             <Switch
@@ -322,21 +322,21 @@ function AddMenu({
       <>
         <PopoverLabel>添加上下文</PopoverLabel>
         <PopoverItem onClick={onPickAttachment}>
-          <Paperclip className="size-4 text-text-2" />
+          <Paperclip className="size-4 text-muted-foreground" />
           附件
-          <span className="ml-auto text-label font-normal text-text-3">
+          <span className="ml-auto text-label font-normal text-subtle-foreground">
             文本 / 图片 / 文档
           </span>
         </PopoverItem>
         <PopoverItem onClick={() => setView("skill")}>
           <Sparkles className="size-4 text-skill" />
           技能
-          <ChevronRight className="ml-auto size-3.5 text-text-3" />
+          <ChevronRight className="ml-auto size-3.5 text-subtle-foreground" />
         </PopoverItem>
         <PopoverItem onClick={() => setView("kb")}>
           <BookOpen className="size-4 text-status-success" />
           知识库
-          <ChevronRight className="ml-auto size-3.5 text-text-3" />
+          <ChevronRight className="ml-auto size-3.5 text-subtle-foreground" />
         </PopoverItem>
       </>
     )
@@ -366,20 +366,20 @@ function AddMenu({
           type="button"
           aria-label="返回附加菜单"
           onClick={() => setView("root")}
-          className="grid size-6 cursor-pointer place-items-center rounded-md text-text-2 transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1"
+          className="grid size-6 cursor-pointer place-items-center rounded-md text-muted-foreground transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground"
         >
           <ChevronLeft className="size-4" />
         </button>
-        <span className="text-body-sm font-semibold text-text-1">
+        <span className="text-body-sm font-semibold text-foreground">
           {viewTitle}
         </span>
-        <span className="ml-auto pr-1 text-label text-text-3">可多选</span>
+        <span className="ml-auto pr-1 text-label text-subtle-foreground">可多选</span>
       </div>
       {/* 列表不可控（技能 / 知识库数量）：限高内滚，避免弹层自然高度超出可用空间后定位偏移 */}
       <div className="max-h-[15rem] min-h-0 overflow-y-auto">
         <div className="flex flex-col gap-0.5">
           {list.length === 0 ? (
-            <p className="px-2.5 py-4 text-label leading-relaxed text-text-3">
+            <p className="px-2.5 py-4 text-label leading-relaxed text-subtle-foreground">
               {view === "skill"
                 ? "还没有已启用的技能，可在 设置 → 扩展 → 技能 安装"
                 : "还没有知识库，可在 设置 → 知识大脑 创建"}
@@ -397,11 +397,11 @@ function AddMenu({
                 >
                   <CheckSquare state={checked ? "all" : "none"} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-left text-text-1">
+                    <span className="block truncate text-left text-foreground">
                       {item.name}
                     </span>
                     {item.desc ? (
-                      <span className="block truncate text-left text-label text-text-3">
+                      <span className="block truncate text-left text-label text-subtle-foreground">
                         {item.desc}
                       </span>
                     ) : null}
@@ -415,9 +415,9 @@ function AddMenu({
       <PopoverSeparator />
       <PopoverItem onClick={() => onManage(view)}>
         {view === "skill" ? (
-          <Sparkles className="size-4 text-text-2" />
+          <Sparkles className="size-4 text-muted-foreground" />
         ) : (
-          <BookOpen className="size-4 text-text-2" />
+          <BookOpen className="size-4 text-muted-foreground" />
         )}
         {view === "skill" ? "管理技能…" : "管理知识库…"}
       </PopoverItem>
@@ -469,7 +469,7 @@ function TriggerPanel({
       aria-label={trigger.kind === "@" ? "选择项目文件" : "选择技能与指令"}
       className="surface-overlay absolute bottom-[calc(100%+8px)] left-0 z-50 flex max-h-[16.5rem] w-[21rem] flex-col overflow-hidden rounded-xl p-1.5 text-body-sm animate-in fade-in-0 zoom-in-95 slide-in-from-bottom-2 duration-(--duration-enter) ease-glass"
     >
-      <div className="flex shrink-0 items-center gap-1.5 px-2.5 pt-1 pb-0.5 text-label font-medium text-text-3">
+      <div className="flex shrink-0 items-center gap-1.5 px-2.5 pt-1 pb-0.5 text-label font-medium text-subtle-foreground">
         {trigger.kind === "@" ? (
           <>
             <Paperclip className="size-3.5" />
@@ -489,7 +489,7 @@ function TriggerPanel({
       </div>
       <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto">
         {items.length === 0 ? (
-          <p className="px-2.5 py-5 text-center text-label leading-relaxed text-text-3">
+          <p className="px-2.5 py-5 text-center text-label leading-relaxed text-subtle-foreground">
             {trigger.kind === "@"
               ? projectState === "none"
                 ? "先在上方选择项目，再输入 @ 引用项目文件"
@@ -518,11 +518,11 @@ function TriggerPanel({
                 >
                   <item.Icon className={cn("size-4 shrink-0", item.color)} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-left text-text-1">
+                    <span className="block truncate text-left text-foreground">
                       {item.title}
                     </span>
                     {item.subtitle ? (
-                      <span className="block truncate text-left text-label text-text-3">
+                      <span className="block truncate text-left text-label text-subtle-foreground">
                         {item.subtitle}
                       </span>
                     ) : null}
@@ -533,7 +533,7 @@ function TriggerPanel({
           })
         )}
       </div>
-      <div className="flex shrink-0 items-center gap-2 px-2.5 pb-0.5 pt-1.5 text-caption text-text-3">
+      <div className="flex shrink-0 items-center gap-2 px-2.5 pb-0.5 pt-1.5 text-caption text-subtle-foreground">
         <span><kbd className="kbd">↑↓</kbd> 选择</span>
         <span><kbd className="kbd">Enter</kbd> 确认</span>
         <span>点击选择</span>
@@ -973,13 +973,13 @@ export const Composer = React.forwardRef<ComposerHandle, {
     <div
       ref={cardRef}
       className={cn(
-        `surface-card @container rounded-2xl transition-[border-color,box-shadow] duration-(--duration-fast) ease-glass focus-within:border-border-strong ${CONVERSATION_COLUMN_CLASS}`,
-        dragActive && "border-border-strong ring-2 ring-[color-mix(in_srgb,var(--accent)_28%,transparent)]"
+        `surface-card @container rounded-2xl transition-[border-color,box-shadow] duration-(--duration-fast) ease-glass focus-within:border-input ${CONVERSATION_COLUMN_CLASS}`,
+        dragActive && "border-input ring-2 ring-brand/28"
       )}
     >
       {/* 顶行（题签行）：项目关联（会话模式下隐藏 —— 发起对话后项目不可再变更） */}
       {!onSend ? (
-        <div className="-mx-px -mt-px flex h-10 shrink-0 items-center rounded-t-2xl border-b border-border bg-surface-1 px-2">
+        <div className="-mx-px -mt-px flex h-10 shrink-0 items-center rounded-t-2xl border-b border-border bg-sidebar px-2">
           <ProjectPickerTrigger onCreateProject={onCreateProject} />
         </div>
       ) : null}
@@ -1088,7 +1088,7 @@ export const Composer = React.forwardRef<ComposerHandle, {
 
       {/* 文件拖入提示（Tauri 原生拖拽悬停在输入卡片上时显示） */}
       {dragActive ? (
-        <div className="flex items-center gap-2 border-b border-border bg-surface-1 px-3 py-1.5 text-caption text-text-2">
+        <div className="flex items-center gap-2 border-b border-border bg-sidebar px-3 py-1.5 text-caption text-muted-foreground">
           <Paperclip className="size-3.5 shrink-0" />
           松开以添加附件
         </div>
@@ -1105,7 +1105,7 @@ export const Composer = React.forwardRef<ComposerHandle, {
                 variant="ghost"
                 size="icon-sm"
                 aria-label="添加附件、技能与知识库"
-                className="text-text-2"
+                className="text-muted-foreground"
               >
                 <Plus
                   className={cn(
@@ -1199,7 +1199,7 @@ export const Composer = React.forwardRef<ComposerHandle, {
                 className={cn(
                   "shrink-0 rounded-lg active:scale-90",
                   !value.trim() &&
-                    "disabled:bg-surface-selected disabled:text-text-3 disabled:opacity-100"
+                    "disabled:bg-accent-strong disabled:text-subtle-foreground disabled:opacity-100"
                 )}
               >
                 <ArrowUp />

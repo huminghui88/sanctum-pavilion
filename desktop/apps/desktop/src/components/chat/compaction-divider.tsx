@@ -22,15 +22,15 @@ export function CompactionDivider({
 }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <div className="flex items-center gap-2.5 py-1 text-label text-text-3">
+      <div className="flex items-center gap-2.5 py-1 text-label text-subtle-foreground">
         <span className="h-px flex-1 bg-border" aria-hidden="true" />
-        <Archive className="size-3.5 shrink-0 text-text-3" aria-hidden="true" />
+        <Archive className="size-3.5 shrink-0 text-subtle-foreground" aria-hidden="true" />
         {onToggle ? (
           <button
             type="button"
             onClick={onToggle}
             aria-expanded={open}
-            className="flex cursor-pointer items-center gap-1 rounded-md px-1 py-0.5 font-medium outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-2 focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex cursor-pointer items-center gap-1 rounded-md px-1 py-0.5 font-medium outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span>{title}</span>
             {detail ? <span className="font-normal opacity-80">· {detail}</span> : null}

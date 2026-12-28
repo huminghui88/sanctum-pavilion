@@ -279,7 +279,7 @@ export function AutomationEditor({
             className="w-full"
             triggerClassName="w-full"
           />
-          <p className="text-caption leading-relaxed text-text-3">
+          <p className="text-caption leading-relaxed text-subtle-foreground">
             无项目任务使用会话临时工作区（scratch）；关联项目后可按项目权限规则
             放行已允许的操作。
           </p>
@@ -325,7 +325,7 @@ export function AutomationEditor({
           />
         </DetailField>
       ) : modelId && selectedModelFound ? (
-        <p className="text-caption leading-relaxed text-text-3">
+        <p className="text-caption leading-relaxed text-subtle-foreground">
           该模型未配置推理档位，执行时不会注入推理强度参数；如服务端要求
           reasoning_effort，请先在「设置 → 模型」为该模型选择思考配置。
         </p>
@@ -333,8 +333,8 @@ export function AutomationEditor({
 
       <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2.5">
         <div>
-          <p className="text-body-sm font-semibold text-text-1">启用</p>
-          <p className="mt-0.5 text-caption text-text-3">
+          <p className="text-body-sm font-semibold text-foreground">启用</p>
+          <p className="mt-0.5 text-caption text-subtle-foreground">
             {onceFinishedLocked
               ? "该一次性任务已结束；修改执行时间后可重新启用。"
               : schedule.kind === "once"

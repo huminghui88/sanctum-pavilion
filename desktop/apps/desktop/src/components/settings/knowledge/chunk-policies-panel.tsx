@@ -69,14 +69,14 @@ export function ChunkPoliciesPanel() {
       {/* 父子切片说明（窄容器降级为纵向排列） */}
       <div className="lite @container mb-3 grid grid-cols-1 divide-y divide-border rounded-xl @min-[28rem]:grid-cols-2 @min-[28rem]:divide-y-0 @min-[28rem]:divide-x">
         <div className="flex flex-col gap-1 px-3.5 py-3">
-          <p className="text-body-sm font-semibold text-text-1">父切片（分段）</p>
-          <p className="text-body-sm leading-relaxed text-text-3">
+          <p className="text-body-sm font-semibold text-foreground">父切片（分段）</p>
+          <p className="text-body-sm leading-relaxed text-subtle-foreground">
             按标题层级与段落划分，尽量保持一段完整的语义，作为返回给模型的上下文。
           </p>
         </div>
         <div className="flex flex-col gap-1 px-3.5 py-3">
-          <p className="text-body-sm font-semibold text-text-1">子切片（分块）</p>
-          <p className="text-body-sm leading-relaxed text-text-3">
+          <p className="text-body-sm font-semibold text-foreground">子切片（分块）</p>
+          <p className="text-body-sm leading-relaxed text-subtle-foreground">
             在父切片内切得足够小，用于向量检索，使语义匹配更精确。
           </p>
         </div>
@@ -91,8 +91,8 @@ export function ChunkPoliciesPanel() {
 
       {policies.length === 0 ? (
         <div className="lite flex flex-col items-center justify-center gap-1.5 rounded-xl px-4 py-10 text-center">
-          <Scissors className="size-5 text-text-3" />
-          <p className="text-body-sm text-text-3">
+          <Scissors className="size-5 text-subtle-foreground" />
+          <p className="text-body-sm text-subtle-foreground">
             暂无切片策略。导入文档时需要绑定切片策略，请先创建。
           </p>
         </div>

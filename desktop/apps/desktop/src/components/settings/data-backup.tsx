@@ -239,35 +239,35 @@ export function DataBackupSection() {
               <DialogBody className="gap-3">
                 {confirm.kind === "restore" ? (
                   <>
-                    <div className="flex items-start gap-2.5 rounded-lg bg-surface-2 px-3 py-2.5">
+                    <div className="flex items-start gap-2.5 rounded-lg bg-card px-3 py-2.5">
                       <AlertTriangle className="mt-0.5 size-4 shrink-0 text-status-warning" />
-                      <p className="text-body-sm leading-relaxed text-text-2">
+                      <p className="text-body-sm leading-relaxed text-muted-foreground">
                         将用该快照覆盖当前数据库，并
-                        <span className="font-bold text-text-1">自动重启应用</span>。
+                        <span className="font-bold text-foreground">自动重启应用</span>。
                         恢复前会先自动创建一份「恢复前留档」，可再次恢复以撤回。
                       </p>
                     </div>
-                    <ul className="list-disc space-y-1.5 pl-5 text-body-sm leading-relaxed text-text-2">
+                    <ul className="list-disc space-y-1.5 pl-5 text-body-sm leading-relaxed text-muted-foreground">
                       <li>
                         快照：
-                        <span className="font-semibold text-text-1">
+                        <span className="font-semibold text-foreground">
                           {formatBackupTime(confirm.entry.createdAt)}
                         </span>
-                        <span className="text-text-3">（{confirm.entry.name}）</span>
+                        <span className="text-subtle-foreground">（{confirm.entry.name}）</span>
                       </li>
                       <li>快照只含数据库；文档原件、会话附件与技能包文件不随快照回滚。</li>
                       <li>比快照更新的会话与供应商配置将不可见；运行中的任务会被终止。</li>
                     </ul>
                   </>
                 ) : (
-                  <div className="flex items-start gap-2.5 rounded-lg bg-surface-2 px-3 py-2.5">
+                  <div className="flex items-start gap-2.5 rounded-lg bg-card px-3 py-2.5">
                     <AlertTriangle className="mt-0.5 size-4 shrink-0 text-status-danger" />
-                    <p className="text-body-sm leading-relaxed text-text-2">
+                    <p className="text-body-sm leading-relaxed text-muted-foreground">
                       删除后无法找回该快照文件：
-                      <span className="font-semibold text-text-1">
+                      <span className="font-semibold text-foreground">
                         {formatBackupTime(confirm.entry.createdAt)}
                       </span>
-                      <span className="text-text-3">（{confirm.entry.name}）</span>
+                      <span className="text-subtle-foreground">（{confirm.entry.name}）</span>
                     </p>
                   </div>
                 )}
@@ -309,13 +309,13 @@ export function DataBackupSection() {
           ) : (
             <>
               <DialogBody className="gap-3">
-                <p className="text-body-sm leading-relaxed text-text-3">
+                <p className="text-body-sm leading-relaxed text-subtle-foreground">
                   快照由后端以一致性方式生成，位于：
-                  <span className="break-all text-text-2"> {overview?.dir ?? "data/backups"}</span>
+                  <span className="break-all text-muted-foreground"> {overview?.dir ?? "data/backups"}</span>
                   。每类自动保留最近若干份。
                 </p>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-label text-text-3">
+                  <span className="text-label text-subtle-foreground">
                     {overview ? `共 ${entries.length} 份` : "正在读取…"}
                   </span>
                   <div className="flex gap-1.5">
@@ -341,7 +341,7 @@ export function DataBackupSection() {
 
                 {backupFailed ? (
                   <div className="lite flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-6">
-                    <p className="text-body-sm text-text-3">快照列表加载失败，请重试。</p>
+                    <p className="text-body-sm text-subtle-foreground">快照列表加载失败，请重试。</p>
                     <Button
                       variant="secondary"
                       size="xs"
@@ -352,15 +352,15 @@ export function DataBackupSection() {
                     </Button>
                   </div>
                 ) : overview === null ? (
-                  <div className="lite flex items-center gap-2 rounded-xl px-4 py-6 text-body-sm text-text-3">
+                  <div className="lite flex items-center gap-2 rounded-xl px-4 py-6 text-body-sm text-subtle-foreground">
                     <Loader2 className="size-3.5 animate-spin" />
                     正在读取快照…
                   </div>
                 ) : entries.length === 0 ? (
                   <div className="lite flex flex-col items-center gap-1.5 rounded-xl px-4 py-10 text-center">
-                    <Database className="size-5 text-text-3" />
-                    <p className="text-body-sm font-medium text-text-2">还没有数据库快照</p>
-                    <p className="text-label leading-relaxed text-text-3">
+                    <Database className="size-5 text-subtle-foreground" />
+                    <p className="text-body-sm font-medium text-muted-foreground">还没有数据库快照</p>
+                    <p className="text-label leading-relaxed text-subtle-foreground">
                       下次启动会自动留档；也可以点「立即创建快照」马上生成一份。
                     </p>
                   </div>
@@ -380,15 +380,15 @@ export function DataBackupSection() {
                           <div className="min-w-0 flex-1">
                             <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
                               <Badge variant={meta.variant}>{meta.label}</Badge>
-                              <span className="text-body-sm font-semibold text-text-1">
+                              <span className="text-body-sm font-semibold text-foreground">
                                 {formatBackupTime(entry.createdAt)}
                               </span>
-                              <span className="text-label text-text-3">
+                              <span className="text-label text-subtle-foreground">
                                 {formatBytes(entry.size)}
                               </span>
                             </p>
                             <p
-                              className="mt-0.5 truncate text-caption text-text-3"
+                              className="mt-0.5 truncate text-caption text-subtle-foreground"
                               title={entry.name}
                             >
                               {entry.name}
@@ -435,7 +435,7 @@ export function DataBackupSection() {
                 )}
               </DialogBody>
               <DialogFooter>
-                <p className="mr-auto text-caption leading-relaxed text-text-3">
+                <p className="mr-auto text-caption leading-relaxed text-subtle-foreground">
                   恢复会覆盖当前数据库并重启应用；快照不包含文档原件、附件与技能包文件。
                 </p>
                 <DialogClose asChild>
@@ -468,7 +468,7 @@ export function DataBackupSection() {
             </DialogClose>
           </DialogHeader>
           <DialogBody className="gap-3">
-            <p className="text-body-sm leading-relaxed text-text-3">
+            <p className="text-body-sm leading-relaxed text-subtle-foreground">
               记录供应商与模型的增删改、清空拦截与备份恢复操作；保留最近 1000 条。
               API Key 只记录末四位，不落明文。
             </p>
@@ -477,7 +477,7 @@ export function DataBackupSection() {
               <div className="lite flex flex-col gap-3 rounded-xl px-4 py-4">
                 <div className="flex items-start gap-2.5">
                   <AlertTriangle className="mt-0.5 size-4 shrink-0 text-status-danger" />
-                  <p className="text-body-sm leading-relaxed text-text-2">
+                  <p className="text-body-sm leading-relaxed text-muted-foreground">
                     确认清空全部配置变更记录？该操作不可恢复，但不会改动供应商 / 模型配置本身。
                   </p>
                 </div>
@@ -502,7 +502,7 @@ export function DataBackupSection() {
               </div>
             ) : (
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-label text-text-3">
+                <span className="text-label text-subtle-foreground">
                   {auditEntries ? `最近 ${auditEntries.length} 条` : "正在读取…"}
                 </span>
                 <div className="flex gap-1.5">
@@ -530,22 +530,22 @@ export function DataBackupSection() {
 
             {auditFailed ? (
               <div className="lite flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-6">
-                <p className="text-body-sm text-text-3">配置变更记录加载失败，请重试。</p>
+                <p className="text-body-sm text-subtle-foreground">配置变更记录加载失败，请重试。</p>
                 <Button variant="secondary" size="xs" onClick={() => void loadAudit()}>
                   <RefreshCw className="size-3" />
                   重试
                 </Button>
               </div>
             ) : auditEntries === null ? (
-              <div className="lite flex items-center gap-2 rounded-xl px-4 py-6 text-body-sm text-text-3">
+              <div className="lite flex items-center gap-2 rounded-xl px-4 py-6 text-body-sm text-subtle-foreground">
                 <Loader2 className="size-3.5 animate-spin" />
                 正在读取配置变更记录…
               </div>
             ) : auditEntries.length === 0 ? (
               <div className="lite flex flex-col items-center gap-1.5 rounded-xl px-4 py-10 text-center">
-                <History className="size-5 text-text-3" />
-                <p className="text-body-sm font-medium text-text-2">暂无配置变更记录</p>
-                <p className="text-label leading-relaxed text-text-3">
+                <History className="size-5 text-subtle-foreground" />
+                <p className="text-body-sm font-medium text-muted-foreground">暂无配置变更记录</p>
+                <p className="text-label leading-relaxed text-subtle-foreground">
                   修改供应商 / 模型配置、触发清空拦截或恢复备份后会出现在这里。
                 </p>
               </div>
@@ -563,17 +563,17 @@ export function DataBackupSection() {
                     >
                       <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
                         <Badge variant={meta.variant}>{meta.label}</Badge>
-                        <span className="text-label text-text-3">
+                        <span className="text-label text-subtle-foreground">
                           {auditActionLabel(entry.action)}
                         </span>
-                        <span className="min-w-0 break-all text-body-sm font-semibold text-text-1">
+                        <span className="min-w-0 break-all text-body-sm font-semibold text-foreground">
                           {entry.target}
                         </span>
-                        <span className="ml-auto shrink-0 text-caption whitespace-nowrap text-text-3">
+                        <span className="ml-auto shrink-0 text-caption whitespace-nowrap text-subtle-foreground">
                           {formatBackupTime(entry.at)}
                         </span>
                       </p>
-                      <p className="mt-1 text-body-sm leading-relaxed break-words text-text-2">
+                      <p className="mt-1 text-body-sm leading-relaxed break-words text-muted-foreground">
                         {entry.detail}
                       </p>
                     </div>
@@ -591,11 +591,11 @@ export function DataBackupSection() {
       </Dialog>
 
       {restoring && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/45">
+        <div className="fixed inset-0 z-50 grid place-items-center bg-scrim">
           <div className="flex flex-col items-center gap-3 rounded-xl border border-border bg-popover px-8 py-6 text-center shadow-lg">
-            <Loader2 className="size-6 animate-spin text-accent" />
-            <p className="text-body-sm font-bold text-text-1">正在恢复数据库…</p>
-            <p className="max-w-[18rem] text-body-xs leading-relaxed text-text-3">
+            <Loader2 className="size-6 animate-spin text-brand" />
+            <p className="text-body-sm font-bold text-foreground">正在恢复数据库…</p>
+            <p className="max-w-[18rem] text-body-xs leading-relaxed text-subtle-foreground">
               正在准备快照并重启应用，完成后数据将回到快照时刻。请勿关闭窗口。
             </p>
           </div>

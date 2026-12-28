@@ -84,7 +84,7 @@ export function BrandLogo({ className }: { className?: string }) {
   return (
     <span
       className={cn(
-        "grid size-8 shrink-0 place-items-center rounded-lg bg-accent-fill text-on-accent shadow-(--shadow-accent)",
+        "grid size-8 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground shadow-(--shadow-accent)",
         className
       )}
     >

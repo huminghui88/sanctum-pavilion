@@ -28,6 +28,7 @@ import {
   generationPercent,
   normalizeContextPreview,
   normalizeContextStats,
+  type ContextModelIssue,
   type ContextPreview,
   type ContextStats,
   type ContextualConfig,
@@ -60,6 +61,32 @@ function formatNumber(value: number): string {
   return value.toLocaleString("zh-CN")
 }
 
+/** 生成模型不可用时的提示：按后端返回的原因区分，避免「配了却显示未配置」 */
+function modelIssueCopy(issue: ContextModelIssue | null): { title: string; desc: string } {
+  switch (issue) {
+    case "missing":
+      return {
+        title: "生成模型已被删除",
+        desc: "「知识文档 → 模型设置」里选中的内容整理模型已不在供应商模型列表中（模型或供应商被移除），请重新选择；恢复前补偿任务不会发起请求。",
+      }
+    case "disabled":
+      return {
+        title: "生成模型已停用",
+        desc: "选中的内容整理模型或其供应商当前处于停用状态，启用后补偿任务才会生成卡片。Embedding 模型在「切片策略」中按文档绑定。",
+      }
+    case "unsupported":
+      return {
+        title: "生成模型类别不符",
+        desc: "内容整理模型需为 LLM 或 VLM；当前选中的不是这两类（例如 Embedding / OCR 模型），请在「知识文档 → 模型设置」重新选择。",
+      }
+    default:
+      return {
+        title: "尚未配置生成模型",
+        desc: "上下文卡由「知识文档 → 模型设置」中的 LLM 生成；未配置时补偿任务不会发起请求，已开启的模式也不会产生卡片。Embedding 模型在「切片策略」中按文档绑定。",
+      }
+  }
+}
+
 /**
  * 设置 → 知识大脑 → 索引增强：上下文卡的模式 / 子开关 / 回填管控 / 成本观测。
  * 配置写入走后端 `kb_context_configure`（校验 + 按文档置脏），进度经
@@ -67,7 +94,7 @@ function formatNumber(value: number): string {
  */
 export function IndexEnhancePanel() {
   const { toast } = useToast()
-  const { openSettings } = useWorkbench()
+  const { openSettings, requestDocsModels } = useWorkbench()
   const [stats, setStats] = React.useState<ContextStats | null>(null)
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const [busy, setBusy] = React.useState<string | null>(null)
@@ -208,8 +235,8 @@ export function IndexEnhancePanel() {
         <PanelTitle title="索引增强" desc="为文档分段生成上下文卡，让检索命中脱离上下文的切片。" />
         <div className="lite flex flex-col items-center gap-2 rounded-xl px-4 py-10 text-center">
           <AlertTriangle className="size-5 text-status-danger" />
-          <p className="text-body-sm text-text-2">读取索引增强状态失败</p>
-          <p className="max-w-lg text-caption leading-relaxed text-text-3">{loadError}</p>
+          <p className="text-body-sm text-muted-foreground">读取索引增强状态失败</p>
+          <p className="max-w-lg text-caption leading-relaxed text-subtle-foreground">{loadError}</p>
           <Button variant="secondary" size="sm" onClick={() => void load()}>
             重试
           </Button>
@@ -222,7 +249,7 @@ export function IndexEnhancePanel() {
     return (
       <>
         <PanelTitle title="索引增强" desc="为文档分段生成上下文卡，让检索命中脱离上下文的切片。" />
-        <div className="lite rounded-xl px-4 py-10 text-center text-body-sm text-text-3">
+        <div className="lite rounded-xl px-4 py-10 text-center text-body-sm text-subtle-foreground">
           正在读取索引增强状态…
         </div>
       </>
@@ -245,13 +272,22 @@ export function IndexEnhancePanel() {
         <div className="lite mb-3 flex flex-wrap items-start gap-2.5 rounded-xl px-4 py-3.5">
           <AlertTriangle className="mt-0.5 size-4 shrink-0 text-status-warning" />
           <div className="min-w-[12rem] flex-1">
-            <p className="text-body-sm font-semibold text-text-1">尚未配置生成模型</p>
-            <p className="mt-1 text-body-sm leading-relaxed text-text-3">
-              上下文卡由「知识文档 → 模型设置」中的 LLM 生成；未配置时补偿任务不会发起请求，
-              已开启的模式也不会产生卡片。Embedding 模型在「切片策略」中按文档绑定。
+            <p className="text-body-sm font-semibold text-foreground">
+              {modelIssueCopy(stats.modelIssue).title}
+            </p>
+            <p className="mt-1 text-body-sm leading-relaxed text-subtle-foreground">
+              {modelIssueCopy(stats.modelIssue).desc}
             </p>
           </div>
-          <Button variant="secondary" size="xs" onClick={() => openSettings("knowledge-docs")}>
+          <Button
+            variant="secondary"
+            size="xs"
+            onClick={() => {
+              // 直达「知识文档 → 模型设置」弹窗（只切分区还要用户再找一次入口）
+              requestDocsModels()
+              openSettings("knowledge-docs")
+            }}
+          >
             去配置模型
           </Button>
         </div>
@@ -344,8 +380,8 @@ export function IndexEnhancePanel() {
       {/* 进度与成本 */}
       <div className="mb-2 mt-7 flex flex-wrap items-end justify-between gap-2">
         <div>
-          <h2 className="text-title-sm font-bold text-text-1">回填进度与成本</h2>
-          <p className="mt-1 text-body-sm text-text-3">
+          <h2 className="text-title-sm font-bold text-foreground">回填进度与成本</h2>
+          <p className="mt-1 text-body-sm text-subtle-foreground">
             补偿任务每轮按新文档优先逐段生成，卡片就绪的文档一次性补齐索引。
           </p>
         </div>
@@ -356,14 +392,14 @@ export function IndexEnhancePanel() {
       </div>
       <div className="lite rounded-xl px-4 py-4">
         <div className="flex items-baseline justify-between gap-3">
-          <p className="text-body-sm font-semibold text-text-1">
+          <p className="text-body-sm font-semibold text-foreground">
             已生成 {formatNumber(stats.generated)} / {formatNumber(stats.total)} 段
           </p>
-          <p className="text-caption text-text-3">{percent}%</p>
+          <p className="text-caption text-subtle-foreground">{percent}%</p>
         </div>
-        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-selected">
+        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-accent-strong">
           <div
-            className="h-full rounded-full bg-text-2 transition-[width] duration-(--duration-shift) ease-glass"
+            className="h-full rounded-full bg-muted-foreground transition-[width] duration-(--duration-shift) ease-glass"
             style={{ width: `${percent}%` }}
           />
         </div>
@@ -412,7 +448,7 @@ export function IndexEnhancePanel() {
             立即补齐
           </Button>
           {config.paused ? (
-            <span className="text-caption text-text-3">
+            <span className="text-caption text-subtle-foreground">
               暂停只停止生成与补齐，已生成的卡片与现有索引保持不变。
             </span>
           ) : null}
@@ -421,8 +457,8 @@ export function IndexEnhancePanel() {
 
       {/* 按库生效模式 */}
       <div className="mb-2 mt-7">
-        <h2 className="text-title-sm font-bold text-text-1">按库生效模式</h2>
-        <p className="mt-1 text-body-sm text-text-3">
+        <h2 className="text-title-sm font-bold text-foreground">按库生效模式</h2>
+        <p className="mt-1 text-body-sm text-subtle-foreground">
           知识库可单独覆盖全局模式（在「知识库」页设置），同一文档属于多个库时取最宽松者；
           未关联库的文档跟随全局。
         </p>
@@ -430,7 +466,7 @@ export function IndexEnhancePanel() {
       <div className="lite overflow-hidden rounded-xl">
         <table className="w-full border-collapse text-body-sm">
           <thead>
-            <tr className="border-b border-border text-left text-caption text-text-3">
+            <tr className="border-b border-border text-left text-caption text-subtle-foreground">
               <th className="px-3.5 py-2 font-medium">知识库</th>
               <th className="px-2 py-2 font-medium">覆盖</th>
               <th className="px-2 py-2 font-medium">生效</th>
@@ -444,63 +480,63 @@ export function IndexEnhancePanel() {
           <tbody>
             {stats.bases.map((base) => (
               <tr key={base.id} className="border-b border-border last:border-b-0">
-                <td className="max-w-[14rem] truncate px-3.5 py-2 text-text-1">{base.name}</td>
-                <td className="px-2 py-2 text-text-3">
+                <td className="max-w-[14rem] truncate px-3.5 py-2 text-foreground">{base.name}</td>
+                <td className="px-2 py-2 text-subtle-foreground">
                   {base.override ? CONTEXT_MODE_LABELS[base.override] : "跟随全局"}
                 </td>
                 <td className="px-2 py-2">
                   <ModeBadge mode={base.effective} />
                 </td>
-                <td className="px-2 py-2 text-right tabular-nums text-text-2">{base.docs}</td>
-                <td className="px-2 py-2 text-right tabular-nums text-text-2">
+                <td className="px-2 py-2 text-right tabular-nums text-muted-foreground">{base.docs}</td>
+                <td className="px-2 py-2 text-right tabular-nums text-muted-foreground">
                   {base.generated}
                 </td>
-                <td className="px-2 py-2 text-right tabular-nums text-text-2">{base.pending}</td>
+                <td className="px-2 py-2 text-right tabular-nums text-muted-foreground">{base.pending}</td>
                 <td
                   className={cn(
                     "px-2 py-2 text-right tabular-nums",
-                    base.failed > 0 ? "text-status-warning" : "text-text-2"
+                    base.failed > 0 ? "text-status-warning" : "text-muted-foreground"
                   )}
                 >
                   {base.failed}
                 </td>
-                <td className="px-3.5 py-2 text-right tabular-nums text-text-2">
+                <td className="px-3.5 py-2 text-right tabular-nums text-muted-foreground">
                   {base.indexDirty}
                 </td>
               </tr>
             ))}
             {stats.unassigned.docs > 0 ? (
               <tr>
-                <td className="px-3.5 py-2 text-text-3">未关联知识库</td>
-                <td className="px-2 py-2 text-text-3">跟随全局</td>
+                <td className="px-3.5 py-2 text-subtle-foreground">未关联知识库</td>
+                <td className="px-2 py-2 text-subtle-foreground">跟随全局</td>
                 <td className="px-2 py-2">
                   <ModeBadge mode={config.mode} />
                 </td>
-                <td className="px-2 py-2 text-right tabular-nums text-text-2">
+                <td className="px-2 py-2 text-right tabular-nums text-muted-foreground">
                   {stats.unassigned.docs}
                 </td>
-                <td className="px-2 py-2 text-right tabular-nums text-text-2">
+                <td className="px-2 py-2 text-right tabular-nums text-muted-foreground">
                   {stats.unassigned.generated}
                 </td>
-                <td className="px-2 py-2 text-right tabular-nums text-text-2">
+                <td className="px-2 py-2 text-right tabular-nums text-muted-foreground">
                   {stats.unassigned.pending}
                 </td>
                 <td
                   className={cn(
                     "px-2 py-2 text-right tabular-nums",
-                    stats.unassigned.failed > 0 ? "text-status-warning" : "text-text-2"
+                    stats.unassigned.failed > 0 ? "text-status-warning" : "text-muted-foreground"
                   )}
                 >
                   {stats.unassigned.failed}
                 </td>
-                <td className="px-3.5 py-2 text-right tabular-nums text-text-2">
+                <td className="px-3.5 py-2 text-right tabular-nums text-muted-foreground">
                   {stats.unassigned.indexDirty}
                 </td>
               </tr>
             ) : null}
             {stats.bases.length === 0 && stats.unassigned.docs === 0 ? (
               <tr>
-                <td colSpan={8} className="px-4 py-6 text-center text-text-3">
+                <td colSpan={8} className="px-4 py-6 text-center text-subtle-foreground">
                   还没有可统计的文档。导入文档并完成处理后，这里会显示各知识库的生成进度。
                 </td>
               </tr>
@@ -515,7 +551,7 @@ export function IndexEnhancePanel() {
           type="button"
           aria-expanded={advancedOpen}
           onClick={() => setAdvancedOpen((open) => !open)}
-          className="flex cursor-pointer items-center gap-1.5 rounded-md text-body-sm font-semibold text-text-2 outline-none transition-colors hover:text-text-1 focus-visible:text-text-1"
+          className="flex cursor-pointer items-center gap-1.5 rounded-md text-body-sm font-semibold text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:text-foreground"
         >
           <ChevronDown
             className={cn(
@@ -527,7 +563,7 @@ export function IndexEnhancePanel() {
         </button>
         {advancedOpen ? (
           <div className="lite mt-2 rounded-lg px-4 py-3.5">
-            <p className="mb-2 text-caption leading-relaxed text-text-3">
+            <p className="mb-2 text-caption leading-relaxed text-subtle-foreground">
               改动即时生效：数值只影响后续生成，不会重算已有卡片；卡片字数变化会让指纹失配，
               受影响的分段会在下一轮重新生成。
             </p>
@@ -626,16 +662,16 @@ function StatTile({
   raw?: boolean
 }) {
   return (
-    <div className="rounded-lg bg-surface-tint px-2.5 py-2">
-      <p className="text-caption text-text-3">{label}</p>
+    <div className="rounded-lg bg-muted px-2.5 py-2">
+      <p className="text-caption text-subtle-foreground">{label}</p>
       <p
         className={cn(
           "mt-0.5 text-body-sm font-semibold tabular-nums",
-          tone === "warning" ? "text-status-warning" : "text-text-1"
+          tone === "warning" ? "text-status-warning" : "text-foreground"
         )}
       >
         {raw || typeof value === "string" ? value : formatNumber(value)}
-        {unit ? <span className="ml-0.5 text-caption font-normal text-text-3">{unit}</span> : null}
+        {unit ? <span className="ml-0.5 text-caption font-normal text-subtle-foreground">{unit}</span> : null}
       </p>
     </div>
   )
@@ -651,7 +687,7 @@ function ModeBadge({ mode }: { mode: ContextMode }) {
 function ParamField({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <label className="flex flex-col gap-1.5">
-      <span className="text-caption font-semibold text-text-2">{label}</span>
+      <span className="text-caption font-semibold text-muted-foreground">{label}</span>
       {children}
     </label>
   )

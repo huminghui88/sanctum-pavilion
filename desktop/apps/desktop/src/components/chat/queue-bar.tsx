@@ -35,13 +35,13 @@ export function QueueBar({
   const visible = items.slice(0, VISIBLE_COUNT)
   const hidden = items.length - visible.length
   return (
-    <div className="rounded-xl border border-border bg-surface-1/85 px-2.5 py-2 backdrop-blur">
+    <div className="rounded-xl border border-border bg-sidebar/85 px-2.5 py-2 backdrop-blur">
       <div className="flex items-center gap-2 px-0.5 text-label">
-        <ListOrdered className="size-3.5 shrink-0 text-text-3" />
-        <span className="font-heading font-semibold text-text-2">
+        <ListOrdered className="size-3.5 shrink-0 text-subtle-foreground" />
+        <span className="font-heading font-semibold text-muted-foreground">
           排队中 · {items.length}
         </span>
-        <span className="truncate text-text-3">
+        <span className="truncate text-subtle-foreground">
           {busy ? "本轮结束后自动发送" : "队列已暂停，点击发送继续"}
         </span>
       </div>
@@ -50,19 +50,19 @@ export function QueueBar({
         {visible.map((item, index) => (
           <div
             key={item.id}
-            className="group flex items-center gap-2 rounded-lg px-1.5 py-1 transition-colors hover:bg-surface-hover"
+            className="group flex items-center gap-2 rounded-lg px-1.5 py-1 transition-colors hover:bg-accent"
           >
-            <span className="w-4 shrink-0 text-right text-label tabular-nums text-text-3">
+            <span className="w-4 shrink-0 text-right text-label tabular-nums text-subtle-foreground">
               {index + 1}
             </span>
             <span
-              className="min-w-0 flex-1 truncate text-body-sm text-text-2"
+              className="min-w-0 flex-1 truncate text-body-sm text-muted-foreground"
               title={item.text}
             >
               {item.text}
             </span>
             {item.mode === "guide" ? (
-              <span className="shrink-0 rounded-md border border-[color-mix(in_srgb,var(--accent)_35%,transparent)] px-1.5 py-0.5 text-label text-[var(--accent)]">
+              <span className="shrink-0 rounded-md border border-brand/35 px-1.5 py-0.5 text-label text-brand">
                 追加
               </span>
             ) : null}
@@ -73,7 +73,7 @@ export function QueueBar({
                     variant="ghost"
                     size="icon-xs"
                     aria-label="编辑排队项"
-                    className="text-text-3 hover:text-text-1"
+                    className="text-subtle-foreground hover:text-foreground"
                     onClick={() => onEdit(item.id)}
                   >
                     <Pencil />
@@ -87,7 +87,7 @@ export function QueueBar({
                     variant="ghost"
                     size="icon-xs"
                     aria-label={busy ? "立即追加" : "立即发送"}
-                    className="text-text-3 hover:text-text-1"
+                    className="text-subtle-foreground hover:text-foreground"
                     onClick={() => onSendNow(item.id)}
                   >
                     <ArrowUp />
@@ -107,7 +107,7 @@ export function QueueBar({
                     variant="ghost"
                     size="icon-xs"
                     aria-label="删除排队项"
-                    className="text-text-3 hover:text-status-danger"
+                    className="text-subtle-foreground hover:text-status-danger"
                     onClick={() => onDelete(item.id)}
                   >
                     <X />
@@ -119,7 +119,7 @@ export function QueueBar({
           </div>
         ))}
         {hidden > 0 ? (
-          <p className="px-1.5 py-1 text-label text-text-3">还有 {hidden} 条…</p>
+          <p className="px-1.5 py-1 text-label text-subtle-foreground">还有 {hidden} 条…</p>
         ) : null}
       </div>
     </div>

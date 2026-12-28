@@ -286,12 +286,12 @@ export function RetrievalDebugPanel() {
 
       <div className="lite mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-3">
         <div className="flex items-start gap-2">
-          <FolderTree className="mt-0.5 size-4 shrink-0 text-text-3" />
+          <FolderTree className="mt-0.5 size-4 shrink-0 text-subtle-foreground" />
           <div>
-            <p className="text-body-sm font-semibold text-text-1">
+            <p className="text-body-sm font-semibold text-foreground">
               文件夹路径参与检索（实验性）
             </p>
-            <p className="mt-0.5 text-caption leading-relaxed text-text-3">
+            <p className="mt-0.5 text-caption leading-relaxed text-subtle-foreground">
               开启后文件夹路径写入全文索引（低权重），「XX 文件夹里的制度」类提问可召回并豁免红线；
               切换会重建全文索引。默认关闭。
             </p>
@@ -311,12 +311,12 @@ export function RetrievalDebugPanel() {
 
       <div className="lite mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-3">
         <div className="flex items-start gap-2">
-          <Sparkles className="mt-0.5 size-4 shrink-0 text-text-3" />
+          <Sparkles className="mt-0.5 size-4 shrink-0 text-subtle-foreground" />
           <div>
-            <p className="text-body-sm font-semibold text-text-1">
+            <p className="text-body-sm font-semibold text-foreground">
               元数据短语加成（实验性）
             </p>
-            <p className="mt-0.5 text-caption leading-relaxed text-text-3">
+            <p className="mt-0.5 text-caption leading-relaxed text-subtle-foreground">
               文档名 / 文件夹名整串命中意图片段时，在融合分上叠加小幅加成（只影响排序，
               不放宽红线；切换不重建索引）。默认关闭，待实测数据确认后再定默认值。
             </p>
@@ -335,8 +335,8 @@ export function RetrievalDebugPanel() {
       </div>
 
       <div className="lite mb-3 flex flex-col gap-1.5 rounded-xl px-3.5 py-3">
-        <p className="text-body-sm font-semibold text-text-1">怎么读结果</p>
-        <ul className="flex flex-col gap-1 text-body-sm leading-relaxed text-text-3">
+        <p className="text-body-sm font-semibold text-foreground">怎么读结果</p>
+        <ul className="flex flex-col gap-1 text-body-sm leading-relaxed text-subtle-foreground">
           <li>
             · 覆盖率 = 有效查询词（剥疑问词后的二元词 / 字面词）在「文档名 + 标题 +
             正文」中的命中比例。
@@ -371,7 +371,7 @@ export function RetrievalDebugPanel() {
         >
           批量
         </Button>
-        <span className="ml-auto text-caption text-text-3">
+        <span className="ml-auto text-caption text-subtle-foreground">
           {mode === "batch"
             ? "每行「标签 | query」；负例标签以 - / 负例 / neg 开头"
             : "逐候选查看信号与剔除原因"}
@@ -387,7 +387,7 @@ export function RetrievalDebugPanel() {
           }}
         >
           <label className="flex min-w-[10rem] flex-col gap-1.5">
-            <span className="text-caption font-semibold text-text-2">知识库</span>
+            <span className="text-caption font-semibold text-muted-foreground">知识库</span>
             <PopoverSelect
               value={baseId}
               options={baseOptions}
@@ -398,7 +398,7 @@ export function RetrievalDebugPanel() {
             />
           </label>
           <label className="flex min-w-[16rem] flex-1 flex-col gap-1.5">
-            <span className="text-caption font-semibold text-text-2">查询</span>
+            <span className="text-caption font-semibold text-muted-foreground">查询</span>
             <Input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
@@ -422,7 +422,7 @@ export function RetrievalDebugPanel() {
         >
           <div className="flex flex-wrap items-end gap-2">
             <label className="flex min-w-[10rem] flex-col gap-1.5">
-              <span className="text-caption font-semibold text-text-2">知识库</span>
+              <span className="text-caption font-semibold text-muted-foreground">知识库</span>
               <PopoverSelect
                 value={baseId}
                 options={baseOptions}
@@ -459,7 +459,7 @@ export function RetrievalDebugPanel() {
             </Button>
           </div>
           <label className="flex flex-col gap-1.5">
-            <span className="text-caption font-semibold text-text-2">用例</span>
+            <span className="text-caption font-semibold text-muted-foreground">用例</span>
             <Textarea
               value={batchText}
               onChange={(event) => setBatchText(event.target.value)}
@@ -468,7 +468,7 @@ export function RetrievalDebugPanel() {
               spellCheck={false}
             />
           </label>
-          <p className="text-caption leading-relaxed text-text-3">
+          <p className="text-caption leading-relaxed text-subtle-foreground">
             逐条串行检索（避免并发抢索引）；单条失败不中断，失败原因写入导出 JSON。负例用于阈值扫描的
             「负例误注率」，请按标签约定标注。
           </p>
@@ -479,15 +479,15 @@ export function RetrievalDebugPanel() {
         <div className="lite mt-3 flex items-start gap-2 rounded-xl px-3.5 py-3">
           <AlertTriangle className="mt-0.5 size-4 shrink-0 text-status-danger" />
           <div>
-            <p className="text-body-sm font-semibold text-text-1">检索失败</p>
-            <p className="mt-1 text-body-sm leading-relaxed text-text-3">{error}</p>
+            <p className="text-body-sm font-semibold text-foreground">检索失败</p>
+            <p className="mt-1 text-body-sm leading-relaxed text-subtle-foreground">{error}</p>
           </div>
         </div>
       ) : null}
 
       {mode === "single" && outcome ? <OutcomeSection outcome={outcome} /> : null}
       {mode === "single" && !outcome && !error && !running ? (
-        <div className="lite mt-3 rounded-xl px-4 py-10 text-center text-body-sm text-text-3">
+        <div className="lite mt-3 rounded-xl px-4 py-10 text-center text-body-sm text-subtle-foreground">
           输入查询后回车即可查看候选信号与被剔除原因。
         </div>
       ) : null}
@@ -502,7 +502,7 @@ export function RetrievalDebugPanel() {
           />
         ) : (
           !batchRunning && (
-            <div className="lite mt-3 rounded-xl px-4 py-10 text-center text-body-sm text-text-3">
+            <div className="lite mt-3 rounded-xl px-4 py-10 text-center text-body-sm text-subtle-foreground">
               粘贴多行用例后运行批量检索，结果可导出 JSON 交给阈值扫描。
             </div>
           )
@@ -560,7 +560,7 @@ function OutcomeSection({ outcome }: { outcome: SearchOutcomeView }) {
       </div>
 
       {outcome.skippedBases.length > 0 ? (
-        <p className="mt-2 text-caption text-text-3">
+        <p className="mt-2 text-caption text-subtle-foreground">
           跳过（无 ready 文档）：{outcome.skippedBases.join("、")}
         </p>
       ) : null}
@@ -573,7 +573,7 @@ function OutcomeSection({ outcome }: { outcome: SearchOutcomeView }) {
           </div>
           <div className="mt-3">
             {diagnosis.bases.length === 0 ? (
-              <div className="lite rounded-xl px-4 py-6 text-center text-body-sm text-text-3">
+              <div className="lite rounded-xl px-4 py-6 text-center text-body-sm text-subtle-foreground">
                 没有知识库参与本次检索。
               </div>
             ) : (
@@ -584,7 +584,7 @@ function OutcomeSection({ outcome }: { outcome: SearchOutcomeView }) {
           </div>
         </>
       ) : (
-        <div className="lite mt-3 rounded-xl px-4 py-3 text-body-sm text-text-3">
+        <div className="lite mt-3 rounded-xl px-4 py-3 text-body-sm text-subtle-foreground">
           本次结果未携带诊断信息（后端未返回 diagnosis）。
         </div>
       )}
@@ -607,7 +607,7 @@ function BatchResultSection({
   return (
     <section className="mt-3">
       <header className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-body-sm font-semibold text-text-1">
+        <p className="text-body-sm font-semibold text-foreground">
           批量结果（{results.length}/{total}）
         </p>
         <Button
@@ -642,7 +642,7 @@ function BatchResultSection({
       <div className="lite mt-2 overflow-x-auto rounded-xl px-3.5 py-3">
         <table className="w-full border-collapse text-body-sm">
           <thead>
-            <tr className="border-b border-border text-left text-caption text-text-3">
+            <tr className="border-b border-border text-left text-caption text-subtle-foreground">
               <th className="py-1.5 pr-2 font-medium">状态</th>
               <th className="px-2 py-1.5 font-medium">标签</th>
               <th className="px-2 py-1.5 font-medium">查询</th>
@@ -662,13 +662,13 @@ function BatchResultSection({
                   <td className="py-1.5 pr-2">
                     <BatchStatus result={result} injected={injected} />
                   </td>
-                  <td className="max-w-[12rem] truncate px-2 py-1.5 text-text-2">{result.label}</td>
-                  <td className="max-w-[18rem] truncate px-2 py-1.5 text-text-1">{result.query}</td>
-                  <td className="px-2 py-1.5 text-right tabular-nums text-text-2">{injected}</td>
-                  <td className="px-2 py-1.5 text-right tabular-nums text-text-3">
+                  <td className="max-w-[12rem] truncate px-2 py-1.5 text-muted-foreground">{result.label}</td>
+                  <td className="max-w-[18rem] truncate px-2 py-1.5 text-foreground">{result.query}</td>
+                  <td className="px-2 py-1.5 text-right tabular-nums text-muted-foreground">{injected}</td>
+                  <td className="px-2 py-1.5 text-right tabular-nums text-subtle-foreground">
                     {counts.total === 0 ? "—" : `${counts.kept}/${counts.total}`}
                   </td>
-                  <td className="max-w-[20rem] truncate py-1.5 pl-2 text-text-3">
+                  <td className="max-w-[20rem] truncate py-1.5 pl-2 text-subtle-foreground">
                     {result.error ?? (result.negative ? "期望零命中" : "期望至少命中一段")}
                   </td>
                 </tr>
@@ -697,7 +697,7 @@ function BaseSection({ base }: { base: BaseDiagnosis }) {
   return (
     <section className="lite mb-3 rounded-xl px-3.5 py-3">
       <header className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-body-sm font-semibold text-text-1">{base.baseName}</p>
+        <p className="text-body-sm font-semibold text-foreground">{base.baseName}</p>
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge variant="success">保留 {counts.kept}</Badge>
           <Badge>剔除 {counts.dropped}</Badge>
@@ -745,15 +745,15 @@ function CandidateTable({
     openSettings("knowledge-docs")
   }
   if (candidates.length === 0) {
-    return <p className="mt-2 text-caption text-text-3">{title}：无</p>
+    return <p className="mt-2 text-caption text-subtle-foreground">{title}：无</p>
   }
   return (
     <div className="mt-2">
-      <p className="text-caption font-semibold text-text-3">{title}</p>
+      <p className="text-caption font-semibold text-subtle-foreground">{title}</p>
       <div className="mt-1 overflow-x-auto">
         <table className="w-full border-collapse text-body-sm">
           <thead>
-            <tr className="border-b border-border text-left text-caption text-text-3">
+            <tr className="border-b border-border text-left text-caption text-subtle-foreground">
               <th className="py-1.5 pr-2 font-medium">文档</th>
               <th className="px-2 py-1.5 font-medium">标题</th>
               <th className="px-2 py-1.5 font-medium">分片</th>
@@ -767,22 +767,22 @@ function CandidateTable({
           <tbody>
             {candidates.map((candidate) => (
               <tr key={candidate.chunkId} className="border-b border-border last:border-b-0">
-                <td className="max-w-[11rem] truncate py-1.5 pr-2 text-text-2">
+                <td className="max-w-[11rem] truncate py-1.5 pr-2 text-muted-foreground">
                   {candidate.docName || candidate.docId}
                 </td>
-                <td className="max-w-[14rem] truncate px-2 py-1.5 text-text-1">
+                <td className="max-w-[14rem] truncate px-2 py-1.5 text-foreground">
                   {candidate.title || "（无标题）"}
                 </td>
-                <td className="whitespace-nowrap px-2 py-1.5 tabular-nums text-text-3">
+                <td className="whitespace-nowrap px-2 py-1.5 tabular-nums text-subtle-foreground">
                   {chunkPositionLabel(candidate)}
                 </td>
-                <td className="px-2 py-1.5 text-right tabular-nums text-text-2">
+                <td className="px-2 py-1.5 text-right tabular-nums text-muted-foreground">
                   {formatRatio(candidate.coverage)}
                 </td>
-                <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums text-text-2">
+                <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums text-muted-foreground">
                   <span title={VECTOR_CALIBER_HINTS[candidate.vectorCaliber]}>
                     {formatScore(candidate.vectorScore)}
-                    <span className="ml-1 text-caption text-text-3">
+                    <span className="ml-1 text-caption text-subtle-foreground">
                       {VECTOR_CALIBER_LABELS[candidate.vectorCaliber]}
                     </span>
                   </span>
@@ -806,11 +806,11 @@ function CandidateTable({
                     !candidate.folderPhraseHit &&
                     !candidate.cardPhraseHit &&
                     candidate.cardCoverage === 0 ? (
-                      <span className="text-text-3">—</span>
+                      <span className="text-subtle-foreground">—</span>
                     ) : null}
                   </div>
                 </td>
-                <td className="px-2 py-1.5 text-right tabular-nums text-text-2">
+                <td className="px-2 py-1.5 text-right tabular-nums text-muted-foreground">
                   {formatScore(candidate.fusedScore)}
                 </td>
                 <td className="py-1.5 pl-2">
@@ -831,7 +831,7 @@ function CandidateTable({
                       }
                       title="在文档切片中定位该候选"
                       aria-label={`在文档切片中定位「${candidate.docName || candidate.docId}」的命中分片`}
-                      className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-selected hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                      className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <LocateFixed className="size-3.5" />
                     </button>
@@ -849,9 +849,9 @@ function CandidateTable({
 function SummaryTile({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
     <div className="lite rounded-lg px-3 py-2">
-      <p className="text-caption text-text-3">{label}</p>
-      <p className="mt-0.5 text-body-sm font-semibold text-text-1">{value}</p>
-      {hint ? <p className="mt-0.5 truncate text-caption text-text-3">{hint}</p> : null}
+      <p className="text-caption text-subtle-foreground">{label}</p>
+      <p className="mt-0.5 text-body-sm font-semibold text-foreground">{value}</p>
+      {hint ? <p className="mt-0.5 truncate text-caption text-subtle-foreground">{hint}</p> : null}
     </div>
   )
 }
@@ -859,14 +859,14 @@ function SummaryTile({ label, value, hint }: { label: string; value: string; hin
 function SignalRow({ label, values }: { label: string; values: string[] }) {
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      <span className="text-caption font-semibold text-text-3">{label}</span>
+      <span className="text-caption font-semibold text-subtle-foreground">{label}</span>
       {values.length === 0 ? (
-        <span className="text-caption text-text-3">（空）</span>
+        <span className="text-caption text-subtle-foreground">（空）</span>
       ) : (
         values.map((value, index) => (
           <span
             key={`${value}-${index}`}
-            className="rounded-md border border-border bg-surface-selected px-1.5 py-0.5 text-caption font-semibold text-text-2"
+            className="rounded-md border border-border bg-accent-strong px-1.5 py-0.5 text-caption font-semibold text-muted-foreground"
           >
             {value}
           </span>

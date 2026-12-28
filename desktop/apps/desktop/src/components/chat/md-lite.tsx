@@ -153,7 +153,7 @@ function InlineCodeToken({
         {INLINE_CODE_MARK}
       </React.Fragment>
     ) : (
-      <code className="rounded-sm border border-border bg-surface-tint px-1 py-0.5 font-mono text-[0.875em] text-text-1">
+      <code className="rounded-sm border border-border bg-muted px-1 py-0.5 font-mono text-[0.875em] text-foreground">
         {code}
       </code>
     )
@@ -170,7 +170,7 @@ function InlineCodeToken({
           onOpenFile(path)
         }
       }}
-      className="cursor-pointer rounded-sm border border-border bg-surface-tint px-1 py-0.5 font-mono text-[0.875em] text-text-1 underline decoration-dotted underline-offset-2 transition-colors duration-(--duration-instant) ease-glass hover:border-border-strong hover:text-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      className="cursor-pointer rounded-sm border border-border bg-muted px-1 py-0.5 font-mono text-[0.875em] text-foreground underline decoration-dotted underline-offset-2 transition-colors duration-(--duration-instant) ease-glass hover:border-input hover:text-brand focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
     >
       {code}
     </code>
@@ -179,7 +179,7 @@ function InlineCodeToken({
 
 /** 外部链接的统一样式 */
 const LINK_CLASS_NAME =
-  "text-accent underline decoration-accent/45 underline-offset-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:decoration-accent focus-visible:ring-2 focus-visible:ring-ring"
+  "text-brand underline decoration-brand/45 underline-offset-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:decoration-brand focus-visible:ring-2 focus-visible:ring-ring"
 
 /** Markdown 链接：本地文件引用走预览，附件引用走侧边栏，外部链接走宿主提供的浏览器（缺省新窗口） */
 function InlineLink({
@@ -290,7 +290,7 @@ function InlineMath({ tex }: { tex: string }) {
     }
   }, [tex])
   if (html === null) {
-    return <code className="text-text-1">{tex}</code>
+    return <code className="text-foreground">{tex}</code>
   }
   /**
    * 行内公式必须是普通 inline 盒（不能加 overflow，也不能做 inline-block）：
@@ -361,7 +361,7 @@ function InlineImage({
   }, [resolveTarget, resolvable, host])
   if (failed) {
     return (
-      <span className="inline-flex items-center gap-1 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 text-label text-text-3">
+      <span className="inline-flex items-center gap-1 rounded-md border border-border bg-muted px-1.5 py-0.5 text-label text-subtle-foreground">
         <ImageOff className="size-3" />
         {alt || (localPath || absolutePath ? "图片无法预览" : "图片加载失败")}
       </span>
@@ -408,7 +408,7 @@ function InlineImage({
       {!remote && !dataUrl ? (
         // 本地图片源在解析完成前 / 无法解析（流式截断、非图片扩展名、超限）时
         // WebView 加载不了相对路径，直接给占位而不是破图
-        <span className="inline-flex items-center gap-1 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 text-label text-text-3">
+        <span className="inline-flex items-center gap-1 rounded-md border border-border bg-muted px-1.5 py-0.5 text-label text-subtle-foreground">
           {alt || (resolvable ? "图片加载中…" : "图片")}
         </span>
       ) : (
@@ -470,13 +470,13 @@ function renderInline(
         nodes.push(<InlineMath key={key} tex={parenMath} />)
       } else if (del !== undefined) {
         nodes.push(
-          <del key={key} className="text-text-3">
+          <del key={key} className="text-subtle-foreground">
             {renderInline(del, `${key}-del`, basePath)}
           </del>
         )
       } else if (bold !== undefined) {
         nodes.push(
-          <strong key={key} className="font-semibold text-text-1">
+          <strong key={key} className="font-semibold text-foreground">
             {renderInline(bold, `${key}-b`, basePath)}
           </strong>
         )
@@ -627,7 +627,7 @@ function BlockHeader({
 }) {
   return (
     <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-1.5">
-      <span className="text-caption font-semibold text-text-3">
+      <span className="text-caption font-semibold text-subtle-foreground">
         {label}
       </span>
       <div className="flex items-center gap-1.5">{actions}</div>
@@ -646,7 +646,7 @@ export function CopyAction({ code, iconOnly = false }: { code: string; iconOnly?
         onClick={() => void copy(code)}
         aria-label={label}
         title={label}
-        className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+        className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
       >
         {copied ? <Check className="size-3.5 text-status-success" /> : <Copy className="size-3.5" />}
       </button>
@@ -656,7 +656,7 @@ export function CopyAction({ code, iconOnly = false }: { code: string; iconOnly?
     <button
       type="button"
       onClick={() => void copy(code)}
-      className="flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-caption font-medium text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+      className="flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-caption font-medium text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
     >
       {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
       {label}
@@ -681,7 +681,7 @@ export function DownloadAction({
         onClick={() => downloadHtml(code, title)}
         aria-label="下载"
         title="下载"
-        className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+        className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
       >
         <Download className="size-3.5" />
       </button>
@@ -691,7 +691,7 @@ export function DownloadAction({
     <button
       type="button"
       onClick={() => downloadHtml(code, title)}
-      className="flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-caption font-medium text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+      className="flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-caption font-medium text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
     >
       <Download className="size-3" />
       下载
@@ -752,9 +752,9 @@ export function downloadHtml(code: string, title: string): void {
 /** 代码块：语言标签 + 复制按钮（长代码限高内滚，不把消息流无限撑高） */
 function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   return (
-    <div className="my-1 overflow-hidden rounded-lg border border-border bg-surface-sunken">
+    <div className="my-1 overflow-hidden rounded-lg border border-border bg-field">
       <BlockHeader label={lang || "代码"} actions={<CopyAction code={code} />} />
-      <pre className="max-h-[24rem] overflow-auto p-3 font-mono text-body-sm leading-relaxed text-text-1">
+      <pre className="max-h-[24rem] overflow-auto p-3 font-mono text-body-sm leading-relaxed text-foreground">
         <code>{code}</code>
       </pre>
     </div>
@@ -910,15 +910,15 @@ function useMermaidSvg(code: string, settled: boolean) {
                 themeVariables: {
                   darkMode: dark,
                   background: "transparent",
-                  primaryColor: token("--surface-2", "#1c1c1c"),
-                  primaryTextColor: token("--text-1", "#f2f2f2"),
-                  primaryBorderColor: token("--border-strong", "#949494"),
-                  lineColor: token("--text-3", "#949494"),
-                  textColor: token("--text-1", "#f2f2f2"),
-                  secondaryColor: token("--surface-tint", "#242424"),
-                  tertiaryColor: token("--surface-tint", "#242424"),
-                  edgeLabelBackground: token("--surface-2", "#1c1c1c"),
-                  clusterBkg: token("--surface-tint", "#242424"),
+                  primaryColor: token("--card", "#1c1c1c"),
+                  primaryTextColor: token("--foreground", "#f2f2f2"),
+                  primaryBorderColor: token("--input", "#949494"),
+                  lineColor: token("--subtle-foreground", "#949494"),
+                  textColor: token("--foreground", "#f2f2f2"),
+                  secondaryColor: token("--muted", "#242424"),
+                  tertiaryColor: token("--muted", "#242424"),
+                  edgeLabelBackground: token("--card", "#1c1c1c"),
+                  clusterBkg: token("--muted", "#242424"),
                   clusterBorder: token("--border", "#949494"),
                 },
                 flowchart: {
@@ -1122,7 +1122,7 @@ function MermaidBlock({
                   aria-label="缩小图表"
                   title="缩小"
                   onClick={() => zoomBy(1 / 1.25)}
-                  className="grid size-6 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                  className="grid size-6 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <ZoomOut className="size-3.5" />
                 </button>
@@ -1131,7 +1131,7 @@ function MermaidBlock({
                   aria-label={`适应宽度（当前 ${percent}%）`}
                   title="适应宽度"
                   onClick={resetZoom}
-                  className="min-w-10 cursor-pointer rounded-md px-1 py-0.5 text-center text-caption font-medium text-text-3 tabular-nums outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                  className="min-w-10 cursor-pointer rounded-md px-1 py-0.5 text-center text-caption font-medium text-subtle-foreground tabular-nums outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {percent}%
                 </button>
@@ -1140,7 +1140,7 @@ function MermaidBlock({
                   aria-label="放大图表"
                   title="放大"
                   onClick={() => zoomBy(1.25)}
-                  className="grid size-6 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                  className="grid size-6 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <ZoomIn className="size-3.5" />
                 </button>
@@ -1157,7 +1157,7 @@ function MermaidBlock({
                   aria-label="在侧边栏展开图表"
                   title="在侧边栏展开"
                   onClick={() => onOpenInDrawer({ key: blockKey, code })}
-                  className="flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-caption font-medium text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-caption font-medium text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <PanelRightOpen className="size-3" />
                   展开
@@ -1190,7 +1190,7 @@ function MermaidBlock({
                 onPointerCancel={endPan}
                 style={{ maxHeight: MERMAID_VIEWPORT_MAX_HEIGHT }}
                 className={cn(
-                  "overflow-auto overscroll-contain bg-surface-sunken/40 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                  "overflow-auto overscroll-contain bg-field/40 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                   overflowing && "touch-none select-none",
                   overflowing && (dragging ? "cursor-grabbing" : "cursor-grab")
                 )}
@@ -1210,12 +1210,12 @@ function MermaidBlock({
             </div>
             {overflowing ? (
               <div className="flex items-center justify-between gap-2 border-t border-border px-3 py-1.5">
-                <span className="text-caption text-text-3">图表较大，可拖拽查看</span>
+                <span className="text-caption text-subtle-foreground">图表较大，可拖拽查看</span>
                 {onOpenInDrawer ? (
                   <button
                     type="button"
                     onClick={() => onOpenInDrawer({ key: blockKey, code })}
-                    className="flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-caption font-medium text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                    className="flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-caption font-medium text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <PanelRightOpen className="size-3" />
                     在侧边栏展开
@@ -1227,7 +1227,7 @@ function MermaidBlock({
         ) : (
           // 极少数取不到 viewBox 的输出：原样渲染，仍限制高度
           <div
-            className="overflow-auto bg-surface-sunken/40 p-3"
+            className="overflow-auto bg-field/40 p-3"
             style={{ maxHeight: MERMAID_VIEWPORT_MAX_HEIGHT }}
             dangerouslySetInnerHTML={{ __html: svg }}
           />
@@ -1235,20 +1235,20 @@ function MermaidBlock({
       ) : error || streaming ? (
         <div className="px-3 py-6 text-center">
           {streaming ? (
-            <span className="text-body-sm text-text-3">
+            <span className="text-body-sm text-subtle-foreground">
               图表内容生成中，完成后自动渲染…
             </span>
           ) : (
             <div className="flex flex-col gap-1.5">
               <span className="text-body-sm text-status-warning">图表语法暂不可渲染</span>
-              <pre className="max-h-60 overflow-auto text-left font-mono text-body-sm leading-relaxed text-text-3">
+              <pre className="max-h-60 overflow-auto text-left font-mono text-body-sm leading-relaxed text-subtle-foreground">
                 <code>{code}</code>
               </pre>
               <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
                 <button
                   type="button"
                   onClick={retry}
-                  className="flex cursor-pointer items-center gap-1 rounded-md border border-border px-2 py-1 text-caption font-medium text-text-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex cursor-pointer items-center gap-1 rounded-md border border-border px-2 py-1 text-caption font-medium text-muted-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <RotateCcw className="size-3" />
                   重试
@@ -1257,7 +1257,7 @@ function MermaidBlock({
                   <button
                     type="button"
                     onClick={() => onOpenInDrawer({ key: blockKey, code })}
-                    className="flex cursor-pointer items-center gap-1 rounded-md border border-border px-2 py-1 text-caption font-medium text-text-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                    className="flex cursor-pointer items-center gap-1 rounded-md border border-border px-2 py-1 text-caption font-medium text-muted-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <PanelRightOpen className="size-3" />
                     在侧边栏展开
@@ -1265,8 +1265,8 @@ function MermaidBlock({
                 ) : null}
               </div>
               <details className="mt-1 text-left">
-                <summary className="cursor-pointer text-caption text-text-3">错误详情</summary>
-                <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap text-caption leading-relaxed text-text-3">
+                <summary className="cursor-pointer text-caption text-subtle-foreground">错误详情</summary>
+                <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap text-caption leading-relaxed text-subtle-foreground">
                   {error}
                 </pre>
               </details>
@@ -1274,7 +1274,7 @@ function MermaidBlock({
           )}
         </div>
       ) : (
-        <div className="px-3 py-6 text-center text-body-sm text-text-3">
+        <div className="px-3 py-6 text-center text-body-sm text-subtle-foreground">
           正在加载图表渲染器…
         </div>
       )}
@@ -1293,7 +1293,7 @@ function withMermaidBackground(svg: string): string {
   }
   const [x, y, width, height] = parts
   const fill =
-    getComputedStyle(document.documentElement).getPropertyValue("--surface-1").trim() ||
+    getComputedStyle(document.documentElement).getPropertyValue("--sidebar").trim() ||
     "#ffffff"
   return prepared.html.replace(
     /<svg[^>]*>/,
@@ -1367,7 +1367,7 @@ function MermaidExportAction({ svg }: { svg: string }) {
           type="button"
           aria-label="导出图表"
           title="导出图表"
-          className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+          className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Download className="size-3.5" />
         </button>
@@ -1578,7 +1578,7 @@ function MermaidCanvas({ prepared }: { prepared: PreparedMermaidSvg }) {
         onPointerCancel={endPan}
         onDoubleClick={fit}
         className={cn(
-          "relative min-h-0 flex-1 touch-none overflow-hidden bg-surface-sunken/40 select-none",
+          "relative min-h-0 flex-1 touch-none overflow-hidden bg-field/40 select-none",
           dragging ? "cursor-grabbing" : "cursor-grab"
         )}
       >
@@ -1597,7 +1597,7 @@ function MermaidCanvas({ prepared }: { prepared: PreparedMermaidSvg }) {
         </div>
       </div>
       <div className="flex h-10 shrink-0 items-center gap-1 border-t border-border px-3">
-        <span className="min-w-0 flex-1 truncate text-caption text-text-3">
+        <span className="min-w-0 flex-1 truncate text-caption text-subtle-foreground">
           拖拽平移 · Ctrl + 滚轮缩放
         </span>
         <button
@@ -1605,7 +1605,7 @@ function MermaidCanvas({ prepared }: { prepared: PreparedMermaidSvg }) {
           aria-label="缩小图表"
           title="缩小"
           onClick={() => zoomBy(1 / 1.25)}
-          className="grid size-6 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+          className="grid size-6 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           <ZoomOut className="size-3.5" />
         </button>
@@ -1614,7 +1614,7 @@ function MermaidCanvas({ prepared }: { prepared: PreparedMermaidSvg }) {
           aria-label={`适应窗口（当前 ${percent}%）`}
           title="适应窗口"
           onClick={fit}
-          className="min-w-10 cursor-pointer rounded-md px-1 py-0.5 text-center text-caption font-medium text-text-3 tabular-nums outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+          className="min-w-10 cursor-pointer rounded-md px-1 py-0.5 text-center text-caption font-medium text-subtle-foreground tabular-nums outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           {percent}%
         </button>
@@ -1623,7 +1623,7 @@ function MermaidCanvas({ prepared }: { prepared: PreparedMermaidSvg }) {
           aria-label="放大图表"
           title="放大"
           onClick={() => zoomBy(1.25)}
-          className="grid size-6 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+          className="grid size-6 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           <ZoomIn className="size-3.5" />
         </button>
@@ -1633,7 +1633,7 @@ function MermaidCanvas({ prepared }: { prepared: PreparedMermaidSvg }) {
           aria-label="适应窗口"
           title="适应窗口"
           onClick={fit}
-          className="grid size-6 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+          className="grid size-6 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Maximize2 className="size-3.5" />
         </button>
@@ -1657,14 +1657,14 @@ export function MermaidPanel({ mermaid }: { mermaid: MermaidBlockRef }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-3">
-        <span className="min-w-0 flex-1 truncate text-body-sm font-semibold text-text-1">
+        <span className="min-w-0 flex-1 truncate text-body-sm font-semibold text-foreground">
           Mermaid 图
         </span>
         {/* 头部操作统一纯图标（含义走悬浮提示），与 FilePanel / HtmlPanel 一致 */}
         <div
           role="group"
           aria-label="切换源码与预览"
-          className="flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-surface-tint p-0.5"
+          className="flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-muted p-0.5"
         >
           {(["preview", "source"] as const).map((mode) => {
             const label = mode === "preview" ? "预览" : "源码"
@@ -1679,8 +1679,8 @@ export function MermaidPanel({ mermaid }: { mermaid: MermaidBlockRef }) {
                 className={cn(
                   "flex size-[1.375rem] cursor-pointer items-center justify-center rounded text-caption font-semibold transition-colors duration-(--duration-instant) ease-glass outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   view === mode
-                    ? "bg-surface-selected text-text-1 shadow-sm"
-                    : "text-text-3 hover:text-text-1"
+                    ? "bg-accent-strong text-foreground shadow-sm"
+                    : "text-subtle-foreground hover:text-foreground"
                 )}
               >
                 {mode === "preview" ? <Eye className="size-3" /> : <FileCode className="size-3" />}
@@ -1693,7 +1693,7 @@ export function MermaidPanel({ mermaid }: { mermaid: MermaidBlockRef }) {
         {svg ? <MermaidExportAction svg={svg} /> : null}
       </div>
       {view === "source" ? (
-        <pre className="min-h-0 flex-1 overflow-auto bg-surface-sunken/40 p-4 font-mono text-body-sm leading-relaxed whitespace-pre text-text-1">
+        <pre className="min-h-0 flex-1 overflow-auto bg-field/40 p-4 font-mono text-body-sm leading-relaxed whitespace-pre text-foreground">
           <code>{mermaid.code}</code>
         </pre>
       ) : svg ? (
@@ -1702,35 +1702,35 @@ export function MermaidPanel({ mermaid }: { mermaid: MermaidBlockRef }) {
         ) : (
           // 极少数取不到 viewBox 的输出：原样渲染，避免永久停在「图表渲染中…」
           <div
-            className="min-h-0 flex-1 overflow-auto bg-surface-sunken/40 p-4"
+            className="min-h-0 flex-1 overflow-auto bg-field/40 p-4"
             dangerouslySetInnerHTML={{ __html: svg }}
           />
         )
       ) : error ? (
         <div className="min-h-0 flex-1 overflow-auto p-4">
           <p className="text-body-sm text-status-warning">图表语法暂不可渲染</p>
-          <pre className="mt-2 overflow-x-auto font-mono text-body-sm leading-relaxed text-text-3">
+          <pre className="mt-2 overflow-x-auto font-mono text-body-sm leading-relaxed text-subtle-foreground">
             <code>{mermaid.code}</code>
           </pre>
           <div className="mt-3 flex items-center gap-2">
             <button
               type="button"
               onClick={retry}
-              className="flex cursor-pointer items-center gap-1 rounded-md border border-border px-2 py-1 text-caption font-medium text-text-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex cursor-pointer items-center gap-1 rounded-md border border-border px-2 py-1 text-caption font-medium text-muted-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             >
               <RotateCcw className="size-3" />
               重试
             </button>
           </div>
           <details className="mt-2">
-            <summary className="cursor-pointer text-caption text-text-3">错误详情</summary>
-            <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap text-caption leading-relaxed text-text-3">
+            <summary className="cursor-pointer text-caption text-subtle-foreground">错误详情</summary>
+            <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap text-caption leading-relaxed text-subtle-foreground">
               {error}
             </pre>
           </details>
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 items-center justify-center text-body-sm text-text-3">
+        <div className="flex min-h-0 flex-1 items-center justify-center text-body-sm text-subtle-foreground">
           图表渲染中…
         </div>
       )}
@@ -1770,21 +1770,21 @@ function HtmlCard({
   return (
     <div className="lite my-1 overflow-hidden rounded-lg">
       <div className="flex items-center gap-2 border-b border-border px-3 py-1.5">
-        <FileCode className="size-3.5 shrink-0 text-text-2" />
-        <span className="shrink-0 text-caption font-semibold text-text-3">
+        <FileCode className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="shrink-0 text-caption font-semibold text-subtle-foreground">
           HTML 页面
         </span>
         {title ? (
-          <span className="min-w-0 truncate text-caption font-medium text-text-2" title={title}>
+          <span className="min-w-0 truncate text-caption font-medium text-muted-foreground" title={title}>
             {title}
           </span>
         ) : null}
         {closed ? (
-          <span className="shrink-0 text-caption text-text-3">
+          <span className="shrink-0 text-caption text-subtle-foreground">
             {code.split("\n").length} 行
           </span>
         ) : (
-          <span className="flex shrink-0 items-center gap-1 text-caption text-text-3">
+          <span className="flex shrink-0 items-center gap-1 text-caption text-subtle-foreground">
             <span className="size-1.5 animate-pulse rounded-full bg-accent" aria-hidden="true" />
             生成中…
           </span>
@@ -1796,7 +1796,7 @@ function HtmlCard({
               <button
                 type="button"
                 onClick={openPreview}
-                className="flex cursor-pointer items-center gap-1 rounded-md border border-border-strong bg-surface-2 px-2 py-0.5 text-caption font-semibold text-text-2 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:border-border-strong focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex cursor-pointer items-center gap-1 rounded-md border border-input bg-card px-2 py-0.5 text-caption font-semibold text-muted-foreground transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent hover:text-foreground focus-visible:border-input focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <Eye className="size-3" />
                 预览
@@ -1822,7 +1822,7 @@ function HtmlCard({
         }}
         title={previewable ? "点击在侧边栏预览" : undefined}
         className={cn(
-          "max-h-56 overflow-auto p-3 font-mono text-body-sm leading-relaxed text-text-1",
+          "max-h-56 overflow-auto p-3 font-mono text-body-sm leading-relaxed text-foreground",
           previewable && "cursor-pointer"
         )}
       >
@@ -1853,7 +1853,7 @@ function MathBlock({ tex, closed }: { tex: string; closed: boolean }) {
       />
       <div className="overflow-x-auto overflow-y-hidden px-3 py-2.5 text-center">
         {html === null ? (
-          <code className="font-mono text-body-sm text-text-1">{tex}</code>
+          <code className="font-mono text-body-sm text-foreground">{tex}</code>
         ) : (
           <span dangerouslySetInnerHTML={{ __html: html }} />
         )}
@@ -2006,12 +2006,12 @@ function TableView({ table, basePath }: { table: ParsedTable; basePath: string |
     <div className="my-2 overflow-x-auto rounded-lg border border-border">
       <table className="w-full border-collapse text-body-sm">
         <thead>
-          <tr className="bg-surface-tint">
+          <tr className="bg-muted">
             {table.head.map((cell, i) => (
               <th
                 key={i}
                 className={cn(
-                  "border-b border-border px-2.5 py-1.5 text-left font-semibold text-text-1",
+                  "border-b border-border px-2.5 py-1.5 text-left font-semibold text-foreground",
                   alignClass(table.align[i] ?? "left")
                 )}
               >
@@ -2027,7 +2027,7 @@ function TableView({ table, basePath }: { table: ParsedTable; basePath: string |
                 <td
                   key={c}
                   className={cn(
-                    "px-2.5 py-1.5 align-top text-text-2",
+                    "px-2.5 py-1.5 align-top text-muted-foreground",
                     alignClass(table.align[c] ?? "left")
                   )}
                 >
@@ -2135,13 +2135,13 @@ export function renderListLevel(
                 className={cn(
                   "mt-[0.2em] grid size-[0.9em] shrink-0 place-items-center rounded-sm border text-[0.7em] font-bold",
                   item.checked
-                    ? "border-transparent bg-text-1 text-background"
-                    : "border-border-strong"
+                    ? "border-transparent bg-foreground text-background"
+                    : "border-input"
                 )}
               >
                 {item.checked ? "✓" : ""}
               </span>
-              <span className={cn(item.checked && "text-text-3 line-through")}>
+              <span className={cn(item.checked && "text-subtle-foreground line-through")}>
                 {renderInline(item.text, liKey, basePath)}
               </span>
             </span>
@@ -2150,7 +2150,7 @@ export function renderListLevel(
         )
       }
       return (
-        <li key={liKey} className="pl-0.5 leading-relaxed marker:text-text-3">
+        <li key={liKey} className="pl-0.5 leading-relaxed marker:text-subtle-foreground">
           {renderInline(item.text, liKey, basePath)}
           {children}
         </li>
@@ -2201,7 +2201,7 @@ function TextBlock({
       blocks.push(
         <blockquote
           key={key}
-          className="my-1 border-l-2 border-accent bg-surface-tint py-2 pr-3 pl-3 leading-relaxed text-text-2"
+          className="my-1 border-l-2 border-brand bg-muted py-2 pr-3 pl-3 leading-relaxed text-muted-foreground"
         >
           {quoteLines.map((line, i) => (
             <p key={`${key}-${i}`}>{renderInline(line, `${key}-${i}`, basePath)}</p>
@@ -2273,7 +2273,7 @@ function TextBlock({
         <Heading
           key={`${segKey}-h${blocks.length}`}
           className={cn(
-            "font-heading font-semibold leading-snug text-text-1",
+            "font-heading font-semibold leading-snug text-foreground",
             level === 1
               ? "mt-3 text-title-sm"
               : level === 2
@@ -2429,7 +2429,7 @@ export function MdLite({
     <LinkBaseContext.Provider value={basePath ?? null}>
       <FileRefContext.Provider value={onOpenFile ?? null}>
         <LinkHostContext.Provider value={linkHost ?? null}>
-          <div className="flex flex-col gap-2 text-body leading-relaxed text-text-2">
+          <div className="flex flex-col gap-2 text-body leading-relaxed text-muted-foreground">
             {segments}
           </div>
         </LinkHostContext.Provider>

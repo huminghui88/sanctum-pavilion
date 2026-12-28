@@ -34,10 +34,10 @@ const isActive = (status: SubagentRunStatus) =>
 function TurnBubble({ text, label = "追加指令" }: { text: string; label?: string }) {
   return (
     <div className="flex flex-col items-end gap-1">
-      <div className="max-w-[88%] rounded-xl rounded-br-md border border-border bg-surface-tint px-3.5 py-2 text-body-sm leading-relaxed break-words whitespace-pre-wrap text-text-2">
+      <div className="max-w-[88%] rounded-xl rounded-br-md border border-border bg-muted px-3.5 py-2 text-body-sm leading-relaxed break-words whitespace-pre-wrap text-muted-foreground">
         {text}
       </div>
-      <span className="text-caption text-text-3">{label}</span>
+      <span className="text-caption text-subtle-foreground">{label}</span>
     </div>
   )
 }
@@ -70,9 +70,9 @@ export function SubagentSessionPanel({
   if (!message) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
-        <Bot className="size-8 text-text-3" />
-        <p className="text-body-sm font-semibold text-text-2">子代理已被移除</p>
-        <p className="max-w-[18rem] text-caption leading-relaxed text-text-3">
+        <Bot className="size-8 text-subtle-foreground" />
+        <p className="text-body-sm font-semibold text-muted-foreground">子代理已被移除</p>
+        <p className="max-w-[18rem] text-caption leading-relaxed text-subtle-foreground">
           它所在的轮次可能已被回退或删除，这个页签会自动关闭。
         </p>
       </div>
@@ -129,8 +129,8 @@ function SubagentSession({
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         <div className="mx-auto flex w-full max-w-[44rem] flex-col gap-3">
           {/* 元信息：类型 / 运行模型 / 状态 / 轮次 / 开始时刻 */}
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-text-3">
-            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 font-mono text-text-2">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-subtle-foreground">
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-muted px-1.5 py-0.5 font-mono text-muted-foreground">
               <SubagentAvatar name={meta.agentType} color={meta.color} size="xs" />
               {meta.agentType}
             </span>
@@ -161,10 +161,10 @@ function SubagentSession({
 
           {/* 委派任务：与主会话用户气泡同构 */}
           <div className="flex flex-col items-end gap-1">
-            <div className="max-w-[88%] rounded-xl rounded-br-md border border-border-strong bg-surface-2 px-4 py-2.5 text-body leading-relaxed break-words whitespace-pre-wrap text-text-1">
+            <div className="max-w-[88%] rounded-xl rounded-br-md border border-input bg-card px-4 py-2.5 text-body leading-relaxed break-words whitespace-pre-wrap text-foreground">
               {meta.prompt || "（未记录提示词）"}
             </div>
-            <span className="text-caption text-text-3">委派任务</span>
+            <span className="text-caption text-subtle-foreground">委派任务</span>
           </div>
 
           {steps.length > 0 || active ? (
@@ -187,7 +187,7 @@ function SubagentSession({
               {turns[index - 1] ? <TurnBubble text={turns[index - 1].message} /> : null}
               <div className="flex flex-col gap-1.5">
                 {reports.length > 1 || streamingReport ? (
-                  <span className="text-caption font-medium text-text-3">
+                  <span className="text-caption font-medium text-subtle-foreground">
                     第 {index + 1} 轮报告
                   </span>
                 ) : null}
@@ -209,7 +209,7 @@ function SubagentSession({
               ) : null}
               <div className="flex flex-col gap-1.5">
                 {reports.length > 0 ? (
-                  <span className="text-caption font-medium text-text-3">
+                  <span className="text-caption font-medium text-subtle-foreground">
                     第 {reports.length + 1} 轮（进行中）
                   </span>
                 ) : null}
@@ -226,7 +226,7 @@ function SubagentSession({
           ) : null}
 
           {meta.error ? (
-            <div className="flex items-start gap-2 rounded-md border border-status-danger/40 bg-status-danger/8 px-2.5 py-1.5 text-caption leading-relaxed text-text-2">
+            <div className="flex items-start gap-2 rounded-md border border-status-danger/40 bg-status-danger/8 px-2.5 py-1.5 text-caption leading-relaxed text-muted-foreground">
               <XCircle className="mt-0.5 size-3.5 shrink-0 text-status-danger" />
               <span className="min-w-0 flex-1 break-all">{meta.error}</span>
             </div>
@@ -241,7 +241,7 @@ function SubagentSession({
               ) : null}
             </div>
           ) : (
-            <div className="text-caption text-text-3 tabular-nums">
+            <div className="text-caption text-subtle-foreground tabular-nums">
               结束于 {formatMessageTime(meta.endedAt ?? meta.startedAt)}
             </div>
           )}
@@ -253,7 +253,7 @@ function SubagentSession({
         <div className="mx-auto flex w-full max-w-[44rem] flex-col gap-2">
           {active ? (
             <div className="flex items-center justify-between gap-2">
-              <span className="min-w-0 flex-1 text-caption leading-relaxed text-text-3">
+              <span className="min-w-0 flex-1 text-caption leading-relaxed text-subtle-foreground">
                 {meta.status === "parked"
                   ? "它启动的后台任务结束后会自动继续"
                   : "运行中追加的指令会在下个模型步生效"}

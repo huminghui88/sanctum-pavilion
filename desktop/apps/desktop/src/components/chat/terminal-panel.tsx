@@ -49,11 +49,11 @@ function cssVarColor(name: string, fallback: string): string {
 
 /** 主题色从全局 CSS 变量读取：明暗切换时由 MutationObserver 重设 */
 function readTerminalTheme(): ITheme {
-  const background = cssVarColor("--surface-1", "#f7f7f7")
+  const background = cssVarColor("--sidebar", "#f7f7f7")
   return {
     background,
-    foreground: cssVarColor("--text-1", "#111111"),
-    cursor: cssVarColor("--accent", "#b5371a"),
+    foreground: cssVarColor("--foreground", "#111111"),
+    cursor: cssVarColor("--brand", "#b5371a"),
     cursorAccent: background,
     selectionBackground: cssVarColor("--selection", "rgba(181, 55, 26, 0.26)"),
   }
@@ -435,11 +435,11 @@ export function TerminalPanel({
 
   return (
     <div ref={containerRef} className="flex min-h-0 flex-1 flex-col" data-terminal-panel="">
-      <div className="min-h-0 flex-1 overflow-hidden bg-surface-1 px-2 pt-2">
+      <div className="min-h-0 flex-1 overflow-hidden bg-sidebar px-2 pt-2">
         <div ref={hostRef} className="h-full w-full" aria-label="终端" />
       </div>
-      <div className="flex shrink-0 items-center gap-2 border-t border-border px-3 py-1.5 text-label text-text-3">
-        <span className="shrink-0 font-medium text-text-2">
+      <div className="flex shrink-0 items-center gap-2 border-t border-border px-3 py-1.5 text-label text-subtle-foreground">
+        <span className="shrink-0 font-medium text-muted-foreground">
           {shell ? shellDisplayName(shell) : "终端"}
         </span>
         <span
@@ -451,7 +451,7 @@ export function TerminalPanel({
         <span
           className={cn(
             "min-w-0 max-w-[45%] shrink-0 truncate",
-            phase === "error" ? "text-warning" : "text-text-3"
+            phase === "error" ? "text-warning" : "text-subtle-foreground"
           )}
           title={statusText}
         >
@@ -463,7 +463,7 @@ export function TerminalPanel({
           aria-label="清屏"
           title="清屏（只清当前视图，history 仍在向上滚动）"
           onClick={clear}
-          className="text-text-2"
+          className="text-muted-foreground"
         >
           <Eraser className="size-3.5" />
         </Button>
@@ -475,7 +475,7 @@ export function TerminalPanel({
             title="结束 shell 与子进程树"
             onClick={stop}
             disabled={phase === "starting"}
-            className="text-text-2"
+            className="text-muted-foreground"
           >
             <Square className="size-3.5" />
           </Button>
@@ -486,7 +486,7 @@ export function TerminalPanel({
             aria-label="重启终端"
             title="开启新的 shell 会话"
             onClick={restart}
-            className="text-text-2"
+            className="text-muted-foreground"
           >
             <RotateCcw className="size-3.5" />
           </Button>

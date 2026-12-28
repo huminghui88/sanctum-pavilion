@@ -41,6 +41,7 @@ export function Workbench() {
     selectSession,
     setComposer,
     settingsSection,
+    settingsRequest,
     openSettings,
     closeSettings,
     sidebarCollapsed,
@@ -566,12 +567,12 @@ export function Workbench() {
               <div
                 aria-hidden
                 onClick={toggleSidebar}
-                className="fixed inset-0 z-30 bg-(--scrim) animate-in fade-in duration-300"
+                className="fixed inset-0 z-30 bg-scrim animate-in fade-in duration-300"
               />
               <div className="fixed inset-y-0 left-0 z-40 flex animate-in fade-in slide-in-from-left-4 duration-300 ease-glass">
                 <Sidebar
                   {...sidebarProps}
-                  className="border border-border-strong shadow-(--shadow-overlay)"
+                  className="border border-input shadow-(--shadow-overlay)"
                 />
               </div>
             </>
@@ -616,7 +617,7 @@ export function Workbench() {
                   ref={composerRef}
                   onCreateProject={() => setProjectDialog({ type: "create" })}
                 />
-                <p className="flex items-center gap-1.5 text-label text-text-3">
+                <p className="flex items-center gap-1.5 text-label text-subtle-foreground">
                   <kbd className="kbd">Enter</kbd>
                   发送
                   <span aria-hidden="true">·</span>
@@ -707,8 +708,9 @@ export function Workbench() {
         >
           <div className="page-in h-full w-full">
             <SettingsPage
-              // 分区变化时重挂载：设置页已打开时从面板内跳转（如索引增强 → 模型设置）
-              key={settingsSection ?? "general"}
+              // 每次直达请求都重挂载：只按分区值做 key 时，「页内切到别的分区后
+              // 再点回原分区」的值与上次相同，React 会跳过更新（按钮看起来没反应）
+              key={`${settingsSection ?? "general"}:${settingsRequest}`}
               onBack={backToHome}
               initialSection={settingsSection ?? undefined}
             />

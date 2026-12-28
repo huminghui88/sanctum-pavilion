@@ -38,10 +38,10 @@ export function LiquidBrandLogo({ className }: { className?: string }) {
     let boostTimer = 0
     const styles = getComputedStyle(canvas)
     const onAccent =
-      parseColor(styles.getPropertyValue("--on-accent").trim()) ??
+      parseColor(styles.getPropertyValue("--primary-foreground").trim()) ??
       FALLBACK_ON_ACCENT
     const accentFill =
-      parseColor(styles.getPropertyValue("--accent-fill").trim()) ??
+      parseColor(styles.getPropertyValue("--primary").trim()) ??
       FALLBACK_ACCENT_FILL
 
     void mountLiquidLogo(canvas, {
@@ -91,7 +91,7 @@ export function LiquidBrandLogo({ className }: { className?: string }) {
     <span
       aria-hidden="true"
       className={cn(
-        "relative grid size-12 shrink-0 place-items-center rounded-lg bg-accent-fill text-on-accent shadow-(--shadow-accent)",
+        "relative grid size-12 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground shadow-(--shadow-accent)",
         className
       )}
       onPointerEnter={() => {

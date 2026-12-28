@@ -48,7 +48,7 @@ export const SUBAGENT_STATUS_META: Record<
   parked: { label: "等待后台任务", className: "text-status-warning" },
   completed: { label: "已完成", className: "text-status-success" },
   failed: { label: "失败", className: "text-status-danger" },
-  cancelled: { label: "已停止", className: "text-text-3" },
+  cancelled: { label: "已停止", className: "text-subtle-foreground" },
 }
 
 /** 状态图标（摘要行 / 抽屉共用；running 旋转、parked 计时器、完成对勾、异常八角） */
@@ -157,7 +157,7 @@ export function SubagentFollowUpInput({
               void submit()
             }
           }}
-          className="max-h-32 min-h-8 flex-1 resize-y rounded-md border border-border bg-surface-1 px-2.5 py-1.5 text-body-sm leading-relaxed text-text-1 outline-none transition-colors duration-(--duration-instant) ease-glass placeholder:text-text-3 focus:border-border-strong"
+          className="max-h-32 min-h-8 flex-1 resize-y rounded-md border border-border bg-sidebar px-2.5 py-1.5 text-body-sm leading-relaxed text-foreground outline-none transition-colors duration-(--duration-instant) ease-glass placeholder:text-subtle-foreground focus:border-input"
         />
         <Button
           variant="secondary"
@@ -209,16 +209,16 @@ export function SubagentResultBlock({
         onClick={() => setOpen((current) => !current)}
         aria-expanded={open}
         aria-label={`${open ? "收起" : "展开"}子代理${parked ? "阶段报告" : "结果"}`}
-        className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-label font-medium text-text-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-label font-medium text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <Bot className="size-3.5 shrink-0 text-status-success" />
         {parked ? "子代理阶段报告" : "子代理结果"}
         {reportCount > 1 ? (
-          <span className="font-normal text-text-3">共 {reportCount} 轮</span>
+          <span className="font-normal text-subtle-foreground">共 {reportCount} 轮</span>
         ) : null}
         <ChevronDown
           className={cn(
-            "ml-auto size-3.5 text-text-3 transition-transform duration-(--duration-shift) ease-spring",
+            "ml-auto size-3.5 text-subtle-foreground transition-transform duration-(--duration-shift) ease-spring",
             open && "rotate-180"
           )}
         />
@@ -232,7 +232,7 @@ export function SubagentResultBlock({
             <button
               type="button"
               onClick={onOpenDetail}
-              className="inline-flex cursor-pointer items-center gap-0.5 rounded-md px-1.5 py-0.5 text-caption text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex cursor-pointer items-center gap-0.5 rounded-md px-1.5 py-0.5 text-caption text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             >
               查看完整会话
               <ChevronRight className="size-3" />
@@ -278,13 +278,13 @@ export function SubagentMessageBlock({
         onClick={open}
         aria-label={`查看子代理「${meta.description}」会话`}
         title="在右侧查看子代理会话"
-        className="group flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover focus-visible:bg-surface-hover"
+        className="group flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:bg-accent"
       >
         <SubagentAvatar name={meta.agentType} color={meta.color} size="sm" />
-        <span className="shrink-0 text-caption font-semibold text-text-2">
+        <span className="shrink-0 text-caption font-semibold text-muted-foreground">
           {meta.agentType}
         </span>
-        <span className="min-w-0 flex-1 truncate text-body-sm text-text-1" title={meta.description}>
+        <span className="min-w-0 flex-1 truncate text-body-sm text-foreground" title={meta.description}>
           {meta.description}
         </span>
         <span
@@ -296,10 +296,10 @@ export function SubagentMessageBlock({
           <SubagentStatusIcon status={meta.status} />
           {status.label}
         </span>
-        <span className="shrink-0 text-caption text-text-3 tabular-nums">
+        <span className="shrink-0 text-caption text-subtle-foreground tabular-nums">
           {formatDuration(elapsed)}
         </span>
-        <span className="inline-flex shrink-0 items-center gap-0.5 text-caption text-text-3 opacity-0 transition-opacity duration-(--duration-instant) ease-glass group-hover:opacity-100 group-focus-visible:opacity-100">
+        <span className="inline-flex shrink-0 items-center gap-0.5 text-caption text-subtle-foreground opacity-0 transition-opacity duration-(--duration-instant) ease-glass group-hover:opacity-100 group-focus-visible:opacity-100">
           会话
           <ChevronRight className="size-3" />
         </span>
@@ -311,7 +311,7 @@ export function SubagentMessageBlock({
         linkHost={linkHost}
       />
       {failed ? (
-        <div className="flex items-start gap-1.5 text-caption leading-relaxed text-text-3">
+        <div className="flex items-start gap-1.5 text-caption leading-relaxed text-subtle-foreground">
           <Octagon className="mt-0.5 size-3 shrink-0 text-status-danger" />
           <span className="min-w-0 flex-1 break-words">
             {meta.error ??

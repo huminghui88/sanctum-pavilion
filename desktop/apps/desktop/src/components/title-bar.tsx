@@ -20,7 +20,7 @@ import {
 
 /** 顶栏功能钮通用类：与窗口控制钮同族（h-9 轻底 hover，仅宽度收为 36px） */
 const TOP_BUTTON =
-  "grid h-9 w-9 cursor-pointer place-items-center text-text-2 outline-none transition-colors hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+  "grid h-9 w-9 cursor-pointer place-items-center text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
 
 /**
  * 自绘标题栏（decorations: false 的窗口壳）：侧栏折叠钮（logo 即按钮）+
@@ -62,7 +62,7 @@ export function TitleBar() {
   return (
     <header
       data-tauri-drag-region
-      className="relative z-70 flex h-9 shrink-0 select-none items-center gap-1 border-b border-border bg-surface-1 pl-2"
+      className="relative z-70 flex h-9 shrink-0 select-none items-center gap-1 border-b border-border bg-sidebar pl-2"
       onDoubleClick={(event) => {
         // 控制钮上的双击不触发最大化切换
         if (!(event.target as HTMLElement).closest("button")) {
@@ -82,7 +82,7 @@ export function TitleBar() {
             <BrandLogo className="size-[1.125rem]" />
             <span
               aria-hidden="true"
-              className="absolute inset-0 grid place-items-center rounded-lg bg-surface-hover text-text-1 opacity-0 transition-opacity duration-(--duration-instant) ease-glass hover:opacity-100 focus-visible:opacity-100"
+              className="absolute inset-0 grid place-items-center rounded-lg bg-accent text-foreground opacity-0 transition-opacity duration-(--duration-instant) ease-glass hover:opacity-100 focus-visible:opacity-100"
             >
               <ToggleIcon className="size-4" />
             </span>
@@ -92,7 +92,7 @@ export function TitleBar() {
       </Tooltip>
       <span
         aria-hidden="true"
-        className="mx-1 h-4 w-px shrink-0 bg-border-strong"
+        className="mx-1 h-4 w-px shrink-0 bg-input"
       />
       <Tooltip>
         <TooltipTrigger asChild>
@@ -117,7 +117,7 @@ export function TitleBar() {
           type="button"
           aria-label="最小化"
           onClick={() => void getCurrentWindow().minimize()}
-          className="grid h-9 w-11 cursor-pointer place-items-center text-text-2 outline-none transition-colors hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="grid h-9 w-11 cursor-pointer place-items-center text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <Minus className="size-3.5" />
         </button>
@@ -125,7 +125,7 @@ export function TitleBar() {
           type="button"
           aria-label={maximized ? "向下还原" : "最大化"}
           onClick={toggleMaximize}
-          className="grid h-9 w-11 cursor-pointer place-items-center text-text-2 outline-none transition-colors hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="grid h-9 w-11 cursor-pointer place-items-center text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           {maximized ? (
             // 还原：两块叠置的圆角矩形
@@ -149,7 +149,7 @@ export function TitleBar() {
           type="button"
           aria-label="关闭"
           onClick={() => void getCurrentWindow().close()}
-          className="grid h-9 w-11 cursor-pointer place-items-center text-text-2 outline-none transition-colors hover:bg-[color-mix(in_srgb,var(--status-danger)_18%,transparent)] hover:text-status-danger focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="grid h-9 w-11 cursor-pointer place-items-center text-muted-foreground outline-none transition-colors hover:bg-status-danger/18 hover:text-status-danger focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <X className="size-4" />
         </button>

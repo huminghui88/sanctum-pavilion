@@ -30,11 +30,11 @@ export function SessionControlPanel() {
       <div className="lite overflow-hidden rounded-xl">
         <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-5 py-4">
           <div className="min-w-[10rem] flex-1">
-            <p className="flex items-center gap-1.5 text-body-sm font-semibold text-text-1">
-              <MessagesSquare className="size-4 text-text-2" />
+            <p className="flex items-center gap-1.5 text-body-sm font-semibold text-foreground">
+              <MessagesSquare className="size-4 text-muted-foreground" />
               允许智能体操作其它会话
             </p>
-            <p className="mt-1 text-body-sm leading-relaxed text-text-3">
+            <p className="mt-1 text-body-sm leading-relaxed text-subtle-foreground">
               开启后模型可使用 list_sessions（标题子串列会话）、send_to_session（投递消息，
               中风险操作按权限模式审批）、wait_sessions（按 operation 等待，完成快照带最后回复）；
               关闭后三个工具从工具面移除，已投递的目标轮次不受影响。
@@ -55,8 +55,8 @@ export function SessionControlPanel() {
       <GroupTitle title="运行边界" />
       <div className="lite flex gap-3 rounded-xl px-5 py-4">
         <ShieldAlert className="mt-0.5 size-4 shrink-0 text-status-warning" />
-        <div className="min-w-0 text-body-sm leading-relaxed text-text-3">
-          <p className="font-semibold text-text-1">目标会话无人值守运行</p>
+        <div className="min-w-0 text-body-sm leading-relaxed text-subtle-foreground">
+          <p className="font-semibold text-foreground">目标会话无人值守运行</p>
           <ul className="mt-1.5 list-disc space-y-1 pl-4">
             <li>
               目标轮次固定按 confirm 模式执行且不弹审批卡：低风险工具与项目已允许规则放行，

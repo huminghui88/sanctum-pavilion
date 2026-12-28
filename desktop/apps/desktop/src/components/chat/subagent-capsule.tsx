@@ -45,7 +45,7 @@ function CapsuleRow({
   const elapsed = useSubagentElapsed(meta)
   const status = SUBAGENT_STATUS_META[meta.status]
   return (
-    <li className="relative flex items-center gap-2 rounded-md px-2 py-1.5 transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover">
+    <li className="relative flex items-center gap-2 rounded-md px-2 py-1.5 transition-colors duration-(--duration-instant) ease-glass hover:bg-accent">
       {/* 透明整行按钮（与停止钮同级，避免嵌套 button） */}
       <button
         type="button"
@@ -62,14 +62,14 @@ function CapsuleRow({
       />
       <span className="pointer-events-none min-w-0 flex-1">
         <span className="flex min-w-0 items-center gap-1.5">
-          <span className="min-w-0 flex-1 truncate text-body-sm font-medium text-text-1">
+          <span className="min-w-0 flex-1 truncate text-body-sm font-medium text-foreground">
             {meta.description}
           </span>
-          <span className="shrink-0 text-caption font-semibold text-text-2">
+          <span className="shrink-0 text-caption font-semibold text-muted-foreground">
             {meta.agentType}
           </span>
         </span>
-        <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-text-3">
+        <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-subtle-foreground">
           <span className={cn("inline-flex items-center gap-1", status.className)}>
             <SubagentStatusIcon status={meta.status} />
             {status.label}
@@ -85,7 +85,7 @@ function CapsuleRow({
           event.stopPropagation()
           onStop(meta.agentId)
         }}
-        className="relative z-10 shrink-0 text-text-2 hover:text-status-danger"
+        className="relative z-10 shrink-0 text-muted-foreground hover:text-status-danger"
       >
         <XCircle className="size-3" />
         {stopping ? "停止中…" : "停止"}
@@ -140,7 +140,7 @@ export function SubagentCapsule({
             <button
               type="button"
               aria-label={`查看活跃中的子代理（${active.length}）`}
-              className="flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border-strong bg-surface-2/95 px-2.5 text-caption font-medium text-text-1 shadow-lg outline-none backdrop-blur-md transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-input bg-card/95 px-2.5 text-caption font-medium text-foreground shadow-lg outline-none backdrop-blur-md transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
             >
               <span className="flex -space-x-1.5" aria-hidden="true">
                 {active.slice(0, 2).map((message) => (
@@ -155,7 +155,7 @@ export function SubagentCapsule({
               活跃中 {active.length}
               <ChevronDown
                 className={cn(
-                  "size-3 text-text-3 transition-transform duration-(--duration-fast) ease-spring",
+                  "size-3 text-subtle-foreground transition-transform duration-(--duration-fast) ease-spring",
                   open && "rotate-180"
                 )}
               />

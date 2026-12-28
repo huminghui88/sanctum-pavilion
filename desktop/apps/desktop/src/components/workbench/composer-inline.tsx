@@ -71,7 +71,7 @@ export function pillMeta(segment: PillSegment): PillMeta {
         Icon: Paperclip,
         label: compactLabel(segment.name),
         title: `附件 · ${segment.name}`,
-        color: "text-[var(--text-2)]",
+        color: "text-muted-foreground",
         tint: PILL_TINT,
       }
     case "skill":
@@ -87,7 +87,7 @@ export function pillMeta(segment: PillSegment): PillMeta {
         Icon: BookOpen,
         label: segment.name,
         title: `知识库 · ${segment.name}`,
-        color: "text-[var(--status-success)]",
+        color: "text-status-success",
         tint: PILL_TINT,
       }
     case "command":
@@ -96,7 +96,7 @@ export function pillMeta(segment: PillSegment): PillMeta {
         label: segment.cmd.name,
         title: segment.cmd.desc,
         color: "text-status-warning",
-        tint: "bg-[color-mix(in_srgb,var(--status-warning)_12%,transparent)]",
+        tint: "bg-status-warning/12",
       }
   }
 }

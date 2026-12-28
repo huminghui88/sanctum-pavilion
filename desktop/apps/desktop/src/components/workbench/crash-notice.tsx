@@ -32,7 +32,7 @@ export function CrashNotice() {
   return (
     <div
       role="status"
-      className="flex shrink-0 items-center gap-2 border-b border-border bg-surface-2 px-4 py-1.5 text-label text-text-2"
+      className="flex shrink-0 items-center gap-2 border-b border-border bg-card px-4 py-1.5 text-label text-muted-foreground"
     >
       <AlertTriangle className="size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
       <p className="min-w-0 flex-1 truncate">
@@ -41,7 +41,7 @@ export function CrashNotice() {
       </p>
       <button
         type="button"
-        className="shrink-0 rounded-md px-2 py-0.5 font-medium text-text-1 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover focus-visible:ring-1 focus-visible:ring-ring"
+        className="shrink-0 rounded-md px-2 py-0.5 font-medium text-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring"
         onClick={() => {
           dismissCrashNotice()
           openSettings("about")
@@ -52,7 +52,7 @@ export function CrashNotice() {
       <button
         type="button"
         aria-label="关闭异常退出提示"
-        className="shrink-0 rounded-md p-1 text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1"
+        className="shrink-0 rounded-md p-1 text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground"
         onClick={() => dismissCrashNotice()}
       >
         <X className="size-3.5" aria-hidden="true" />

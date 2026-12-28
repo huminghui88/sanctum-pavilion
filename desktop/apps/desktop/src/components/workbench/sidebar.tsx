@@ -123,7 +123,7 @@ function SessionRow({ session }: { session: Session }) {
     <div
       className={cn(
         "group/row relative flex h-[1.875rem] items-center rounded-md transition-colors duration-(--duration-instant) ease-glass",
-        selected ? "bg-surface-selected" : "hover:bg-surface-hover"
+        selected ? "bg-accent-strong" : "hover:bg-accent"
       )}
     >
       {selected ? (
@@ -158,8 +158,8 @@ function SessionRow({ session }: { session: Session }) {
           className={cn(
             "min-w-0 flex-1 truncate text-body-sm transition-colors duration-(--duration-instant) ease-glass",
             selected
-              ? "text-text-1"
-              : "text-text-2 group-hover/row:text-text-1"
+              ? "text-foreground"
+              : "text-muted-foreground group-hover/row:text-foreground"
           )}
         >
           {session.title}
@@ -167,7 +167,7 @@ function SessionRow({ session }: { session: Session }) {
       </button>
       {/* 行尾槽位：时间 + 「⋯」操作菜单（时间在悬停 / 聚焦时淡出，槽位宽度不变） */}
       <div className="group/tail relative flex h-6 w-12 shrink-0 items-center">
-        <span className="ml-auto pr-1.5 text-label text-text-3 transition-opacity duration-(--duration-instant) ease-glass group-hover/row:opacity-0 group-focus-within/row:opacity-0">
+        <span className="ml-auto pr-1.5 text-label text-subtle-foreground transition-opacity duration-(--duration-instant) ease-glass group-hover/row:opacity-0 group-focus-within/row:opacity-0">
           {formatRelativeTime(session.updatedAt)}
         </span>
         <Popover
@@ -184,8 +184,8 @@ function SessionRow({ session }: { session: Session }) {
               type="button"
               aria-label={`${session.title} 的任务操作`}
               className={cn(
-                "absolute top-1/2 right-0 grid size-6 -translate-y-1/2 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-[opacity,color,background-color] duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1",
-                "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 aria-expanded:bg-surface-selected aria-expanded:text-text-1 aria-expanded:opacity-100"
+                "absolute top-1/2 right-0 grid size-6 -translate-y-1/2 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-none transition-[opacity,color,background-color] duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground",
+                "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 aria-expanded:bg-accent-strong aria-expanded:text-foreground aria-expanded:opacity-100"
               )}
             >
               <Ellipsis className="size-4" />
@@ -194,10 +194,10 @@ function SessionRow({ session }: { session: Session }) {
           <PopoverContent align="end" className="w-52">
             {confirmDelete ? (
               <div className="flex flex-col gap-2.5 px-1.5 py-1">
-                <p className="text-body-sm font-semibold text-text-1">
+                <p className="text-body-sm font-semibold text-foreground">
                   删除该任务？
                 </p>
-                <p className="text-label leading-relaxed text-text-2">
+                <p className="text-label leading-relaxed text-muted-foreground">
                   「{session.title}」及其全部对话记录将被删除，操作不可恢复。
                 </p>
                 <div className="flex justify-end gap-1.5">
@@ -320,7 +320,7 @@ function ProjectGroup({
 
   return (
     <section className="mt-0.5">
-      <div className="group/head relative flex h-8 items-center rounded-md transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover">
+      <div className="group/head relative flex h-8 items-center rounded-md transition-colors duration-(--duration-instant) ease-glass hover:bg-accent">
         <button
           type="button"
           aria-expanded={open}
@@ -329,12 +329,12 @@ function ProjectGroup({
         >
           <ChevronRight
             className={cn(
-              "size-3 shrink-0 text-text-3 transition-transform duration-(--duration-fast) ease-spring",
+              "size-3 shrink-0 text-subtle-foreground transition-transform duration-(--duration-fast) ease-spring",
               open && "rotate-90"
             )}
           />
           <BrandIcon id={project.icon} />
-          <span className="min-w-0 flex-1 truncate text-body-sm font-medium text-text-1">
+          <span className="min-w-0 flex-1 truncate text-body-sm font-medium text-foreground">
             {project.name}
           </span>
         </button>
@@ -345,8 +345,8 @@ function ProjectGroup({
               type="button"
               aria-label={`${project.name} 的更多操作`}
               className={cn(
-                "mr-1 grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-[opacity,color,background-color] duration-(--duration-instant) ease-glass hover:bg-surface-selected hover:text-text-1",
-                "opacity-50 group-hover/head:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 aria-expanded:bg-surface-selected aria-expanded:text-text-1"
+                "mr-1 grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-none transition-[opacity,color,background-color] duration-(--duration-instant) ease-glass hover:bg-accent-strong hover:text-foreground",
+                "opacity-50 group-hover/head:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 aria-expanded:bg-accent-strong aria-expanded:text-foreground"
               )}
             >
               <Ellipsis className="size-4" />
@@ -375,7 +375,7 @@ function ProjectGroup({
         sessions.length === 0 ? (
           <p
             className={cn(
-              "flex h-7 items-center gap-1.5 text-label text-text-3",
+              "flex h-7 items-center gap-1.5 text-label text-subtle-foreground",
               TASK_INDENT
             )}
           >
@@ -387,7 +387,7 @@ function ProjectGroup({
                 <button
                   type="button"
                   onClick={() => onNewSession(project.id)}
-                  className="cursor-pointer rounded-sm text-text-2 outline-none hover:text-text-1 hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                  className="cursor-pointer rounded-sm text-muted-foreground outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   新建
                 </button>
@@ -426,7 +426,7 @@ function SectionHeader({
         type="button"
         aria-expanded={open}
         onClick={onToggle}
-        className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-1.5 text-left text-label font-medium tracking-[0.02em] text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:text-text-1 focus-visible:text-text-1"
+        className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-1.5 text-left text-label font-medium tracking-[0.02em] text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:text-foreground focus-visible:text-foreground"
       >
         <ChevronRight
           className={cn(
@@ -435,7 +435,7 @@ function SectionHeader({
           )}
         />
         {icon ? (
-          <span aria-hidden="true" className="text-text-3">
+          <span aria-hidden="true" className="text-subtle-foreground">
             {icon}
           </span>
         ) : null}
@@ -539,7 +539,7 @@ export function Sidebar({
   return (
     <aside
       className={cn(
-        "flex w-[17rem] shrink-0 flex-col overflow-hidden border-r border-border bg-surface-1",
+        "flex w-[17rem] shrink-0 flex-col overflow-hidden border-r border-border bg-sidebar",
         className
       )}
     >
@@ -548,10 +548,10 @@ export function Sidebar({
         <button
           type="button"
           onClick={onNewTask}
-          className="group/nav flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover focus-visible:bg-surface-hover"
+          className="group/nav flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:bg-accent"
         >
-          <Plus className="size-4 shrink-0 text-text-2 transition-colors duration-(--duration-instant) ease-glass group-hover/nav:text-text-1" />
-          <span className="flex-1 text-body-sm font-medium text-text-1">
+          <Plus className="size-4 shrink-0 text-muted-foreground transition-colors duration-(--duration-instant) ease-glass group-hover/nav:text-foreground" />
+          <span className="flex-1 text-body-sm font-medium text-foreground">
             新建任务
           </span>
           <kbd className="kbd">Ctrl N</kbd>
@@ -561,10 +561,10 @@ export function Sidebar({
           onClick={onOpenSearch}
           aria-label="搜索任务"
           aria-keyshortcuts="Control+F"
-          className="group/nav flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover focus-visible:bg-surface-hover"
+          className="group/nav flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:bg-accent"
         >
-          <Search className="size-4 shrink-0 text-text-2 transition-colors duration-(--duration-instant) ease-glass group-hover/nav:text-text-1" />
-          <span className="flex-1 text-body-sm text-text-2 group-hover/nav:text-text-1">
+          <Search className="size-4 shrink-0 text-muted-foreground transition-colors duration-(--duration-instant) ease-glass group-hover/nav:text-foreground" />
+          <span className="flex-1 text-body-sm text-muted-foreground group-hover/nav:text-foreground">
             搜索任务
           </span>
           <kbd className="kbd">Ctrl F</kbd>
@@ -616,12 +616,12 @@ export function Sidebar({
         />
         {projectsOpen ? (
           projectGroups.length === 0 ? (
-            <p className="flex h-7 items-center gap-1.5 pl-[1.125rem] text-label text-text-3">
+            <p className="flex h-7 items-center gap-1.5 pl-[1.125rem] text-label text-subtle-foreground">
               还没有项目
               <button
                 type="button"
                 onClick={onCreateProject}
-                className="cursor-pointer rounded-sm text-text-2 outline-none hover:text-text-1 hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                className="cursor-pointer rounded-sm text-muted-foreground outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring"
               >
                 新建一个
               </button>
@@ -663,7 +663,7 @@ export function Sidebar({
         />
         {tasksOpen ? (
           orphanActive.length === 0 ? (
-            <p className="flex h-7 items-center gap-1.5 pl-[1.125rem] text-label text-text-3">
+            <p className="flex h-7 items-center gap-1.5 pl-[1.125rem] text-label text-subtle-foreground">
               {orphanHasPinnedOnly ? (
                 "任务已置顶"
               ) : (
@@ -707,10 +707,10 @@ export function Sidebar({
         <button
           type="button"
           onClick={onOpenSettings}
-          className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover focus-visible:bg-surface-hover"
+          className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:bg-accent"
         >
-          <Settings className="size-4 shrink-0 text-text-2" />
-          <span className="flex-1 text-body-sm font-medium text-text-2">
+          <Settings className="size-4 shrink-0 text-muted-foreground" />
+          <span className="flex-1 text-body-sm font-medium text-muted-foreground">
             设置
           </span>
         </button>

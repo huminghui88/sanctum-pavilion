@@ -29,8 +29,8 @@ export function TablePanel({ code, sheets }: { code?: string; sheets?: Sheet[] }
                 className={cn(
                   "shrink-0 cursor-pointer rounded-md px-2 py-0.5 text-caption transition-colors duration-(--duration-instant) ease-glass",
                   index === Math.min(active, sheets.length - 1)
-                    ? "bg-surface-selected font-semibold text-text-1"
-                    : "text-text-3 hover:text-text-1"
+                    ? "bg-accent-strong font-semibold text-foreground"
+                    : "text-subtle-foreground hover:text-foreground"
                 )}
               >
                 {item.name}
@@ -45,7 +45,7 @@ export function TablePanel({ code, sheets }: { code?: string; sheets?: Sheet[] }
                 {Array.from({ length: columnCount }, (_, i) => (
                   <th
                     key={i}
-                    className="sticky top-0 border border-border bg-surface-tint px-2.5 py-1.5 text-left font-semibold text-text-1"
+                    className="sticky top-0 border border-border bg-muted px-2.5 py-1.5 text-left font-semibold text-foreground"
                   >
                     {header?.[i] ?? `列 ${i + 1}`}
                   </th>
@@ -54,9 +54,9 @@ export function TablePanel({ code, sheets }: { code?: string; sheets?: Sheet[] }
             </thead>
             <tbody>
               {body.map((row, r) => (
-                <tr key={r} className="odd:bg-surface-tint/40">
+                <tr key={r} className="odd:bg-muted/40">
                   {Array.from({ length: columnCount }, (_, c) => (
-                    <td key={c} className="border border-border px-2.5 py-1.5 text-text-2">
+                    <td key={c} className="border border-border px-2.5 py-1.5 text-muted-foreground">
                       {row[c] ?? ""}
                     </td>
                   ))}
@@ -65,7 +65,7 @@ export function TablePanel({ code, sheets }: { code?: string; sheets?: Sheet[] }
             </tbody>
           </table>
           {sheet.truncated ? (
-            <p className="mt-2 text-caption text-text-3">超出预览上限，行列已截断</p>
+            <p className="mt-2 text-caption text-subtle-foreground">超出预览上限，行列已截断</p>
           ) : null}
         </div>
       </div>
@@ -86,7 +86,7 @@ export function TablePanel({ code, sheets }: { code?: string; sheets?: Sheet[] }
             {Array.from({ length: columnCount }, (_, i) => (
               <th
                 key={i}
-                className="sticky top-0 border border-border bg-surface-tint px-2.5 py-1.5 text-left font-semibold text-text-1"
+                className="sticky top-0 border border-border bg-muted px-2.5 py-1.5 text-left font-semibold text-foreground"
               >
                 {header?.[i] ?? `列 ${i + 1}`}
               </th>
@@ -95,9 +95,9 @@ export function TablePanel({ code, sheets }: { code?: string; sheets?: Sheet[] }
         </thead>
         <tbody>
           {body.map((row, r) => (
-            <tr key={r} className="odd:bg-surface-tint/40">
+            <tr key={r} className="odd:bg-muted/40">
               {Array.from({ length: columnCount }, (_, c) => (
-                <td key={c} className="border border-border px-2.5 py-1.5 text-text-2">
+                <td key={c} className="border border-border px-2.5 py-1.5 text-muted-foreground">
                   {row[c] ?? ""}
                 </td>
               ))}
@@ -118,17 +118,17 @@ export function SlidesPanel({ code, slides }: { code?: string; slides?: Slide[] 
         <div className="flex flex-col gap-3">
           {slides.map((slide, i) => (
             <div key={i} className="lite rounded-xl p-4">
-              <div className="mb-2 flex items-center gap-2 text-caption text-text-3">
-                <span className="rounded-md border border-border bg-surface-tint px-1.5 py-0.5 font-medium">
+              <div className="mb-2 flex items-center gap-2 text-caption text-subtle-foreground">
+                <span className="rounded-md border border-border bg-muted px-1.5 py-0.5 font-medium">
                   第 {i + 1} 页
                 </span>
                 <span>{slide.paragraphs.length} 段</span>
               </div>
               {slide.title ? (
-                <p className="font-heading text-body font-semibold text-text-1">{slide.title}</p>
+                <p className="font-heading text-body font-semibold text-foreground">{slide.title}</p>
               ) : null}
               {slide.paragraphs.map((paragraph, j) => (
-                <p key={j} className="mt-1.5 text-body-sm leading-relaxed whitespace-pre-wrap text-text-2">
+                <p key={j} className="mt-1.5 text-body-sm leading-relaxed whitespace-pre-wrap text-muted-foreground">
                   {paragraph}
                 </p>
               ))}
@@ -151,13 +151,13 @@ export function SlidesPanel({ code, slides }: { code?: string; slides?: Slide[] 
       <div className="flex flex-col gap-3">
         {slides2.map((slide, i) => (
           <div key={i} className="lite rounded-xl p-4">
-            <div className="mb-2 flex items-center gap-2 text-caption text-text-3">
-              <span className="rounded-md border border-border bg-surface-tint px-1.5 py-0.5 font-medium">
+            <div className="mb-2 flex items-center gap-2 text-caption text-subtle-foreground">
+              <span className="rounded-md border border-border bg-muted px-1.5 py-0.5 font-medium">
                 第 {i + 1} 页
               </span>
               <span>{slide.split("\n").length} 行</span>
             </div>
-            <div className="text-body-sm leading-relaxed whitespace-pre-wrap text-text-1">
+            <div className="text-body-sm leading-relaxed whitespace-pre-wrap text-foreground">
               {slide}
             </div>
           </div>
@@ -179,7 +179,7 @@ export function BlocksView({ blocks }: { blocks: Block[] }) {
             <p
               key={i}
               className={cn(
-                "mt-3 first:mt-0 font-heading font-semibold text-text-1",
+                "mt-3 first:mt-0 font-heading font-semibold text-foreground",
                 size
               )}
             >
@@ -198,7 +198,7 @@ export function BlocksView({ blocks }: { blocks: Block[] }) {
           return (
             <div
               key={i}
-              className="mt-1.5 flex flex-col gap-1.5 text-body-sm text-text-2"
+              className="mt-1.5 flex flex-col gap-1.5 text-body-sm text-muted-foreground"
             >
               {renderListLevel(items, 0, 0, `bv-${i}`).nodes}
             </div>
@@ -215,7 +215,7 @@ export function BlocksView({ blocks }: { blocks: Block[] }) {
                       {header.map((cell, c) => (
                         <th
                           key={c}
-                          className="border border-border bg-surface-tint px-2 py-1 text-left font-semibold text-text-1"
+                          className="border border-border bg-muted px-2 py-1 text-left font-semibold text-foreground"
                         >
                           {cell}
                         </th>
@@ -225,9 +225,9 @@ export function BlocksView({ blocks }: { blocks: Block[] }) {
                 ) : null}
                 <tbody>
                   {body.map((row, r) => (
-                    <tr key={r} className="odd:bg-surface-tint/40">
+                    <tr key={r} className="odd:bg-muted/40">
                       {row.map((cell, c) => (
-                        <td key={c} className="border border-border px-2 py-1 text-text-2">
+                        <td key={c} className="border border-border px-2 py-1 text-muted-foreground">
                           {cell}
                         </td>
                       ))}
@@ -239,7 +239,7 @@ export function BlocksView({ blocks }: { blocks: Block[] }) {
           )
         }
         return (
-          <p key={i} className="mt-1.5 text-body-sm leading-relaxed whitespace-pre-wrap text-text-2">
+          <p key={i} className="mt-1.5 text-body-sm leading-relaxed whitespace-pre-wrap text-muted-foreground">
             {block.text}
           </p>
         )
@@ -254,14 +254,14 @@ export function ImagePanel({ src, name }: { src: string; name: string }) {
   const [actual, setActual] = React.useState(false)
   const toggle = () => setActual((current) => !current)
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col bg-surface-sunken">
+    <div className="relative flex min-h-0 flex-1 flex-col bg-field">
       <button
         type="button"
         aria-pressed={actual}
         aria-label={actual ? "适应窗口" : "实际大小"}
         title={actual ? "适应窗口" : "实际大小（1:1）"}
         onClick={toggle}
-        className="absolute top-2 right-2 z-10 grid size-6 cursor-pointer place-items-center rounded-md border border-border bg-surface-1 text-text-2 transition-colors duration-(--duration-instant) ease-glass outline-none hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+        className="absolute top-2 right-2 z-10 grid size-6 cursor-pointer place-items-center rounded-md border border-border bg-sidebar text-muted-foreground transition-colors duration-(--duration-instant) ease-glass outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
       >
         {actual ? <span className="text-caption font-semibold">适应</span> : <span className="text-caption font-semibold">1:1</span>}
       </button>
