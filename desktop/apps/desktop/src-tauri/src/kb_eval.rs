@@ -439,6 +439,7 @@ mod tests {
                 top_n: 10,
                 budget_tokens: 240_000,
                 mode: "eval".to_string(),
+                diagnose: false,
             };
             let (plans, _skipped, _providers) =
                 crate::kb::search_prepare(&conn, &input).expect("search_prepare");

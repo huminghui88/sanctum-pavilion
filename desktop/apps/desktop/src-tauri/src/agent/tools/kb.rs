@@ -209,6 +209,7 @@ pub async fn kb_search(
         top_n: KB_SEARCH_TOP_N,
         budget_tokens: budget.recall,
         mode: "auto".to_string(),
+        diagnose: false,
     };
     let outcome = match commands::run_search(state, &search_input).await {
         Ok(outcome) => outcome,

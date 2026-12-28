@@ -502,6 +502,10 @@ pub struct SearchInput {
     pub budget_tokens: usize,
     #[serde(default)]
     pub mode: String,
+    /// 诊断模式：返回保留 / 被剔除候选的信号与原因（调试面板与阈值标定用）；
+    /// 关闭时零开销，不产出任何诊断记录
+    #[serde(default)]
+    pub diagnose: bool,
 }
 
 fn default_top_n() -> usize {
@@ -524,6 +528,71 @@ pub struct SearchHit {
     pub score: f32,
 }
 
+/// 候选被剔除的原因（诊断模式）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DropReason {
+    /// 相关性红线：三信号均不达标
+    Redline,
+    /// 跨文档范围收敛：弱命中
+    Convergence,
+    /// 数量截断（每库 topK 或全局 topN）
+    TopK,
+    /// 上下文预算不足
+    Budget,
+}
+
+/// 单个候选的诊断记录（诊断模式才产出）：信号值 + 最终去向
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CandidateDiagnosis {
+    pub chunk_id: String,
+    pub chunk_seq: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub segment_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub segment_seq: Option<usize>,
+    pub doc_id: String,
+    pub doc_name: String,
+    pub title: String,
+    pub tokens: usize,
+    /// 有效查询词覆盖率（文档名 + 标题 + 正文）
+    pub coverage: f32,
+    pub title_phrase_hit: bool,
+    pub doc_name_phrase_hit: bool,
+    /// 精确余弦（无向量通道时为 0）
+    pub vector_score: f32,
+    /// 剔除前的融合分（预算截断时尚未归一）
+    pub fused_score: f32,
+    /// 是否最终进入 hits
+    pub kept: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drop_reason: Option<DropReason>,
+}
+
+/// 单个知识库的诊断汇总
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BaseDiagnosis {
+    pub base_name: String,
+    pub candidates: Vec<CandidateDiagnosis>,
+    /// 整库最高覆盖率
+    pub best_coverage: f32,
+    /// 收敛启用时的弱命中剔除线（未启用为 None）
+    pub convergence_cutoff: Option<f32>,
+}
+
+/// 检索诊断（`SearchInput.diagnose = true` 时随结果返回）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchDiagnosis {
+    /// 覆盖率的分母口径：剥疑问词后的有效查询词
+    pub relevance_terms: Vec<String>,
+    /// 查询意图片段（标题 / 文档名短语命中的判定单位）
+    pub phrase_runs: Vec<String>,
+    pub bases: Vec<BaseDiagnosis>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchOutcome {
@@ -535,6 +604,8 @@ pub struct SearchOutcome {
     pub hits: Vec<SearchHit>,
     pub dropped: usize,
     pub skipped_bases: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnosis: Option<SearchDiagnosis>,
 }
 
 /// 单个知识库的检索计划（纯数据库读取的产物）
@@ -551,8 +622,10 @@ pub struct BasePlan {
 /// 候选切片（含相关性信号）
 pub(crate) struct Candidate {
     chunk_id: String,
+    chunk_seq: usize,
     /// 所属分段（命中子切片 → 注入分段全文；NULL = 旧数据无分段，回退子切片自身）
     segment_id: Option<String>,
+    segment_seq: Option<usize>,
     doc_id: String,
     doc_name: String,
     title: String,
@@ -575,6 +648,8 @@ pub(crate) struct Candidate {
 pub struct CandidateBatch {
     pub items: Vec<Candidate>,
     pub reranker_model_id: Option<String>,
+    /// 诊断模式：本库保留 / 被剔除候选的记录（非诊断为 None）
+    pub diagnosis: Option<BaseDiagnosis>,
 }
 
 /// RRF 融合常数
@@ -602,6 +677,70 @@ const TITLE_PHRASE_BONUS: f32 = 0.008;
 /// 覆盖召回分数，重排模型对无关短文本（版权行等）给出高噪声分时会压过标题强命中
 const RERANK_RECALL_WEIGHT: f32 = 0.7;
 const RERANK_SCORE_WEIGHT: f32 = 0.3;
+/// 跨文档范围收敛：整库最高覆盖率 ≥ 此值时启用弱命中剔除，剔除线为最高覆盖率的
+/// 这个比例（与红线门槛取大）——问「记录表单格式」时只命中「记录」「格式」的
+/// 权限文档被剔除，不混进注入上下文
+const CONVERGENCE_TRIGGER_COVERAGE: f32 = 0.5;
+const CONVERGENCE_RATIO: f32 = 0.5;
+
+/// 相关性红线判定（纯函数）：有效词为空 / 覆盖率达标 / 标题整串命中 / 文档名整串命中 /
+/// 语义达标，任一满足即视为「与问题相关」
+fn passes_redline(
+    terms_empty: bool,
+    coverage: f32,
+    title_phrase_hit: bool,
+    doc_name_phrase_hit: bool,
+    vector_score: f32,
+) -> bool {
+    terms_empty
+        || coverage >= RELEVANCE_COVERAGE_FLOOR
+        || title_phrase_hit
+        || doc_name_phrase_hit
+        || vector_score >= VECTOR_SIMILARITY_FLOOR
+}
+
+/// 跨文档收敛的弱命中剔除线（纯函数）：整库最高覆盖率达标才启用，返回剔除线
+fn convergence_cutoff(best_coverage: f32) -> Option<f32> {
+    (best_coverage >= CONVERGENCE_TRIGGER_COVERAGE)
+        .then(|| (best_coverage * CONVERGENCE_RATIO).max(RELEVANCE_COVERAGE_FLOOR))
+}
+
+/// 候选是否在跨文档收敛中存活（纯函数）：覆盖率过线，或持有标题 / 文档名短语 / 语义信号
+fn survives_convergence(
+    coverage: f32,
+    title_phrase_hit: bool,
+    doc_name_phrase_hit: bool,
+    vector_score: f32,
+    cutoff: f32,
+) -> bool {
+    coverage >= cutoff
+        || title_phrase_hit
+        || doc_name_phrase_hit
+        || vector_score >= VECTOR_SIMILARITY_FLOOR
+}
+
+impl Candidate {
+    /// 诊断记录（kept / 原因由调用方按剔除点填入）
+    fn diagnosis(&self, kept: bool, drop_reason: Option<DropReason>) -> CandidateDiagnosis {
+        CandidateDiagnosis {
+            chunk_id: self.chunk_id.clone(),
+            chunk_seq: self.chunk_seq,
+            segment_id: self.segment_id.clone(),
+            segment_seq: self.segment_seq,
+            doc_id: self.doc_id.clone(),
+            doc_name: self.doc_name.clone(),
+            title: self.title.clone(),
+            tokens: self.tokens,
+            coverage: self.coverage,
+            title_phrase_hit: self.title_phrase_hit,
+            doc_name_phrase_hit: self.doc_name_phrase_hit,
+            vector_score: self.vector_score,
+            fused_score: self.fused_score,
+            kept,
+            drop_reason,
+        }
+    }
+}
 
 /// 按查询特征解析通道融合权重：查询含数字字面 token（如 LF314 / UC-05）时
 /// 词法权重抬升（对齐 eBot ResolveFusionWeights 的口径）
@@ -741,11 +880,12 @@ struct ChunkRow {
     content: String,
     tokens: usize,
     segment_id: Option<String>,
+    seq: usize,
 }
 
 fn load_chunk(conn: &Connection, chunk_id: &str) -> AppResult<Option<ChunkRow>> {
     let mut stmt = conn.prepare(
-        "SELECT doc_id, title, content, tokens, segment_id FROM doc_chunks WHERE id = ?1",
+        "SELECT doc_id, title, content, tokens, segment_id, seq FROM doc_chunks WHERE id = ?1",
     )?;
     let mut rows = stmt.query(params![chunk_id])?;
     match rows.next()? {
@@ -755,6 +895,7 @@ fn load_chunk(conn: &Connection, chunk_id: &str) -> AppResult<Option<ChunkRow>> 
             content: row.get(2)?,
             tokens: row.get::<_, i64>(3)? as usize,
             segment_id: row.get(4)?,
+            seq: row.get::<_, i64>(5)? as usize,
         })),
         None => Ok(None),
     }
@@ -765,14 +906,16 @@ struct SegmentRow {
     title: String,
     content: String,
     tokens: usize,
+    seq: usize,
     /// 上下文卡（仅用于重排送审文本；不进入注入正文——卡片是检索辅助，
     /// 不是答案内容）
     context: String,
 }
 
 fn load_segment(conn: &Connection, segment_id: &str) -> AppResult<Option<SegmentRow>> {
-    let mut stmt =
-        conn.prepare("SELECT title, content, tokens, COALESCE(context_text, '') FROM doc_segments WHERE id = ?1")?;
+    let mut stmt = conn.prepare(
+        "SELECT title, content, tokens, COALESCE(context_text, ''), seq FROM doc_segments WHERE id = ?1",
+    )?;
     let mut rows = stmt.query(params![segment_id])?;
     match rows.next()? {
         Some(row) => Ok(Some(SegmentRow {
@@ -780,6 +923,7 @@ fn load_segment(conn: &Connection, segment_id: &str) -> AppResult<Option<Segment
             content: row.get(1)?,
             tokens: row.get::<_, i64>(2)? as usize,
             context: row.get(3)?,
+            seq: row.get::<_, i64>(4)? as usize,
         })),
         None => Ok(None),
     }
@@ -848,21 +992,26 @@ pub fn search_execute(
         // —— 内容装配（子切片命中 → 分段全文注入单元）+ 同分段合并 + 截取 topK ——
         // RRF 融合在子切片级进行；同分段多个子切片命中时只保留一条候选
         //（分段全文），取最高融合分——避免同段重复占预算与名次
+        let diagnose = input.diagnose;
+        let mut dropped: Vec<CandidateDiagnosis> = diagnose.then(Vec::new).unwrap_or_default();
         let mut items: Vec<Candidate> = Vec::new();
         let mut seg_best: HashMap<String, usize> = HashMap::new();
         for (chunk_id, score) in &fused {
             let Some(chunk) = load_chunk(conn, chunk_id)? else { continue };
             let doc_id = chunk.doc_id.clone();
+            let chunk_seq = chunk.seq;
             let mut title = chunk.title;
             let mut content = chunk.content;
             let mut tokens = chunk.tokens;
             let mut context = String::new();
+            let mut segment_seq = None;
             let segment_id = chunk.segment_id.clone();
             if let Some(seg_id) = &segment_id {
                 if let Some(segment) = load_segment(conn, seg_id)? {
                     title = segment.title;
                     content = segment.content;
                     tokens = segment.tokens;
+                    segment_seq = Some(segment.seq);
                     if use_cards_in_rerank {
                         context = segment.context;
                     }
@@ -886,15 +1035,35 @@ pub fn search_execute(
                 phrase_runs.iter().any(|run| doc_name_lower.contains(run.as_str()));
             let vector_score = exact_vector_score(chunk_id);
 
-            // 相关性门槛：有效词覆盖率达标 / 标题整串命中 / 文档名整串命中 / 语义相似度达标，
-            // 任一满足才视为「与问题相关」；否则该候选不进入上下文，
-            // 也不计入预算裁减（由 flow 的零命中分支告知模型「知识库无相关内容」）
-            let relevant = relevance_terms.is_empty()
-                || coverage >= RELEVANCE_COVERAGE_FLOOR
-                || title_phrase_hit
-                || doc_name_phrase_hit
-                || vector_score >= VECTOR_SIMILARITY_FLOOR;
-            if !relevant {
+            // 相关性门槛：不相关的候选不进入上下文，也不计入预算裁减
+            //（由 flow 的零命中分支告知模型「知识库无相关内容」）
+            if !passes_redline(
+                relevance_terms.is_empty(),
+                coverage,
+                title_phrase_hit,
+                doc_name_phrase_hit,
+                vector_score,
+            ) {
+                if diagnose {
+                    dropped.push(Candidate {
+                        chunk_id: chunk_id.clone(),
+                        chunk_seq,
+                        segment_id,
+                        segment_seq,
+                        doc_name,
+                        doc_id,
+                        title,
+                        context,
+                        content,
+                        tokens,
+                        fused_score: *score,
+                        coverage,
+                        title_phrase_hit,
+                        doc_name_phrase_hit,
+                        vector_score,
+                    }
+                    .diagnosis(false, Some(DropReason::Redline)));
+                }
                 continue;
             }
             // 标题命中整串短语：在 RRF 分数上叠加显著加成（与 RRF 同量级，
@@ -906,7 +1075,9 @@ pub fn search_execute(
             }
             let candidate = Candidate {
                 chunk_id: chunk_id.clone(),
+                chunk_seq,
                 segment_id,
+                segment_seq,
                 doc_name,
                 doc_id,
                 title,
@@ -939,23 +1110,51 @@ pub fn search_execute(
         // 通用词，如问「记录表单格式」时权限文档只命中「记录」/「格式」）剔除——
         // 否则其他无关文档会混进注入上下文
         let best_coverage = items.iter().map(|item| item.coverage).fold(0.0f32, f32::max);
-        if best_coverage >= 0.5 {
-            let cutoff = (best_coverage * 0.5).max(RELEVANCE_COVERAGE_FLOOR);
-            items.retain(|item| {
-                item.coverage >= cutoff
-                    || item.title_phrase_hit
-                    || item.doc_name_phrase_hit
-                    || item.vector_score >= VECTOR_SIMILARITY_FLOOR
-            });
+        let cutoff = convergence_cutoff(best_coverage);
+        if let Some(cutoff) = cutoff {
+            let survives = |item: &Candidate| {
+                survives_convergence(
+                    item.coverage,
+                    item.title_phrase_hit,
+                    item.doc_name_phrase_hit,
+                    item.vector_score,
+                    cutoff,
+                )
+            };
+            if diagnose {
+                dropped.extend(
+                    items
+                        .iter()
+                        .filter(|item| !survives(item))
+                        .map(|item| item.diagnosis(false, Some(DropReason::Convergence))),
+                );
+            }
+            items.retain(survives);
         }
         items.sort_by(|a, b| {
             b.fused_score.partial_cmp(&a.fused_score).unwrap_or(std::cmp::Ordering::Equal)
         });
-        items.truncate(plan.top_k);
+        // 每库 topK 截断
+        if items.len() > plan.top_k {
+            let tail = items.split_off(plan.top_k);
+            if diagnose {
+                dropped.extend(tail.iter().map(|item| item.diagnosis(false, Some(DropReason::TopK))));
+            }
+        }
 
+        let diagnosis = diagnose.then(|| BaseDiagnosis {
+            base_name: plan.base_name.clone(),
+            candidates: dropped
+                .into_iter()
+                .chain(items.iter().map(|item| item.diagnosis(true, None)))
+                .collect(),
+            best_coverage,
+            convergence_cutoff: cutoff,
+        });
         batches.push(CandidateBatch {
             items,
             reranker_model_id: plan.reranker_model_id.clone(),
+            diagnosis,
         });
     }
     Ok(batches)
@@ -1029,6 +1228,14 @@ pub fn search_finalize(
     skipped: Vec<String>,
     batches: Vec<CandidateBatch>,
 ) -> SearchOutcome {
+    // 诊断模式：汇总各库记录，随后把全局 topN / 预算装载的结果回填到保留候选
+    let mut diagnosis = input.diagnose.then(|| SearchDiagnosis {
+        relevance_terms: crate::fts::meaningful_query_terms(&input.query),
+        phrase_runs: crate::fts::query_phrase_runs(&input.query),
+        bases: batches.iter().filter_map(|batch| batch.diagnosis.clone()).collect(),
+    });
+    let mut fate: Option<HashMap<String, DropReason>> = input.diagnose.then(HashMap::new);
+
     let mut candidates: Vec<Candidate> = Vec::new();
     for batch in batches {
         candidates.extend(batch.items);
@@ -1040,7 +1247,15 @@ pub fn search_finalize(
     let mut hits: Vec<SearchHit> = Vec::new();
     let mut dropped = 0usize;
     let mut used_tokens = 0usize;
-    for candidate in candidates.iter().take(input.top_n.max(1)) {
+    let take = input.top_n.max(1);
+    for (index, candidate) in candidates.iter().enumerate() {
+        if index >= take {
+            // 超出全局 topN：记为数量截断，不计入预算裁减
+            if let Some(fate) = fate.as_mut() {
+                fate.insert(candidate.chunk_id.clone(), DropReason::TopK);
+            }
+            continue;
+        }
         let cost = candidate.tokens + HIT_WRAPPER_TOKENS;
         if used_tokens + cost <= input.budget_tokens {
             used_tokens += cost;
@@ -1057,6 +1272,21 @@ pub fn search_finalize(
             });
         } else {
             dropped += 1;
+            if let Some(fate) = fate.as_mut() {
+                fate.insert(candidate.chunk_id.clone(), DropReason::Budget);
+            }
+        }
+    }
+    if let (Some(diagnosis), Some(fate)) = (diagnosis.as_mut(), fate) {
+        for base in &mut diagnosis.bases {
+            for record in &mut base.candidates {
+                if record.kept {
+                    if let Some(reason) = fate.get(&record.chunk_id) {
+                        record.kept = false;
+                        record.drop_reason = Some(*reason);
+                    }
+                }
+            }
         }
     }
 
@@ -1069,6 +1299,7 @@ pub fn search_finalize(
         hits,
         dropped,
         skipped_bases: skipped,
+        diagnosis,
     }
 }
 
@@ -3550,6 +3781,7 @@ mod tests {
             top_n: 5,
             budget_tokens: 2400,
             mode: "auto".into(),
+            diagnose: false,
         };
         let (plans, skipped, _providers) = search_prepare(&conn, &input).expect("prepare");
         assert!(skipped.is_empty(), "范围应覆盖 d1");
@@ -3581,6 +3813,7 @@ mod tests {
             top_n: 5,
             budget_tokens: 2400,
             mode: "auto".into(),
+            diagnose: false,
         };
         let (plans_wide, skipped_wide, _) = search_prepare(&conn, &wide).expect("prepare");
         let batches_wide =
@@ -3691,6 +3924,7 @@ mod tests {
             top_n: 5,
             budget_tokens: 2400,
             mode: "auto".into(),
+            diagnose: false,
         };
         let (plans, skipped, _) = search_prepare(&conn, &input).expect("prepare");
         let batches =
@@ -3710,6 +3944,7 @@ mod tests {
             top_n: 5,
             budget_tokens: 2400,
             mode: "auto".into(),
+            diagnose: false,
         };
         let (plans2, skipped2, _) = search_prepare(&conn, &related).expect("prepare");
         let mut query_vectors2: HashMap<String, Vec<f32>> = HashMap::new();
@@ -3743,6 +3978,8 @@ mod tests {
         vectors: VectorStore,
         fts_dir: std::path::PathBuf,
         vectors_dir: std::path::PathBuf,
+        /// 查询向量（按 embedding 模型；空 = 无向量通道）
+        query_vectors: HashMap<String, Vec<f32>>,
     }
 
     fn search_fixture_with(docs: &[FixtureDoc]) -> SearchFixture {
@@ -3811,7 +4048,14 @@ mod tests {
             }
         }
         fts.upsert_chunks(&fts_docs).unwrap();
-        SearchFixture { conn, fts, vectors, fts_dir, vectors_dir }
+        SearchFixture {
+            conn,
+            fts,
+            vectors,
+            fts_dir,
+            vectors_dir,
+            query_vectors: HashMap::new(),
+        }
     }
 
     /// 单文档夹具：d1「差旅管理办法.md」，两段的标题与正文都不含文档名里的词
@@ -3827,14 +4071,49 @@ mod tests {
         }
     }
 
+    fn reimbursement_doc() -> FixtureDoc {
+        FixtureDoc {
+            doc_id: "d2",
+            name: "费用报销制度.md",
+            fts_doc_name: "费用报销制度.md",
+            segments: vec![(
+                "报销流程",
+                vec!["员工出差后需在十个工作日内提交报销单并附发票原件。"],
+            )],
+        }
+    }
+
+    /// 只与「报销流程需要哪些材料」共享「材料」一个词：被词法通道召回但覆盖率
+    /// 不足红线（1/5 < 0.25），用于区分「未被召回」与「被红线剔除」两种情形
+    fn lodging_doc() -> FixtureDoc {
+        FixtureDoc {
+            doc_id: "d3",
+            name: "住宿规定.md",
+            fts_doc_name: "住宿规定.md",
+            segments: vec![("入住办理", vec!["办理入住需提交身份证件材料。"])],
+        }
+    }
+
     impl SearchFixture {
         fn run(&mut self, query: &str) -> SearchOutcome {
+            self.run_with(query, false, 5, 2400)
+        }
+
+        /// 诊断模式 / 自定义 topN 与预算（诊断与阈值标定用）
+        fn run_with(
+            &mut self,
+            query: &str,
+            diagnose: bool,
+            top_n: usize,
+            budget_tokens: usize,
+        ) -> SearchOutcome {
             let input = SearchInput {
                 query: query.into(),
                 base_ids: vec!["b1".into()],
-                top_n: 5,
-                budget_tokens: 2400,
+                top_n,
+                budget_tokens,
                 mode: "auto".into(),
+                diagnose,
             };
             let (plans, skipped, _) = search_prepare(&self.conn, &input).expect("prepare");
             let batches = search_execute(
@@ -3843,10 +4122,47 @@ mod tests {
                 &mut self.vectors,
                 &plans,
                 &input,
-                &HashMap::new(),
+                &self.query_vectors,
             )
             .expect("execute");
             search_finalize(&input, &plans, skipped, batches)
+        }
+
+        /// 打开向量通道：切片策略绑定 embedding 模型、写入切片向量与查询向量
+        fn enable_vectors(&mut self, pairs: &[(&str, Vec<f32>)], query: Vec<f32>) {
+            self.conn
+                .execute(
+                    "UPDATE kb_chunk_policies SET data = ?1 WHERE id = 'cp1'",
+                    params![json!({ "id": "cp1", "name": "默认", "embeddingModelId": "emb-1" }).to_string()],
+                )
+                .unwrap();
+            let provider = json!({
+                "id": "p1", "name": "P", "enabled": true, "baseUrl": "https://api.example.com/v1",
+                "apiFormat": "chat-completions", "apiKey": "k",
+                "models": [
+                    { "id": "emb-1", "modelId": "text-emb", "category": "embedding", "enabled": true }
+                ]
+            });
+            self.conn
+                .execute(
+                    "INSERT INTO providers (id, name, position, data) VALUES ('p1', 'P', 0, ?1)",
+                    params![provider.to_string()],
+                )
+                .unwrap();
+            let owned: Vec<(String, Vec<f32>)> =
+                pairs.iter().map(|(id, vector)| (id.to_string(), vector.clone())).collect();
+            self.vectors.upsert_vectors(&self.conn, "emb-1", &owned).expect("写入向量");
+            self.query_vectors.insert("emb-1".into(), query);
+        }
+
+        /// 改写召回策略的每库 topK（数量截断场景）
+        fn set_top_k(&self, top_k: usize) {
+            self.conn
+                .execute(
+                    "UPDATE kb_recall_policies SET data = ?1 WHERE id = 'r1'",
+                    params![json!({ "id": "r1", "name": "标准", "topK": top_k }).to_string()],
+                )
+                .unwrap();
         }
 
         fn cleanup(self) {
@@ -3913,6 +4229,178 @@ mod tests {
         assert!(outcome.hits.iter().all(|hit| hit.doc_id == "d2"), "实际 {:?}",
             outcome.hits.iter().map(|hit| &hit.doc_id).collect::<Vec<_>>());
         fixture.cleanup();
+    }
+
+    /* ============ 检索诊断输出（阶段 0 · 0.3） ============ */
+
+    #[test]
+    fn diagnose_reports_redline_and_kept_candidates() {
+        let mut fixture = search_fixture_with(&[reimbursement_doc(), lodging_doc()]);
+        let outcome = fixture.run_with("报销流程需要哪些材料", true, 5, 2400);
+        let diagnosis = outcome.diagnosis.as_ref().expect("诊断模式必须返回 diagnosis");
+        assert!(!diagnosis.relevance_terms.is_empty());
+        assert_eq!(diagnosis.bases.len(), 1);
+        let base = &diagnosis.bases[0];
+        assert_eq!(base.base_name, "制度库");
+        // d3 只共享「材料」（覆盖率 0.2 < 0.25）→ 被召回但被红线剔除；d2 保留
+        let redline: Vec<&CandidateDiagnosis> = base
+            .candidates
+            .iter()
+            .filter(|record| record.drop_reason == Some(DropReason::Redline))
+            .collect();
+        assert_eq!(redline.len(), 1, "{:?}", base.candidates);
+        assert_eq!(redline[0].doc_id, "d3");
+        assert!(!redline[0].kept);
+        assert!(redline[0].coverage > 0.0 && redline[0].coverage < 0.25, "覆盖率 {}", redline[0].coverage);
+        let kept: Vec<&CandidateDiagnosis> =
+            base.candidates.iter().filter(|record| record.kept).collect();
+        assert_eq!(kept.len(), 1);
+        let record = kept[0];
+        assert_eq!(record.doc_id, "d2");
+        assert_eq!(record.segment_id.as_deref(), Some("d2-seg-1"));
+        assert_eq!(record.segment_seq, Some(1), "命中分片序号");
+        assert!(record.coverage >= 0.25);
+        assert!(record.drop_reason.is_none());
+        assert_eq!(outcome.hits.len(), 1);
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn diagnose_reports_convergence_drops() {
+        let fixture = search_fixture_with(&[
+            FixtureDoc {
+                doc_id: "d1",
+                name: "记录表单格式.xlsx",
+                fts_doc_name: "记录表单格式.xlsx",
+                segments: vec![("记录表单格式", vec!["记录表单格式包括审批单与台账两部分。"])],
+            },
+            FixtureDoc {
+                doc_id: "d2",
+                name: "权限设计.docx",
+                fts_doc_name: "权限设计.docx",
+                segments: vec![("权限模型", vec!["系统记录操作日志，导出格式为 Excel。"])],
+            },
+        ]);
+        let mut fixture = fixture;
+        let outcome = fixture.run_with("记录表单格式是什么样的", true, 5, 2400);
+        let base = &outcome.diagnosis.as_ref().expect("诊断").bases[0];
+        assert_eq!(base.best_coverage, 1.0);
+        assert_eq!(base.convergence_cutoff, Some(0.5), "收敛已启用");
+        let weak = base
+            .candidates
+            .iter()
+            .find(|record| record.doc_id == "d2")
+            .expect("弱命中候选应出现在诊断里");
+        assert!(!weak.kept);
+        assert_eq!(weak.drop_reason, Some(DropReason::Convergence));
+        // 只共享「记录」「格式」两个通用词，未被误判为红线剔除
+        assert!(weak.coverage >= 0.25 && weak.coverage < 0.5);
+        assert!(outcome.hits.iter().all(|hit| hit.doc_id == "d1"));
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn diagnose_reports_topk_and_budget_drops() {
+        // 每库 topK 截断：词法通道与向量通道各 top_k 条，命中不同切片时融合候选数
+        // 超过 topK——截断一份。用确定性构造：A 的分段标题整串命中（BM25 最高，
+        // 词法 rank 0），B 只在文档名命中但有与查询同向的向量（向量 rank 0）
+        let mut fixture = search_fixture_with(&[
+            FixtureDoc {
+                doc_id: "d1",
+                name: "差旅管理办法.md",
+                fts_doc_name: "差旅管理办法.md",
+                segments: vec![("差旅管理办法", vec!["一线城市住宿标准为每晚四百元。"])],
+            },
+            FixtureDoc {
+                doc_id: "d2",
+                name: "差旅管理办法附件.docx",
+                fts_doc_name: "差旅管理办法附件.docx",
+                segments: vec![("附件说明", vec!["附件包含台账模板。"])],
+            },
+        ]);
+        fixture.enable_vectors(
+            &[
+                ("d1-chunk-1-1", vec![0.0, 1.0]),
+                ("d2-chunk-1-1", vec![1.0, 0.0]),
+            ],
+            vec![1.0, 0.0],
+        );
+        fixture.set_top_k(1);
+        let outcome = fixture.run_with("差旅管理办法", true, 5, 2400);
+        let base = outcome.diagnosis.as_ref().expect("诊断").bases[0].clone();
+        assert_eq!(outcome.hits.len(), 1);
+        assert_eq!(
+            base.candidates.iter().filter(|record| record.drop_reason == Some(DropReason::TopK)).count(),
+            1,
+            "{:?}",
+            base.candidates
+        );
+        assert_eq!(base.candidates.iter().filter(|record| record.kept).count(), 1);
+
+        // 全局 topN 截断（每库 8 条候选，topN = 1）
+        fixture.set_top_k(8);
+        let outcome = fixture.run_with("差旅管理办法", true, 1, 2400);
+        let base = outcome.diagnosis.as_ref().expect("诊断").bases[0].clone();
+        assert_eq!(outcome.hits.len(), 1);
+        assert_eq!(
+            base.candidates.iter().filter(|record| record.drop_reason == Some(DropReason::TopK)).count(),
+            1,
+            "超出 topN 的候选记为数量截断"
+        );
+
+        // 预算不足（每个分段 40 tokens + 24 包装 = 64，预算只够一条）
+        let outcome = fixture.run_with("差旅管理办法", true, 5, 64);
+        let base = outcome.diagnosis.as_ref().expect("诊断").bases[0].clone();
+        assert_eq!(outcome.hits.len(), 1);
+        assert_eq!(outcome.dropped, 1);
+        assert_eq!(
+            base.candidates.iter().filter(|record| record.drop_reason == Some(DropReason::Budget)).count(),
+            1
+        );
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn diagnose_is_absent_without_flag() {
+        let mut fixture = search_fixture_with(&[travel_doc("差旅管理办法.md")]);
+        let outcome = fixture.run("差旅管理办法说了什么");
+        assert!(outcome.diagnosis.is_none(), "非诊断路径不产出诊断记录");
+        let value = serde_json::to_value(&outcome).expect("序列化");
+        assert!(value.get("diagnosis").is_none(), "非诊断结果不携带 diagnosis 键（向后兼容）");
+        fixture.cleanup();
+    }
+
+    #[test]
+    fn redline_and_convergence_pure_functions() {
+        // 红线：任一路信号达标即相关
+        assert!(passes_redline(true, 0.0, false, false, 0.0), "有效词为空视为相关");
+        assert!(passes_redline(false, 0.25, false, false, 0.0), "覆盖率达标");
+        assert!(!passes_redline(false, 0.249, false, false, 0.0), "覆盖率不足");
+        assert!(passes_redline(false, 0.0, true, false, 0.0), "标题短语命中");
+        assert!(passes_redline(false, 0.0, false, true, 0.0), "文档名短语命中");
+        assert!(passes_redline(false, 0.0, false, false, 0.5), "语义达标");
+        assert!(!passes_redline(false, 0.0, false, false, 0.499), "语义不足");
+
+        // 收敛截止线
+        assert_eq!(convergence_cutoff(0.49), None);
+        assert_eq!(convergence_cutoff(0.5), Some(0.25));
+        assert!((convergence_cutoff(0.6).unwrap() - 0.3).abs() < 1e-6);
+        assert_eq!(convergence_cutoff(1.0), Some(0.5));
+
+        // 收敛存活：覆盖率过线，或标题 / 文档名短语 / 语义信号豁免
+        assert!(survives_convergence(0.3, false, false, 0.0, 0.3));
+        assert!(!survives_convergence(0.29, false, false, 0.0, 0.3));
+        assert!(survives_convergence(0.0, true, false, 0.0, 0.3));
+        assert!(survives_convergence(0.0, false, true, 0.0, 0.3));
+        assert!(survives_convergence(0.0, false, false, 0.5, 0.3));
+    }
+
+    #[test]
+    fn search_input_diagnose_defaults_to_false() {
+        let input: SearchInput = serde_json::from_str(r#"{"query":"制度"}"#).unwrap();
+        assert!(!input.diagnose, "缺省关闭诊断（旧前端向后兼容）");
+        let input: SearchInput = serde_json::from_str(r#"{"query":"制度","diagnose":true}"#).unwrap();
+        assert!(input.diagnose);
     }
 
     /// 复现红线二：查询只针对其中一份文档（「记录表单格式是什么样的」）时，
@@ -4007,6 +4495,7 @@ mod tests {
             top_n: 5,
             budget_tokens: 2400,
             mode: "auto".into(),
+            diagnose: false,
         };
         let (plans, skipped, _) = search_prepare(&conn, &input).expect("prepare");
         let query_vectors: HashMap<String, Vec<f32>> = HashMap::new();
