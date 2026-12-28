@@ -315,6 +315,14 @@ pub fn kv_get(state: State<'_, AppState>, key: String) -> AppResult<Option<Strin
 #[tauri::command]
 pub fn kv_set(state: State<'_, AppState>, key: String, value: Option<String>) -> AppResult<()> {
     let conn = state.db.lock();
+    // 上下文卡配置走通用 kv 写入：索引口径相关的子开关翻转时置脏受影响分段，
+    // 由补偿任务的补齐阶段把 FTS / 向量对齐到新口径（1.1 的专用配置命令落地后迁入）
+    if key == crate::context::CONTEXTUAL_KV_KEY {
+        let old = crate::context::ContextualConfig::load(&conn);
+        db::kv_set(&conn, &key, value.as_deref())?;
+        let new = crate::context::ContextualConfig::load(&conn);
+        return crate::context::mark_dirty_for_config_change(&conn, &old, &new);
+    }
     db::kv_set(&conn, &key, value.as_deref())
 }
 
@@ -770,13 +778,13 @@ async fn run_doc_steps_inner(
     let embedded = if at(kb::STEP_EMBED) {
         if job.embedding.is_some() {
             send(kb::STEP_EMBED, "running", None);
-            // 嵌入文本上下文（文档名 + 已生成的上下文卡）：短锁读出，向量化无锁。
+            // 嵌入文本上下文（文档名 + hash 与当前输入一致的上下文卡）：短锁读出，向量化无锁。
             // 卡片缺失时 embed_doc 回退旧口径「标题 + 正文」，不增加失败面。
-            let (doc_name, cards) = {
+            let embed_context = {
                 let conn = state.db.lock();
                 kb::load_embed_context(&conn, &doc_id)?
             };
-            let result = kb::embed_doc(&state.client, job, &segments, &doc_name, &cards).await;
+            let result = kb::embed_doc(&state.client, job, &segments, &embed_context).await;
             if result.is_some() {
                 send(kb::STEP_EMBED, "done", Some("向量已写入索引".to_string()));
             } else {

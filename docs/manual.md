@@ -439,7 +439,8 @@ SQLite 表：`projects`、`sessions`、`messages`、`usage_events`、`providers`
 
 - **全文索引**（Tantivy）：CJK 双元分词（连续汉字 bigram + 拉丁整词小写化，数字 / 字母字面整词保留；拉丁 / 数字词遇 CJK 显式断开——「2024服务器维保合同」不再被吞成单个整词）；字段加权 `标题^3 / 文档名^3 / 上下文卡^2 / 内容^1`；索引版本（v3）升级自动按库内启用切片重建。
 - **查询递进**：① AND 全词作为候选池起点（不命中即返回）；② 剥离疑问词后展开 4→2 个 bigram 的连续子短语，短语覆盖标题 + 文档名 + 内容；③ 剔除文档频率 ≥30% 的高频词后按区分词命中数优先、加权 BM25 次之；④ 短语命中置顶、词法候选跟随。
-- **相关性红线**：候选须满足任一信号才保留——有效查询词覆盖率 ≥25%、标题整串短语命中、原向量精确余弦 ≥0.5；全库零候选时明确告知「知识库中没有找到相关信息」；整库最高覆盖率 ≥50% 时剔除覆盖率不足其一半的弱命中。
+- **相关性红线**：候选须满足任一信号才保留——有效查询词覆盖率 ≥25%（haystack = 文档名 + 分段标题 + 正文）、标题整串短语命中、文档名整串短语命中（「XX 报告说了什么」）、原向量精确余弦 ≥0.5；全库零候选时明确告知「知识库中没有找到相关信息」；整库最高覆盖率 ≥50% 时剔除覆盖率不足其一半的弱命中（标题 / 文档名短语与语义达标信号豁免）。文档名短语命中只放行不加排序分（RRF 加成按评测决定）；卡片是模型生成物，不进红线 haystack。
+- **检索诊断**：`kb_search` 入参 `diagnose=true` 时随结果返回 `diagnosis`——各库保留 / 被剔除候选的覆盖率、标题 / 文档名短语、精确余弦、融合分、命中分片序号与终态原因（红线 / 范围收敛 / topK 与 topN 数量截断 / 预算），并回带有效查询词与意图片段作为覆盖率分母口径；关闭诊断时零开销、结果不含该字段（调试面板与阈值标定使用）。
 - **向量检索**：SQLite BLOB 为事实源，MonaVec（Cosine + 4bit 量化）只做候选召回，排序与得分改用原始向量精确余弦；MonaVec 不支持删除，变更后按模型重建。
 - **融合与重排**：全文 + 向量加权 RRF（k=60，向量 0.7 / 词法 0.3；查询含数字字面时 0.6 / 0.4）→ 可选 Reranker（`/rerank`，失败回退）→「0.7 × 归一召回分 + 0.3 × 重排分」混合（标题整串命中 +0.15）→ 候选装配为所属分段全文 → 按预算装载。重排送审文本在卡片可用时升级为「文档名 + 标题 + 上下文卡 + 正文」。
 - 未配置 Embedding 模型时全文通道照常工作，向量通道静默降级。
@@ -448,9 +449,10 @@ SQLite 表：`projects`、`sessions`、`messages`、`usage_events`、`providers`
 
 - **是什么**：为每个分段生成「来源 + 主题 + 关键实体 + 指代消歧 + 适用范围」的摘要卡（≤400 字），与分段绑定后参与全文索引 / 向量嵌入 / 重排，解决切片脱离文档语义、文档名不参与召回的问题。卡片只作检索信号，不进入答案注入正文。
 - **生成**：文档模型 `llmModelId`（category=llm）离线逐段生成，复用辅助请求通道（思考关闭、90s 超时）；输出 JSON 五字段拼接为卡片正文，解析失败回退裸文本。默认 **off** 不生成；`shadow` 只生成落库不参与检索（评估成本 / 质量）；`on` 参与检索。配置存 kv `fangcun-kb-contextual`（enabled / mode / useInEmbedding / useInKeywordIndex / useInRerank / maxChars / maxInputTokens / batchSize）。
-- **幂等与调度**：输入指纹 `context_hash = sha256(文档名 + 标题 + 正文 + 邻块标题 + prompt 版本)`；常驻补偿任务每 30s 扫描待生成（未生成 / 失败重试 / 指纹失配）分段，单轮限量逐段请求，失败置 `context_status=2`（进程内重试上限 3 次），不阻塞处理主管线。`kb_context_stats` 命令回显配置与生成进度（总数 / 已生成 / 待生成 / 失败）。
-- **索引侧**：`context_status=1` 的分段卡随子切片写入 FTS `context` 字段（`useInKeywordIndex` 门控）；嵌入文本为「文档名 + 章节路径 + 卡片 + 子切片正文」（`useInEmbedding` 门控），卡片缺失时回退旧口径「标题 + 正文」字节级不变，余弦门槛分布不漂移。文档名恒入 FTS `doc_name` 字段（不受配置约束）。
-- **生命周期**：重新处理时指纹未变的分段继承旧卡；改名刷新 FTS `doc_name` 并因指纹失配自动重刷卡（向量侧接受异步延迟）；改名 / 移动 / 重处理 / 启停均不需要手工清理卡片。
+- **幂等与调度**：输入指纹 `context_hash = sha256(文档名 + 标题 + 正文 + 邻块标题 + prompt 版本)`；常驻补偿任务每 30s 扫描待生成（未生成 / 失败重试 / 指纹失配）分段，单轮限量逐段请求，失败置 `context_status=2`（`context_attempts` 持久化累计，上限 3 次，重启不清零），不阻塞处理主管线。`kb_context_stats` 命令回显配置与生成进度（总数 / 已生成 / 待生成 / 失败 / 待补齐 `indexDirty`）。
+- **索引侧**：索引只采用 hash 与当前输入一致的卡片——`context_status=1 ∧ context_hash == 当前指纹`（`kb::load_segment_cards` 统一重算，改名 / 重切 / prompt 升级后的旧卡自动退出索引），`doc_segments.fts_card_hash` / `doc_chunks.embed_card_hash` 记录索引当前携带的卡片。卡随子切片写入 FTS `context` 字段（`useInKeywordIndex` 门控）；嵌入文本为「文档名 + 章节路径 + 卡片 + 子切片正文」（`useInEmbedding` 门控），卡片缺失时回退旧口径「标题 + 正文」字节级不变，余弦门槛分布不漂移。文档名恒入 FTS `doc_name` 字段（不受配置约束）。
+- **索引补齐**：卡片就绪（`on` 模式）、配置子开关翻转（`index_dirty` 置脏）、手动触发后，补偿任务的补齐阶段按文档把 FTS 与向量对齐到当前卡片与配置（每轮限量文档数、每模型攒成一次向量写入；无 Embedding 模型只补 FTS；失败保持脏下一轮重试）。文档的卡片未生成完不补齐，因此每文档只发生一次；`on→off / shadow` 切换同样经补齐把卡片移出索引。
+- **生命周期**：重新处理时指纹未变的分段继承旧卡；改名刷新 FTS `doc_name` 并因指纹失配自动重刷卡（向量侧接受异步延迟），同时同步 `fts_card_hash`；切片启停走即时刷新并同步 hash；改名 / 移动 / 重处理 / 启停均不需要手工清理卡片。
 - **评测**：`cargo test retrieval_eval_from_fixtures -- --ignored --nocapture` 读取 `src-tauri/eval/retrieval/`（语料 + ground truth），按分段粒度输出 Recall@1/3/5/10、Precision@5、MRR、失败率、负例误注率（相关性红线回归）；上下文卡收益评测 = 同一 ground truth 在 off / on 两种配置下各跑一轮对比。
 
 ### 6.6 文档管理与处理记录
@@ -785,7 +787,7 @@ cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml   # 后端
 ### 12.2 测试构成
 
 - **前端**：Vitest 4.1（Node 环境），覆盖 `src/**/*.test.ts` 纯函数——过程流 reducer、上下文用量与构成、文档树、会话搜索 / 编辑 / 未读 / 列表、用量统计、自动化排程、备份格式、通知文案、终端尺寸、子代理视图、记忆、设置布局等。不引入 jsdom / Testing Library / E2E，组件行为由 GUI 验收覆盖。
-- **后端**：`src-tauri/src` 内 52 个文件含 `mod tests`，`cargo test --lib` 当前 **465 passed / 5 ignored**；`#[ignore]` 项为本机真实网络 / 外部进程协议级验收（MCP filesystem、真实网页抓取、扫描 PDF 夹具等）。数据库测试使用真实 SQLite 文件与临时目录。
+- **后端**：`src-tauri/src` 内 52 个文件含 `mod tests`，`cargo test --lib` 当前 **487 passed / 5 ignored**；`#[ignore]` 项为本机真实网络 / 外部进程协议级验收（MCP filesystem、真实网页抓取、扫描 PDF 夹具等）。数据库测试使用真实 SQLite 文件与临时目录。
 - 测试职责互补：前端验证纯函数与协议形状，后端验证存储 / 检索 / 解析 / 工具 / 进程 / 安全守卫。
 
 ### 12.3 CI

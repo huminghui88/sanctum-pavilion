@@ -2043,7 +2043,8 @@ pub async fn vision_transcribe(
 }
 
 #[cfg(test)]
-mod tests {
+// MockServer 对 crate 内其他模块的测试开放（kb.rs 的 embedding 批量请求测试复用）
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -2321,16 +2322,16 @@ mod tests {
     use std::thread;
 
     /// 最小 HTTP 假端点：按脚本顺序回复每个连接，写完即关闭（无 dev-dependency）
-    struct MockServer {
-        base_url: String,
-        requests: Arc<AtomicUsize>,
+    pub(crate) struct MockServer {
+        pub(crate) base_url: String,
+        pub(crate) requests: Arc<AtomicUsize>,
         /// 每个连接的请求体（B-08 wire 断言：system 分块与缓存断点）
         bodies: Arc<Mutex<Vec<String>>>,
         handle: Option<thread::JoinHandle<()>>,
     }
 
     impl MockServer {
-        fn new(responses: Vec<String>) -> Self {
+        pub(crate) fn new(responses: Vec<String>) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
             let address = listener.local_addr().expect("mock server address");
             listener
@@ -2430,7 +2431,7 @@ mod tests {
         )
     }
 
-    fn mock_provider(server: &MockServer) -> Value {
+    pub(crate) fn mock_provider(server: &MockServer) -> Value {
         json!({
             "id": "mock",
             "baseUrl": server.base_url,

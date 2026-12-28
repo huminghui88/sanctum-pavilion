@@ -27,12 +27,22 @@
       "relevantTitles": ["响应时效"]
     },
     {
+      "query": "差旅管理办法说了什么",
+      "kind": "文档定位（纯文档名，红线纳入文档名）",
+      "relevantTitles": ["住宿标准", "交通与审批"]
+    },
+    {
       "query": "什么是慢阻肺",
       "kind": "无关查询（红线）",
       "relevantTitles": []
     },
     {
       "query": "公司年报什么时候发布",
+      "kind": "无关查询（红线）",
+      "relevantTitles": []
+    },
+    {
+      "query": "今天天气怎么样",
       "kind": "无关查询（红线）",
       "relevantTitles": []
     }

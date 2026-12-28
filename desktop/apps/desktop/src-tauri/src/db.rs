@@ -270,8 +270,35 @@ pub(crate) fn init_schema(conn: &Connection) -> AppResult<()> {
             "ALTER TABLE doc_segments ADD COLUMN context_status INTEGER NOT NULL DEFAULT 0;\n",
         );
     }
+    // 幂等迁移：索引补齐（检索增强阶段 0）。索引只采用 hash 与当前输入一致的卡片，
+    // 用两列 hash 记录「索引当前携带的卡片」，与期望值比对即得补齐差异：
+    // - fts_card_hash：FTS 条目携带的卡片 hash（NULL = 未带）
+    // - embed_card_hash：向量嵌入时携带的卡片 hash（NULL = 旧口径「标题 + 正文」）
+    // - index_dirty：待补齐标记（卡片就绪 / 配置变更 / 手动触发时置 1，补齐成功后清）
+    // - context_attempts：卡片生成失败计数（持久化，替换进程内 map）
+    // 存量行默认值即与现状一致，不会误判脏。
+    if missing("fts_card_hash") {
+        migration.push_str("ALTER TABLE doc_segments ADD COLUMN fts_card_hash TEXT;\n");
+    }
+    if missing("index_dirty") {
+        migration.push_str(
+            "ALTER TABLE doc_segments ADD COLUMN index_dirty INTEGER NOT NULL DEFAULT 0;\n",
+        );
+    }
+    if missing("context_attempts") {
+        migration.push_str(
+            "ALTER TABLE doc_segments ADD COLUMN context_attempts INTEGER NOT NULL DEFAULT 0;\n",
+        );
+    }
     if !migration.is_empty() {
         conn.execute_batch(&migration)?;
+    }
+    let has_embed_card_hash: bool = conn
+        .prepare("SELECT COUNT(*) FROM pragma_table_info('doc_chunks') WHERE name = 'embed_card_hash'")?
+        .query_row([], |row| row.get::<_, i64>(0))?
+        > 0;
+    if !has_embed_card_hash {
+        conn.execute_batch("ALTER TABLE doc_chunks ADD COLUMN embed_card_hash TEXT;")?;
     }
     Ok(())
 }
@@ -886,5 +913,90 @@ mod usage_tests {
         // 标记防重：再次执行返回 0，条数不变
         assert_eq!(backfill_usage_events(&conn).unwrap(), 0);
         assert_eq!(kv_get(&conn, USAGE_BACKFILL_KEY).unwrap().is_some(), true);
+    }
+}
+
+#[cfg(test)]
+/// 幂等迁移：检索增强阶段 0 的索引补齐列。用「旧版 schema + 存量数据」验证
+/// 列被补上、默认值与现状一致（不误判脏）、旧数据不变、重复执行无害。
+mod migration_tests {
+    use super::*;
+
+    fn columns(conn: &Connection, table: &str) -> Vec<String> {
+        conn.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect()
+    }
+
+    #[test]
+    fn index_reconcile_columns_migrate_existing_rows_idempotently() {
+        let conn = Connection::open_in_memory().unwrap();
+        // 旧版 schema：doc_segments 无卡片四列 / 补齐三列，doc_chunks 无 segment_id / embed_card_hash
+        conn.execute_batch(
+            "CREATE TABLE doc_nodes (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL,
+               parent_id TEXT, status TEXT, created_at INTEGER NOT NULL, data TEXT NOT NULL);
+             CREATE TABLE doc_segments (id TEXT PRIMARY KEY, doc_id TEXT NOT NULL, seq INTEGER NOT NULL,
+               title TEXT NOT NULL, content TEXT NOT NULL, tokens INTEGER NOT NULL,
+               enabled INTEGER NOT NULL DEFAULT 1);
+             CREATE TABLE doc_chunks (id TEXT PRIMARY KEY, doc_id TEXT NOT NULL, seq INTEGER NOT NULL,
+               title TEXT NOT NULL, content TEXT NOT NULL, tokens INTEGER NOT NULL,
+               enabled INTEGER NOT NULL DEFAULT 1);
+             INSERT INTO doc_nodes VALUES ('d1', 'file', '旧文档.md', 'root', 'ready', 0, '{}');
+             INSERT INTO doc_segments VALUES ('s1', 'd1', 1, '旧标题', '旧正文', 10, 1);
+             INSERT INTO doc_chunks VALUES ('c1', 'd1', 1, '旧标题', '旧正文', 10, 1);",
+        )
+        .unwrap();
+
+        init_schema(&conn).unwrap();
+        for column in [
+            "context_text",
+            "context_hash",
+            "context_prompt_version",
+            "context_status",
+            "fts_card_hash",
+            "index_dirty",
+            "context_attempts",
+        ] {
+            assert!(
+                columns(&conn, "doc_segments").iter().any(|name| name == column),
+                "doc_segments 缺列 {column}"
+            );
+        }
+        for column in ["segment_id", "embed_card_hash"] {
+            assert!(
+                columns(&conn, "doc_chunks").iter().any(|name| name == column),
+                "doc_chunks 缺列 {column}"
+            );
+        }
+        // 存量行默认值即现状：未置脏、未带卡、无失败计数
+        let (dirty, attempts, fts_hash, embed_hash): (i64, i64, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT s.index_dirty, s.context_attempts, s.fts_card_hash, c.embed_card_hash
+                 FROM doc_segments s JOIN doc_chunks c ON c.doc_id = s.doc_id
+                 WHERE s.id = 's1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(dirty, 0, "存量行不得被误判为脏");
+        assert_eq!(attempts, 0);
+        assert_eq!(fts_hash, None);
+        assert_eq!(embed_hash, None);
+        // 旧数据不变
+        let (title, content): (String, String) = conn
+            .query_row("SELECT title, content FROM doc_segments WHERE id = 's1'", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((title.as_str(), content.as_str()), ("旧标题", "旧正文"));
+        // 幂等：再跑一次不报错、列不重复
+        init_schema(&conn).unwrap();
+        assert_eq!(
+            columns(&conn, "doc_segments").iter().filter(|name| *name == "index_dirty").count(),
+            1
+        );
     }
 }
