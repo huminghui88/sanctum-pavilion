@@ -103,7 +103,6 @@ export function PermissionsPanel() {
     try {
       const next = await permissionRuleDelete(deleteTarget.id)
       setRules(next)
-      toast("info", "权限规则已删除", "下一次同类操作将恢复询问。")
       setDeleteTarget(null)
     } catch (error) {
       toast("danger", "删除失败", error instanceof Error ? error.message : String(error))

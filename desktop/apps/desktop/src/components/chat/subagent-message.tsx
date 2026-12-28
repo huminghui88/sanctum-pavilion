@@ -11,26 +11,14 @@
  * 本文件导出：
  * - `SubagentMessageBlock`：会话内单行摘要（含审批卡挂载位与结果折叠块）
  * - `SubagentResultBlock`：完成 / 阶段报告的收起态回写
- * - `SubagentFollowUpInput`：续接输入（Enter 发送、Shift+Enter 换行）
  * - `SUBAGENT_STATUS_META`：状态文案与配色（多处共用）
  * - `useSubagentElapsed`：实时耗时（摘要行 / 胶囊 / 会话面板共用）
  */
 import * as React from "react"
-import {
-  Bot,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  Loader2,
-  Octagon,
-  Send,
-  Timer,
-} from "lucide-react"
+import { Bot, Check, ChevronDown, ChevronRight, Loader2, Octagon, Timer } from "lucide-react"
 import { cn } from "cn"
 import { SubagentAvatar } from "@/components/subagent-avatar"
 
-import { Button } from "@workspace/ui/components/button"
-import { useSubagentActions } from "@/components/workbench/subagent-runner"
 import { formatDuration } from "@/lib/format"
 import {
   latestSubagentReport,
@@ -103,77 +91,6 @@ export function useSubagentElapsed(meta: SubagentRunMeta): number {
   const active = meta.status === "running" || meta.status === "parked"
   const now = useNow(active)
   return elapsedOf(meta, active, now)
-}
-
-/** 续接输入（抽屉详情）：Enter 发送、Shift+Enter 换行 */
-export function SubagentFollowUpInput({
-  sessionId,
-  agentId,
-  status,
-  placeholder,
-}: {
-  sessionId: string
-  agentId: string
-  status: SubagentRunStatus
-  placeholder?: string
-}) {
-  const { sendToSubagent } = useSubagentActions()
-  const [text, setText] = React.useState("")
-  const [sending, setSending] = React.useState(false)
-  const [error, setError] = React.useState<string | null>(null)
-  const submit = async () => {
-    const value = text.trim()
-    if (!value || sending) {
-      return
-    }
-    setSending(true)
-    setError(null)
-    try {
-      await sendToSubagent(sessionId, agentId, value)
-      setText("")
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught))
-    } finally {
-      setSending(false)
-    }
-  }
-  const hint =
-    status === "running"
-      ? "追加到当前轮（下个模型步边界读到）"
-      : status === "parked"
-        ? "排入下一轮（它正在等自己的后台任务）"
-        : "带着之前的工作在后台恢复它"
-  return (
-    <div className="flex flex-col gap-1">
-      <div className="flex items-end gap-1.5">
-        <textarea
-          value={text}
-          rows={1}
-          placeholder={placeholder ?? `继续吩咐这个子代理…（${hint}）`}
-          onChange={(event) => setText(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault()
-              void submit()
-            }
-          }}
-          className="max-h-32 min-h-8 flex-1 resize-y rounded-md border border-border bg-sidebar px-2.5 py-1.5 text-body-sm leading-relaxed text-foreground outline-none transition-colors duration-(--duration-instant) ease-glass placeholder:text-subtle-foreground focus:border-input"
-        />
-        <Button
-          variant="secondary"
-          size="icon-sm"
-          aria-label="发送给子代理"
-          disabled={!text.trim() || sending}
-          onClick={() => void submit()}
-        >
-          <Send className="size-3.5" />
-        </Button>
-      </div>
-      {error ? (
-        <p className="text-caption leading-relaxed text-status-danger">{error}</p>
-      ) : null}
-    </div>
-  )
 }
 
 /**

@@ -14,6 +14,7 @@ import { Button } from "@workspace/ui/components/button"
 import { Badge } from "@workspace/ui/components/badge"
 import { CheckIcon } from "@workspace/ui/components/check-icon"
 import { Input } from "@workspace/ui/components/input"
+import { Slider } from "@workspace/ui/components/slider"
 import {
   Popover,
   PopoverContent,
@@ -227,8 +228,6 @@ function ModelList({
     provider?.models.find((model) => model.id === draftModel)?.reasoningLevels ?? []
   const levelIndex = levels.indexOf(draftLevel)
   const sliderFilled = levelIndex >= 0 && !isNoThinkLevel(draftLevel)
-  const progress =
-    sliderFilled && levels.length > 1 ? (levelIndex / (levels.length - 1)) * 100 : 0
 
   if (!provider) {
     return null
@@ -308,25 +307,23 @@ function ModelList({
           ) : (
             <>
               {/* 滑杆：已过轨道与滑块都用中性色，朱砂不参与；无思考档不填充 */}
-              <input
-                type="range"
+              <Slider
+                value={[sliderFilled ? Math.max(0, levelIndex) : 0]}
                 min={0}
                 max={levels.length - 1}
                 step={1}
-                value={Math.max(0, levelIndex)}
-                aria-label="思考强度"
-                aria-valuetext={thinkingLabel(draftLevel)}
-                onChange={(event) =>
-                  setDraftLevel(levels[Number(event.target.value)] ?? draftLevel)
+                onValueChange={([index]) =>
+                  setDraftLevel(levels[index] ?? draftLevel)
                 }
+                thumbLabel="思考强度"
+                thumbValueText={thinkingLabel(draftLevel)}
                 className={cn(
-                  "mt-2 h-1.5 w-full cursor-pointer appearance-none rounded-full outline-none",
-                  "[&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-foreground [&::-webkit-slider-thumb]:shadow-(--shadow-thumb)",
-                  "focus-visible:[&::-webkit-slider-thumb]:ring-2 focus-visible:[&::-webkit-slider-thumb]:ring-ring focus-visible:[&::-webkit-slider-thumb]:ring-offset-2 focus-visible:[&::-webkit-slider-thumb]:ring-offset-popover"
+                  "mt-2 cursor-pointer",
+                  "[&_[data-slot=slider-track]]:bg-accent-strong-hover",
+                  "[&_[data-slot=slider-range]]:bg-muted-foreground",
+                  "[&_[data-slot=slider-thumb]]:border-0 [&_[data-slot=slider-thumb]]:bg-foreground",
+                  "[&_[data-slot=slider-thumb]]:shadow-(--shadow-thumb)"
                 )}
-                style={{
-                  background: `linear-gradient(90deg, var(--muted-foreground) ${progress}%, var(--accent-strong-hover) ${progress}%)`,
-                }}
               />
               {/* 档位刻度用圆点而非满排中文标签：5–6 档时不会互相挤压 */}
               <div className="mt-1.5 flex items-center justify-between px-0.5">

@@ -121,11 +121,6 @@ export function RetrievalDebugPanel() {
     })
       .then((config) => {
         setRetrieval(config)
-        toast(
-          "success",
-          config.folderPathEnabled ? "文件夹路径检索已开启" : "文件夹路径检索已关闭",
-          "全文索引已按新口径重建"
-        )
       })
       .catch((reason: unknown) => {
         toast("danger", "切换失败", String((reason as Error).message ?? reason))
@@ -148,11 +143,6 @@ export function RetrievalDebugPanel() {
     })
       .then((config) => {
         setRetrieval(config)
-        toast(
-          "success",
-          config.metadataPhraseBonus ? "元数据短语加成已开启" : "元数据短语加成已关闭",
-          "仅影响排序（文档名 / 文件夹名整串命中），不重建索引"
-        )
       })
       .catch((reason: unknown) => {
         toast("danger", "切换失败", String((reason as Error).message ?? reason))
@@ -249,11 +239,6 @@ export function RetrievalDebugPanel() {
       setBatchResults([...collected])
     }
     setBatchRunning(false)
-    toast(
-      "success",
-      stopRef.current ? "批量检索已停止" : "批量检索完成",
-      `已完成 ${collected.length}/${cases.length} 条`
-    )
   }
 
   const exportBatch = () => {

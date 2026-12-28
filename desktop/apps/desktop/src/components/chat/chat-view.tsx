@@ -9,6 +9,8 @@ import {
   Brain,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Database,
   FileCode2,
@@ -57,6 +59,7 @@ import {
   type RewindOutcome,
 } from "@/lib/tauri"
 import { Button } from "@workspace/ui/components/button"
+import { Input } from "@workspace/ui/components/input"
 import {
   Popover,
   PopoverContent,
@@ -1064,120 +1067,205 @@ function ChangeConfirmCard({ req }: { req: ActiveConfirm }) {
 
 /** 结构化问答卡片（ask_user_question）：1-4 题，每题 2-4 选项（单选/多选），
  *  每题自动附「其他」自由输入（对标 ZCode：自由输入由客户端提供，模型不得手写）；
- *  允许部分跳过，全部未答时提交键禁用、用「全部跳过」显式落定 */
+ *  一题一步展示：单选选中即前进（最后一题只选中，必须显式点「提交」），多选显式
+ *  继续；单题也必须显式提交。答案按题累积，最后一次性回传。允许部分跳过，
+ *  全部未答时提交键禁用、用「全部跳过」显式落定。 */
 function QuestionConfirmCard({ req }: { req: ActiveConfirm }) {
   const questions = req.questions ?? []
   const [picked, setPicked] = React.useState<Record<number, string[]>>({})
   const [other, setOther] = React.useState<Record<number, string>>({})
+  const [step, setStep] = React.useState(0)
 
-  const toggle = (index: number, label: string, multi: boolean) => {
-    setPicked((current) => {
-      const list = current[index] ?? []
-      if (multi) {
-        return {
-          ...current,
-          [index]: list.includes(label) ? list.filter((item) => item !== label) : [...list, label],
-        }
-      }
-      return { ...current, [index]: list.includes(label) ? [] : [label] }
-    })
+  // 题目数量由后端校验归一化（1-4），这里只做空载荷兜底
+  if (questions.length === 0) {
+    return null
   }
-  const otherText = (index: number) => (other[index] ?? "").trim()
-  const answeredCount = questions.filter(
-    (_, index) => (picked[index]?.length ?? 0) > 0 || otherText(index) !== ""
-  ).length
 
-  const submit = () => {
+  const lastStep = questions.length - 1
+  const currentStep = Math.min(step, lastStep)
+  const question = questions[currentStep]
+
+  const otherText = (index: number) => (other[index] ?? "").trim()
+  const answered = (index: number) =>
+    (picked[index]?.length ?? 0) > 0 || otherText(index) !== ""
+  const answeredCount = questions.filter((_, index) => answered(index)).length
+
+  /** 用当前草稿组装答案并回传（题目原文 → 选中项 + 自由输入；未答题不出现在答案里） */
+  const submitWith = (
+    pickedNow: Record<number, string[]>,
+    otherNow: Record<number, string>
+  ) => {
     const answers: ConfirmAnswers = {}
-    questions.forEach((question, index) => {
-      const values = [...(picked[index] ?? [])]
-      const free = otherText(index)
+    questions.forEach((item, index) => {
+      const values = [...(pickedNow[index] ?? [])]
+      const free = (otherNow[index] ?? "").trim()
       if (free) {
         values.push(free)
       }
       if (values.length > 0) {
-        answers[question.question] = values
+        answers[item.question] = values
       }
     })
     req.onAnswer(answers)
   }
+
+  /** 换到下一题；末题不在这里提交——最后一题（含单题）必须显式点「提交」 */
+  const advance = () => {
+    if (currentStep < lastStep) {
+      setStep(currentStep + 1)
+    }
+  }
+
+  const choose = (label: string) => {
+    const list = picked[currentStep] ?? []
+    if (question.multiSelect) {
+      // 多选：只 toggle，不前进；用户点「继续 / 提交」
+      setPicked({
+        ...picked,
+        [currentStep]: list.includes(label)
+          ? list.filter((item) => item !== label)
+          : [...list, label],
+      })
+      return
+    }
+    // 单选：选中即替换（不再点选取消）；非末题自动前进，末题只选中
+    setPicked({ ...picked, [currentStep]: [label] })
+    advance()
+  }
+
+  const selected = picked[currentStep] ?? []
 
   return (
     <div className="rounded-xl border border-status-info/40 bg-status-info/8 p-3 animate-in fade-in slide-in-from-bottom-1 duration-(--duration-fast) ease-glass">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <FileQuestion className="size-4 shrink-0 text-status-info" />
         <span className="font-heading text-body-sm font-semibold text-foreground">请确认</span>
+        {questions.length > 1 ? (
+          <span className="rounded-md border border-input bg-field px-1.5 py-0.5 text-caption font-medium text-muted-foreground">
+            第 {currentStep + 1}/{questions.length} 题
+          </span>
+        ) : null}
+        <span className="ml-auto flex items-center gap-1" aria-hidden="true">
+          {questions.map((item, index) => (
+            <span
+              key={item.question}
+              className={cn(
+                "size-1.5 rounded-full transition-colors",
+                index === currentStep
+                  ? "bg-brand"
+                  : answered(index)
+                    ? "bg-muted-foreground"
+                    : "bg-accent-strong-hover"
+              )}
+            />
+          ))}
+        </span>
         <span className="text-label text-subtle-foreground">
-          {answeredCount}/{questions.length} 题已作答，未答题将按跳过处理
+          已答 {answeredCount}/{questions.length} 题
         </span>
       </div>
-      <div className="mt-2 flex max-h-[52dvh] flex-col gap-3 overflow-y-auto pr-1">
-        {questions.map((question, index) => {
-          const selected = picked[index] ?? []
-          return (
-            <div key={index} className="flex flex-col gap-1.5">
-              <div className="flex flex-wrap items-center gap-x-2">
-                <span className="rounded-md border border-input bg-field px-1.5 py-0.5 text-caption font-medium text-muted-foreground">
-                  {question.header}
+
+      <div className="mt-2 flex max-h-[52dvh] flex-col gap-1.5 overflow-y-auto pr-1">
+        <div className="flex flex-wrap items-center gap-x-2">
+          <span className="rounded-md border border-input bg-field px-1.5 py-0.5 text-caption font-medium text-muted-foreground">
+            {question.header}
+          </span>
+          <span className="text-body-sm font-medium text-foreground">{question.question}</span>
+          {question.multiSelect ? (
+            <span className="text-caption text-subtle-foreground">可多选</span>
+          ) : null}
+        </div>
+        <div className="flex flex-col gap-1">
+          {question.options.map((option) => {
+            const active = selected.includes(option.label)
+            return (
+              <button
+                key={option.label}
+                type="button"
+                onClick={() => choose(option.label)}
+                aria-pressed={active}
+                className={cn(
+                  "flex cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors duration-(--duration-instant) ease-glass",
+                  active
+                    ? "border-brand/60 bg-accent-strong"
+                    : "border-border bg-field hover:bg-accent"
+                )}
+              >
+                <span
+                  className={cn(
+                    "mt-0.5 flex size-3.5 shrink-0 items-center justify-center rounded-full border",
+                    active ? "border-brand bg-primary text-primary-foreground" : "border-input"
+                  )}
+                >
+                  {active ? <Check className="size-2.5" /> : null}
                 </span>
-                <span className="text-body-sm font-medium text-foreground">{question.question}</span>
-                {question.multiSelect ? (
-                  <span className="text-caption text-subtle-foreground">可多选</span>
-                ) : null}
-              </div>
-              <div className="flex flex-col gap-1">
-                {question.options.map((option) => {
-                  const active = selected.includes(option.label)
-                  return (
-                    <button
-                      key={option.label}
-                      type="button"
-                      onClick={() => toggle(index, option.label, Boolean(question.multiSelect))}
-                      aria-pressed={active}
-                      className={cn(
-                        "flex cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors duration-(--duration-instant) ease-glass",
-                        active
-                          ? "border-brand/60 bg-accent-strong"
-                          : "border-border bg-field hover:bg-accent"
-                      )}
-                    >
-                      <span
-                        className={cn(
-                          "mt-0.5 flex size-3.5 shrink-0 items-center justify-center rounded-full border",
-                          active ? "border-brand bg-primary text-primary-foreground" : "border-input"
-                        )}
-                      >
-                        {active ? <Check className="size-2.5" /> : null}
-                      </span>
-                      <span className="flex flex-col">
-                        <span className="text-body-sm font-medium text-foreground">{option.label}</span>
-                        {option.description ? (
-                          <span className="text-label leading-relaxed text-subtle-foreground">{option.description}</span>
-                        ) : null}
-                      </span>
-                    </button>
-                  )
-                })}
-                <input
-                  value={other[index] ?? ""}
-                  onChange={(event) => setOther((current) => ({ ...current, [index]: event.target.value }))}
-                  placeholder="其他：补充说明（可选）"
-                  className="field-surface h-8 rounded-lg px-2.5 text-body-sm text-foreground outline-none placeholder:text-subtle-foreground"
-                />
-              </div>
-            </div>
-          )
-        })}
+                <span className="flex flex-col">
+                  <span className="text-body-sm font-medium text-foreground">{option.label}</span>
+                  {option.description ? (
+                    <span className="text-label leading-relaxed text-subtle-foreground">{option.description}</span>
+                  ) : null}
+                </span>
+              </button>
+            )
+          })}
+          <Input
+            value={other[currentStep] ?? ""}
+            onChange={(event) =>
+              setOther((current) => ({ ...current, [currentStep]: event.target.value }))
+            }
+            onKeyDown={(event) => {
+              // 回车 = 继续 / 提交（中文输入法组字中的回车不触发）
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                if (currentStep < lastStep) {
+                  advance()
+                } else if (answeredCount > 0) {
+                  submitWith(picked, other)
+                }
+              }
+            }}
+            placeholder="其他：补充说明（可选）"
+            aria-label="其他补充说明"
+            className="h-8 px-2.5"
+          />
+        </div>
       </div>
-      <div className="mt-2 flex items-center gap-1.5">
-        <Button variant="default" size="xs" onClick={submit} disabled={answeredCount === 0}>
-          <Check className="size-3" />
-          提交回答
-        </Button>
+
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        {currentStep > 0 ? (
+          <Button variant="ghost" size="xs" onClick={() => setStep(currentStep - 1)}>
+            <ChevronLeft className="size-3" />
+            上一步
+          </Button>
+        ) : null}
+        {currentStep < lastStep ? (
+          <Button
+            variant="secondary"
+            size="xs"
+            onClick={() => advance()}
+          >
+            继续
+            <ChevronRight className="size-3" />
+          </Button>
+        ) : (
+          <Button
+            variant="default"
+            size="xs"
+            onClick={() => submitWith(picked, other)}
+            disabled={answeredCount === 0}
+          >
+            <Check className="size-3" />
+            提交
+          </Button>
+        )}
         <Button variant="ghost" size="xs" onClick={req.onSkip}>
           全部跳过
         </Button>
-        <span className="ml-1 text-caption text-subtle-foreground">助手会按你的选择继续；跳过不等于拒绝</span>
+        <span className="ml-1 text-caption text-subtle-foreground">
+          {currentStep < lastStep
+            ? "单选题点击即进入下一题；未答题按跳过处理"
+            : "确认后助手会按你的选择继续；跳过不等于拒绝"}
+        </span>
       </div>
     </div>
   )
@@ -1947,6 +2035,8 @@ export function ChatView({
   const [showScrollToBottom, setShowScrollToBottom] = React.useState(false)
   /** 离开会话页签前的消息流滚动位置（切回时恢复） */
   const scrollTopRef = React.useRef(0)
+  /** 上一次 scroll 事件的内容高度：区分「用户上滚」与「内容在上方增长导致的锚定位移」 */
+  const scrollHeightRef = React.useRef(0)
   /**
    * 发起新一轮时强制回到吸底态：解除「用户已上滚」标记 + 置吸底 + 立即贴底。
    * 上滚翻历史后再发消息，视图若停在旧位置会看不到本轮问答；即时滚动先定位
@@ -2234,7 +2324,7 @@ export function ChatView({
   }, [rewindTarget, rounds, session])
   React.useEffect(() => {
     const el = scrollRef.current
-    if (el && !userScrolledRef.current) {
+    if (el && stickToBottomRef.current && !userScrolledRef.current) {
       el.scrollTop = el.scrollHeight
     }
   }, [messages.length, tailContent, liveActivity])
@@ -2249,7 +2339,7 @@ export function ChatView({
       return undefined
     }
     const observer = new ResizeObserver(() => {
-      if (!userScrolledRef.current) {
+      if (stickToBottomRef.current && !userScrolledRef.current) {
         scroller.scrollTop = scroller.scrollHeight
       }
     })
@@ -2621,32 +2711,8 @@ export function ChatView({
       // 工具步骤创建即收口当前思考条目（模型步结束、进入工具执行）；
       // 后续 reasoning 再由 ensureAnswerStep 开新条目
       if (type === "step.created") {
-        const created = data as {
-          kind?: string
-          payload?: {
-            trigger?: string
-            tokensBefore?: number
-            tokensAfter?: number
-            cleared?: number
-          }
-        }
+        const created = data as { kind?: string }
         const kind = created.kind
-        if (kind === "compact") {
-          // 轮内压缩（A-04 microcompact / reactive）：用户无预期，即时 toast 提示
-          // （过程流内按压缩实际发生的步骤位置渲染分割线；此处只做即时反馈）
-          const payload = created.payload ?? {}
-          const title =
-            payload.trigger === "reactive" ? "上下文已自动压缩（超窗恢复）" : "上下文已自动压缩"
-          const detail = [
-            ...(payload.tokensBefore !== undefined && payload.tokensAfter !== undefined
-              ? [
-                  `${formatTokensCompact(payload.tokensBefore)} → ${formatTokensCompact(payload.tokensAfter)} tok`,
-                ]
-              : []),
-            ...(payload.cleared ? [`清理 ${payload.cleared} 条工具结果`] : []),
-          ].join(" · ")
-          toast("info", title, detail || undefined)
-        }
         if (kind && kind !== "thinking") {
           toolsRan = true
           closeAnswerStep("done")
@@ -2899,7 +2965,6 @@ export function ChatView({
         if (sessionId === selectedSessionIdRef.current) {
           setComposer({ plan: true })
         }
-        toast("info", "已进入计划模式", "本轮转为只读探索，模型将提交实施计划征求批准")
       }
 
       // —— 计划模式：计划被用户拒绝，本轮结束 ——
@@ -3230,27 +3295,12 @@ export function ChatView({
           summary: plan.summary,
           removedIds: plan.removedIds,
         })
-        // toast 带会话标题：压缩可能在用户切走后迟到完成（全局 toast 需要归属）
-        const ownerTitle = target
-          ? getSession(targetSessionId)?.title
-          : session?.title
-        const owner = ownerTitle ? `「${ownerTitle}」· ` : ""
-        const detail = `${owner}压缩 ${plan.rounds} 轮 · ${formatTokensCompact(plan.tokensBefore)} → ${formatTokensCompact(plan.tokensAfter)} tokens`
         if (trigger === "manual") {
-          toast("success", "上下文已压缩", detail)
           // 手动压缩 = 用户接管：重置该会话的快速回填熔断（对标 ZCode 手动不经过 breaker）
           rapidRefillsRef.current.delete(targetSessionId)
           refillToastShownRef.current.delete(targetSessionId)
-        } else {
-          const thresholdPercent = Math.round(
-            compactThresholdRatio(contextWindow, effectiveMaxOutput(targetModel)) * 100
-          )
-          toast(
-            "info",
-            plan.summary.compaction?.source === "model" ? "已自动压缩上下文" : "已自动压缩上下文（模型摘要不可用，已用回退摘要）",
-            `${detail}（阈值 ${thresholdPercent}%）`
-          )
         }
+        // 压缩结果由消息流内的分割线呈现，不再弹成功/自动压缩 toast
         // 压缩后仍逼近窗口：保留内容以大附件 / 长回复为主，已无法再压——明确告知用户
         // （否则「压缩了为什么还是 100%」无从解释；阈值口径与触发判定同源）
         const threshold = compactThresholdRatio(contextWindow, effectiveMaxOutput(targetModel))
@@ -3272,7 +3322,6 @@ export function ChatView({
       messages,
       model,
       provider,
-      session?.title,
       sessionId,
       toast,
     ]
@@ -3408,9 +3457,18 @@ export function ChatView({
   const handleScroll = () => {
     const el = scrollRef.current
     if (el) {
-      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-      if (nearBottom) {
-        // 滚回底部附近：恢复自动跟随
+      const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+      // 上滚识别：拖动原生滚动条 / 键盘 PageUp / ↑ / Home 不经过 onWheel，
+      // 只看输入事件会漏掉它们；这里比较 scrollTop 的减小量。内容在上方增长时
+      // 浏览器 scroll anchoring 也会让 scrollTop 变小，用内容高度同增排除这种位移。
+      const heightDelta = el.scrollHeight - scrollHeightRef.current
+      if (el.scrollTop < scrollTopRef.current - 4 && heightDelta <= 0) {
+        userScrolledRef.current = true
+        stickToBottomRef.current = false
+      }
+      if (distance <= 4) {
+        // 只有真正贴底才恢复自动跟随。若在距底 80px 内就恢复，上滚几像素后
+        // 下一个流式 token 又会把视图拉回底部，旧内容几乎滑不上去。
         userScrolledRef.current = false
         stickToBottomRef.current = true
       } else if (userScrolledRef.current) {
@@ -3420,11 +3478,12 @@ export function ChatView({
       // userScrolled=false 且不在底部：内容增长（含 scroll anchoring）触发的
       // scroll 事件，不改变吸底状态 —— 生成过程不会被误打断
       scrollTopRef.current = el.scrollTop
-      setShowScrollToBottom(el.scrollHeight - el.scrollTop - el.clientHeight >= 80)
+      scrollHeightRef.current = el.scrollHeight
+      setShowScrollToBottom(distance >= 80)
       // 轮次导航高亮：贴底即末轮；否则取顶部越过视口上沿 96px 的最后一轮
       if (rounds.length > 1) {
         let current: string | null = rounds[0]?.key ?? null
-        if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) {
+        if (distance < 80) {
           current = rounds[rounds.length - 1]?.key ?? current
         } else {
           const top = el.getBoundingClientRect().top
@@ -3878,14 +3937,12 @@ export function ChatView({
         if (!accepted) {
           // 轮次恰好收尾 / 已取消：原地降级为排队（对标 ZCode guide 降级）
           setQueuedInputMode(sessionId, item.id, "queue")
-          toast("info", "追加强调改为排队", "当前轮次已接近结束，将在本轮结束后作为新一轮发送")
           return
         }
         toast("success", "已追加强调", "内容将在下一个模型步之前插入本轮")
         return
       }
       enqueueInput(sessionId, item)
-      toast("info", "已加入队列", "本轮结束后自动发送")
       return
     }
     if (atParallelLimit) {
@@ -4097,23 +4154,29 @@ export function ChatView({
     removeQueuedInput(sessionId, id)
   }
 
-  /** 用户主动滚动（滚轮上滚 / 触摸 / 滚动条拖动）：离开底部后停止自动跟随 */
+  /** 用户主动滚动（滚轮上滚 / 触摸 / 滚动条拖动）：立即离开吸底，不等 scroll 事件，
+   *  避免下一个流式 token 抢先贴底。滚动条拖动 / 键盘上滚由 handleScroll 的
+   *  scrollTop 减小量兜住。 */
   const handleUserScroll = (
     event: React.WheelEvent<HTMLDivElement> | React.TouchEvent<HTMLDivElement> | React.PointerEvent<HTMLDivElement>
   ) => {
     if ("deltaY" in event) {
       if (event.deltaY < 0) {
         userScrolledRef.current = true
+        stickToBottomRef.current = false
       }
     } else if ("touches" in event) {
       userScrolledRef.current = true
+      stickToBottomRef.current = false
     } else if (event.type === "pointerdown") {
       userScrolledRef.current = true
+      stickToBottomRef.current = false
     }
   }
 
   /** 回到底部：恢复吸底并平滑滚动（滚动到位后 handleScroll 自动隐藏按钮） */
   const scrollToBottom = () => {
+    userScrolledRef.current = false
     stickToBottomRef.current = true
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" })
   }
@@ -4153,7 +4216,6 @@ export function ChatView({
       sessionId,
       round.messages.map((message) => message.id)
     )
-    toast("info", "已删除该轮对话", `共删除 ${round.messages.length} 条消息`)
   }
 
   /** 回退完成后：截断内存消息、清队列 / 过程流 / 待审批，并清理被删消息的附件 */
@@ -4170,6 +4232,8 @@ export function ChatView({
     clearSessionConfirm(sessionId)
     exitManage()
     setRewindTargetKey(null)
+    // 回退后消息已截断：恢复吸底并清掉上滚标记（否则新内容不会跟随）
+    userScrolledRef.current = false
     stickToBottomRef.current = true
     if (attachIds.length > 0) {
       // 消息行已在 session_rewind 事务内删除，附件引用计数此时才安全
@@ -4177,14 +4241,17 @@ export function ChatView({
         console.error("[sanctum] 回退后清理附件失败", error)
       })
     }
-    const parts = [`已移除 ${outcome.removedMessages} 条消息`]
-    if (outcome.restored.length > 0) {
-      parts.push(`恢复 ${outcome.restored.length} 个文件`)
+    // 消息截断/回填本身可见；只有文件恢复/删除的结果在界面外，保留这一条提示
+    if (outcome.restored.length > 0 || outcome.deleted.length > 0) {
+      const parts = [`已移除 ${outcome.removedMessages} 条消息`]
+      if (outcome.restored.length > 0) {
+        parts.push(`恢复 ${outcome.restored.length} 个文件`)
+      }
+      if (outcome.deleted.length > 0) {
+        parts.push(`删除 ${outcome.deleted.length} 个文件`)
+      }
+      toast("info", "已回退会话", parts.join("，"))
     }
-    if (outcome.deleted.length > 0) {
-      parts.push(`删除 ${outcome.deleted.length} 个文件`)
-    }
-    toast("success", "已回退会话", parts.join("，"))
   }
 
   /** B-18：打开最后一轮编辑确认（仅最新真实 user 消息；管理模式下入口不渲染） */
@@ -4204,7 +4271,7 @@ export function ChatView({
   }
 
   /** 编辑截断成功后（B-18）：截断内存历史、清理过程流 / 审批 / 队列，回填最后一轮提问 */
-  const handleEditApplied = (outcome: RewindOutcome) => {
+  const handleEditApplied = () => {
     if (!editPlan) {
       return
     }
@@ -4227,11 +4294,6 @@ export function ChatView({
     composerRef.current?.setDraft(
       plan.target.content,
       attachmentMetasFromRefs(plan.target.contextRefs)
-    )
-    toast(
-      "success",
-      "已进入编辑",
-      `已移除本轮回答共 ${outcome.removedMessages} 条消息，可修改后重新发送`
     )
   }
 
@@ -4260,11 +4322,6 @@ export function ChatView({
         messages: prefix,
         title: session.title,
       })
-      toast(
-        "success",
-        "已创建分支会话",
-        "原会话保持不变；分叉前的历史不携带文件检查点，项目工作区仍共享。"
-      )
     } catch (error) {
       toast(
         "danger",
@@ -4566,7 +4623,6 @@ export function ChatView({
       .filter((round) => selectedRounds.has(round.key))
       .flatMap((round) => round.messages.map((message) => message.id))
     deleteMessages(sessionId, ids)
-    toast("success", "已删除所选对话", `共删除 ${selectedRounds.size} 轮 / ${ids.length} 条消息`)
     exitManage()
   }
 

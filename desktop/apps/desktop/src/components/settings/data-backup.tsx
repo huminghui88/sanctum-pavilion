@@ -122,7 +122,6 @@ export function DataBackupSection() {
     try {
       setOverview(await backupCreate())
       setBackupFailed(false)
-      toast("success", "已创建快照", "可在列表中导出或恢复。")
     } catch (error) {
       toast("danger", "创建快照失败", String((error as Error).message ?? error))
     } finally {
@@ -151,7 +150,6 @@ export function DataBackupSection() {
       setOverview(await backupDelete(entry.name))
       setBackupFailed(false)
       setConfirm(null)
-      toast("info", "快照已删除", "该文件已从数据备份目录移除。")
     } catch (error) {
       toast("danger", "删除失败", String((error as Error).message ?? error))
     } finally {
@@ -179,7 +177,6 @@ export function DataBackupSection() {
       await configAuditClear()
       setAuditEntries([])
       setClearConfirm(false)
-      toast("info", "配置变更记录已清空", "仅清除记录，不影响配置本身。")
     } catch (error) {
       toast("danger", "清空失败", String((error as Error).message ?? error))
     } finally {
@@ -590,17 +587,24 @@ export function DataBackupSection() {
         </DialogContent>
       </Dialog>
 
-      {restoring && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-scrim">
-          <div className="flex flex-col items-center gap-3 rounded-xl border border-border bg-popover px-8 py-6 text-center shadow-lg">
-            <Loader2 className="size-6 animate-spin text-brand" />
-            <p className="text-body-sm font-bold text-foreground">正在恢复数据库…</p>
-            <p className="max-w-[18rem] text-body-xs leading-relaxed text-subtle-foreground">
-              正在准备快照并重启应用，完成后数据将回到快照时刻。请勿关闭窗口。
-            </p>
-          </div>
-        </div>
-      )}
+      {/* 恢复期间不可关闭；z-60 压在快照弹窗之上（两者都在 Portal 里） */}
+      <Dialog open={restoring}>
+        <DialogContent
+          showCloseButton={false}
+          aria-describedby={undefined}
+          onEscapeKeyDown={(event) => event.preventDefault()}
+          onInteractOutside={(event) => event.preventDefault()}
+          className="z-60 w-[min(22rem,calc(100vw-2rem))] items-center gap-3 rounded-xl px-8 py-6 text-center"
+        >
+          <Loader2 className="size-6 animate-spin text-brand" />
+          <DialogTitle className="font-sans text-body-sm font-bold">
+            正在恢复数据库…
+          </DialogTitle>
+          <p className="max-w-[18rem] text-body-xs leading-relaxed text-subtle-foreground">
+            正在准备快照并重启应用，完成后数据将回到快照时刻。请勿关闭窗口。
+          </p>
+        </DialogContent>
+      </Dialog>
     </>
   )
 }

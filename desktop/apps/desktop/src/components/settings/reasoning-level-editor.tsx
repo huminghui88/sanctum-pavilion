@@ -17,6 +17,7 @@ import { GripVertical, Plus, X } from "lucide-react";
 import { cn } from "cn";
 
 import { moveReasoningLevel } from "@/lib/model-reasoning";
+import { Input } from "@workspace/ui/components/input";
 
 /**
  * 推理等级编辑器（对标 ZCode `ProviderModelReasoningLevelEditor`）：
@@ -138,7 +139,8 @@ export function ReasoningLevelEditor({
         </DndContext>
 
         {editingIndex === values.length ? (
-          <input
+          <Input
+            variant="plain"
             autoFocus
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
@@ -155,7 +157,7 @@ export function ReasoningLevelEditor({
             }}
             placeholder="参数值"
             aria-label="新增推理等级"
-            className="h-8 w-24 rounded-lg border border-input bg-field px-2 text-body-sm text-foreground outline-none placeholder:text-subtle-foreground"
+            className="h-8 w-24 border-input bg-field px-2"
           />
         ) : (
           <button
@@ -254,7 +256,8 @@ function SortableLevelChip({
       </button>
 
       {editing ? (
-        <input
+        <Input
+          variant="plain"
           autoFocus
           value={editingValue}
           onChange={(event) => onEditingValueChange(event.target.value)}
@@ -270,7 +273,7 @@ function SortableLevelChip({
             }
           }}
           aria-label={`修改档位 ${value} 的参数值`}
-          className="h-6 w-20 rounded-sm border border-input bg-field px-1 text-body-sm text-foreground outline-none"
+          className="h-6 w-20 rounded-sm border-input bg-field px-1"
         />
       ) : (
         <button

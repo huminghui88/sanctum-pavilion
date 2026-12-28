@@ -34,7 +34,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@workspace/ui/components/tooltip"
-import { useToast } from "@/components/toast"
 import { useWorkbench } from "@/lib/store"
 import { formatRelativeTime } from "@/lib/format"
 import {
@@ -60,7 +59,6 @@ function SessionRow({ session }: { session: Session }) {
     markSessionUnread,
     markSessionRead,
   } = useWorkbench()
-  const { toast } = useToast()
   const [menuOpen, setMenuOpen] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [renameOpen, setRenameOpen] = useState(false)
@@ -85,37 +83,24 @@ function SessionRow({ session }: { session: Session }) {
 
   const remove = () => {
     deleteSession(session.id)
-    toast("info", "任务已删除", `「${session.title}」已从任务列表移除`)
   }
 
   const togglePin = () =>
     run(() => {
-      const next = !session.pinned
-      pinSession(session.id, next)
-      toast("info", next ? "已置顶任务" : "已取消置顶", `「${session.title}」`)
+      pinSession(session.id, !session.pinned)
     })
 
   const toggleArchive = () =>
     run(() => {
-      const next = !session.archived
-      archiveSession(session.id, next)
-      toast(
-        "info",
-        next ? "任务已归档" : "已取消归档",
-        next
-          ? `可在侧栏「已归档」中查看「${session.title}」`
-          : `「${session.title}」已回到任务列表`
-      )
+      archiveSession(session.id, !session.archived)
     })
 
   const toggleUnread = () =>
     run(() => {
       if (session.unreadAt !== undefined) {
         markSessionRead(session.id)
-        toast("info", "已标记为已读", `「${session.title}」`)
       } else {
         markSessionUnread(session.id)
-        toast("info", "已标记为未读", `「${session.title}」`)
       }
     })
 

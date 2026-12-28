@@ -218,11 +218,6 @@ export function AutomationsPanel() {
       return
     }
     if (!enabled) {
-      toast(
-        "info",
-        `已停用「${automation.name}」`,
-        "后续触发立即停止；正在执行的运行不受影响"
-      )
       return
     }
     if (!updated.enabled) {
@@ -235,13 +230,6 @@ export function AutomationsPanel() {
       )
       return
     }
-    toast(
-      "info",
-      `已启用「${automation.name}」`,
-      updated.nextRunAt
-        ? `下次运行：${formatNextRun(updated.nextRunAt)}`
-        : "已启用，但当前没有可触发的下一次运行"
-    )
   }
 
   const run = (automation: Automation) => {
@@ -309,15 +297,6 @@ export function AutomationsPanel() {
       }
       return
     }
-    toast(
-      "success",
-      current ? "定时任务已更新" : "定时任务已创建",
-      saved.enabled && saved.nextRunAt
-        ? `下次运行：${formatNextRun(saved.nextRunAt)}`
-        : saved.enabled
-          ? "已启用，等待下一次计划"
-          : "已停用，不会自动触发"
-    )
     closeEditor()
   }
 
@@ -341,7 +320,6 @@ export function AutomationsPanel() {
       }
       onConfirm={() => {
         deleteAutomation(deleteTarget.id)
-        toast("info", "定时任务已删除", `「${deleteTarget.name}」不再触发`)
         if (historyId === deleteTarget.id) {
           setHistoryId(null)
         }

@@ -18,7 +18,6 @@ import { ProjectDialog, type ProjectDialogState } from "./project-dialog"
 import { SessionSearchDialog } from "./session-search-dialog"
 import { Sidebar } from "./sidebar"
 import { SettingsPage } from "@/components/settings/settings-page"
-import { useToast } from "@/components/toast"
 import { loadComposerPrefs, NARROW_QUERY, useWorkbench } from "@/lib/store"
 import {
   CLOSE_REQUESTED_EVENT,
@@ -33,7 +32,6 @@ import type { Project } from "@/lib/types"
 /** 工作台：主页（问候语 + Composer）/ 会话详情页（真实收发）/ 设置页（覆盖层） */
 export function Workbench() {
   const {
-    projects,
     sessions,
     providers,
     composer,
@@ -51,7 +49,6 @@ export function Workbench() {
     requestNewTask,
     requestFilesDrawer,
   } = useWorkbench()
-  const { toast } = useToast()
   /** 设置页开关直接取 store 的分区请求：侧栏入口与弹层直达共用一条路径 */
   const settingsOpen = settingsSection !== null
   /** 视口是否处于窄窗口（折叠态本身收敛到 store：顶栏折叠钮 / Ctrl+B / 窄窗自动折叠共用） */
@@ -174,13 +171,10 @@ export function Workbench() {
   }, [narrow, sidebarCollapsed, setSidebarCollapsed])
 
   /** 开启草稿会话：不落库，项目带入 composer，发送时才创建任务 */
-  const startDraft = (projectId: string | null, projectName?: string) => {
+  const startDraft = (projectId: string | null) => {
     setComposer({ projectId })
     selectSession(null)
     composerRef.current?.startDraft()
-    if (projectName) {
-      toast("info", `已带入项目「${projectName}」`, "发送第一条消息后任务才会创建")
-    }
   }
 
   /** 消费顶栏「新建任务」请求：复用 startDraft 链路（初始渲染跳过，避免启动即抢焦点） */
@@ -539,11 +533,7 @@ export function Workbench() {
 
   const sidebarProps = {
     onNewTask: () => startDraft(null),
-    onNewSession: (projectId: string) =>
-      startDraft(
-        projectId,
-        projects.find((project) => project.id === projectId)?.name
-      ),
+    onNewSession: (projectId: string) => startDraft(projectId),
     onEditProject: (projectId: string) =>
       setProjectDialog({ type: "edit", projectId }),
     onCreateProject: () => setProjectDialog({ type: "create" }),

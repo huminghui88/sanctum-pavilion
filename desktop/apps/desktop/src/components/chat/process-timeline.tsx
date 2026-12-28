@@ -569,10 +569,10 @@ function SpinHalo() {
   )
 }
 
-/** 行式步骤种类：统一「默认收起一行、展开限高内滚」的折叠交互，其余仍为卡片 */
+/** 行式步骤种类：思考 / 说明与工具类步骤统一「默认收起一行、展开限高内滚」的折叠交互 */
 const INLINE_KINDS: readonly StepKind[] = ["thinking", "skill", "tool_call", "retry"]
 
-/** 单个步骤卡：思考 / 技能调用 / 工具调用走行式折叠（对标 ZCode 轻量条目），其余为卡片 */
+/** 单个步骤卡：思考 / 说明 / 技能调用 / 工具调用走行式折叠（对标 ZCode 轻量条目），其余为卡片 */
 const StepCard = React.memo(function StepCard({
   step,
   last,
@@ -582,10 +582,6 @@ const StepCard = React.memo(function StepCard({
   last: boolean
   onOpenFile?: (path: string) => void
 }) {
-  // 说明（answer.retract 折回的模型中间叙述）:连续读物,不折叠、直接以正文展示
-  if (step.kind === "thinking" && step.title === "说明") {
-    return <NarrationText step={step} onOpenFile={onOpenFile} />
-  }
   // 运行中追加（B-04 guide）：按注入时刻嵌在工作过程里，直接展示原文
   if (step.kind === "steer") {
     return <SteerNote step={step} last={last} />
@@ -643,38 +639,6 @@ function StepCardInner({
 }
 
 /**
- * 说明条目（工具循环里模型步折回的中间叙述）：与思考不同，这是给用户读的
- * 连续文本——不以折叠展示，也不挂圆点，保证「我接下来要做什么」这类叙述的
- * 阅读连贯。左侧细线 + 「说明」小标把它与回复正文区分开（B-07 反馈收口：
- * 没有标题时与正文肉眼难辨，用户误以为处理叙述混进了正文输出）。
- */
-function NarrationText({
-  step,
-  onOpenFile,
-}: {
-  step: ProcessStep
-  onOpenFile?: (path: string) => void
-}) {
-  const running = step.status === "streaming" || step.status === "created"
-  const text = cleanStepText(step.text, running)
-  if (!text) {
-    return running ? (
-      <span className="px-1 text-caption text-subtle-foreground">说明撰写中…</span>
-    ) : null
-  }
-  return (
-    <div className="flex animate-in min-w-0 flex-col gap-0.5 border-l-2 border-input/50 py-0.5 pl-2.5 text-body-sm leading-relaxed text-muted-foreground duration-(--duration-fast) ease-glass fade-in slide-in-from-bottom-1">
-      <span className="text-caption font-medium text-subtle-foreground">说明</span>
-      <span className="whitespace-pre-wrap">
-        {/* 叙述里的 Markdown 链接 / 文件引用可点击预览，其余排版保持纯文本 */}
-        <MdLinkText text={text} onOpenFile={onOpenFile} />
-        {running ? <StreamCursor /> : null}
-      </span>
-    </div>
-  )
-}
-
-/**
  * 用户追加条目（B-04 guide）：用户在工作过程中途补充的要求，按注入时刻
  * 出现在时间线对应位置；语气上区别于模型叙述，用品牌色 + 虚线块直接展示原文。
  */
@@ -706,9 +670,15 @@ function SteerNote({ step, last }: { step: ProcessStep; last: boolean }) {
   )
 }
 
-/** 行式标签：运行中 / 完成 / 失败三态文案（思考走专属措辞，其余用步骤标题） */
+/** 行式标签：运行中 / 完成 / 失败三态文案（思考与说明走专属措辞，其余用步骤标题） */
 function inlineLabel(step: ProcessStep, running: boolean): string {
   if (step.kind === "thinking") {
+    // answer.retract 折回的中间叙述沿用 thinking 步骤，但文案独立
+    if (step.title === "说明") {
+      if (running) return "说明撰写中"
+      if (step.status === "failed") return "说明中断"
+      return "说明"
+    }
     if (running) return "思考中"
     if (step.status === "failed") return "思考失败"
     return "思考过程"
@@ -723,7 +693,15 @@ function inlineLabel(step: ProcessStep, running: boolean): string {
   return step.title
 }
 
-/** 行式展开正文：思考 / 技能 / 工具调用均为限高内滚正文 + 可点的参数 chip */
+/** 行式条目的无障碍名称：说明与思考共用 thinking 类型，按 title 区分 */
+function inlineAriaLabel(step: ProcessStep): string {
+  if (step.kind === "thinking" && step.title === "说明") {
+    return "说明"
+  }
+  return STEP_KIND_LABEL[step.kind]
+}
+
+/** 行式展开正文：思考 / 说明 / 技能 / 工具调用均为限高内滚正文 + 可点的参数 chip */
 function InlineStepBody({
   step,
   streaming,
@@ -737,7 +715,9 @@ function InlineStepBody({
     const text = cleanStepText(step.text, streaming)
     if (!text) {
       return streaming ? (
-        <span className="mt-1 text-caption text-subtle-foreground">思考中…</span>
+        <span className="mt-1 text-caption text-subtle-foreground">
+          {step.title === "说明" ? "说明撰写中…" : "思考中…"}
+        </span>
       ) : null
     }
     return (
@@ -799,9 +779,9 @@ function InlineStepBody({
 }
 
 /**
- * 行式步骤卡（思考 / 技能调用 / 工具调用共用，对标 ZCode 轻量条目）：
+ * 行式步骤卡（思考 / 说明 / 技能调用 / 工具调用共用，对标 ZCode 轻量条目）：
  * 工作中与完成后都默认收起为「标题 + 用时 + 箭头」一行，点击展开限高内滚
- * 正文——技能 SKILL.md 原文、工具长输出都不再把条目无限撑高。
+ * 正文——中间叙述、技能 SKILL.md 原文、工具长输出都不再把条目无限撑高。
  */
 function InlineStepCard({
   step,
@@ -840,7 +820,7 @@ function InlineStepCard({
           type="button"
           onClick={() => setOpen((current) => !current)}
           aria-expanded={open}
-          aria-label={`${open ? "收起" : "展开"}${STEP_KIND_LABEL[step.kind]}`}
+          aria-label={`${open ? "收起" : "展开"}${inlineAriaLabel(step)}`}
           className="flex w-full cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1 py-0.5 text-left transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
         >
           <span
@@ -852,7 +832,9 @@ function InlineStepCard({
           >
             {inlineLabel(step, running)}
           </span>
-          {!running && step.kind !== "retry" ? (
+          {!running &&
+          step.kind !== "retry" &&
+          !(step.kind === "thinking" && step.title === "说明") ? (
             <span className="shrink-0 text-caption text-subtle-foreground tabular-nums">
               {formatDuration(step.durationMs)}
             </span>
@@ -1200,8 +1182,8 @@ function BlockHeader({
 /**
  * 工作过程块：把一段工作流的全部步骤按真实顺序渲染，内联在本轮助手消息中。
  * - 收起态只有「工作中 X / 工作完成 X」一行（对标 ZCode 的收起样式），点击展开回看；
- * - 展开态：说明（模型中间叙述）直接以正文平铺；思考 / 技能 / 工具调用内联为
- *   行式条目（默认收起、展开限高内滚）；连续查阅 / 命令 / 写入聚合成组行
+ * - 展开态：说明（模型中间叙述）与思考 / 技能 / 工具调用一样内联为行式条目
+ *   （默认收起、展开限高内滚）；连续查阅 / 命令 / 写入聚合成组行
  *   （写入组头显示文件数与增删行数）；任务清单 / 检查保留卡片；
  * - live 时运行中的分组强制展开、标题走秒计时。
  */

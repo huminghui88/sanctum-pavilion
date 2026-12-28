@@ -146,8 +146,6 @@ export function MemoryPanel() {
       setDraft("")
       if (outcome.duplicate) {
         toast("info", "已有相同记忆", "没有重复保存")
-      } else {
-        toast("success", "已添加记忆", "下一轮起自动注入（总开关开启时）")
       }
       setSnapshot(await load())
     } catch (error) {
@@ -180,7 +178,6 @@ export function MemoryPanel() {
     try {
       await memoryClear()
       setClearOpen(false)
-      toast("success", "已清空记忆", "开关设置保持不变")
       setSnapshot(await load())
     } catch (error) {
       toast("danger", "清空记忆失败", String((error as Error).message ?? error))

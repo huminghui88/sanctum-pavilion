@@ -1,7 +1,6 @@
 import { useState } from "react"
 import { AlertTriangle, BookOpen, FolderOpen, Pencil, Plus, Trash2 } from "lucide-react"
 
-import { useToast } from "@/components/toast"
 import { PopoverSelect, type PopoverSelectOption } from "@/components/popover-select"
 import { Badge } from "@workspace/ui/components/badge"
 import {
@@ -50,7 +49,6 @@ const CONTEXT_MODE_OPTIONS: PopoverSelectOption<string>[] = [
  * 文档与知识库是多对多：同一文档可被多个知识库关联；删除知识库不会删除文档。
  */
 export function KnowledgeBasesPanel() {
-  const { toast } = useToast()
   const [bases, setBases] = useKnowledgeBases()
   const [nodes] = useDocNodes()
   const [policies] = useRecallPolicies()
@@ -75,14 +73,6 @@ export function KnowledgeBasesPanel() {
     setBases((current) =>
       current.map((item) => (item.id === base.id ? { ...item, recallPolicyId: policyId } : item))
     )
-    const policy = policies.find((item) => item.id === policyId)
-    toast(
-      "success",
-      policy ? "召回策略已绑定" : "已解除绑定",
-      policy
-        ? `知识库「${base.name}」检索时将使用「${policy.name}」`
-        : `知识库「${base.name}」暂未绑定召回策略`
-    )
   }
 
   const bindContextMode = (base: KnowledgeBase, mode: ContextMode | null) => {
@@ -100,13 +90,6 @@ export function KnowledgeBasesPanel() {
         return next
       })
     )
-    toast(
-      "success",
-      "索引增强模式已保存",
-      mode
-        ? `知识库「${base.name}」的索引增强将使用「${CONTEXT_MODE_LABELS[mode]}」`
-        : `知识库「${base.name}」的索引增强跟随全局设置`
-    )
   }
 
   const saveLinks = (base: KnowledgeBase, selection: TreeSelection) => {
@@ -115,23 +98,10 @@ export function KnowledgeBasesPanel() {
       current.map((item) => (item.id === base.id ? { ...item, ...links } : item))
     )
     setPickerBase(null)
-    toast(
-      "success",
-      "关联文档已保存",
-      `知识库「${base.name}」现包含 ${docsInBase({ ...base, ...links }, nodes).length} 个文档`
-    )
   }
 
   const remove = (base: KnowledgeBase) => {
-    const count = docCountOf(base)
     setBases((current) => current.filter((item) => item.id !== base.id))
-    toast(
-      "info",
-      "知识库已删除",
-      count > 0
-        ? `「${base.name}」已删除，其关联的 ${count} 个文档仍保留在知识文档中`
-        : `「${base.name}」已删除`
-    )
   }
 
   return (
@@ -308,14 +278,12 @@ export function KnowledgeBasesPanel() {
                 createdAt: nowStamp(),
               }
               setBases((current) => [...current, created])
-              toast("success", "知识库已创建", `「${name}」已创建，请关联文档并绑定召回策略`)
             } else {
               setBases((current) =>
                 current.map((item) =>
                   item.id === dialog.base.id ? { ...item, name, desc } : item
                 )
               )
-              toast("success", "知识库已保存", `「${name}」的信息已更新`)
             }
             setDialog(null)
           }}

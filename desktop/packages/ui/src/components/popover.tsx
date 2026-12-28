@@ -52,7 +52,9 @@ function PopoverContent({
         className={cn(
           "surface-overlay z-50 flex w-72 flex-col rounded-xl p-1.5 text-body-sm text-foreground outline-none",
           // Radix 定位变量：弹层高度永远不超过当前放置侧的可用空间，超限整层滚动
-          "max-h-[var(--radix-popover-content-available-height,85dvh)] overflow-y-auto",
+          // overflow-x-hidden：overflow-y 非 visible 时 x 轴会计算成 auto，
+          // 内容一旦超宽就冒出横向滚动条（长文案/长路径），这里直接裁掉
+          "max-h-[var(--radix-popover-content-available-height,85dvh)] overflow-y-auto overflow-x-hidden",
           "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=top]:slide-in-from-bottom-2 duration-(--duration-enter) ease-glass",
           "[&::-webkit-scrollbar]:w-1.5",
           className

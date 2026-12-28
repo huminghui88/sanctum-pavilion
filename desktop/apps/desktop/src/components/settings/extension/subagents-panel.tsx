@@ -266,7 +266,6 @@ export function SubagentsPanel() {
         agents: settings.agents.filter((item) => item.id !== deleteTarget.id),
         models,
       })
-      toast("success", "已删除子代理", deleteTarget.name)
       closeEditor()
     } catch (error) {
       toast(

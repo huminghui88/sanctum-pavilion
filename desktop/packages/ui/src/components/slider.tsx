@@ -8,8 +8,15 @@ function Slider({
   value,
   min = 0,
   max = 100,
+  thumbLabel,
+  thumbValueText,
   ...props
-}: React.ComponentProps<typeof SliderPrimitive.Root>) {
+}: React.ComponentProps<typeof SliderPrimitive.Root> & {
+  /** 滑块的可访问名。Radix 不会把 aria-label 透传到 Thumb，故单列 */
+  thumbLabel?: string
+  /** 读屏播报的当前值文案（如「高」而不是 2） */
+  thumbValueText?: string
+}) {
   const _values = React.useMemo(
     () =>
       Array.isArray(value)
@@ -50,6 +57,8 @@ function Slider({
         <SliderPrimitive.Thumb
           data-slot="slider-thumb"
           key={index}
+          aria-label={thumbLabel}
+          aria-valuetext={thumbValueText}
           className="block size-4 shrink-0 rounded-full border border-brand bg-background shadow-sm ring-ring/50 transition-[color,box-shadow] hover:ring-4 focus-visible:ring-4 focus-visible:outline-hidden disabled:pointer-events-none disabled:opacity-50"
         />
       ))}

@@ -159,11 +159,7 @@ export function IndexEnhancePanel() {
   }, [])
 
   const apply = React.useCallback(
-    async (
-      patch: Partial<ContextualConfig>,
-      key: string,
-      successTitle: string
-    ): Promise<boolean> => {
+    async (patch: Partial<ContextualConfig>, key: string): Promise<boolean> => {
       const current = stats
       if (!current) {
         return false
@@ -172,7 +168,6 @@ export function IndexEnhancePanel() {
       try {
         const next = { ...current.config, ...patch }
         setStats(normalizeContextStats(await kbContextConfigure(next)))
-        toast("success", successTitle)
         return true
       } catch (error) {
         toast("danger", "配置保存失败", String((error as Error).message ?? error))
@@ -190,7 +185,7 @@ export function IndexEnhancePanel() {
         return
       }
       if (mode !== "on") {
-        await apply({ mode }, "mode", `索引增强已切换为「${CONTEXT_MODE_LABELS[mode]}」`)
+        await apply({ mode }, "mode")
         return
       }
       setBusy("mode")
@@ -320,11 +315,7 @@ export function IndexEnhancePanel() {
             disabled={!modeOn || busy === "keyword"}
             aria-label="卡片参与全文索引"
             onCheckedChange={(checked) =>
-              void apply(
-                { useInKeywordIndex: checked },
-                "keyword",
-                checked ? "卡片将写入全文索引" : "卡片已退出全文索引"
-              )
+              void apply({ useInKeywordIndex: checked }, "keyword")
             }
           />
         </SettingRow>
@@ -337,11 +328,7 @@ export function IndexEnhancePanel() {
             disabled={!modeOn || busy === "embedding"}
             aria-label="卡片参与向量嵌入"
             onCheckedChange={(checked) =>
-              void apply(
-                { useInEmbedding: checked },
-                "embedding",
-                checked ? "嵌入将携带上下文卡" : "嵌入回退为「标题 + 正文」"
-              )
+              void apply({ useInEmbedding: checked }, "embedding")
             }
           />
         </SettingRow>
@@ -354,7 +341,7 @@ export function IndexEnhancePanel() {
             disabled={!modeOn || busy === "rerank"}
             aria-label="卡片参与重排送审"
             onCheckedChange={(checked) =>
-              void apply({ useInRerank: checked }, "rerank", "重排送审口径已更新")
+              void apply({ useInRerank: checked }, "rerank")
             }
           />
         </SettingRow>
@@ -367,11 +354,7 @@ export function IndexEnhancePanel() {
             disabled={config.mode === "off" || busy === "batch"}
             aria-label="同文档多分段合批生成"
             onCheckedChange={(checked) =>
-              void apply(
-                { useBatchGeneration: checked },
-                "batch",
-                checked ? "后续生成按文档合批" : "后续生成恢复逐段请求"
-              )
+              void apply({ useBatchGeneration: checked }, "batch")
             }
           />
         </SettingRow>
@@ -419,11 +402,7 @@ export function IndexEnhancePanel() {
             size="sm"
             disabled={busy !== null}
             onClick={() =>
-              void apply(
-                { paused: !config.paused },
-                "pause",
-                config.paused ? "回填已继续" : "回填已暂停"
-              )
+              void apply({ paused: !config.paused }, "pause")
             }
           >
             {config.paused ? <Play className="size-4" /> : <Pause className="size-4" />}
@@ -573,7 +552,7 @@ export function IndexEnhancePanel() {
                   value={String(config.maxChars)}
                   options={MAX_CHARS_SELECT}
                   onChange={(value) =>
-                    void apply({ maxChars: Number(value) }, "maxChars", "卡片字数上限已保存")
+                    void apply({ maxChars: Number(value) }, "maxChars")
                   }
                   className="w-full"
                   triggerClassName="w-full"
@@ -585,11 +564,7 @@ export function IndexEnhancePanel() {
                   value={String(config.maxInputTokens)}
                   options={MAX_INPUT_TOKENS_SELECT}
                   onChange={(value) =>
-                    void apply(
-                      { maxInputTokens: Number(value) },
-                      "maxInputTokens",
-                      "输入预算已保存"
-                    )
+                    void apply({ maxInputTokens: Number(value) }, "maxInputTokens")
                   }
                   className="w-full"
                   triggerClassName="w-full"
@@ -601,7 +576,7 @@ export function IndexEnhancePanel() {
                   value={String(config.batchSize)}
                   options={BATCH_SIZE_SELECT}
                   onChange={(value) =>
-                    void apply({ batchSize: Number(value) }, "batchSize", "单轮批量已保存")
+                    void apply({ batchSize: Number(value) }, "batchSize")
                   }
                   className="w-full"
                   triggerClassName="w-full"
@@ -631,7 +606,7 @@ export function IndexEnhancePanel() {
           onConfirm={() => {
             const preview = pendingMode
             setPendingMode(null)
-            void apply({ mode: "on" }, "mode", "索引增强已启用").then((ok) => {
+            void apply({ mode: "on" }, "mode").then((ok) => {
               if (ok && preview.reembedChunks > 0) {
                 toast(
                   "info",

@@ -25,9 +25,9 @@ const buttonVariants = cva(
         /** 正文里的弱化链接：不抢视觉 */
         "link-subtle":
           "text-muted-foreground underline-offset-2 hover:text-foreground hover:underline",
-        /** 弹层里的菜单项 */
+        /** 弹层里的菜单项：允许多行说明（基础样式的 nowrap 会让长文案撑出横向滚动条） */
         "menu-item":
-          "min-h-8 w-full justify-start gap-2.5 rounded-md px-2.5 py-1.5 text-left font-normal text-muted-foreground hover:bg-accent hover:text-foreground aria-expanded:bg-accent aria-expanded:text-foreground",
+          "min-h-8 w-full justify-start gap-2.5 rounded-md px-2.5 py-1.5 text-left font-normal whitespace-normal text-muted-foreground hover:bg-accent hover:text-foreground aria-expanded:bg-accent aria-expanded:text-foreground",
         /** 整行可点击项：列表行、树节点、选择卡 */
         row: "w-full justify-start gap-2 rounded-md px-2 py-1.5 text-left font-normal text-foreground hover:bg-accent aria-pressed:bg-accent-strong",
         /**

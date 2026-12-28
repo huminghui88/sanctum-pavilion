@@ -943,7 +943,6 @@ export const Composer = React.forwardRef<ComposerHandle, {
         ),
         autoStart: true,
       })
-      toast("success", "任务已创建", "已进入会话，模型可在输入框下方随时切换")
     }
     setValue("")
     setTrigger(null)

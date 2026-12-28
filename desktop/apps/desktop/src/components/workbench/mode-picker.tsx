@@ -14,6 +14,7 @@ import {
 } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
+import { Checkbox } from "@workspace/ui/components/checkbox"
 import { CheckIcon } from "@workspace/ui/components/check-icon"
 import {
   Dialog,
@@ -246,12 +247,12 @@ function FullAccessDialog({
           </p>
 
           <label className="flex cursor-pointer items-center gap-2.5 text-body-sm text-foreground select-none">
-            {/* 原生复选框 + 强调色：勾选态沿用系统控件，键盘与读屏天然可用 */}
-            <input
-              type="checkbox"
+            {/* 勾选框用中性实底（Checkbox 默认），朱砂只留给「确认启用」主操作 */}
+            <Checkbox
               checked={acknowledged}
-              onChange={(event) => setAcknowledged(event.target.checked)}
-              className="size-4 shrink-0 cursor-pointer accent-foreground"
+              // Radix 的 CheckedState 还包含 indeterminate，这里只认「已勾选」
+              onCheckedChange={(checked) => setAcknowledged(checked === true)}
+              className="shrink-0 cursor-pointer"
             />
             我已了解风险，并对自己的数据安全负责。
           </label>

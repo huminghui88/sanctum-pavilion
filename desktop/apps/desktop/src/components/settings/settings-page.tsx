@@ -86,6 +86,7 @@ import {
 import { Input } from "@workspace/ui/components/input"
 import { Popover, PopoverContent, PopoverItem, PopoverTrigger } from "@workspace/ui/components/popover"
 import { Switch } from "@workspace/ui/components/switch"
+import { Textarea } from "@workspace/ui/components/textarea"
 import { fetchRemoteModels, testModelConnection } from "@/lib/model-service"
 import type { RemoteModel } from "@/lib/model-service"
 import {
@@ -586,17 +587,24 @@ function GeneralPanel() {
 
       <DataBackupSection />
 
-      {migrating && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-scrim">
-          <div className="flex flex-col items-center gap-3 rounded-xl border border-border bg-popover px-8 py-6 text-center shadow-lg">
-            <Loader2 className="size-6 animate-spin text-brand" />
-            <p className="text-body-sm font-bold text-foreground">正在迁移数据…</p>
-            <p className="max-w-[18rem] text-body-xs leading-relaxed text-subtle-foreground">
-              稳定数据正在复制到新位置，完成后应用会自动重启。请勿关闭窗口。
-            </p>
-          </div>
-        </div>
-      )}
+      {/* 迁移期间不可关闭：受控 open 且不接 onOpenChange，Esc / 点遮罩都拦下 */}
+      <Dialog open={migrating}>
+        <DialogContent
+          showCloseButton={false}
+          aria-describedby={undefined}
+          onEscapeKeyDown={(event) => event.preventDefault()}
+          onInteractOutside={(event) => event.preventDefault()}
+          className="w-[min(22rem,calc(100vw-2rem))] items-center gap-3 rounded-xl px-8 py-6 text-center"
+        >
+          <Loader2 className="size-6 animate-spin text-brand" />
+          <DialogTitle className="font-sans text-body-sm font-bold">
+            正在迁移数据…
+          </DialogTitle>
+          <p className="max-w-[18rem] text-body-xs leading-relaxed text-subtle-foreground">
+            稳定数据正在复制到新位置，完成后应用会自动重启。请勿关闭窗口。
+          </p>
+        </DialogContent>
+      </Dialog>
 
       {confirmOpen && info && (
         <Dialog open onOpenChange={(open) => !open && setConfirmOpen(false)}>
@@ -1306,7 +1314,9 @@ function ProviderDetail({
         ...current,
         [model.id]: { status: result.ok ? "ok" : "fail", message: result.message },
       }))
-      toast(result.ok ? "success" : "warning", result.ok ? "连接正常" : "连接失败", result.message)
+      if (!result.ok) {
+        toast("warning", "连接失败", result.message)
+      }
       setTimeout(() => {
         setTestStates((current) => {
           const next = { ...current }
@@ -1332,11 +1342,6 @@ function ProviderDetail({
           checked={provider.enabled}
           onCheckedChange={(checked) => {
             updateProvider(provider.id, { enabled: checked })
-            toast(
-              checked ? "success" : "info",
-              `${checked ? "已启用" : "已停用"}供应商「${provider.name}」`,
-              checked ? "其模型已可在聊天中选择" : "聊天模型选择中将不再显示"
-            )
           }}
           aria-label={`${provider.enabled ? "停用" : "启用"}供应商 ${provider.name}`}
         />
@@ -1522,7 +1527,6 @@ function ProviderDetail({
                       aria-label={`删除模型 ${model.modelId}`}
                       onClick={() => {
                         removeModel(provider.id, model.id)
-                        toast("info", "模型已删除", `「${model.modelId}」已从「${provider.name}」移除`)
                       }}
                     >
                       <Trash2 className="size-3.5" />
@@ -1532,9 +1536,6 @@ function ProviderDetail({
                     checked={model.enabled}
                     onCheckedChange={(checked) => {
                       updateModel(provider.id, model.id, { enabled: checked })
-                      if (!checked) {
-                        toast("info", "模型已停用", "聊天模型选择中将不再显示")
-                      }
                     }}
                     aria-label={`${model.enabled ? "停用" : "启用"}模型 ${model.modelId}`}
                   />
@@ -1562,7 +1563,6 @@ function ProviderRenameDialog({
   onClose: () => void
 }) {
   const { updateProvider } = useWorkbench()
-  const { toast } = useToast()
   const [name, setName] = useState(provider?.name ?? "")
 
   return (
@@ -1583,7 +1583,6 @@ function ProviderRenameDialog({
             onKeyDown={(event) => {
               if (event.key === "Enter" && name.trim()) {
                 updateProvider(provider!.id, { name: name.trim() })
-                toast("success", "供应商已重命名", `名称已更新为「${name.trim()}」`)
                 onClose()
               }
             }}
@@ -1597,7 +1596,6 @@ function ProviderRenameDialog({
             disabled={!name.trim()}
             onClick={() => {
               updateProvider(provider!.id, { name: name.trim() })
-              toast("success", "供应商已重命名", `名称已更新为「${name.trim()}」`)
               onClose()
             }}
           >
@@ -1618,7 +1616,6 @@ function ProviderDeleteDialog({
   onClose: () => void
 }) {
   const { removeProvider } = useWorkbench()
-  const { toast } = useToast()
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -1643,7 +1640,6 @@ function ProviderDeleteDialog({
             variant="destructive"
             onClick={() => {
               removeProvider(provider!.id)
-              toast("warning", "供应商已删除", `「${provider?.name}」及其模型配置已移除`)
               onClose()
             }}
           >
@@ -1664,7 +1660,6 @@ function SyncModelsDialog({
   onClose: () => void
 }) {
   const { addModels } = useWorkbench()
-  const { toast } = useToast()
   const [loading, setLoading] = useState(true)
   const [remote, setRemote] = useState<RemoteModel[]>([])
   const [error, setError] = useState<string | null>(null)
@@ -1735,11 +1730,6 @@ function SyncModelsDialog({
     addModels(
       provider.id,
       picked.map((model) => ({ ...model, enabled: true }))
-    )
-    toast(
-      "success",
-      "模型同步完成",
-      `已从「${provider.name}」同步 ${picked.length} 个模型，类别按命名自动推断，可在列表中继续编辑`
     )
     onClose()
   }
@@ -2017,7 +2007,6 @@ function ModelEditor({
         )
         return
       }
-      toast("success", "已从端点补全能力", `「${matched.modelId}」：${found.join(" · ")}`)
     } catch (error) {
       toast(
         "warning",
@@ -2138,10 +2127,8 @@ function ModelEditor({
             }
     if (mode === "create") {
       addModel(provider.id, draft)
-      toast("success", "模型已添加", `「${trimmed}」已加入「${provider.name}」`)
     } else {
       updateModel(provider.id, config!.id, draft)
-      toast("success", "模型配置已保存", `「${trimmed}」的配置已更新`)
     }
     onBack()
   }
@@ -2390,11 +2377,6 @@ function ModelEditor({
                       onClick={() => {
                         setReasoningLevels([])
                         setReasoningMap("")
-                        toast(
-                          "info",
-                          "已清除思考配置",
-                          "该模型将不发送思考参数；保存后生效"
-                        )
                       }}
                       className="ml-auto cursor-pointer text-caption text-subtle-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline"
                     >
@@ -2461,12 +2443,12 @@ function ModelEditor({
                     </PopoverContent>
                   </Popover>
                 </div>
-                <textarea
+                <Textarea
                   value={reasoningMap}
                   onChange={(event) => setReasoningMap(event.target.value)}
                   placeholder={'{ "reasoning_effort": reasoningLevel }'}
                   spellCheck={false}
-                  className="field-surface h-32 w-full resize-none overflow-y-auto rounded-lg p-3 font-mono text-body-sm leading-relaxed text-foreground outline-none placeholder:text-subtle-foreground"
+                  className="h-32 resize-none overflow-y-auto p-3 font-mono"
                 />
                 <p className="text-label leading-relaxed text-subtle-foreground">
                   一份映射覆盖所有档位；保存时逐档求值并落库。档位为空 = 不发送思考参数，聊天中不显示思考强度。

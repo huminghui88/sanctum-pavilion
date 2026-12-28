@@ -11,6 +11,7 @@ import {
 import { entryIcon } from "@/lib/composer-context"
 import { folderName } from "@/lib/format"
 import { fsListFiles, type FsEntry } from "@/lib/tauri"
+import { Input } from "@workspace/ui/components/input"
 
 /*
  * 工作区文件树（对标 ZCode 文件树面板）：多根先选根 → 单根文件树
@@ -383,7 +384,8 @@ export function WorkspaceFileBrowser({
           常驻输入框会挤没面包屑）+ 刷新 */}
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border px-2">
         {searchOpen ? (
-          <input
+          <Input
+            variant="plain"
             autoFocus
             value={keyword}
             onChange={(event) => patchTreeUi(() => ({ keyword: event.target.value }))}
@@ -394,7 +396,7 @@ export function WorkspaceFileBrowser({
             }}
             placeholder="搜索文件..."
             aria-label="搜索工作区文件"
-            className="h-[1.625rem] min-w-0 flex-1 rounded-md border border-border bg-field px-2.5 text-body-sm text-foreground outline-none placeholder:text-subtle-foreground focus-visible:border-input"
+            className="h-[1.625rem] min-w-0 flex-1 bg-field px-2.5"
           />
         ) : (
           <>

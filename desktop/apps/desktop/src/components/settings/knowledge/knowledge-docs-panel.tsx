@@ -87,7 +87,6 @@ import {
   useKnowledgeBases,
 } from "@/lib/use-knowledge"
 import {
-  DOC_PROCESS_STEPS,
   DOC_ROOT,
   type ChunkPolicy,
   type DocChunk,
@@ -291,7 +290,6 @@ export function KnowledgeDocsPanel() {
     )
     setSelectedId(null)
     setDialog(null)
-    toast("success", "已移动", `「${node.name}」已移动到「${nameOf(targetId)}」`)
   }
 
   /* ---------- 拖拽移动 ---------- */
@@ -340,7 +338,6 @@ export function KnowledgeDocsPanel() {
     }
     setNodes((current) => [...current, folder])
     setDialog(null)
-    toast("success", "文件夹已创建", `已在「${nameOf(currentId)}」中新建「${name}」`)
   }
 
   const renameSelected = (name: string) => {
@@ -351,7 +348,6 @@ export function KnowledgeDocsPanel() {
       current.map((node) => (node.id === selectedNode.id ? { ...node, name } : node))
     )
     setDialog(null)
-    toast("success", "名称已更新", `已重命名为「${name}」`)
   }
 
   const deleteSelected = () => {
@@ -359,17 +355,9 @@ export function KnowledgeDocsPanel() {
       return
     }
     const ids = [selectedNode.id, ...collectDescendants(nodes, selectedNode.id)]
-    const files = nodes.filter((node) => node.kind === "file" && ids.includes(node.id)).length
     setNodes((current) => current.filter((node) => !ids.includes(node.id)))
     // 被删除文档的切片一并清除（召回候选随文档移除）
     setDocChunks((current) => current.filter((chunk) => !ids.includes(chunk.docId)))
-    toast(
-      "info",
-      "已删除",
-      selectedNode.kind === "folder"
-        ? `文件夹「${selectedNode.name}」及其中 ${files} 个文档已删除，关联它们的知识库将不再包含这些文档`
-        : `文档「${selectedNode.name}」已删除，关联它的知识库将不再包含该文档`
-    )
     setSelectedId(null)
     setDialog(null)
   }
@@ -383,13 +371,7 @@ export function KnowledgeDocsPanel() {
   }
 
   const importFiles = async (paths: string[], chunkPolicyId: string) => {
-    const policy = chunkPolicies.find((item) => item.id === chunkPolicyId)
     setDialog(null)
-    toast(
-      "info",
-      "正在导入文档",
-      `已导入到「${nameOf(currentId)}」，正在按「${policy?.name ?? "切片策略"}」解析并切片…`
-    )
     try {
       // 步骤事件经 Channel 实时推送：prepare 事件携带文档节点 → 卡片在导入开始即出现
       const created = await kbImport(paths, currentId, chunkPolicyId, (event) => {
@@ -412,12 +394,6 @@ export function KnowledgeDocsPanel() {
           "warning",
           `已导入 ${okCount} 个文档，${failed.length} 个处理失败`,
           `失败的文档：${failed.map((doc) => doc.name).join("、")}（不支持的格式或无法提取正文）`
-        )
-      } else {
-        toast(
-          "success",
-          `已导入 ${created.length} 个文档`,
-          `切片策略「${policy?.name ?? "-"}」：已完成切片与索引，可被关联的知识库召回`
         )
       }
     } catch (error) {
@@ -456,12 +432,6 @@ export function KnowledgeDocsPanel() {
       await refreshChunks()
       if (result.status === "failed") {
         toast("danger", "重新处理失败", `「${node?.name ?? docId}」处理失败，可在「处理记录」弹窗查看失败节点`)
-      } else {
-        toast(
-          "success",
-          "重新处理完成",
-          `「${node?.name ?? docId}」已从「${DOC_PROCESS_STEPS.find((s) => s.id === fromStep)?.label ?? fromStep}」重新执行完成`
-        )
       }
     } catch (error) {
       finishDocProcess(docId, error instanceof Error ? error.message : "处理失败")
@@ -884,7 +854,6 @@ export function KnowledgeDocsPanel() {
             setDocModels(next)
             setDialog(null)
             clearDocsModels()
-            toast("success", "模型设置已保存", "后续导入的文档将按新的模型配置处理")
           }}
           onClose={() => {
             setDialog(null)
@@ -1432,7 +1401,6 @@ function DocDetailDrawer({
   onReprocess: (fromStep: DocProcessStepId) => void
   onClose: () => void
 }) {
-  const { toast } = useToast()
   const [full, setFull] = useState(false)
   const [tab, setTab] = useState<DrawerTabId>(initialTab)
   const [expandedChunkId, setExpandedChunkId] = useState<string | null>(null)
@@ -1953,7 +1921,6 @@ function DocDetailDrawer({
                     className="h-6 px-2 text-caption"
                     onClick={() => {
                       onEnableAll(chunks.map((chunk) => chunk.id))
-                      toast("success", "已全部启用", `${disabledCount} 个停用切片已恢复参与召回`)
                     }}
                   >
                     全部启用
@@ -1988,13 +1955,6 @@ function DocDetailDrawer({
                           return
                         }
                         onToggleSegment(group.key, enabled)
-                        if (!enabled) {
-                          toast(
-                            "info",
-                            "分段已停用",
-                            `「${group.title}」及其 ${group.chunks.length} 个分片将不再参与知识库召回`
-                          )
-                        }
                       }}
                     />
                   ))}
@@ -2042,9 +2002,6 @@ function DocDetailDrawer({
                           }
                           onToggleEnabled={(enabled) => {
                             onToggleChunk(chunk.id, enabled)
-                            if (!enabled) {
-                              toast("info", "切片已停用", `「${chunk.title}」将不再参与知识库召回`)
-                            }
                           }}
                         />
                       ))}

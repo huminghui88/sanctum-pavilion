@@ -1,7 +1,6 @@
 import { useState } from "react"
 import { AlertTriangle, Plus, Scissors } from "lucide-react"
 
-import { useToast } from "@/components/toast"
 import { PopoverSelect, type PopoverSelectOption } from "@/components/popover-select"
 import { Badge } from "@workspace/ui/components/badge"
 import {
@@ -52,7 +51,6 @@ function clampChild(parent: ParentChunkSize, child: ChildChunkSize): ChildChunkS
 
 /** 切片策略页：父子切片参数与向量化使用的 Embedding 模型 */
 export function ChunkPoliciesPanel() {
-  const { toast } = useToast()
   const [policies, setPolicies] = useChunkPolicies()
   const [dialog, setDialog] = useState<
     { mode: "create" } | { mode: "edit"; policy: ChunkPolicy } | null
@@ -128,14 +126,12 @@ export function ChunkPoliciesPanel() {
                 ...current,
                 { ...draft, id: nextId("chunk"), createdAt: nowStamp() },
               ])
-              toast("success", "切片策略已创建", `「${draft.name}」可在导入文档时选用`)
             } else {
               setPolicies((current) =>
                 current.map((item) =>
                   item.id === dialog.policy.id ? { ...item, ...draft } : item
                 )
               )
-              toast("success", "切片策略已保存", `「${draft.name}」的配置已更新`)
             }
             setDialog(null)
           }}
@@ -149,7 +145,6 @@ export function ChunkPoliciesPanel() {
           message={`确认删除切片策略「${deleteTarget.name}」？已按该策略切片的文档不受影响，但新导入文档时将无法再选择它。`}
           onConfirm={() => {
             setPolicies((current) => current.filter((item) => item.id !== deleteTarget.id))
-            toast("info", "切片策略已删除", `「${deleteTarget.name}」已移除`)
             setDeleteTarget(null)
           }}
           onClose={() => setDeleteTarget(null)}

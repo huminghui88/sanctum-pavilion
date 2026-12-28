@@ -1,7 +1,6 @@
 import { useState } from "react"
 import { Gauge, Info, Plus } from "lucide-react"
 
-import { useToast } from "@/components/toast"
 import { PopoverSelect, type PopoverSelectOption } from "@/components/popover-select"
 import { Badge } from "@workspace/ui/components/badge"
 import {
@@ -107,7 +106,6 @@ function floorDraft(value: string): number | undefined {
  * 重排后保留的条数（Top N）不属于策略配置，由具体业务在调用检索时传入。
  */
 export function RecallPoliciesPanel() {
-  const { toast } = useToast()
   const [policies, setPolicies] = useRecallPolicies()
   const [dialog, setDialog] = useState<
     { mode: "create" } | { mode: "edit"; policy: RecallPolicy } | null
@@ -184,14 +182,12 @@ export function RecallPoliciesPanel() {
                 ...current,
                 { ...draft, id: nextId("recall"), createdAt: nowStamp() },
               ])
-              toast("success", "召回策略已创建", `「${draft.name}」可在知识库中绑定`)
             } else {
               setPolicies((current) =>
                 current.map((item) =>
                   item.id === dialog.policy.id ? { ...item, ...draft } : item
                 )
               )
-              toast("success", "召回策略已保存", `「${draft.name}」的配置已更新`)
             }
             setDialog(null)
           }}
@@ -205,7 +201,6 @@ export function RecallPoliciesPanel() {
           message={`确认删除召回策略「${deleteTarget.name}」？绑定了该策略的知识库将变为未绑定状态。`}
           onConfirm={() => {
             setPolicies((current) => current.filter((item) => item.id !== deleteTarget.id))
-            toast("info", "召回策略已删除", `「${deleteTarget.name}」已移除`)
             setDeleteTarget(null)
           }}
           onClose={() => setDeleteTarget(null)}

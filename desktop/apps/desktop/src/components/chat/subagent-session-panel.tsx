@@ -16,7 +16,6 @@ import { MdLite, type MdLinkHost } from "./md-lite"
 import { ProcessTimeline } from "./process-timeline"
 import {
   SUBAGENT_STATUS_META,
-  SubagentFollowUpInput,
   SubagentStatusIcon,
   useSubagentElapsed,
 } from "./subagent-message"
@@ -46,7 +45,8 @@ function TurnBubble({ text, label = "追加指令" }: { text: string; label?: st
  * 右侧独立「子智能体会话」页签（B-07）：单栏会话视图。
  *
  * 对齐 ZCode 的子会话侧栏：委派任务以用户气泡呈现，下面依次是子代理工作过程、
- * 逐轮报告与追加指令；运行中底部给出「工作中 X」与停止，结束后续接输入仍可用。
+ * 逐轮报告与追加指令（追加指令只能由主会话模型经 send_to_subagent 产生）。
+ * 运行中底部给出「工作中 X」与停止；终态后本页签只读。
  * 数据与摘要行同源（消息 + `useSubagentFlow` 活过程流）。
  */
 export function SubagentSessionPanel({
@@ -89,7 +89,7 @@ export function SubagentSessionPanel({
   )
 }
 
-/** 子代理会话正文：委派任务 → 工作过程 → 逐轮报告 → 运行状态 → 续接 */
+/** 子代理会话正文：委派任务 → 工作过程 → 逐轮报告 → 运行状态（只读） */
 function SubagentSession({
   sessionId,
   message,
@@ -248,15 +248,15 @@ function SubagentSession({
         </div>
       </div>
 
-      {/* 底部：停止（运行中）+ 续接输入；追加指令在运行中按 steer 投递 */}
-      <div className="shrink-0 border-t border-border px-4 py-3">
-        <div className="mx-auto flex w-full max-w-[44rem] flex-col gap-2">
-          {active ? (
+      {/* 底部：仅在运行中提供停止；这一页签是只读观察面，不接受用户发送 */}
+      {active ? (
+        <div className="shrink-0 border-t border-border px-4 py-3">
+          <div className="mx-auto flex w-full max-w-[44rem] flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
               <span className="min-w-0 flex-1 text-caption leading-relaxed text-subtle-foreground">
                 {meta.status === "parked"
                   ? "它启动的后台任务结束后会自动继续"
-                  : "运行中追加的指令会在下个模型步生效"}
+                  : "需要干预时只能在此停止；后续指令由主会话模型决定"}
               </span>
               <Button
                 variant="ghost"
@@ -277,16 +277,10 @@ function SubagentSession({
                 {stopping ? "停止中…" : "停止"}
               </Button>
             </div>
-          ) : null}
-          {stopError ? <p className="text-caption text-status-danger">{stopError}</p> : null}
-          <SubagentFollowUpInput
-            sessionId={sessionId}
-            agentId={meta.agentId}
-            status={meta.status}
-            placeholder="继续吩咐这个子代理…"
-          />
+            {stopError ? <p className="text-caption text-status-danger">{stopError}</p> : null}
+          </div>
         </div>
-      </div>
+      ) : null}
     </div>
   )
 }

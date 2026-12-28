@@ -2468,15 +2468,12 @@ pub(crate) async fn run_turn_with_sink(
                         parked: false,
                     });
                 }
-                for notice in &subagent_notices {
-                    emit_subagent_notice_card(&mut ctx, notice);
-                }
-                let mut texts: Vec<String> = Vec::new();
+                let mut texts = emit_notice_cards(&mut ctx, &subagent_notices);
                 if !background_texts.is_empty() {
-                    texts.push(crate::agent::background::notification_message(&background_texts));
-                }
-                for notice in &subagent_notices {
-                    texts.push(notice.text.clone());
+                    texts.insert(
+                        0,
+                        crate::agent::background::notification_message(&background_texts),
+                    );
                 }
                 if !texts.is_empty() {
                     ctx.history.push(ModelMessage::User {
@@ -2698,6 +2695,59 @@ pub(crate) async fn run_turn_with_sink(
                     continue;
                 }
             }
+            // 父轮 join barrier：本轮（同一条父消息）委派的子代理未全部结束时不输出
+            // 最终回答。`agent` 工具是后台启动，模型常在子代理完成前就走到这里；
+            // 直接 break 会让用户先看到一份不含子代理结果的答案。这里等 Running /
+            // Parked 全部收敛，再把报告作为通知注入并重新请求模型收口。
+            // 只等同一 messageId 启动的子代理：更早轮次的子代理不阻塞本轮。
+            if ctx.child.is_none() {
+                if let Some(parent_message_id) = ctx.input.message_id.clone() {
+                    let hub = ctx.state.subagents.clone();
+                    let session_id = ctx.input.session_id.clone();
+                    let pending = hub.has_active_spawned_by(&session_id, &parent_message_id)
+                        || hub.has_unclaimed_notice_from(&session_id, &parent_message_id);
+                    if pending {
+                        // 已流出的正文折进过程块「说明」，本步文本入史；报告到达后
+                        // 模型会重新输出最终回答（前端 onRetract 会清空正文）。
+                        if !step.text.trim().is_empty() {
+                            ctx.sink.send(event::ANSWER_RETRACT, json!({}));
+                            ctx.history.push(ModelMessage::Assistant {
+                                text: Some(step.text.clone()),
+                                thinking: None,
+                                tool_calls: Vec::new(),
+                            });
+                        }
+                        let cancel_notify = ctx.notify.clone();
+                        while hub.has_active_spawned_by(&session_id, &parent_message_id) {
+                            if ctx.cancelled() {
+                                interrupted = true;
+                                break;
+                            }
+                            tokio::select! {
+                                _ = hub.wait_state_change() => {}
+                                // 取消（用户停止）立即退出等待
+                                _ = cancel_notify.notified() => {}
+                                // 兜底：检查与等待之间可能丢唤醒，短超时重查
+                                _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {}
+                            }
+                        }
+                        if interrupted {
+                            content = step.text;
+                            break;
+                        }
+                        let notices = hub.take_notices(&session_id);
+                        if !notices.is_empty() {
+                            let texts = emit_notice_cards(&mut ctx, &notices);
+                            if !texts.is_empty() {
+                                ctx.history.push(ModelMessage::User {
+                                    content: crate::agent::background::notification_message(&texts),
+                                });
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
             content = step.text;
             break;
         }
@@ -2802,6 +2852,18 @@ pub(crate) async fn run_turn_with_sink(
         _ => false,
     };
     Ok(TurnOutput { result, history: ctx.history, tool_uses: ctx.tool_uses, parked })
+}
+
+/// 子代理通知的结果卡 + 待注入文本（轮首与父轮 join barrier 共用）：
+/// 过程流展示报告正文，返回的 XML 文本交给 `notification_message` 包装后入史。
+fn emit_notice_cards(
+    ctx: &mut TurnCtx<'_>,
+    notices: &[subagent::SubagentNotice],
+) -> Vec<String> {
+    for notice in notices {
+        emit_subagent_notice_card(ctx, notice);
+    }
+    notices.iter().map(|notice| notice.text.clone()).collect()
 }
 
 /// 子代理终态通知的结果卡（B-07）：续轮 drain 时随通知注入，父会话过程流

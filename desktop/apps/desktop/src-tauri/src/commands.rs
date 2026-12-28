@@ -2222,22 +2222,6 @@ pub fn agent_stop_subagent(
     Ok(())
 }
 
-/// 向子代理发送续接指令（B-07：抽屉面板 / 子代理消息卡的输入入口；与
-/// `send_to_subagent` 工具同一实现）。返回投递方式（steered / new_turn / resumed），
-/// 前端据此决定追加到当前轮还是开新轮。
-#[tauri::command]
-pub fn agent_send_to_subagent(
-    state: State<'_, AppState>,
-    session_id: String,
-    agent_id: String,
-    message: String,
-) -> AppResult<agent::subagent::SendDelivery> {
-    let hub = state.subagents.clone();
-    let runtime = state.turn_runtime();
-    hub.send_message(&hub, &runtime, &session_id, &agent_id, &message)
-        .map_err(AppError::msg)
-}
-
 /// 列出本会话的子代理（B-07 抽屉「子代理」页签：运行中 / parked / 终态）
 #[tauri::command]
 pub fn subagent_list(

@@ -124,12 +124,6 @@ const GROUPS: { id: WebEngineGroup; title: string; desc: string }[] = [
   { id: "vertical", title: "垂直站点", desc: "默认关闭；适合站内 / 学术检索" },
 ]
 
-const GROUP_TITLES: Record<WebEngineGroup, string> = {
-  cn: "国内引擎",
-  global: "国际引擎",
-  vertical: "垂直站点",
-}
-
 /** 设置页「联网」面板（A-29）：总开关默认关闭，统管 web_fetch 与 web_search；
  *  搜索引擎目录 = 后端出厂表 + 用户维护存储（kv fangcun-web-engine-store）的
  *  合并结果（IPC web_engines），按国内 / 国际 / 垂直分组逐项开关，内置引擎可
@@ -219,7 +213,6 @@ export function WebPanel() {
     }
     setStore((prev) => ({ ...prev, custom: [...prev.custom, engine] }))
     setDialog(null)
-    toast("success", "引擎已添加", `「${name}」已加入${GROUP_TITLES[draft.group]}，下一轮搜索生效`)
   }
 
   const saveEngine = (engine: WebEngineInfo, draft: WebEngineDraft) => {
@@ -265,7 +258,6 @@ export function WebPanel() {
       }))
     }
     setDialog(null)
-    toast("success", "引擎已保存", `「${name}」的配置已更新，下一轮搜索生效`)
   }
 
   /** 删除：内置进 deleted（物理移出目录，可经恢复出厂找回）；自定义整条移除。
@@ -291,13 +283,6 @@ export function WebPanel() {
       return { ...prev, engines }
     })
     setDeleteTarget(null)
-    toast(
-      "info",
-      "引擎已删除",
-      engine.custom
-        ? `「${engine.name}」已移除`
-        : `「${engine.name}」已移出目录；需要时可用「恢复出厂」找回`,
-    )
   }
 
   /** 恢复出厂：清空引擎维护存储，开关也重置为目录默认（总开关保留） */
@@ -305,7 +290,6 @@ export function WebPanel() {
     setStore(DEFAULT_WEB_ENGINE_STORE)
     setSettings((prev) => ({ ...prev, engines: {} }))
     setResetOpen(false)
-    toast("info", "已恢复出厂默认", "引擎目录回到内置清单，逐项开关已重置")
   }
 
   const enabledCount = catalog?.filter(engineOn).length ?? 0

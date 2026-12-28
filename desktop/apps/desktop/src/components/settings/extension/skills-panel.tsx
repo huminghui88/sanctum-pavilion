@@ -77,7 +77,6 @@ export function SkillsPanel() {
             item.id === server.id ? { ...item, tools, syncedAt } : item
           )
         )
-        toast("success", "工具列表已同步", `「${server.name}」提供 ${tools.length} 个工具`)
       })
       .catch((error: unknown) => {
         toast(
@@ -125,8 +124,6 @@ export function SkillsPanel() {
     if (targetChanged) {
       toast("info", "连接信息已更新", `正在重新连接「${draft.name}」并同步工具列表…`)
       syncTools(updated)
-    } else {
-      toast("success", "接入配置已保存", `「${draft.name}」的连接信息已更新`)
     }
   }
 
@@ -139,7 +136,6 @@ export function SkillsPanel() {
         setServers((current) =>
           current.filter((item) => item.id !== deleteTarget.id)
         )
-        toast("info", "已移除 MCP 服务器", `已断开与「${deleteTarget.name}」的连接`)
         if (detailId === deleteTarget.id) {
           setDetailId(null)
         }
@@ -281,7 +277,6 @@ function SkillSection() {
       installedAt: nowStamp(),
     }
     setSkills((current) => [...current, skill])
-    toast("success", "技能已导入", `「${name}」已从 SKILL.md 导入`)
   }
 
   /** 导入 zip 技能包：原生选包 → 后端解出 SKILL.md 并全量解包（A-28）→
@@ -305,11 +300,6 @@ function SkillSection() {
         installedAt: nowStamp(),
       }
       setSkills((current) => [...current, skill])
-      toast(
-        "success",
-        "技能包已导入",
-        `「${picked.name}」已从 ${picked.fileName} 解出 SKILL.md 与 ${Math.max(picked.extractedFiles - 1, 0)} 个附件`
-      )
     } catch (error) {
       toast("danger", "导入技能包失败", String((error as Error).message ?? error))
     }
@@ -319,7 +309,6 @@ function SkillSection() {
     setSkills((current) => current.filter((item) => item.id !== skill.id))
     // 技能包附件目录清理（A-28；失败不阻塞删除——目录孤儿不影响使用）
     void skillDelete(skill.id).catch(() => {})
-    toast("info", "技能已删除", `「${skill.name}」已移除`)
   }
 
   return (
@@ -458,7 +447,6 @@ function SkillSection() {
                 item.id === editTarget.id ? { ...item, name, description } : item
               )
             )
-            toast("success", "技能已保存", `「${name}」的信息已更新`)
             setEditTarget(null)
           }}
           onClose={() => setEditTarget(null)}

@@ -2,6 +2,7 @@ import * as React from "react"
 import { AlertTriangle, Loader2 } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
+import { Checkbox } from "@workspace/ui/components/checkbox"
 import {
   Dialog,
   DialogBody,
@@ -71,12 +72,11 @@ export function CloseConfirmDialog({ onCancel }: { onCancel: () => void }) {
 
         <DialogBody className="gap-3">
           <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-card px-3 py-2.5 text-body-sm text-muted-foreground select-none">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={remember}
               disabled={applying}
-              onChange={(event) => setRemember(event.target.checked)}
-              className="mt-0.5 size-4 shrink-0 cursor-pointer accent-foreground disabled:cursor-not-allowed"
+              onCheckedChange={(checked) => setRemember(checked === true)}
+              className="mt-0.5 shrink-0 cursor-pointer"
             />
             <span className="min-w-0 flex-1">
               <span className="block font-medium text-foreground">

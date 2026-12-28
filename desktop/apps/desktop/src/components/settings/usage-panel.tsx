@@ -265,13 +265,7 @@ export function UsagePanel() {
         setConfirmOpen(false)
         if (outcome.rows === 0) {
           toast("info", "没有可清理的记录", "30 天前没有用量数据")
-          return
         }
-        toast(
-          "info",
-          "已清理旧用量记录",
-          `移除 ${outcome.rows} 条记录（约 ${formatTokensCompact(outcome.tokens)} tokens）`
-        )
       })
       .finally(() => {
         setPruning(false)

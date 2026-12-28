@@ -35,6 +35,7 @@ import {
 import { cn } from "cn"
 
 import { Button } from "@workspace/ui/components/button"
+import { Input } from "@workspace/ui/components/input"
 import {
   Popover,
   PopoverContent,
@@ -403,7 +404,8 @@ function FilesPanel({
           {path ?? "未关联项目工作区"}
         </span>
         {searchOpen ? (
-          <input
+          <Input
+            variant="plain"
             autoFocus
             value={keyword}
             onChange={(event) => setKeyword(event.target.value)}
@@ -414,7 +416,7 @@ function FilesPanel({
             }}
             placeholder="搜索文件"
             aria-label="搜索工作区文件"
-            className="h-[1.625rem] w-36 rounded-md border border-border bg-field px-2.5 text-body-sm text-foreground outline-none placeholder:text-subtle-foreground focus-visible:border-input"
+            className="h-[1.625rem] w-36 bg-field px-2.5"
           />
         ) : null}
         <Button
@@ -798,14 +800,15 @@ function BrowserPanel({
             navigate(draft)
           }}
         >
-          <input
+          <Input
+            variant="plain"
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
             placeholder="输入 HTTP(S) 地址"
             aria-label="浏览器地址"
             spellCheck={false}
             autoComplete="off"
-            className="h-[1.75rem] w-full rounded-md border border-border bg-field px-3 text-body-sm text-foreground outline-none transition-colors placeholder:text-subtle-foreground focus-visible:border-input"
+            className="h-[1.75rem] bg-field px-3"
           />
         </form>
         {current && /^https?:\/\//i.test(current) ? (

@@ -18,7 +18,6 @@ import { Input } from "@workspace/ui/components/input"
 import { cn } from "cn"
 import { folderName } from "@/lib/format"
 import { pickDirectory } from "@/lib/tauri"
-import { useToast } from "@/components/toast"
 import { useWorkbench } from "@/lib/store"
 import { useKnowledgeBases } from "@/lib/use-knowledge"
 import type { BrandIconId } from "@/components/brand"
@@ -71,7 +70,6 @@ function DialogHead({ title }: { title: string }) {
 
 function CreateForm({ onClose }: { onClose: () => void }) {
   const { createProject, setComposer } = useWorkbench()
-  const { toast } = useToast()
   const [name, setName] = React.useState("")
   const [icon, setIcon] = React.useState<BrandIconId>("project")
   const [folders, setFolders] = React.useState<string[]>([])
@@ -117,7 +115,6 @@ function CreateForm({ onClose }: { onClose: () => void }) {
       knowledgeBaseIds,
     })
     setComposer({ projectId: project.id })
-    toast("success", "项目已创建", `「${trimmed}」已加入项目列表并关联到当前会话`)
     onClose()
   }
 
@@ -250,7 +247,6 @@ function EditForm({
   onClose: () => void
 }) {
   const { updateProject, deleteProject } = useWorkbench()
-  const { toast } = useToast()
   const [name, setName] = React.useState(project.name)
   const [icon, setIcon] = React.useState<BrandIconId>(project.icon)
   const [folders, setFolders] = React.useState(project.folders)
@@ -287,13 +283,11 @@ function EditForm({
       return
     }
     updateProject(project.id, { name: trimmed, icon, folders, knowledgeBaseIds })
-    toast("success", "项目已保存", `「${trimmed}」的变更已生效`)
     onClose()
   }
 
   const remove = () => {
     deleteProject(project.id)
-    toast("warning", "项目已删除", `「${project.name}」及其关联任务已移出项目`)
     onClose()
   }
 

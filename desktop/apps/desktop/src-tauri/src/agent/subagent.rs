@@ -879,6 +879,9 @@ pub struct SubagentHub {
     /// 会话级审批闸门（父轮与所有子代理共用；前端审批槽位每会话单条，
     /// 并发子代理的审批必须逐个出现）
     confirm_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// 子代理状态变化唤醒（settle / parked / stop → emit_settled）。
+    /// 父轮 join barrier 用它结束等待，避免轮询。
+    settled: Notify,
     app: std::sync::OnceLock<AppHandle>,
 }
 
@@ -887,6 +890,7 @@ impl SubagentHub {
         Self {
             tasks: Mutex::new(HashMap::new()),
             confirm_gates: Mutex::new(HashMap::new()),
+            settled: Notify::new(),
             app: std::sync::OnceLock::new(),
         }
     }
@@ -1209,7 +1213,7 @@ impl SubagentHub {
         })
     }
 
-    /// 续接入口（`send_to_subagent` 工具 / 抽屉面板输入），三分支对齐 ZCode
+    /// 续接入口（`send_to_subagent` 工具），三分支对齐 ZCode
     /// `runner.ts:1353-1400`：
     /// - Running → steer 进当前轮（`deliverMessageToRunningAgent`：下个模型步
     ///   边界注入，不起第二轮）；
@@ -1387,6 +1391,40 @@ impl SubagentHub {
         })
     }
 
+    /// 父轮 join barrier：本会话中由 `parent_message_id` 启动、仍活动
+    /// （Running/Parked）的子代理是否存在。
+    /// `base_input.message_id` 由 `build_child_input` 从父入参继承，等价于
+    /// 「本轮（这条父消息）委派的子代理」；更早轮次的子代理不阻塞本轮。
+    pub fn has_active_spawned_by(&self, session_id: &str, parent_message_id: &str) -> bool {
+        let tasks = self.tasks.lock();
+        tasks.values().any(|task| {
+            task.session_id == session_id
+                && task.base_input.message_id.as_deref() == Some(parent_message_id)
+                && {
+                    let status = task.state.lock().status;
+                    status == SubagentStatus::Running || status == SubagentStatus::Parked
+                }
+        })
+    }
+
+    /// 本轮委派的子代理是否已有完成通知尚未被领取。
+    /// 覆盖「子代理先完成、父模型随后才走到收尾分支」的路径——只看活动状态会漏掉
+    /// 这批报告，导致最终回答仍然不含它们。
+    pub fn has_unclaimed_notice_from(&self, session_id: &str, parent_message_id: &str) -> bool {
+        let tasks = self.tasks.lock();
+        tasks.values().any(|task| {
+            task.session_id == session_id
+                && task.base_input.message_id.as_deref() == Some(parent_message_id)
+                && task.state.lock().notice.is_some()
+        })
+    }
+
+    /// 等待任一次 settle / parked / stop 广播（父轮 join barrier 使用）。
+    /// 调用方应同时保留短超时兜底，避免检查与等待之间的唤醒丢失。
+    pub async fn wait_state_change(&self) {
+        self.settled.notified().await
+    }
+
     /// 全局是否有运行中 / parked 的子代理（A-25 恢复备份前置守卫：
     /// 恢复会替换库并重启，先拒绝仍在后台运行的子代理）
     pub fn has_any_active(&self) -> bool {
@@ -1520,6 +1558,8 @@ impl SubagentHub {
             "totalTokens": notice.total_tokens,
         });
         self.emit_raw(payload);
+        // 唤醒父轮 join barrier：settle / suspend_parked / stop(parked) 都经这里
+        self.settled.notify_waiters();
     }
 
     /// 子代理过程流信封广播（loop 的 EventSink::Subagent 分支调用）：
@@ -1629,7 +1669,10 @@ fn start_child_turn(
     let rt = runtime.clone();
     let hub_for_task = hub.clone();
     let settle_id = task.id.clone();
-    tokio::spawn(async move {
+    // 用 Tauri 的全局运行时句柄而不是 tokio::spawn：子代理的启动 / 续接可能发生在
+    // 不保证当前线程挂着 Tokio reactor 的调用点上，裸 tokio::spawn 会 panic
+    // "there is no reactor running" 并把主线程带走（整窗闪退）。
+    tauri::async_runtime::spawn(async move {
         let result = super::r#loop::run_turn_with_sink(
             &rt,
             child_input,
@@ -1745,13 +1788,13 @@ pub fn spawn_tool(
     start_child_turn(&hub, state, &task, child_input, 1);
 
     // 启动回执（ZCode agent.ts:205-224 中文镜像）：内部元数据不贴给用户、
-    // 通知到达前对结果一无所知、不得预测
+    // 通知到达前对结果一无所知、不得预测；本轮会在子代理完成后继续
     let text = [
         "子代理已成功在后台启动。（此工具结果是内部元数据——不要把其中的任何部分，包括下面的 agentId，复述进面向用户的回复。）",
-        &format!("agentId: {agent_id}（内部 ID，不要向用户提及。任务完成后你会自动收到完成通知；用户在会话里也会看到该子代理的工作过程。）"),
-        "子代理正在后台工作。在收到完成通知之前，你对它的结果一无所知——不要报告、假设或预测结果；期间继续处理其他工作或回复用户。",
-        "不要重复该子代理的工作——避免与它正在处理的相同文件或主题。",
-        "如果用户在通知到达前询问进度，请如实说子代理仍在运行。",
+        &format!("agentId: {agent_id}（内部 ID，不要向用户提及。本轮委派的子代理完成后，系统会把最终报告注入给你；用户在会话里也会看到该子代理的工作过程。）"),
+        "本轮不会在你委派的子代理完成前结束：系统会等待它们（含等待自己后台任务的）全部收敛，然后让你基于报告汇总回答。在通知到达之前，你对结果一无所知——不要报告、假设或预测，也不要先给用户一份「稍后通知」的答案。",
+        "等待期间可以继续处理其他工具工作，但不要重复该子代理的工作——避免与它正在处理的相同文件或主题。",
+        "如果用户在通知到达前询问进度，请如实说子代理仍在运行（本轮会在它完成后继续）。",
     ]
     .join("\n");
     let body = format!(
@@ -1769,7 +1812,7 @@ pub fn spawn_tool(
         .with_body(body)
 }
 
-/// `send_to_subagent` 工具（父模型续接子代理；前端面板输入走同一入口）
+/// `send_to_subagent` 工具（父模型续接子代理）
 pub fn send_to_subagent_tool(
     state: &TurnRuntime,
     input: &AgentRunInput,
@@ -1831,7 +1874,7 @@ pub fn send_to_subagent_tool(
                 &receipt,
                 "（此工具结果是内部元数据——不要把 agentId 等复述进面向用户的回复。）",
                 &format!("agentId: {agent_id}（内部 ID）"),
-                "在收到下一次完成通知之前，不要预测它的进展。",
+                "在收到下一次完成通知之前，不要预测它的进展；若它属于本轮刚委派的子代理，本轮会等它收敛并把报告注入汇总。",
             ]
             .join("\n");
             super::tools::ToolOutcome::simple(text)
@@ -2602,6 +2645,71 @@ mod tests {
         // 仅测试用：经由 resume_input 间接观察历史（避免直接暴露 state 字段）
         let input = task.resume_input("__probe__");
         input.resume_history.unwrap_or_default()
+    }
+
+    #[test]
+    fn hub_join_barrier_tracks_parent_message_and_notice() {
+        let hub = Arc::new(SubagentHub::new());
+        let input = |message_id: &str| -> AgentRunInput {
+            serde_json::from_value(json!({
+                "sessionId": "s-9", "messageId": message_id,
+                "mode": "confirm", "planMode": false,
+                "retrievalPlan": { "mode": "none" }
+            }))
+            .unwrap()
+        };
+        let make = |id: &str, message_id: &str| {
+            hub.register(
+                id.to_string(),
+                "s-9".to_string(),
+                &test_profile("general-purpose"),
+                format!("任务{id}"),
+                "call-1".to_string(),
+                input(message_id),
+            );
+        };
+        make("sub-a", "m-1");
+        make("sub-b", "m-2");
+        assert!(hub.has_active_spawned_by("s-9", "m-1"));
+        assert!(hub.has_active_spawned_by("s-9", "m-2"), "另一条父消息的子代理独立计数");
+        assert!(!hub.has_active_spawned_by("s-other", "m-1"));
+        assert!(
+            !hub.has_active_spawned_by("s-9", "m-3"),
+            "没有委派过的父消息不匹配"
+        );
+        assert!(!hub.has_unclaimed_notice_from("s-9", "m-1"));
+
+        // settle 必须唤醒 join barrier；未领取的通知让 barrier 继续注入
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let waiter_hub = hub.clone();
+            let waiter = tokio::spawn(async move { waiter_hub.wait_state_change().await });
+            tokio::task::yield_now().await;
+            let mut turn = super::super::protocol::idle_turn_result();
+            turn.ran = true;
+            turn.content = "报告".to_string();
+            hub.settle("sub-a", &turn, &[], 1, None);
+            tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
+                .await
+                .expect("settle 应唤醒 join barrier")
+                .unwrap();
+        });
+
+        assert!(!hub.has_active_spawned_by("s-9", "m-1"), "终态不再阻塞");
+        assert!(
+            hub.has_active_spawned_by("s-9", "m-2"),
+            "另一条本轮子代理仍在运行"
+        );
+        assert!(hub.has_unclaimed_notice_from("s-9", "m-1"));
+        assert_eq!(hub.take_notices("s-9").len(), 1);
+        assert!(
+            !hub.has_unclaimed_notice_from("s-9", "m-1"),
+            "领取后不再触发注入"
+        );
+        hub.shutdown_all();
     }
 
     #[test]
