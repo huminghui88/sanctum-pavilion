@@ -1031,8 +1031,10 @@ impl DocCounts {
     }
 }
 
-/// 按文档聚合的启用分段计数（一条 SQL，避免逐库多次查询）
-fn doc_counts(conn: &Connection) -> AppResult<HashMap<String, DocCounts>> {
+/// 按文档聚合的启用分段计数（一条 SQL，避免逐库多次查询）。
+/// 待生成 / 失败只统计「生效模式非 off」的文档——off 库的待生成分段不会入队，
+/// 计进进度会让人误以为还有回填任务在跑；总数 / 已生成 / 待补齐仍是全量口径。
+fn doc_counts(conn: &Connection, modes: &DocModes) -> AppResult<HashMap<String, DocCounts>> {
     let mut stmt = conn.prepare(
         "SELECT doc_id,
                 COUNT(*),
@@ -1061,7 +1063,11 @@ fn doc_counts(conn: &Connection) -> AppResult<HashMap<String, DocCounts>> {
     })?;
     let mut map = HashMap::new();
     for row in rows {
-        let (doc_id, counts) = row?;
+        let (doc_id, mut counts) = row?;
+        if !modes.generating(&doc_id) {
+            counts.pending = 0;
+            counts.failed = 0;
+        }
         map.insert(doc_id, counts);
     }
     Ok(map)
@@ -1147,21 +1153,26 @@ pub fn preview_mode(conn: &Connection, mode: &str) -> AppResult<Value> {
     }))
 }
 
-/// 轻量进度计数（`kb-context-progress` 事件载荷；不含成本预演等重查询）
+/// 轻量进度计数（`kb-context-progress` 事件载荷；不含成本预演等重查询）。
+/// 待生成 / 失败与 `context_stats` 同口径（只统计生效模式非 off 的文档）
 pub fn context_progress(conn: &Connection) -> AppResult<Value> {
-    let count = |sql: &str| -> i64 {
-        conn.query_row(sql, params![], |row| row.get::<_, i64>(0)).unwrap_or(0)
-    };
+    let config = ContextualConfig::load(conn);
+    let modes = DocModes::load(conn, &config)?;
+    let counts = doc_counts(conn, &modes)?;
+    let mut totals = DocCounts::default();
+    for counts in counts.values() {
+        totals.add(counts);
+    }
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as i64)
         .unwrap_or(0);
     Ok(serde_json::json!({
-        "generated": count("SELECT COUNT(*) FROM doc_segments WHERE enabled = 1 AND context_status = 1 AND context_text IS NOT NULL AND context_text != ''"),
-        "pending": count("SELECT COUNT(*) FROM doc_segments WHERE enabled = 1 AND (context_status = 0 OR context_status IS NULL)"),
-        "failed": count("SELECT COUNT(*) FROM doc_segments WHERE enabled = 1 AND context_status = 2"),
-        "indexDirty": count("SELECT COUNT(*) FROM doc_segments WHERE index_dirty = 1"),
-        "tokensTotal": count("SELECT COALESCE(SUM(context_tokens), 0) FROM doc_segments"),
+        "generated": totals.generated,
+        "pending": totals.pending,
+        "failed": totals.failed,
+        "indexDirty": totals.dirty,
+        "tokensTotal": totals.tokens,
         "at": at,
     }))
 }
@@ -1171,7 +1182,7 @@ pub fn context_progress(conn: &Connection) -> AppResult<Value> {
 pub fn context_stats(conn: &Connection) -> AppResult<Value> {
     let config = ContextualConfig::load(conn);
     let modes = DocModes::load(conn, &config)?;
-    let counts = doc_counts(conn)?;
+    let counts = doc_counts(conn, &modes)?;
     let mut totals = DocCounts::default();
     for counts in counts.values() {
         totals.add(counts);
@@ -1547,7 +1558,8 @@ mod tests {
         conn.execute("UPDATE doc_segments SET index_dirty = 1 WHERE id = 'd1-seg-0'", params![]).unwrap();
         let stats = context_stats(&conn).unwrap();
         assert_eq!(stats["indexDirty"], 1);
-        assert_eq!(stats["pending"], 2);
+        assert_eq!(stats["total"], 2, "总数是启用分段全量口径");
+        assert_eq!(stats["pending"], 0, "off 模式下的待生成不入队，不计入进度");
         assert_eq!(stats["config"]["mode"], "off");
     }
 
