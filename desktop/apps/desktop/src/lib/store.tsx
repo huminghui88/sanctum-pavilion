@@ -2,6 +2,7 @@ import * as React from "react"
 
 import { nextId } from "./local-store"
 import { appendBootLog } from "./boot-log"
+import type { DocLocateTarget } from "./kb-locate"
 import { defaultComposer } from "./mock"
 import {
   defaultReasoningLevel,
@@ -311,6 +312,9 @@ type WorkbenchState = {
   /** 「查看源文件夹」请求信号（侧栏入口发出；会话中由 ChatView 开自己抽屉的
    *  files 页签，主页由工作台开右侧抽屉——seq 自增支持同项目重复请求触发） */
   filesRequest: { projectId: string; seq: number } | null
+  /** 「在切片中定位」请求信号（证据卡 / 检索调试面板发出；知识文档面板消费后
+   *  打开文档抽屉的切片页签并定位到目标分片） */
+  docLocateRequest: (DocLocateTarget & { seq: number }) | null
 }
 
 type WorkbenchActions = {
@@ -420,6 +424,10 @@ type WorkbenchActions = {
   /** 请求打开「查看源文件夹」右侧边栏（filesRequest 自增；会话中 ChatView
    *  消费开自己抽屉的 files 页签，主页工作台消费开自身抽屉） */
   requestFilesDrawer: (projectId: string) => void
+  /** 请求在「知识文档」抽屉里定位到某分段 / 分片（docLocateRequest 自增） */
+  requestDocLocate: (target: DocLocateTarget) => void
+  /** 消费方处理完定位请求后清除（避免切回分组时重复打开抽屉） */
+  clearDocLocate: () => void
 }
 
 const WorkbenchContext = React.createContext<
@@ -517,12 +525,20 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [settingsSection, setSettingsSection] =
     React.useState<SettingsSectionId | null>(null)
 
+  // 「在切片中定位」请求信号：证据卡 / 检索调试面板发出，知识文档面板派生消费。
+  // 状态先于 closeSettings 声明（离开设置页时清掉未消费的目标）
+  const [docLocateRequest, setDocLocateRequest] = React.useState<
+    (DocLocateTarget & { seq: number }) | null
+  >(null)
+
   const openSettings = React.useCallback((section: SettingsSectionId) => {
     setSettingsSection(section)
   }, [])
 
   const closeSettings = React.useCallback(() => {
     setSettingsSection(null)
+    // 离开设置页时清掉未消费的定位请求，避免下次进入复用旧目标
+    setDocLocateRequest(null)
   }, [])
 
   // 侧栏折叠态：偏好优先（fangcun-sidebar），无记录时窄窗口进入自动折叠；
@@ -565,6 +581,13 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const requestFilesDrawer = React.useCallback((projectId: string) => {
     setFilesRequest((current) => ({ projectId, seq: (current?.seq ?? 0) + 1 }))
   }, [])
+
+  // 「在切片中定位」请求信号：与 filesRequest 同款自增模式（seq 保证同一分片
+  // 重复点击也能刷新消费方；状态本身在 settingsSection 旁声明）
+  const requestDocLocate = React.useCallback((target: DocLocateTarget) => {
+    setDocLocateRequest((current) => ({ ...target, seq: (current?.seq ?? 0) + 1 }))
+  }, [])
+  const clearDocLocate = React.useCallback(() => setDocLocateRequest(null), [])
 
   const createProject = React.useCallback((input: Omit<Project, "id">) => {
     const project: Project = { ...input, id: nextId("proj") }
@@ -1312,6 +1335,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       sidebarCollapsed,
       newTaskRequest,
       filesRequest,
+      docLocateRequest,
       createProject,
       updateProject,
       deleteProject,
@@ -1353,6 +1377,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       toggleSidebar,
       requestNewTask,
       requestFilesDrawer,
+      requestDocLocate,
+      clearDocLocate,
     }),
     [
       projects,
@@ -1364,6 +1390,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       sidebarCollapsed,
       newTaskRequest,
       filesRequest,
+      docLocateRequest,
       createProject,
       updateProject,
       deleteProject,
@@ -1405,6 +1432,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       toggleSidebar,
       requestNewTask,
       requestFilesDrawer,
+      requestDocLocate,
+      clearDocLocate,
     ]
   )
 

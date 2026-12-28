@@ -767,6 +767,11 @@ pub struct SearchHit {
     /// 所属分段 id（旧数据无分段时为 None）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub segment_id: Option<String>,
+    /// 命中子切片的序号（文档内，从 1 起；证据卡与调试面板展示「命中分片序号」）
+    pub chunk_seq: usize,
+    /// 所属分段的序号（旧数据无分段时为 None）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub segment_seq: Option<usize>,
     pub title: String,
     pub content: String,
     pub tokens: usize,
@@ -777,7 +782,7 @@ pub struct SearchHit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DropReason {
-    /// 相关性红线：三信号均不达标
+    /// 相关性红线：覆盖率 / 标题 / 文档名 / 文件夹短语 / 余弦信号均不达标
     Redline,
     /// 跨文档范围收敛：弱命中
     Convergence,
@@ -785,6 +790,8 @@ pub enum DropReason {
     TopK,
     /// 上下文预算不足
     Budget,
+    /// 跨库合并时同一分段已被更高分候选代表（去重口径：`segmentId ?? chunkId`）
+    Duplicate,
 }
 
 /// 候选的向量口径：`card` = 嵌入时携带文档名 + 上下文卡（`embed_card_hash`
@@ -1675,7 +1682,19 @@ pub async fn search_rerank(
     }
 }
 
-/// 阶段五（纯内存）：全局合并 + 预算装载（与前端 selectHitsWithinBudget 同口径）
+/// 跨库去重键：分段优先、无分段的旧数据回退子切片。工具层、多轮合并与前端
+/// 证据卡共用同一口径（`segmentId ?? chunkId`）
+fn dedupe_key(candidate: &Candidate) -> String {
+    candidate.segment_id.clone().unwrap_or_else(|| candidate.chunk_id.clone())
+}
+
+/// 诊断去向映射的键：库名 + 子切片 id。同一子切片可能被多个库命中，单用
+/// chunk_id 会把真正保留的那条也误标成截断 / 预算不足
+fn fate_key(base_name: &str, chunk_id: &str) -> (String, String) {
+    (base_name.to_string(), chunk_id.to_string())
+}
+
+/// 阶段五（纯内存）：跨库合并去重 + 全局 topN 与预算装载（后端唯一实现）
 pub fn search_finalize(
     input: &SearchInput,
     plans: &[BasePlan],
@@ -1688,25 +1707,42 @@ pub fn search_finalize(
         phrase_runs: crate::fts::query_phrase_runs(&input.query),
         bases: batches.iter().filter_map(|batch| batch.diagnosis.clone()).collect(),
     });
-    let mut fate: Option<HashMap<String, DropReason>> = input.diagnose.then(HashMap::new);
+    let mut fate: Option<HashMap<(String, String), DropReason>> =
+        input.diagnose.then(HashMap::new);
 
-    let mut candidates: Vec<Candidate> = Vec::new();
+    // 跨库合并：同一分段可能在多个知识库分别命中不同子切片。按 `segmentId ?? chunkId`
+    // 去重，只保留融合分最高的一条（已按分数降序，首次出现即最高）——否则同一分段
+    // 会重复占用全局 topN 与上下文预算，工具层再按同一口径去重也只是亡羊补牢
+    let mut merged: Vec<(Option<String>, Candidate)> = Vec::new();
     for batch in batches {
-        candidates.extend(batch.items);
+        let base_name = batch.diagnosis.as_ref().map(|diagnosis| diagnosis.base_name.clone());
+        for item in batch.items {
+            merged.push((base_name.clone(), item));
+        }
     }
-    candidates
-        .sort_by(|a, b| b.fused_score.partial_cmp(&a.fused_score).unwrap_or(std::cmp::Ordering::Equal));
-    let max_score = candidates.first().map(|c| c.fused_score).unwrap_or(1.0);
+    merged.sort_by(|a, b| {
+        b.1.fused_score.partial_cmp(&a.1.fused_score).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut candidates: Vec<(Option<String>, Candidate)> = Vec::with_capacity(merged.len());
+    for (base_name, candidate) in merged {
+        if seen.insert(dedupe_key(&candidate)) {
+            candidates.push((base_name, candidate));
+        } else if let (Some(fate), Some(base_name)) = (fate.as_mut(), base_name) {
+            fate.insert(fate_key(&base_name, &candidate.chunk_id), DropReason::Duplicate);
+        }
+    }
+    let max_score = candidates.first().map(|(_, candidate)| candidate.fused_score).unwrap_or(1.0);
 
     let mut hits: Vec<SearchHit> = Vec::new();
     let mut dropped = 0usize;
     let mut used_tokens = 0usize;
     let take = input.top_n.max(1);
-    for (index, candidate) in candidates.iter().enumerate() {
+    for (index, (base_name, candidate)) in candidates.iter().enumerate() {
         if index >= take {
             // 超出全局 topN：记为数量截断，不计入预算裁减
-            if let Some(fate) = fate.as_mut() {
-                fate.insert(candidate.chunk_id.clone(), DropReason::TopK);
+            if let (Some(fate), Some(base_name)) = (fate.as_mut(), base_name.as_ref()) {
+                fate.insert(fate_key(base_name, &candidate.chunk_id), DropReason::TopK);
             }
             continue;
         }
@@ -1719,6 +1755,8 @@ pub fn search_finalize(
                 doc_name: candidate.doc_name.clone(),
                 chunk_id: candidate.chunk_id.clone(),
                 segment_id: candidate.segment_id.clone(),
+                chunk_seq: candidate.chunk_seq,
+                segment_seq: candidate.segment_seq,
                 title: candidate.title.clone(),
                 content: candidate.content.clone(),
                 tokens: candidate.tokens,
@@ -1726,16 +1764,17 @@ pub fn search_finalize(
             });
         } else {
             dropped += 1;
-            if let Some(fate) = fate.as_mut() {
-                fate.insert(candidate.chunk_id.clone(), DropReason::Budget);
+            if let (Some(fate), Some(base_name)) = (fate.as_mut(), base_name.as_ref()) {
+                fate.insert(fate_key(base_name, &candidate.chunk_id), DropReason::Budget);
             }
         }
     }
     if let (Some(diagnosis), Some(fate)) = (diagnosis.as_mut(), fate) {
         for base in &mut diagnosis.bases {
+            let base_name = base.base_name.clone();
             for record in &mut base.candidates {
                 if record.kept {
-                    if let Some(reason) = fate.get(&record.chunk_id) {
+                    if let Some(reason) = fate.get(&fate_key(&base_name, &record.chunk_id)) {
                         record.kept = false;
                         record.drop_reason = Some(*reason);
                     }
@@ -4360,6 +4399,83 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&fts_dir);
         let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+
+    /// 跨库合并按 `segmentId ?? chunkId` 去重：同一分段在两个库各命中不同子切片
+    /// 时只注入一条（保留分高者），被合并的那条在诊断里标为「重复分段」
+    #[test]
+    fn search_finalize_dedupes_across_bases_by_segment() {
+        fn candidate(chunk: &str, segment: Option<&str>, score: f32) -> Candidate {
+            Candidate {
+                chunk_id: chunk.into(),
+                chunk_seq: 2,
+                segment_id: segment.map(String::from),
+                segment_seq: segment.map(|_| 1),
+                doc_id: "d1".into(),
+                doc_name: "文档.md".into(),
+                title: "标题".into(),
+                content: "正文".into(),
+                context: String::new(),
+                tokens: 10,
+                fused_score: score,
+                coverage: 1.0,
+                title_phrase_hit: false,
+                doc_name_phrase_hit: false,
+                folder_phrase_hit: false,
+                card_coverage: 0.0,
+                card_phrase_hit: false,
+                vector_score: 0.0,
+                vector_caliber: VectorCaliber::None,
+            }
+        }
+        fn batch(base_name: &str, items: Vec<Candidate>) -> CandidateBatch {
+            let records = items.iter().map(|item| item.diagnosis(true, None)).collect();
+            CandidateBatch {
+                items,
+                reranker_model_id: None,
+                diagnosis: Some(BaseDiagnosis {
+                    base_name: base_name.into(),
+                    candidates: records,
+                    best_coverage: 1.0,
+                    convergence_cutoff: None,
+                    thresholds: RecallThresholds::default().diagnosis(),
+                }),
+            }
+        }
+        let input = SearchInput {
+            query: "权限".into(),
+            base_ids: Vec::new(),
+            top_n: 5,
+            budget_tokens: 10_000,
+            mode: "auto".into(),
+            diagnose: true,
+        };
+        let outcome = search_finalize(
+            &input,
+            &[],
+            Vec::new(),
+            vec![
+                batch("库A", vec![candidate("c1", Some("s1"), 0.9)]),
+                batch(
+                    "库B",
+                    vec![candidate("c2", Some("s1"), 0.8), candidate("c3", Some("s2"), 0.6)],
+                ),
+            ],
+        );
+        assert_eq!(outcome.hits.len(), 2, "同分段只注入一条");
+        assert_eq!(outcome.hits[0].chunk_id, "c1");
+        assert_eq!(outcome.hits[0].chunk_seq, 2, "命中分片序号随 hit 下发");
+        assert_eq!(outcome.hits[0].segment_seq, Some(1));
+        assert_eq!(outcome.hits[1].chunk_id, "c3");
+        let bases = outcome.diagnosis.expect("诊断").bases;
+        assert!(bases[0].candidates[0].kept, "高分候选保留");
+        let duplicate = bases[1]
+            .candidates
+            .iter()
+            .find(|record| record.chunk_id == "c2")
+            .expect("被合并候选仍在诊断里");
+        assert!(!duplicate.kept);
+        assert_eq!(duplicate.drop_reason, Some(DropReason::Duplicate));
     }
 
     /// 复现红线一：知识库中不存在相关内容的提问（「什么是慢阻肺」）不得

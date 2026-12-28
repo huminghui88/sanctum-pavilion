@@ -65,6 +65,8 @@ import {
 } from "@/lib/doc-tree"
 import { formatBytes, formatTokensCompact } from "@/lib/format"
 import { docToMarkdown } from "@/lib/doc-view"
+import { LEGACY_SEGMENT_KEY, resolveSegmentKey, type DocLocateTarget } from "@/lib/kb-locate"
+import { useWorkbench } from "@/lib/store"
 import { SETTINGS_DOC_PANE_HEIGHT_CLASS } from "@/lib/layout"
 import { nextId, nowStamp } from "@/lib/local-store"
 import { docPreviewDoc, docPreviewRaw, kbImport, kbReprocess, kbState, pickFiles } from "@/lib/tauri"
@@ -167,6 +169,7 @@ function FileTypeIcon({ type, compact = false }: { type: DocFileType; compact?: 
  */
 export function KnowledgeDocsPanel() {
   const { toast } = useToast()
+  const { docLocateRequest, clearDocLocate } = useWorkbench()
   const [nodes, setNodes] = useDocNodes()
   const [bases] = useKnowledgeBases()
   const [chunkPolicies] = useChunkPolicies()
@@ -182,6 +185,15 @@ export function KnowledgeDocsPanel() {
   const [dialog, setDialog] = useState<DocsDialog>(null)
   /** 「处理进度」弹窗的文档 id（独立于 dialog：可与详情抽屉叠开） */
   const [processDocId, setProcessDocId] = useState<string | null>(null)
+  /** 「在切片中定位」的目标（nonce 保证同一分片重复点击也触发抽屉的定位 effect） */
+  /** 「在切片中定位」目标：请求未清除时抽屉由它驱动（派生而非 effect 同步） */
+  const locateTarget = docLocateRequest
+    ? nodes.find((node) => node.id === docLocateRequest.docId)
+    : undefined
+  const locateNode = locateTarget && !isFolder(locateTarget) ? locateTarget : null
+  const locateMissing = docLocateRequest !== null && locateNode === null
+  const locateFocus: (DocLocateTarget & { nonce: number }) | null =
+    locateNode && docLocateRequest ? { ...docLocateRequest, nonce: docLocateRequest.seq } : null
 
   const llmLabel = useModelLabel(docModels.llmModelId)
   const vlmLabel = useModelLabel(docModels.vlmModelId)
@@ -217,7 +229,13 @@ export function KnowledgeDocsPanel() {
     return map
   }, [docChunks])
 
-  const selectedNode = selectedId === null ? null : (nodeOf(selectedId) ?? null)
+  // 定位请求优先：抽屉、状态栏与网格高亮都指向被定位的文档（关闭抽屉即清除请求）
+  const activeSelectedId = locateNode?.id ?? selectedId
+  const selectedNode = activeSelectedId === null ? null : (nodeOf(activeSelectedId) ?? null)
+  /** 抽屉要展示的文档：定位目标优先，否则手动打开的选中文档 */
+  const drawerNode =
+    locateNode ??
+    (dialog === "file-detail" && selectedNode && !isFolder(selectedNode) ? selectedNode : null)
   const nameOf = (id: string): string =>
     id === DOC_ROOT ? ROOT_LABEL : (nodeOf(id)?.name ?? "已删除的位置")
 
@@ -541,6 +559,21 @@ export function KnowledgeDocsPanel() {
         desc="以文件夹的形式统一管理文档，与知识库相互独立；知识库通过「关联文档」来引用这里的文档。"
       />
 
+      {/* 定位请求指向的文档已不存在（被删除 / 镜像未同步）：给出可读提示 */}
+      {locateMissing ? (
+        <div className="mb-3 flex items-center gap-2 rounded-lg border border-status-warning/40 bg-status-warning/10 px-3 py-2 text-body-sm text-text-2">
+          <Info className="size-4 shrink-0 text-status-warning" />
+          未找到要定位的文档（可能已被删除或尚未同步）。
+          <button
+            type="button"
+            onClick={clearDocLocate}
+            className="ml-auto shrink-0 cursor-pointer rounded-md px-1.5 py-0.5 text-label text-text-3 outline-none hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            忽略
+          </button>
+        </div>
+      ) : null}
+
       {/* 命令栏：新建 / 导入 / 模型设置（空间不足时自动换行） */}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -678,7 +711,7 @@ export function KnowledgeDocsPanel() {
             ) : (
               <div className="grid grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))] gap-1 @min-[80rem]:grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))]">
                 {items.map((node) => {
-                  const active = selectedId === node.id
+                  const active = activeSelectedId === node.id
                   const folder = isFolder(node)
                   const process = !folder ? docProcess[node.id] : undefined
                   return (
@@ -855,15 +888,17 @@ export function KnowledgeDocsPanel() {
         />
       ) : null}
 
-      {/* 文档详情（右侧悬浮抽屉） */}
-      {dialog === "file-detail" && selectedNode && !isFolder(selectedNode) ? (
+      {/* 文档详情（右侧悬浮抽屉）；定位请求优先于手动选中 */}
+      {drawerNode ? (
         <DocDetailDrawer
-          file={selectedNode}
-          path={docPath(nodes, selectedNode.id)}
-          linkedBases={basesOfDoc(selectedNode.id)}
-          policy={chunkPolicies.find((item) => item.id === selectedNode.chunkPolicyId) ?? null}
-          segments={docSegments.filter((segment) => segment.docId === selectedNode.id)}
-          chunks={docChunks.filter((chunk) => chunk.docId === selectedNode.id)}
+          file={drawerNode}
+          path={docPath(nodes, drawerNode.id)}
+          linkedBases={basesOfDoc(drawerNode.id)}
+          policy={chunkPolicies.find((item) => item.id === drawerNode.chunkPolicyId) ?? null}
+          segments={docSegments.filter((segment) => segment.docId === drawerNode.id)}
+          chunks={docChunks.filter((chunk) => chunk.docId === drawerNode.id)}
+          initialTab={locateFocus ? "chunks" : "preview"}
+          focus={locateFocus}
           onToggleChunk={(chunkId, enabled) =>
             setDocChunks((current) =>
               current.map((chunk) =>
@@ -889,10 +924,13 @@ export function KnowledgeDocsPanel() {
               current.map((chunk) => (ids.includes(chunk.id) ? { ...chunk, enabled: true } : chunk))
             )
           }
-          process={docProcess[selectedNode.id]}
-          onShowProcess={() => setProcessDocId(selectedNode.id)}
-          onReprocess={(fromStep) => void reprocessDoc(selectedNode.id, fromStep)}
-          onClose={() => setDialog(null)}
+          process={docProcess[drawerNode.id]}
+          onShowProcess={() => setProcessDocId(drawerNode.id)}
+          onReprocess={(fromStep) => void reprocessDoc(drawerNode.id, fromStep)}
+          onClose={() => {
+            clearDocLocate()
+            setDialog(null)
+          }}
         />
       ) : null}
 
@@ -1328,12 +1366,9 @@ function supportsRawPreview(name: string): boolean {
   return rawPreviewKind(name) !== "none"
 }
 
-/** 旧版导入（无分段信息）的切片归入的虚拟分组键 */
-const LEGACY_GROUP_KEY = "__legacy__"
-
 /** 切片页签的分组：真实分段 + 旧数据虚拟组 */
 type SegmentGroup = {
-  /** 分段 id；旧数据虚拟组为 LEGACY_GROUP_KEY */
+  /** 分段 id；旧数据虚拟组为 LEGACY_SEGMENT_KEY */
   key: string
   seq: number
   title: string
@@ -1358,6 +1393,8 @@ function DocDetailDrawer({
   policy,
   segments,
   chunks,
+  initialTab = "preview",
+  focus = null,
   onToggleChunk,
   onToggleSegment,
   onEnableAll,
@@ -1375,6 +1412,10 @@ function DocDetailDrawer({
   segments: DocSegment[]
   /** 该文档的切片（已按序号排序） */
   chunks: DocChunk[]
+  /** 初始页签：「在切片中定位」打开时直接落在切片管理 */
+  initialTab?: DrawerTabId
+  /** 定位目标（nonce 变化即重新定位；来自证据卡 / 检索调试面板） */
+  focus?: (DocLocateTarget & { nonce: number }) | null
   onToggleChunk: (chunkId: string, enabled: boolean) => void
   /** 分段启停（级联其下全部子切片） */
   onToggleSegment: (segmentId: string, enabled: boolean) => void
@@ -1388,7 +1429,7 @@ function DocDetailDrawer({
 }) {
   const { toast } = useToast()
   const [full, setFull] = useState(false)
-  const [tab, setTab] = useState<DrawerTabId>("preview")
+  const [tab, setTab] = useState<DrawerTabId>(initialTab)
   const [expandedChunkId, setExpandedChunkId] = useState<string | null>(null)
   const [selectedSegmentKey, setSelectedSegmentKey] = useState<string | null>(null)
   const ready = file.status === "ready"
@@ -1435,7 +1476,7 @@ function DocDetailDrawer({
     )
     if (legacy.length > 0) {
       list.push({
-        key: LEGACY_GROUP_KEY,
+        key: LEGACY_SEGMENT_KEY,
         seq: 0,
         title: "未分段（旧版导入）",
         content: "",
@@ -1448,6 +1489,39 @@ function DocDetailDrawer({
   }, [segments, chunks])
   // 有效选中：记忆的 key 仍在分组里则保持，否则落到第一组（切换文档时自动归位，无需 effect）
   const activeGroup = groups.find((group) => group.key === selectedSegmentKey) ?? groups[0] ?? null
+
+  // 「在切片中定位」：切到切片页签、选中命中分段、展开命中分片，并在渲染后
+  // 滚动到目标（先左栏分段卡、再右栏分片）。同一 nonce 只处理一次（切片启停
+  // 会刷新 chunks，不应把视口再次拽回目标）。
+  const lastFocusNonce = React.useRef<number | null>(null)
+  React.useEffect(() => {
+    if (!focus || focus.nonce === lastFocusNonce.current) {
+      return
+    }
+    lastFocusNonce.current = focus.nonce
+    setTab("chunks")
+    const segmentKey = resolveSegmentKey(focus, segments, chunks)
+    setSelectedSegmentKey(segmentKey)
+    setExpandedChunkId(focus.chunkId ?? null)
+    const frames: number[] = []
+    const scrollTo = (selector: string) => {
+      frames.push(
+        window.requestAnimationFrame(() => {
+          frames.push(
+            window.requestAnimationFrame(() => {
+              document.querySelector<HTMLElement>(selector)?.scrollIntoView({ block: "nearest" })
+            })
+          )
+        })
+      )
+    }
+    // 双栏各自滚动：分段卡在左栏、分片在右栏；下一帧再查（选中后右栏才换成目标分段）
+    scrollTo(`[data-segment-key="${segmentKey}"]`)
+    if (focus.chunkId) {
+      scrollTo(`[data-chunk-id="${focus.chunkId}"]`)
+    }
+    return () => frames.forEach((frame) => window.cancelAnimationFrame(frame))
+  }, [focus, segments, chunks])
 
   // Esc 关闭抽屉（切片预览展开时先收起展开）
   React.useEffect(() => {
@@ -1905,7 +1979,7 @@ function DocDetailDrawer({
                         setExpandedChunkId(null)
                       }}
                       onToggleEnabled={(enabled) => {
-                        if (group.key === LEGACY_GROUP_KEY) {
+                        if (group.key === LEGACY_SEGMENT_KEY) {
                           return
                         }
                         onToggleSegment(group.key, enabled)
@@ -1932,7 +2006,7 @@ function DocDetailDrawer({
                       ? `「${activeGroup.title}」的分片 · ${activeGroup.chunks.length} 个（检索单元）`
                       : "分片"}
                   </span>
-                  {activeGroup && activeGroup.key !== LEGACY_GROUP_KEY ? (
+                  {activeGroup && activeGroup.key !== LEGACY_SEGMENT_KEY ? (
                     <span
                       className={cn(
                         "ml-auto shrink-0 font-normal",
@@ -1955,6 +2029,7 @@ function DocDetailDrawer({
                           key={chunk.id}
                           chunk={chunk}
                           expanded={expandedChunkId === chunk.id}
+                          highlighted={focus?.chunkId === chunk.id}
                           onToggleExpanded={() =>
                             setExpandedChunkId((current) =>
                               current === chunk.id ? null : chunk.id
@@ -2030,9 +2105,10 @@ function SegmentCard({
   onSelect: () => void
   onToggleEnabled: (enabled: boolean) => void
 }) {
-  const isLegacy = group.key === LEGACY_GROUP_KEY
+  const isLegacy = group.key === LEGACY_SEGMENT_KEY
   return (
     <div
+      data-segment-key={group.key}
       className={cn(
         "mb-1.5 rounded-lg border p-2 transition-colors",
         selected
@@ -2100,11 +2176,14 @@ function SegmentCard({
 function ChunkRow({
   chunk,
   expanded,
+  highlighted = false,
   onToggleExpanded,
   onToggleEnabled,
 }: {
   chunk: DocChunk
   expanded: boolean
+  /** 「在切片中定位」的命中分片：常驻描边，便于从会话跳过来后一眼对上 */
+  highlighted?: boolean
   onToggleExpanded: () => void
   onToggleEnabled: (enabled: boolean) => void
 }) {
@@ -2120,11 +2199,13 @@ function ChunkRow({
   }
   return (
     <div
+      data-chunk-id={chunk.id}
       className={cn(
         "rounded-lg border transition-colors",
         chunk.enabled
           ? "border-border bg-surface-tint"
-          : "border-dashed border-border bg-transparent opacity-75"
+          : "border-dashed border-border bg-transparent opacity-75",
+        highlighted && "border-accent ring-2 ring-accent/40"
       )}
     >
       <div className="flex items-center gap-2 px-2.5 py-1.5">

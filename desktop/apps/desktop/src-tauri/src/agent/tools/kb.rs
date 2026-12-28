@@ -216,12 +216,16 @@ pub async fn kb_search(
         Err(error) => return ToolOutcome::error(error.to_string()),
     };
 
-    // 分段去重（同一切片重复注入挤占预算，也让证据卡出现重复行）
-    let mut seen_chunks: HashSet<String> = HashSet::new();
+    // 分段去重：口径与装配阶段 / 多轮合并 / 前端证据卡一致——优先 segmentId，
+    // 旧数据无分段时回退 chunkId（同分段重复注入既挤占预算，也让证据卡出现重复行）
+    let mut seen_segments: HashSet<String> = HashSet::new();
     let hits: Vec<RetrievalHit> = outcome
         .hits
         .into_iter()
-        .filter(|hit| seen_chunks.insert(hit.chunk_id.clone()))
+        .filter(|hit| {
+            let key = hit.segment_id.clone().unwrap_or_else(|| hit.chunk_id.clone());
+            seen_segments.insert(key)
+        })
         .map(|hit| RetrievalHit {
             doc_id: hit.doc_id,
             doc_name: hit.doc_name,
@@ -229,6 +233,8 @@ pub async fn kb_search(
             score: hit.score as f64,
             chunk_id: hit.chunk_id,
             segment_id: hit.segment_id,
+            chunk_seq: Some(hit.chunk_seq),
+            segment_seq: hit.segment_seq,
             title: hit.title,
             content: hit.content,
         })
@@ -284,11 +290,20 @@ pub async fn kb_search(
                 } else {
                     format!(" · {}", hit.title)
                 };
+                // 命中位置（分片序号 / 所属分段序号）：模型引用出处时报得出位置，
+                // 用户也能据此在文档切片里对号
+                let position = match (hit.chunk_seq, hit.segment_seq) {
+                    (Some(chunk), Some(segment)) => {
+                        format!(" · 分片 #{chunk}（段 {segment}）")
+                    }
+                    (Some(chunk), None) => format!(" · 分片 #{chunk}"),
+                    _ => String::new(),
+                };
                 format!(
                     "- 「{}」{}{}（相关度 {}%，{} tokens）",
                     hit.doc_name,
                     title,
-                    "",
+                    position,
                     (hit.score * 100.0).round() as i64,
                     hit.tokens
                 )

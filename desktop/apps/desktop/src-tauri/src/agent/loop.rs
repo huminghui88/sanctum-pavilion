@@ -14,7 +14,7 @@
 //! - 模式控制走权限闸门（计划模式拒绝非只读调用），不裁剪工具定义；
 //! - 安全阀以提醒为主：连续相同调用注入提醒；硬上限仅在失控时收口。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -2938,18 +2938,27 @@ fn message_text(message: &ModelMessage) -> String {
     }
 }
 
-/// 合并本轮全部 kb_search 记录（证据来源卡单一事实源；同切片去重、按相关度排序）
+/// 合并本轮全部 kb_search 记录（证据来源卡单一事实源）：按 `segmentId ?? chunkId`
+/// 去重（与装配阶段、工具层、前端证据卡同口径），同键保留相关度最高的一条，
+/// 最后按相关度降序。
 fn merge_retrieval(records: &[RetrievalRecord]) -> Option<RetrievalRecord> {
     let first = records.first()?;
-    if records.len() == 1 {
-        return Some(first.clone());
-    }
     let mut hits: Vec<RetrievalHit> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut index_of: HashMap<String, usize> = HashMap::new();
     for record in records {
         for hit in &record.hits {
-            if seen.insert(hit.chunk_id.clone()) {
-                hits.push(hit.clone());
+            let key = hit.segment_id.clone().unwrap_or_else(|| hit.chunk_id.clone());
+            match index_of.get(&key) {
+                Some(&index) => {
+                    // 同一分段跨轮命中：保留分更高的一条（旧实现按首次出现丢弃）
+                    if hits[index].score < hit.score {
+                        hits[index] = hit.clone();
+                    }
+                }
+                None => {
+                    index_of.insert(key, hits.len());
+                    hits.push(hit.clone());
+                }
             }
         }
     }
@@ -3233,6 +3242,8 @@ mod tests {
             score,
             chunk_id: id.into(),
             segment_id: None,
+            chunk_seq: None,
+            segment_seq: None,
             title: String::new(),
             content: String::new(),
         };
@@ -3248,7 +3259,31 @@ mod tests {
         let merged = merge_retrieval(&[record(vec![hit("a", 0.5), hit("b", 0.9)]), record(vec![hit("b", 0.8), hit("c", 0.7)])]).unwrap();
         assert_eq!(merged.hits.len(), 3, "重复切片 b 去重");
         assert_eq!(merged.hits[0].chunk_id, "b", "按相关度排序");
+        assert_eq!(merged.hits[0].score, 0.9, "同切片保留分更高的一条");
         assert_eq!(merged.dropped, 2);
+
+        // 同一分段的不同子切片跨轮命中：按 segmentId 去重（与装配 / 工具层同口径）
+        let seg_hit = |chunk: &str, segment: &str, score: f64| RetrievalHit {
+            doc_id: "d".into(),
+            doc_name: "文档".into(),
+            tokens: 100,
+            score,
+            chunk_id: chunk.into(),
+            segment_id: Some(segment.into()),
+            chunk_seq: Some(1),
+            segment_seq: Some(2),
+            title: "段".into(),
+            content: "正文".into(),
+        };
+        let merged = merge_retrieval(&[
+            record(vec![seg_hit("c1", "s1", 0.6)]),
+            record(vec![seg_hit("c2", "s1", 0.8), seg_hit("c3", "s2", 0.4)]),
+        ])
+        .unwrap();
+        assert_eq!(merged.hits.len(), 2, "同分段只保留一条");
+        assert_eq!(merged.hits[0].chunk_id, "c2");
+        assert_eq!(merged.hits[0].segment_id.as_deref(), Some("s1"));
+        assert_eq!(merged.hits[1].segment_id.as_deref(), Some("s2"));
     }
 
     #[test]

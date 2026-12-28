@@ -1,5 +1,14 @@
 import * as React from "react"
-import { AlertTriangle, Download, FolderTree, Loader2, Play, Search, Square } from "lucide-react"
+import {
+  AlertTriangle,
+  Download,
+  FolderTree,
+  Loader2,
+  LocateFixed,
+  Play,
+  Search,
+  Square,
+} from "lucide-react"
 
 import { useToast } from "@/components/toast"
 import { PopoverSelect, type PopoverSelectOption } from "@/components/popover-select"
@@ -31,6 +40,7 @@ import {
 } from "@/lib/retrieval-diagnosis"
 import { DEFAULT_RECALL_THRESHOLDS, formatCosine, formatPercent } from "@/lib/recall-thresholds"
 import { docsInBase } from "@/lib/doc-tree"
+import { useWorkbench } from "@/lib/store"
 import { useDocNodes, useKnowledgeBases } from "@/lib/use-knowledge"
 import {
   kbRetrievalConfigure,
@@ -48,6 +58,7 @@ const REASON_VARIANT: Record<DropReason, "danger" | "warning" | "default"> = {
   convergence: "warning",
   topK: "default",
   budget: "default",
+  duplicate: "default",
 }
 
 const BATCH_EXAMPLE = [
@@ -665,6 +676,20 @@ function CandidateTable({
   candidates: CandidateDiagnosis[]
   showReason?: boolean
 }) {
+  // 「在切片中定位」：与证据来源卡同一请求信号，跳到知识文档抽屉的切片页签
+  const { requestDocLocate, openSettings } = useWorkbench()
+  const locate = (candidate: CandidateDiagnosis) => {
+    if (!candidate.docId) {
+      return
+    }
+    requestDocLocate({
+      docId: candidate.docId,
+      segmentId: candidate.segmentId ?? undefined,
+      chunkId: candidate.chunkId,
+      title: candidate.title || undefined,
+    })
+    openSettings("knowledge-docs")
+  }
   if (candidates.length === 0) {
     return <p className="mt-2 text-caption text-text-3">{title}：无</p>
   }
@@ -735,15 +760,28 @@ function CandidateTable({
                   {formatScore(candidate.fusedScore)}
                 </td>
                 <td className="py-1.5 pl-2">
-                  {showReason && candidate.dropReason ? (
-                    <span title={DROP_REASON_HINTS[candidate.dropReason]}>
-                      <Badge variant={REASON_VARIANT[candidate.dropReason]}>
-                        {DROP_REASON_LABELS[candidate.dropReason]}
-                      </Badge>
-                    </span>
-                  ) : (
-                    <Badge variant="success">保留</Badge>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    {showReason && candidate.dropReason ? (
+                      <span title={DROP_REASON_HINTS[candidate.dropReason]}>
+                        <Badge variant={REASON_VARIANT[candidate.dropReason]}>
+                          {DROP_REASON_LABELS[candidate.dropReason]}
+                        </Badge>
+                      </span>
+                    ) : (
+                      <Badge variant="success">保留</Badge>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        locate(candidate)
+                      }
+                      title="在文档切片中定位该候选"
+                      aria-label={`在文档切片中定位「${candidate.docName || candidate.docId}」的命中分片`}
+                      className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-selected hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <LocateFixed className="size-3.5" />
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}
