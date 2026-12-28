@@ -1060,7 +1060,7 @@ mod tests {
         index.upsert_chunks(&fts_docs).unwrap();
         let allow: Vec<String> = docs.iter().map(|(id, _, _)| (*id).to_string()).collect();
 
-        // flow 实际生成的关键词串形态（retrieval_query 输出）
+        // 词法通道实际收到的关键词串形态（剥疑问词 + bigram）
         let hits = index.search("不涵盖哪些范围 权限细化设计", &allow, 5).unwrap();
         assert!(!hits.is_empty(), "应召回候选");
         assert_eq!(hits[0].0, "c3", "含「不涵盖范围」的子切片应排第一，实际 {:?}", hits);
@@ -1168,7 +1168,7 @@ mod tests {
     #[test]
     fn boundary_expansion_query_recalls_section_body() {
         // 复现用户真实输入「详细展开说说权限细化设计中的范围和边界」的完整链路：
-        // 检索词（extract_retrieval_terms）= 「详细展开说说权限细化设计 范围 边界」。
+        // 词法 / 短语通道的检索词 = 「详细展开说说权限细化设计 范围 边界」（剥词前形态）。
         // 修复前：关键词截断丢掉「边界」→ 正文子节 coord=0 完全无法命中，
         // 只有目录段（目录行恰好含「边界」字样）与 1.1/2.5 等泛权限段命中；
         // 修复后：正文子节 title 带父链「范围与边界 · 覆盖范围」，

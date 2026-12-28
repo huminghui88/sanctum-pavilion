@@ -970,7 +970,7 @@ const VECTOR_FUSION_WEIGHT: f32 = 0.7;
 const FTS_FUSION_WEIGHT: f32 = 0.3;
 const LITERAL_VECTOR_FUSION_WEIGHT: f32 = 0.4;
 const LITERAL_FTS_FUSION_WEIGHT: f32 = 0.6;
-/// 单切片注入上下文的包装开销（与前端 HIT_WRAPPER_TOKENS 一致）
+/// 单条命中注入上下文时的包装开销（标题行 / 来源标注等固定成本；预算裁减口径）
 const HIT_WRAPPER_TOKENS: usize = 24;
 /// 相关性门槛（红线：知识库不存在相关内容的查询不得拼凑无关分段注入）：
 /// 有效查询词（剥疑问词后的 CJK bigram / 字面词）在候选（文档名 + 分段标题 + 正文）
@@ -1511,7 +1511,7 @@ pub fn search_execute(
             let vector_floor = plan.thresholds.vector_floor_for(vector_caliber);
 
             // 相关性门槛：不相关的候选不进入上下文，也不计入预算裁减
-            //（由 flow 的零命中分支告知模型「知识库无相关内容」）
+            //（零命中分支在工具层 agent/tools/kb.rs 告知模型「知识库无相关内容」）
             if !passes_redline(
                 relevance_terms.is_empty(),
                 coverage,
