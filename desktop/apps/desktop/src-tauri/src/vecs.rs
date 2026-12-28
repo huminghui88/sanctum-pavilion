@@ -254,11 +254,16 @@ impl VectorStore {
     }
 }
 
-/// 精确余弦相似度：用 SQLite `doc_vectors` 里的原始向量与查询向量计算。
+/// 精确余弦的可选版本：`None` = 该切片在该模型下没有可用向量（用于区分
+/// 「旧口径向量」与「根本没有向量」——余弦门槛按向量口径分档时需要）。
 /// MonaVec 的量化检索分只用于排序近似（受 4bit 量化与 clamp 影响，值域
 /// 不能作绝对门槛）；相关性判定需要真实余弦作语义相似度门槛。
-/// 缺向量 / 维度不符返回 0。
-pub fn exact_cosine(conn: &Connection, model_id: &str, chunk_id: &str, query: &[f32]) -> f32 {
+pub fn exact_cosine_opt(
+    conn: &Connection,
+    model_id: &str,
+    chunk_id: &str,
+    query: &[f32],
+) -> Option<f32> {
     let row: Option<(usize, Vec<u8>)> = conn
         .query_row(
             "SELECT dim, vector FROM doc_vectors WHERE chunk_id = ?1 AND model_id = ?2",
@@ -266,12 +271,12 @@ pub fn exact_cosine(conn: &Connection, model_id: &str, chunk_id: &str, query: &[
             |row| Ok((row.get::<_, i64>(0)? as usize, row.get::<_, Vec<u8>>(1)?)),
         )
         .ok();
-    let Some((dim, blob)) = row else { return 0.0 };
+    let (dim, blob) = row?;
     if dim != query.len() {
-        return 0.0;
+        return None;
     }
-    let Some(vector) = blob_to_vec(dim, &blob) else { return 0.0 };
-    cosine_similarity(&vector, query)
+    let vector = blob_to_vec(dim, &blob)?;
+    Some(cosine_similarity(&vector, query))
 }
 
 /// 两个等长 f32 向量的余弦相似度（维度不符返回 0）

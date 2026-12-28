@@ -1016,6 +1016,25 @@ pub fn kb_context_reconcile_now(state: State<'_, AppState>) -> AppResult<Value> 
     Ok(stats)
 }
 
+/// 检索增强全局开关（设置页「检索调试」的实验性选项）：回显当前配置
+#[tauri::command]
+pub fn kb_retrieval_state(state: State<'_, AppState>) -> AppResult<kb::RetrievalConfig> {
+    let conn = state.db.lock();
+    Ok(kb::RetrievalConfig::load(&conn))
+}
+
+/// 保存检索增强全局开关。文件夹路径口径变化会立即重建全文索引
+/// （索引是派生数据，重建保证开关切换后立即可检索）
+#[tauri::command]
+pub fn kb_retrieval_configure(
+    state: State<'_, AppState>,
+    config: kb::RetrievalConfig,
+) -> AppResult<kb::RetrievalConfig> {
+    let conn = state.db.lock();
+    let mut fts = state.fts.lock();
+    kb::save_retrieval_config(&conn, &mut fts, config)
+}
+
 /// 切片列表（按文档）：分段（父级，注入单元）+ 子切片（检索单元，带 segmentId 归属）
 #[tauri::command]
 pub fn kb_chunks(state: State<'_, AppState>, doc_id: String) -> AppResult<Value> {
