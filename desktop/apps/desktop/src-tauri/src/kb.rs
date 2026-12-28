@@ -14,7 +14,7 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::context::ContextualConfig;
+use crate::context::{ContextualConfig, DocModes};
 use crate::error::{AppError, AppResult};
 use crate::fts::{FtsDoc, FtsIndex};
 use crate::ingest;
@@ -31,8 +31,10 @@ fn node_id(node: &Value) -> String {
     node.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string()
 }
 
-/// 知识库关联的全部文档（docIds 直接关联 + folderIds 子树关联）
-fn docs_in_base(base: &Value, nodes: &[Value]) -> Vec<Value> {
+/// 知识库覆盖的全部节点 id（docIds 直接关联 + folderIds 子树关联）。
+/// 只做归属判定，不看文档状态——processing 中的新文档也要按所属库的生效配置
+/// 写索引（检索侧的 ready 过滤在 [`docs_in_base`] 叠加）。
+fn covered_ids(base: &Value, nodes: &[Value]) -> HashSet<String> {
     let doc_ids: Vec<String> = base
         .get("docIds")
         .and_then(|v| v.as_array())
@@ -59,7 +61,12 @@ fn docs_in_base(base: &Value, nodes: &[Value]) -> Vec<Value> {
             }
         }
     }
+    covered
+}
 
+/// 知识库关联的全部可检索文档（docIds 直接关联 + folderIds 子树关联，仅 ready 文件）
+fn docs_in_base(base: &Value, nodes: &[Value]) -> Vec<Value> {
+    let covered = covered_ids(base, nodes);
     nodes
         .iter()
         .filter(|node| {
@@ -69,6 +76,86 @@ fn docs_in_base(base: &Value, nodes: &[Value]) -> Vec<Value> {
         })
         .cloned()
         .collect()
+}
+
+/// 文档 → 所属知识库 id 列表（忽略文档状态）。批量场景（配置变更置脏 / 统计）
+/// 一次装载文档树后反查，避免逐文档遍历。
+pub fn bases_by_doc(bases: &[Value], nodes: &[Value]) -> HashMap<String, Vec<String>> {
+    let kinds: HashMap<&str, &str> = nodes
+        .iter()
+        .filter_map(|node| {
+            Some((node.get("id")?.as_str()?, node.get("kind")?.as_str()?))
+        })
+        .collect();
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    for base in bases {
+        let Some(base_id) = base.get("id").and_then(Value::as_str) else { continue };
+        for id in covered_ids(base, nodes) {
+            if kinds.get(id.as_str()).copied() != Some("file") {
+                continue;
+            }
+            let owners = map.entry(id).or_default();
+            if !owners.iter().any(|existing| existing == base_id) {
+                owners.push(base_id.to_string());
+            }
+        }
+    }
+    map
+}
+
+/// 单文档所属知识库 id 列表：`docIds` 直接命中，或父链（递归 CTE，只取祖先）
+/// 与 `folderIds` 相交。导入 / 嵌入路径按文档调用，不装载整棵文档树。
+pub fn bases_of_doc_with(
+    conn: &Connection,
+    bases: &[Value],
+    doc_id: &str,
+) -> AppResult<Vec<String>> {
+    if bases.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut chain: HashSet<String> = HashSet::new();
+    {
+        let mut stmt = conn.prepare(
+            "WITH RECURSIVE chain(id) AS (
+                SELECT parent_id FROM doc_nodes WHERE id = ?1 AND parent_id IS NOT NULL
+                UNION
+                SELECT n.parent_id FROM doc_nodes n
+                  JOIN chain c ON n.id = c.id
+                 WHERE n.parent_id IS NOT NULL
+             )
+             SELECT id FROM chain",
+        )?;
+        let rows = stmt.query_map(params![doc_id], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            chain.insert(row?);
+        }
+    }
+    let mut owners = Vec::new();
+    for base in bases {
+        let direct = base
+            .get("docIds")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().any(|v| v.as_str() == Some(doc_id)))
+            .unwrap_or(false);
+        let in_folder = base
+            .get("folderIds")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|folder| chain.contains(folder))
+            })
+            .unwrap_or(false);
+        if direct || in_folder {
+            if let Some(base_id) = base.get("id").and_then(Value::as_str) {
+                if !owners.iter().any(|existing| existing == base_id) {
+                    owners.push(base_id.to_string());
+                }
+            }
+        }
+    }
+    Ok(owners)
 }
 
 /// 某文档的启用切片 id（分段停用时其下子切片一并退出检索）
@@ -336,10 +423,11 @@ pub fn load_segment_cards(
 fn segments_fts_docs(
     conn: &Connection,
     segments: &[SegmentCardState],
-    config: &ContextualConfig,
+    modes: &DocModes,
 ) -> AppResult<Vec<FtsDoc>> {
     let mut docs: Vec<FtsDoc> = Vec::new();
     for segment in segments {
+        let config = modes.config_for(&segment.doc_id);
         let card = if config.use_in_keyword_index() {
             segment.current_card().map(String::from)
         } else {
@@ -371,12 +459,13 @@ fn segments_fts_docs(
 fn sync_fts_card_hashes(
     conn: &Connection,
     segments: &[SegmentCardState],
-    config: &ContextualConfig,
+    modes: &DocModes,
 ) -> AppResult<()> {
     for segment in segments {
+        let config = modes.config_for(&segment.doc_id);
         conn.execute(
             "UPDATE doc_segments SET fts_card_hash = ?2 WHERE id = ?1",
-            params![segment.id, segment.expected_fts_hash(config)],
+            params![segment.id, segment.expected_fts_hash(&config)],
         )?;
     }
     Ok(())
@@ -409,7 +498,8 @@ pub struct EmbedContext {
 }
 
 pub fn load_embed_context(conn: &Connection, doc_id: &str) -> AppResult<EmbedContext> {
-    let config = ContextualConfig::load(conn);
+    let global = ContextualConfig::load(conn);
+    let modes = DocModes::for_doc(conn, &global, doc_id)?;
     let doc_name: String = conn
         .query_row(
             "SELECT name FROM doc_nodes WHERE id = ?1",
@@ -418,7 +508,7 @@ pub fn load_embed_context(conn: &Connection, doc_id: &str) -> AppResult<EmbedCon
         )
         .unwrap_or_default();
     let mut cards = HashMap::new();
-    if config.use_in_embedding() {
+    if modes.config_for(doc_id).use_in_embedding() {
         let states = load_segment_cards(conn, Some(&[doc_id.to_string()]))?;
         for segment in states.get(doc_id).into_iter().flatten() {
             if let Some(card) = segment.current_card() {
@@ -433,8 +523,10 @@ pub fn load_embed_context(conn: &Connection, doc_id: &str) -> AppResult<EmbedCon
 /// 迁移到新存储根后 cache/tantivy 为空，但库里版本标记仍是最新——若不强制重建，
 /// 检索会对着空索引返回空结果，故启动消费迁移标记时走这里。
 pub fn rebuild_index_now(conn: &Connection, fts: &mut FtsIndex) -> AppResult<()> {
-    // 卡片有效性经 load_segment_cards 统一判定（文档名 / 邻块标题 / hash 比对）
-    let config = ContextualConfig::load(conn);
+    // 卡片有效性经 load_segment_cards 统一判定（文档名 / 邻块标题 / hash 比对）；
+    // 生效模式按文档解析（知识库覆盖优先）
+    let global = ContextualConfig::load(conn);
+    let modes = DocModes::load(conn, &global)?;
     let states = load_segment_cards(conn, None)?;
     let by_id: HashMap<&str, &SegmentCardState> =
         states.values().flatten().map(|segment| (segment.id.as_str(), segment)).collect();
@@ -462,7 +554,7 @@ pub fn rebuild_index_now(conn: &Connection, fts: &mut FtsIndex) -> AppResult<()>
                 .as_deref()
                 .and_then(|segment_id| by_id.get(segment_id))
                 .and_then(|segment| {
-                    if config.use_in_keyword_index() {
+                    if modes.config_for(&segment.doc_id).use_in_keyword_index() {
                         segment.current_card()
                     } else {
                         None
@@ -483,7 +575,7 @@ pub fn rebuild_index_now(conn: &Connection, fts: &mut FtsIndex) -> AppResult<()>
     fts.rebuild_all(&docs)?;
     // 索引携带的卡片与期望对齐：按期望值回写，补齐阶段才不会误判差异
     let all: Vec<SegmentCardState> = states.into_values().flatten().collect();
-    sync_fts_card_hashes(conn, &all, &config)?;
+    sync_fts_card_hashes(conn, &all, &modes)?;
     crate::db::kv_set(conn, "fts-index-version", Some(crate::fts::INDEX_VERSION))?;
     Ok(())
 }
@@ -938,8 +1030,9 @@ pub fn search_execute(
     input: &SearchInput,
     query_vectors: &HashMap<String, Vec<f32>>,
 ) -> AppResult<Vec<CandidateBatch>> {
-    // 重排送审是否携带上下文卡（配置门控一次读出；卡片不改变融合与红线逻辑）
-    let use_cards_in_rerank = ContextualConfig::load(conn).use_in_rerank();
+    // 重排送审是否携带上下文卡按文档解析（知识库覆盖优先；卡片不改变融合与红线逻辑）
+    let global = ContextualConfig::load(conn);
+    let modes = DocModes::load(conn, &global)?;
     let mut batches: Vec<CandidateBatch> = Vec::new();
     for plan in plans {
         // —— 全文通道 ——
@@ -1012,7 +1105,7 @@ pub fn search_execute(
                     content = segment.content;
                     tokens = segment.tokens;
                     segment_seq = Some(segment.seq);
-                    if use_cards_in_rerank {
+                    if modes.config_for(&doc_id).use_in_rerank() {
                         context = segment.context;
                     }
                 }
@@ -1424,7 +1517,8 @@ pub fn save_config(
     // 5) 切片启用状态同步（差异处更新索引）。启用时重写该切片所属分段的全部启用
     //    条目并同步 fts_card_hash——分段级记录必须与整段条目一致；旧数据无分段
     //    归属（或分段行缺失）的切片不带卡片，单独装配
-    let config = ContextualConfig::load(conn);
+    let global = ContextualConfig::load(conn);
+    let modes = DocModes::load(conn, &global)?;
     for flag in &payload.chunk_flags {
         let enabled_now: Option<i64> = conn
             .query_row("SELECT enabled FROM doc_chunks WHERE id = ?1", params![flag.id], |row| {
@@ -1450,11 +1544,11 @@ pub fn save_config(
                 match segment {
                     Some(segment) => {
                         let segment = std::slice::from_ref(segment);
-                        let docs = segments_fts_docs(conn, segment, &config)?;
+                        let docs = segments_fts_docs(conn, segment, &modes)?;
                         if !docs.is_empty() {
                             fts.upsert_chunks(&docs)?;
                         }
-                        sync_fts_card_hashes(conn, segment, &config)?;
+                        sync_fts_card_hashes(conn, segment, &modes)?;
                     }
                     None => {
                         let doc_name: String = conn
@@ -1615,14 +1709,15 @@ fn refresh_docs_fts(
     fts: &mut FtsIndex,
     doc_ids: &[String],
 ) -> AppResult<()> {
-    let config = ContextualConfig::load(conn);
+    let global = ContextualConfig::load(conn);
+    let modes = DocModes::load(conn, &global)?;
     let states = load_segment_cards(conn, Some(doc_ids))?;
     let segments: Vec<SegmentCardState> = states.into_values().flatten().collect();
-    let docs = segments_fts_docs(conn, &segments, &config)?;
+    let docs = segments_fts_docs(conn, &segments, &modes)?;
     if !docs.is_empty() {
         fts.upsert_chunks(&docs)?;
     }
-    sync_fts_card_hashes(conn, &segments, &config)?;
+    sync_fts_card_hashes(conn, &segments, &modes)?;
     Ok(())
 }
 
@@ -2595,7 +2690,9 @@ fn write_doc_segments_once(
             .delete_chunks(conn, &old_chunk_ids)
             .map_err(|e| AppError::Index(format!("清理旧向量索引失败：{e}")))?;
     }
-    let config = ContextualConfig::load(conn);
+    let global = ContextualConfig::load(conn);
+    let modes = DocModes::for_doc(conn, &global, doc_id)?;
+    let config = modes.config_for(doc_id);
     let doc_name: String = conn
         .query_row(
             "SELECT name FROM doc_nodes WHERE id = ?1",
@@ -2923,7 +3020,7 @@ pub(crate) fn reconcile_plan(
             "SELECT DISTINCT s.doc_id FROM doc_segments s
              JOIN doc_nodes n ON n.id = s.doc_id AND n.status = 'ready'
              WHERE s.index_dirty = 1
-             ORDER BY s.doc_id",
+             ORDER BY n.created_at DESC, s.doc_id",
         )?;
         let rows = stmt.query_map(params![], |row| row.get::<_, String>(0))?;
         rows.filter_map(Result::ok)
@@ -2934,17 +3031,19 @@ pub(crate) fn reconcile_plan(
     if doc_ids.is_empty() {
         return Ok(plan);
     }
-    let config = ContextualConfig::load(conn);
+    let global = ContextualConfig::load(conn);
+    let modes = DocModes::load(conn, &global)?;
     let states = load_segment_cards(conn, Some(&doc_ids))?;
     for doc_id in &doc_ids {
         let Some(segments) = states.get(doc_id) else { continue };
+        let config = modes.config_for(doc_id);
         let embedding = doc_embedding_model(conn, doc_id)?;
         for segment in segments.iter().filter(|segment| segment.index_dirty) {
             // —— FTS：条目携带的卡片 ≠ 期望 → 重写该分段全部启用子切片 ——
             let expected_fts = segment.expected_fts_hash(&config);
             if segment.fts_card_hash.as_deref() != expected_fts {
                 plan.fts_docs
-                    .extend(segments_fts_docs(conn, std::slice::from_ref(segment), &config)?);
+                    .extend(segments_fts_docs(conn, std::slice::from_ref(segment), &modes)?);
                 plan.fts_segments.push((segment.id.clone(), expected_fts.map(String::from)));
             }
             // —— 向量：子切片携带的卡片 ≠ 期望 → 重嵌（文档有 embedding 模型才适用）——
@@ -3312,12 +3411,20 @@ mod tests {
         assert!(session_vision_plan(Some(&provider), None).is_err());
     }
 
-    /// 插入 file 节点（白名单 JOIN / 删除级联依赖 doc_nodes）
+    /// 插入 file 节点（白名单 JOIN / 删除级联依赖 doc_nodes；data 带完整 JSON，
+    /// 知识库归属判定读的是 data 列）
     fn insert_doc_row(conn: &Connection, doc_id: &str) {
         conn.execute(
             "INSERT INTO doc_nodes (id, kind, name, parent_id, status, created_at, data)
-             VALUES (?1, 'file', '样本.md', 'root', 'ready', 0, '{}')",
-            params![doc_id],
+             VALUES (?1, 'file', '样本.md', 'root', 'ready', 0, ?2)",
+            params![
+                doc_id,
+                json!({
+                    "id": doc_id, "kind": "file", "name": "样本.md",
+                    "parentId": "root", "status": "ready", "createdAt": 0,
+                })
+                .to_string()
+            ],
         )
         .expect("写入文档节点");
     }
@@ -4817,8 +4924,8 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "UPDATE doc_nodes SET data = ?2 WHERE id = ?1",
-            params![doc_id, json!({ "chunkPolicyId": "cp1" }).to_string()],
+            "UPDATE doc_nodes SET data = json_set(data, '$.chunkPolicyId', 'cp1') WHERE id = ?1",
+            params![doc_id],
         )
         .unwrap();
     }
@@ -5179,6 +5286,100 @@ mod tests {
             .unwrap();
         assert_eq!(column_text(&conn, "SELECT embed_card_hash FROM doc_chunks WHERE id = ?1", "d1-chunk-1"), None);
         assert_eq!(dirty("d1-seg-1"), 0);
+
+        let _ = std::fs::remove_dir_all(&fts_dir);
+        let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+
+    #[test]
+    fn reconcile_plan_uses_per_doc_effective_mode() {
+        // 知识库级灰度：全局 shadow，测试库覆盖 on → 只该库文档的卡片进索引；
+        // 另一库覆盖 off（全局 on 时）→ 该库文档退出索引
+        let conn = test_db();
+        insert_doc_row(&conn, "d1");
+        insert_doc_row(&conn, "d2");
+        let node_json = |id: &str, name: &str| {
+            json!({
+                "id": id, "kind": "file", "name": name,
+                "parentId": "root", "status": "ready", "createdAt": 0,
+            })
+            .to_string()
+        };
+        conn.execute(
+            "UPDATE doc_nodes SET name = '甲.md', data = ?1 WHERE id = 'd1'",
+            params![node_json("d1", "甲.md")],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE doc_nodes SET name = '乙.md', data = ?1 WHERE id = 'd2'",
+            params![node_json("d2", "乙.md")],
+        )
+        .unwrap();
+        let base = |id: &str, mode: &str, doc_ids: &[&str]| {
+            json!({
+                "id": id, "name": id, "docIds": doc_ids, "folderIds": [],
+                "contextMode": mode,
+            })
+            .to_string()
+        };
+        conn.execute(
+            "INSERT INTO kb_bases (id, name, data) VALUES ('kb-on', 'kb-on', ?1)",
+            params![base("kb-on", "on", &["d1"])],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO kb_bases (id, name, data) VALUES ('kb-off', 'kb-off', ?1)",
+            params![base("kb-off", "off", &["d2"])],
+        )
+        .unwrap();
+
+        let fts_dir = temp_dir("gray-fts");
+        let vectors_dir = temp_dir("gray-vecs");
+        let mut fts = FtsIndex::open(&fts_dir).expect("打开 FTS");
+        let mut vectors = VectorStore::new(vectors_dir.clone());
+        set_context_config(&conn, context_config("shadow"));
+        write_doc_segments(&conn, &mut fts, &mut vectors, "d1", &sample_doc()).expect("落库");
+        write_doc_segments(&conn, &mut fts, &mut vectors, "d2", &sample_doc()).expect("落库");
+        seed_card(&conn, "d1", 0, CARD, true);
+        seed_card(&conn, "d2", 0, CARD, true);
+
+        // 全局 shadow：只有覆盖 on 的库内文档带卡进 FTS
+        let plan = reconcile_plan(&conn, &HashSet::new(), 20).unwrap();
+        assert!(plan.fts_docs.iter().all(|doc| doc.doc_id == "d1"));
+        assert!(plan.fts_docs.iter().all(|doc| doc.context == CARD));
+        assert_eq!(plan.fts_docs.len(), 2, "d1 两个启用子切片");
+        reconcile_apply_fts(&conn, &mut fts, &plan).unwrap();
+        assert_eq!(fts.search(CARD_ONLY_TERM, &enabled_chunk_ids_of(&conn, "d1"), 5).unwrap().len(), 2);
+        assert!(fts.search(CARD_ONLY_TERM, &enabled_chunk_ids_of(&conn, "d2"), 5).unwrap().is_empty());
+
+        // d2 所在库切换为 on：只 d2 补卡，d1 不动
+        conn.execute(
+            "UPDATE kb_bases SET data = ?1 WHERE id = 'kb-off'",
+            params![base("kb-off", "on", &["d2"])],
+        )
+        .unwrap();
+        conn.execute("UPDATE doc_segments SET index_dirty = 1", params![]).unwrap();
+        let plan = reconcile_plan(&conn, &HashSet::new(), 20).unwrap();
+        assert!(plan.fts_docs.iter().all(|doc| doc.doc_id == "d2"), "只有覆盖变化的库要补卡");
+        assert!(plan.fts_docs.iter().all(|doc| doc.context == CARD));
+        reconcile_apply_fts(&conn, &mut fts, &plan).unwrap();
+        assert_eq!(fts.search(CARD_ONLY_TERM, &enabled_chunk_ids_of(&conn, "d2"), 5).unwrap().len(), 2);
+        assert_eq!(fts.search(CARD_ONLY_TERM, &enabled_chunk_ids_of(&conn, "d1"), 5).unwrap().len(), 2);
+
+        // d1 所在库回退 off：卡片退出索引，d2 保持
+        conn.execute(
+            "UPDATE kb_bases SET data = ?1 WHERE id = 'kb-on'",
+            params![base("kb-on", "off", &["d1"])],
+        )
+        .unwrap();
+        conn.execute("UPDATE doc_segments SET index_dirty = 1", params![]).unwrap();
+        let plan = reconcile_plan(&conn, &HashSet::new(), 20).unwrap();
+        assert!(plan.fts_docs.iter().all(|doc| doc.doc_id == "d1"), "只有回退库要退出");
+        assert!(plan.fts_docs.iter().all(|doc| doc.context.is_empty()));
+        reconcile_apply_fts(&conn, &mut fts, &plan).unwrap();
+        assert!(fts.search(CARD_ONLY_TERM, &enabled_chunk_ids_of(&conn, "d1"), 5).unwrap().is_empty());
+        assert_eq!(fts.search(CARD_ONLY_TERM, &enabled_chunk_ids_of(&conn, "d2"), 5).unwrap().len(), 2);
+        assert_eq!(column_text(&conn, "SELECT fts_card_hash FROM doc_segments WHERE id = ?1", "d1-seg-1"), None);
 
         let _ = std::fs::remove_dir_all(&fts_dir);
         let _ = std::fs::remove_dir_all(&vectors_dir);

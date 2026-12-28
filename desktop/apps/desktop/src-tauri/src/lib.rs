@@ -321,6 +321,7 @@ pub fn run() {
             commands::kb_chunks,
             commands::kb_process_history,
             commands::kb_context_stats,
+            commands::kb_context_configure,
             commands::pick_files,
             commands::pick_directory,
             commands::pick_attachments,

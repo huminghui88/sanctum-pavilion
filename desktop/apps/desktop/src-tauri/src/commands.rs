@@ -315,14 +315,6 @@ pub fn kv_get(state: State<'_, AppState>, key: String) -> AppResult<Option<Strin
 #[tauri::command]
 pub fn kv_set(state: State<'_, AppState>, key: String, value: Option<String>) -> AppResult<()> {
     let conn = state.db.lock();
-    // 上下文卡配置走通用 kv 写入：索引口径相关的子开关翻转时置脏受影响分段，
-    // 由补偿任务的补齐阶段把 FTS / 向量对齐到新口径（1.1 的专用配置命令落地后迁入）
-    if key == crate::context::CONTEXTUAL_KV_KEY {
-        let old = crate::context::ContextualConfig::load(&conn);
-        db::kv_set(&conn, &key, value.as_deref())?;
-        let new = crate::context::ContextualConfig::load(&conn);
-        return crate::context::mark_dirty_for_config_change(&conn, &old, &new);
-    }
     db::kv_set(&conn, &key, value.as_deref())
 }
 
@@ -977,6 +969,17 @@ pub fn kb_process_history(
 pub fn kb_context_stats(state: State<'_, AppState>) -> AppResult<Value> {
     let conn = state.db.lock();
     crate::context::context_stats(&conn)
+}
+
+/// 上下文卡配置（设置页「索引增强」的唯一写入口）：校验 mode、clamp 数值、
+/// 归一 enabled；按文档比较写前写后的索引口径，只置脏受影响的文档
+#[tauri::command]
+pub fn kb_context_configure(
+    state: State<'_, AppState>,
+    config: crate::context::ContextualConfig,
+) -> AppResult<Value> {
+    let conn = state.db.lock();
+    crate::context::save_config(&conn, config)
 }
 
 /// 切片列表（按文档）：分段（父级，注入单元）+ 子切片（检索单元，带 segmentId 归属）
