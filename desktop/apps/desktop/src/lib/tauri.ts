@@ -277,6 +277,33 @@ export function kbProcessHistory(docId: string): Promise<DocProcessRun[]> {
   return invoke<DocProcessRun[]>("kb_process_history", { docId })
 }
 
+/* ---------- 索引增强（上下文卡） ---------- */
+
+/** 上下文卡生成进度与成本统计（设置页「索引增强」页签数据源） */
+export function kbContextStats(): Promise<Record<string, unknown>> {
+  return invoke("kb_context_stats")
+}
+
+/** 保存上下文卡配置（校验 mode / clamp 数值 / 按文档置脏，返回最新统计） */
+export function kbContextConfigure(config: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return invoke("kb_context_configure", { config })
+}
+
+/** 模式预演：预计重嵌入子切片数与需重写 FTS 的分段数（不改配置） */
+export function kbContextPreview(mode: string): Promise<Record<string, unknown>> {
+  return invoke("kb_context_preview", { mode })
+}
+
+/** 重试失败的分段（清零失败计数重新入队），返回最新统计 */
+export function kbContextRetryFailed(): Promise<Record<string, unknown>> {
+  return invoke("kb_context_retry_failed")
+}
+
+/** 立即补齐（全部置脏并唤醒补偿任务），返回最新统计 */
+export function kbContextReconcileNow(): Promise<Record<string, unknown>> {
+  return invoke("kb_context_reconcile_now")
+}
+
 /** 原生文件选择（多选；返回绝对路径列表） */
 export function pickFiles(): Promise<string[] | null> {
   return invoke<string[] | null>("pick_files")

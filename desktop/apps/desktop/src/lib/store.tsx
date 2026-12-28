@@ -436,6 +436,7 @@ export type SettingsSectionId =
   | "knowledge-docs"
   | "chunk-policies"
   | "recall-policies"
+  | "index-enhance"
   | "skills"
   | "web"
   | "permissions"

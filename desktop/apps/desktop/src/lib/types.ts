@@ -769,6 +769,9 @@ export function validateWebCustomEngine(
 
 /* ============ 知识大脑（知识库 / 知识文档 / 切片策略 / 召回策略） ============ */
 
+/** 上下文卡模式（宽严等级 off < shadow < on）：全局配置与知识库覆盖共用 */
+export type ContextMode = "off" | "shadow" | "on"
+
 /** 知识库：关联若干知识文档的逻辑集合，绑定一个召回策略；一个文档可被多个知识库关联 */
 export type KnowledgeBase = {
   id: string
@@ -780,6 +783,8 @@ export type KnowledgeBase = {
   docIds: string[]
   /** 关联的文件夹 id：文件夹内（含子文件夹）的全部文档均属于该知识库 */
   folderIds: string[]
+  /** 索引增强模式覆盖（缺省 = 跟随全局；多库归属取最宽松者） */
+  contextMode?: ContextMode
   createdAt: number
 }
 

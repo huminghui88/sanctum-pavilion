@@ -707,6 +707,8 @@ export function Workbench() {
         >
           <div className="page-in h-full w-full">
             <SettingsPage
+              // 分区变化时重挂载：设置页已打开时从面板内跳转（如索引增强 → 模型设置）
+              key={settingsSection ?? "general"}
               onBack={backToHome}
               initialSection={settingsSection ?? undefined}
             />

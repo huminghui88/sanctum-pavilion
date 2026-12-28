@@ -54,6 +54,7 @@ import { WebPanel } from "@/components/settings/extension/web-panel"
 import { KnowledgeBasesPanel } from "@/components/settings/knowledge/knowledge-bases-panel"
 import { KnowledgeDocsPanel } from "@/components/settings/knowledge/knowledge-docs-panel"
 import { ChunkPoliciesPanel } from "@/components/settings/knowledge/chunk-policies-panel"
+import { IndexEnhancePanel } from "@/components/settings/knowledge/index-enhance-panel"
 import { RecallPoliciesPanel } from "@/components/settings/knowledge/recall-policies-panel"
 import { UsagePanel } from "@/components/settings/usage-panel"
 
@@ -144,6 +145,7 @@ const SECTIONS: {
       { id: "knowledge-docs", name: "知识文档", icon: FolderOpen },
       { id: "chunk-policies", name: "切片策略", icon: Scissors },
       { id: "recall-policies", name: "召回策略", icon: Radar },
+      { id: "index-enhance", name: "索引增强", icon: Sparkles },
     ],
   },
   {
@@ -283,6 +285,7 @@ export function SettingsPage({
               {active === "knowledge-docs" ? <KnowledgeDocsPanel /> : null}
               {active === "chunk-policies" ? <ChunkPoliciesPanel /> : null}
               {active === "recall-policies" ? <RecallPoliciesPanel /> : null}
+              {active === "index-enhance" ? <IndexEnhancePanel /> : null}
               {active === "skills" ? <SkillsPanel /> : null}
               {active === "web" ? <WebPanel /> : null}
               {active === "permissions" ? <PermissionsPanel /> : null}

@@ -20,6 +20,7 @@ const ALL_SECTIONS: SettingsSectionId[] = [
   "knowledge-docs",
   "chunk-policies",
   "recall-policies",
+  "index-enhance",
   "skills",
   "web",
   "permissions",
@@ -52,15 +53,15 @@ describe("settingsColumnClass", () => {
         section !== "about" &&
         section !== "knowledge-docs"
     )
-    expect(wide).toHaveLength(11)
+    expect(wide).toHaveLength(12)
     for (const section of wide) {
       expect(isWideSettingsSection(section)).toBe(true)
       expect(settingsColumnClass(section)).toBe(SETTINGS_WIDE_COLUMN_CLASS)
     }
   })
 
-  it("16 个分区都有确定的列宽口径", () => {
-    expect(ALL_SECTIONS).toHaveLength(16)
+  it("17 个分区都有确定的列宽口径", () => {
+    expect(ALL_SECTIONS).toHaveLength(17)
     for (const section of ALL_SECTIONS) {
       expect(settingsColumnClass(section)).toBeTruthy()
     }
