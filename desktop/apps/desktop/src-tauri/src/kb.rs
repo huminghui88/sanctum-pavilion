@@ -1426,13 +1426,16 @@ pub struct ChunkFlag {
     pub enabled: bool,
 }
 
-/// 应用前端镜像：配置 upsert + 节点删除级联 + 切片启用同步
+/// 应用前端镜像：配置 upsert + 节点删除级联 + 切片启用同步。
+/// 知识库 `contextMode` / 关联范围或文档移动会改变文档的生效模式：写前写后
+/// 各取一次配置快照，只置脏口径真的变化的文档（库级灰度的核心保证）
 pub fn save_config(
     conn: &Connection,
     fts: &mut FtsIndex,
     vectors: &mut VectorStore,
     payload: &KbConfigPayload,
 ) -> AppResult<()> {
+    let context_before = crate::context::ContextSnapshot::capture(conn)?;
     // 1) 配置实体 upsert
     upsert_named_rows(conn, "kb_bases", &payload.bases)?;
     upsert_named_rows(conn, "kb_chunk_policies", &payload.chunk_policies)?;
@@ -1593,6 +1596,10 @@ pub fn save_config(
             params![flag.id, flag.enabled as i64],
         )?;
     }
+
+    // 7) 生效模式变化 → 置脏受影响文档（库覆盖 / 关联范围 / 文档移动 / 改名后归属）
+    let context_after = crate::context::ContextSnapshot::capture(conn)?;
+    crate::context::mark_dirty_between(conn, &context_before, &context_after)?;
     Ok(())
 }
 
@@ -5557,6 +5564,62 @@ mod tests {
             hits_old.is_empty(),
             "旧文档名不应再命中（doc_name 已刷新），实际 {hits_old:?}"
         );
+
+        let _ = std::fs::remove_dir_all(&fts_dir);
+        let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+
+    #[test]
+    fn save_config_base_context_mode_marks_dirty_only_affected_docs() {
+        // 知识库级灰度（计划 1.4）：库覆盖 on/off 变化只置脏该库文档中
+        // 已有索引足迹的分段；其他库与未关联文档不受影响
+        let conn = test_db();
+        insert_doc_row(&conn, "d1");
+        insert_doc_row(&conn, "d2");
+        let fts_dir = temp_dir("gray-save-fts");
+        let vectors_dir = temp_dir("gray-save-vecs");
+        let mut fts = FtsIndex::open(&fts_dir).expect("打开 FTS");
+        let mut vectors = VectorStore::new(vectors_dir.clone());
+        write_doc_segments(&conn, &mut fts, &mut vectors, "d1", &sample_doc()).expect("落库");
+        write_doc_segments(&conn, &mut fts, &mut vectors, "d2", &sample_doc()).expect("落库");
+        seed_card(&conn, "d1", 0, CARD, false);
+        seed_card(&conn, "d2", 0, CARD, false);
+        let node = |id: &str| {
+            json!({
+                "id": id, "kind": "file", "name": "样本.md",
+                "parentId": "root", "status": "ready", "createdAt": 0,
+            })
+        };
+        let dirty = |id: &str| column_i64(&conn, "SELECT index_dirty FROM doc_segments WHERE id = ?1", id);
+        let payload = |mode: &str| KbConfigPayload {
+            bases: vec![json!({
+                "id": "kb-1", "name": "测试库", "desc": "",
+                "recallPolicyId": null, "docIds": ["d1"], "folderIds": [],
+                "contextMode": mode, "createdAt": 0,
+            })],
+            chunk_policies: Vec::new(),
+            recall_policies: Vec::new(),
+            doc_nodes: vec![node("d1"), node("d2")],
+            doc_models: None,
+            chunk_flags: Vec::new(),
+            segment_flags: Vec::new(),
+        };
+
+        // 首次创建库并覆盖 on：全局 off → d1 生效 on，只有 d1 的卡分段置脏
+        save_config(&conn, &mut fts, &mut vectors, &payload("on")).expect("保存配置");
+        assert_eq!((dirty("d1-seg-1"), dirty("d2-seg-1")), (1, 0));
+
+        // 补齐完成（模拟清脏）后库覆盖改回 off：d1 再次置脏（退出索引），d2 不动
+        conn.execute("UPDATE doc_segments SET index_dirty = 0", params![]).unwrap();
+        save_config(&conn, &mut fts, &mut vectors, &payload("off")).expect("保存配置");
+        assert_eq!((dirty("d1-seg-1"), dirty("d2-seg-1")), (1, 0));
+
+        // 仅改库名 / 描述不改变生效模式 → 不置脏
+        conn.execute("UPDATE doc_segments SET index_dirty = 0", params![]).unwrap();
+        let mut renamed = payload("off");
+        renamed.bases[0]["name"] = json!("改名后的测试库");
+        save_config(&conn, &mut fts, &mut vectors, &renamed).expect("保存配置");
+        assert_eq!(dirty("d1-seg-1"), 0);
 
         let _ = std::fs::remove_dir_all(&fts_dir);
         let _ = std::fs::remove_dir_all(&vectors_dir);
