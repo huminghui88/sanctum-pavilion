@@ -325,6 +325,8 @@ pub fn run() {
             commands::kb_context_preview,
             commands::kb_context_retry_failed,
             commands::kb_context_reconcile_now,
+            commands::kb_retrieval_state,
+            commands::kb_retrieval_configure,
             commands::pick_files,
             commands::pick_directory,
             commands::pick_attachments,

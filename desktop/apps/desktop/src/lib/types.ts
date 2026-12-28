@@ -821,6 +821,12 @@ export type RecallPolicy = {
   topK: number
   /** 重排使用的 Reranker 模型（模型配置 id；未选择则不重排，直接按向量相似度排序） */
   rerankerModelId: string | null
+  /** 相关性红线：有效查询词覆盖率门槛（0~1；缺省 = 后端代码常量 0.25） */
+  coverageFloor?: number
+  /** 相关性红线：旧口径（标题 + 正文嵌入）余弦门槛（缺省 = 0.5） */
+  vectorFloor?: number
+  /** 相关性红线：卡片口径（文档名 + 卡片 + 正文嵌入）余弦门槛（缺省 = 0.5） */
+  vectorFloorCard?: number
   createdAt: number
 }
 

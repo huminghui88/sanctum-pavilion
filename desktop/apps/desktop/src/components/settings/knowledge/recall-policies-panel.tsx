@@ -25,6 +25,16 @@ import {
   useModelLabel,
 } from "./shared"
 import { nextId, nowStamp } from "@/lib/local-store"
+import {
+  COVERAGE_FLOOR_CHOICES,
+  DEFAULT_RECALL_THRESHOLDS,
+  VECTOR_FLOOR_CHOICES,
+  describeThresholds,
+  formatCosine,
+  formatPercent,
+  hasCustomThresholds,
+  policyThresholds,
+} from "@/lib/recall-thresholds"
 import { useRecallPolicies } from "@/lib/use-knowledge"
 import type { RecallPolicy } from "@/lib/types"
 
@@ -33,7 +43,64 @@ const TOP_K_OPTIONS: PopoverSelectOption<string>[] = [10, 20, 50].map((count) =>
   label: `前 ${count} 条`,
 }))
 
+/** 阈值下拉：空值 = 跟随代码常量（后端缺省） */
+function floorOptions(
+  choices: readonly number[],
+  defaultLabel: string,
+  format: (value: number) => string
+): PopoverSelectOption<string>[] {
+  return [
+    { value: "", label: `默认（${defaultLabel}）` },
+    ...choices.map((value) => ({ value: String(value), label: format(value) })),
+  ]
+}
+
+const COVERAGE_FLOOR_OPTIONS = floorOptions(
+  COVERAGE_FLOOR_CHOICES,
+  formatPercent(DEFAULT_RECALL_THRESHOLDS.coverageFloor),
+  formatPercent
+)
+const VECTOR_FLOOR_OPTIONS = floorOptions(
+  VECTOR_FLOOR_CHOICES,
+  formatCosine(DEFAULT_RECALL_THRESHOLDS.vectorFloor),
+  formatCosine
+)
+const VECTOR_FLOOR_CARD_OPTIONS = floorOptions(
+  VECTOR_FLOOR_CHOICES,
+  formatCosine(DEFAULT_RECALL_THRESHOLDS.vectorFloorCard),
+  formatCosine
+)
+
+/** 旧配置里的非档位值也要能回显（否则下拉显示为空） */
+function withCurrentFloor(
+  options: PopoverSelectOption<string>[],
+  current: string,
+  format: (value: number) => string
+): PopoverSelectOption<string>[] {
+  if (!current || options.some((option) => option.value === current)) {
+    return options
+  }
+  const parsed = Number(current)
+  return Number.isFinite(parsed)
+    ? [...options, { value: current, label: format(parsed) }]
+    : options
+}
+
 type RecallPolicyDraft = Omit<RecallPolicy, "id" | "createdAt">
+
+/** 阈值下拉的当前值：空串 = 跟随缺省 */
+function floorState(value: number | undefined): string {
+  return typeof value === "number" ? String(value) : ""
+}
+
+/** 下拉值 → 策略字段（空串不写字段，交给后端缺省） */
+function floorDraft(value: string): number | undefined {
+  if (!value) {
+    return undefined
+  }
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : undefined
+}
 
 /**
  * 召回策略页：向量召回条数与 Reranker 模型。
@@ -99,6 +166,7 @@ export function RecallPoliciesPanel() {
             >
               <Badge>召回 {policy.topK} 条</Badge>
               <RerankerBadge modelId={policy.rerankerModelId} />
+              <ThresholdBadge policy={policy} />
             </PolicyRow>
           ))}
         </div>
@@ -161,6 +229,22 @@ function RerankerBadge({ modelId }: { modelId: string | null }) {
   return <Badge variant="brand">Reranker · {label}</Badge>
 }
 
+/** 阈值徽章：仅在策略覆盖了代码缺省时展示（缺省不占列表空间） */
+function ThresholdBadge({ policy }: { policy: RecallPolicy }) {
+  if (!hasCustomThresholds(policy)) {
+    return null
+  }
+  const summary = describeThresholds(policyThresholds(policy))
+  if (!summary) {
+    return null
+  }
+  return (
+    <span title="相关性阈值已按策略覆盖（缺省 = 后端代码常量）">
+      <Badge variant="info">阈值 · {summary}</Badge>
+    </span>
+  )
+}
+
 /** 新建 / 编辑召回策略弹窗 */
 function RecallPolicyDialog({
   policy,
@@ -177,6 +261,9 @@ function RecallPolicyDialog({
   const [rerankerModelId, setRerankerModelId] = useState<string | null>(
     policy?.rerankerModelId ?? null
   )
+  const [coverageFloor, setCoverageFloor] = useState(floorState(policy?.coverageFloor))
+  const [vectorFloor, setVectorFloor] = useState(floorState(policy?.vectorFloor))
+  const [vectorFloorCard, setVectorFloorCard] = useState(floorState(policy?.vectorFloorCard))
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -216,6 +303,53 @@ function RecallPolicyDialog({
               noneLabel="不重排"
             />
           </Field>
+          <div className="lite flex flex-col gap-3 rounded-lg px-3.5 py-3">
+            <p className="text-body-sm font-semibold text-text-1">相关性阈值</p>
+            <p className="text-body-sm leading-relaxed text-text-3">
+              缺省使用后端常量（覆盖率 {formatPercent(DEFAULT_RECALL_THRESHOLDS.coverageFloor)} · 余弦{" "}
+              {formatCosine(DEFAULT_RECALL_THRESHOLDS.vectorFloor)}）。卡片口径指嵌入携带文档名 +
+              上下文卡；灰度前建议先用「检索调试」批量导出的实测数据跑阈值扫描，再按库调整。
+            </p>
+            <Field
+              label="覆盖率门槛"
+              desc="有效查询词在文档名 + 标题 + 正文中的命中比例低于此值即剔除。"
+            >
+              <PopoverSelect
+                value={coverageFloor}
+                options={withCurrentFloor(COVERAGE_FLOOR_OPTIONS, coverageFloor, formatPercent)}
+                onChange={setCoverageFloor}
+                className="w-56"
+                triggerClassName="w-full"
+                ariaLabel="选择覆盖率门槛"
+              />
+            </Field>
+            <Field
+              label="余弦门槛（旧口径）"
+              desc="嵌入文本为「标题 + 正文」时的语义相似度下限。"
+            >
+              <PopoverSelect
+                value={vectorFloor}
+                options={withCurrentFloor(VECTOR_FLOOR_OPTIONS, vectorFloor, formatCosine)}
+                onChange={setVectorFloor}
+                className="w-56"
+                triggerClassName="w-full"
+                ariaLabel="选择旧口径余弦门槛"
+              />
+            </Field>
+            <Field
+              label="余弦门槛（卡片口径）"
+              desc="嵌入文本为「文档名 + 上下文卡 + 正文」时的语义相似度下限（分布不同，单独标定）。"
+            >
+              <PopoverSelect
+                value={vectorFloorCard}
+                options={withCurrentFloor(VECTOR_FLOOR_CARD_OPTIONS, vectorFloorCard, formatCosine)}
+                onChange={setVectorFloorCard}
+                className="w-56"
+                triggerClassName="w-full"
+                ariaLabel="选择卡片口径余弦门槛"
+              />
+            </Field>
+          </div>
           <div className="lite flex items-start gap-2 rounded-lg px-3.5 py-3 text-body-sm text-text-3">
             <Info className="mt-0.5 size-3.5 shrink-0" />
             <span className="leading-relaxed">
@@ -235,6 +369,9 @@ function RecallPolicyDialog({
                 desc: desc.trim(),
                 topK,
                 rerankerModelId,
+                coverageFloor: floorDraft(coverageFloor),
+                vectorFloor: floorDraft(vectorFloor),
+                vectorFloorCard: floorDraft(vectorFloorCard),
               })
             }
           >

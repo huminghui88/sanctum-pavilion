@@ -306,6 +306,20 @@ export function kbContextReconcileNow(): Promise<Record<string, unknown>> {
   return invoke("kb_context_reconcile_now")
 }
 
+/** 检索增强全局开关（阶段 2.4；默认关） */
+export type KbRetrievalConfig = {
+  /** 文件夹路径写入全文索引并参与短语放行（切换会重建全文索引） */
+  folderPathEnabled: boolean
+}
+
+export function kbRetrievalState(): Promise<KbRetrievalConfig> {
+  return invoke("kb_retrieval_state")
+}
+
+export function kbRetrievalConfigure(config: KbRetrievalConfig): Promise<KbRetrievalConfig> {
+  return invoke("kb_retrieval_configure", { config })
+}
+
 /** 原生文件选择（多选；返回绝对路径列表） */
 export function pickFiles(): Promise<string[] | null> {
   return invoke<string[] | null>("pick_files")

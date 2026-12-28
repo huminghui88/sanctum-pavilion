@@ -25,7 +25,9 @@ pub const TOKENIZER_NAME: &str = "cjk";
 /// `fangcun-kb-contextual` 配置在 on 模式写入；并修复拉丁/数字词吞并后续
 /// CJK 的边界缺陷（「2024服务器维保合同」此前是单个整词，双元查询永远
 /// 命不中文档名）；旧索引按启用切片自动重建）
-pub const INDEX_VERSION: &str = "3";
+/// （v4：新增 folder_path 字段——文件夹路径按全局开关 `fangcun-kb-retrieval`
+/// 写入，低权重参与检索；关闭时字段为空，索引口径与 v3 等价）
+pub const INDEX_VERSION: &str = "4";
 
 /// 高频词判定阈值：词出现在索引文档中的占比 ≥ 此值时视为「无区分度词」，
 /// OR 召回时剔除（求和型 BM25 的高频词累加会淹没稀有词命中）
@@ -35,10 +37,12 @@ const DISCRIMINATIVE_DF_RATIO: f32 = 0.3;
 /// 标题（含章节父链）是高权重信号：命中标题的分段几乎必然比正文顺带
 /// 提及的相关；短语轮不走此加权（整串命中本身即最强信号）。
 /// 文档名同权（问「某文档里怎么说」时文档名命中是决定性信号）；
-/// 上下文卡次权（卡片主题 / 实体是检索信号，但不应压过标题与正文字面命中）。
+/// 上下文卡次权（卡片主题 / 实体是检索信号，但不应压过标题与正文字面命中）；
+/// 文件夹路径最低权（问「XX 文件夹里的制度」时提供来源线索，但不应压过正文）
 const TITLE_FIELD_BOOST: f32 = 3.0;
 const DOC_NAME_FIELD_BOOST: f32 = 3.0;
 const CONTEXT_FIELD_BOOST: f32 = 2.0;
+const FOLDER_PATH_FIELD_BOOST: f32 = 0.8;
 const CONTENT_FIELD_BOOST: f32 = 1.0;
 
 /// 短语匹配前剥离的疑问 / 口语功能词：它们被插在意图片段中间
@@ -342,6 +346,9 @@ pub struct FtsDoc {
     /// 文档名（doc_nodes.name）：来源信息参与检索（G2）——问「某文档里怎么说」
     /// 不再依赖正文碰巧出现文档名
     pub doc_name: String,
+    /// 文件夹路径（自根向下，` / ` 连接；根目录 / 开关关闭时为空串）。
+    /// 低权重参与检索与短语命中放行，为空时对查询无影响
+    pub folder_path: String,
     /// 上下文卡（所属分段的 context_text；未启用 / 未生成为空串）
     pub context: String,
 }
@@ -357,6 +364,7 @@ pub struct FtsIndex {
     title_field: Field,
     content_field: Field,
     doc_name_field: Field,
+    folder_path_field: Field,
     context_field: Field,
     /// 打开时发现磁盘索引 schema 与当前代码不一致，已删除并重建为空索引。
     /// 调用方（`kb::ensure_index_version`）据此强制回填，避免 kv 版本号恰好
@@ -397,6 +405,7 @@ impl FtsIndex {
             );
         let title_field = schema_builder.add_text_field("title", cjk_options.clone());
         let doc_name_field = schema_builder.add_text_field("doc_name", cjk_options.clone());
+        let folder_path_field = schema_builder.add_text_field("folder_path", cjk_options.clone());
         let context_field = schema_builder.add_text_field("context", cjk_options.clone());
         let content_field = schema_builder.add_text_field("content", cjk_options);
         let schema = schema_builder.build();
@@ -435,6 +444,7 @@ impl FtsIndex {
             title_field,
             content_field,
             doc_name_field,
+            folder_path_field,
             context_field,
             recreated,
         })
@@ -451,6 +461,7 @@ impl FtsIndex {
             self.doc_id_field => item.doc_id.as_str(),
             self.title_field => item.title.as_str(),
             self.doc_name_field => item.doc_name.as_str(),
+            self.folder_path_field => item.folder_path.as_str(),
             self.context_field => item.context.as_str(),
             self.content_field => item.content.as_str(),
         )
@@ -641,6 +652,7 @@ impl FtsIndex {
                 };
                 let df = (field_df(self.title_field)
                     + field_df(self.doc_name_field)
+                    + field_df(self.folder_path_field)
                     + field_df(self.context_field)
                     + field_df(self.content_field))
                 .min(total);
@@ -650,11 +662,12 @@ impl FtsIndex {
             .collect()
     }
 
-    /// 短语查询（标题 ^3 + 文档名 ^3 + 内容；均带位置索引）：短语词序连续出现才命中，
-    /// ∧ 切片白名单，按 BM25 取前 top_k 条。
+    /// 短语查询（标题 ^3 + 文档名 ^3 + 文件夹路径低权 + 内容；均带位置索引）：
+    /// 短语词序连续出现才命中，∧ 切片白名单，按 BM25 取前 top_k 条。
     /// 标题字段必须参与：章节路径标题里的「不涵盖范围 / 1.4 范围与边界」
     /// 若只查内容永远短语不中；文档名同样参与（问「XX报告里关于YY的部分」
-    /// 时「XX报告」整串命中文档名是决定性信号）
+    /// 时「XX报告」整串命中文档名是决定性信号）；文件夹路径只在开关打开时
+    /// 有值，作为「XX 文件夹里的制度」这类问题的来源线索低权参与
     fn search_phrase(
         &self,
         phrase: &[String],
@@ -679,6 +692,10 @@ impl FtsIndex {
             .iter()
             .map(|term| Term::from_field_text(self.doc_name_field, term))
             .collect();
+        let folder_path_terms: Vec<Term> = phrase
+            .iter()
+            .map(|term| Term::from_field_text(self.folder_path_field, term))
+            .collect();
         let content_terms: Vec<Term> = phrase
             .iter()
             .map(|term| Term::from_field_text(self.content_field, term))
@@ -696,6 +713,13 @@ impl FtsIndex {
                 Box::new(BoostQuery::new(
                     Box::new(PhraseQuery::new(doc_name_terms)) as Box<dyn Query>,
                     DOC_NAME_FIELD_BOOST,
+                )) as Box<dyn Query>,
+            ),
+            (
+                tantivy::query::Occur::Should,
+                Box::new(BoostQuery::new(
+                    Box::new(PhraseQuery::new(folder_path_terms)) as Box<dyn Query>,
+                    FOLDER_PATH_FIELD_BOOST,
                 )) as Box<dyn Query>,
             ),
             (
@@ -757,6 +781,7 @@ impl FtsIndex {
                 Box::new(BooleanQuery::new(vec![
                     (tantivy::query::Occur::Should, field_clause(self.title_field, TITLE_FIELD_BOOST)),
                     (tantivy::query::Occur::Should, field_clause(self.doc_name_field, DOC_NAME_FIELD_BOOST)),
+                    (tantivy::query::Occur::Should, field_clause(self.folder_path_field, FOLDER_PATH_FIELD_BOOST)),
                     (tantivy::query::Occur::Should, field_clause(self.context_field, CONTEXT_FIELD_BOOST)),
                     (tantivy::query::Occur::Should, field_clause(self.content_field, CONTENT_FIELD_BOOST)),
                 ])),
@@ -849,6 +874,7 @@ mod tests {
                     title: "产品白皮书".into(),
                     content: "方寸阁支持知识检索与向量化入库".into(),
                     doc_name: "产品白皮书.pdf".into(),
+                    folder_path: String::new(),
                     context: String::new(),
                 },
                 FtsDoc {
@@ -857,6 +883,7 @@ mod tests {
                     title: "研发流程".into(),
                     content: "主干分支保护与评审要点".into(),
                     doc_name: String::new(),
+                    folder_path: String::new(),
                     context: String::new(),
                 },
             ])
@@ -921,6 +948,7 @@ mod tests {
                 title: "产品白皮书".into(),
                 content: "方寸阁支持知识检索".into(),
                 doc_name: "产品白皮书.pdf".into(),
+                folder_path: String::new(),
                 context: String::new(),
             }])
             .unwrap();
@@ -954,6 +982,7 @@ mod tests {
                     title: "报销制度".into(),
                     content: "员工提交报销单需附发票原件".into(),
                     doc_name: String::new(),
+                    folder_path: String::new(),
                     context: String::new(),
                 },
                 FtsDoc {
@@ -962,6 +991,7 @@ mod tests {
                     title: "会议纪要".into(),
                     content: "周三讨论了季度目标与人员安排".into(),
                     doc_name: String::new(),
+                    folder_path: String::new(),
                     context: String::new(),
                 },
             ])
@@ -1014,6 +1044,7 @@ mod tests {
                 title: (*title).into(),
                 content: (*content).into(),
                 doc_name: String::new(),
+                folder_path: String::new(),
                 context: String::new(),
             })
             .collect();
@@ -1069,6 +1100,7 @@ mod tests {
                 title: "服务端兜底".into(),
                 content: "权限判定全部在服务端完成，前端菜单与按钮仅做展示控制。本设计不涵盖范围：数据导出权限、外部系统对接权限，由专项规范另行约束。".into(),
                 doc_name: String::new(),
+                folder_path: String::new(),
                 context: String::new(),
             }])
             .unwrap();
@@ -1100,6 +1132,7 @@ mod tests {
                     title: "目录".into(),
                     content: "1.4 范围与边界：1.4.1 覆盖范围、1.4.2 不涵盖范围、1.4.3 关于数据源重构的界定。".into(),
                     doc_name: String::new(),
+                    folder_path: String::new(),
                     context: String::new(),
                 },
                 FtsDoc {
@@ -1108,6 +1141,7 @@ mod tests {
                     title: "范围与边界 · 覆盖范围".into(),
                     content: "平台级功能权限与数据权限的配置化改造，包括菜单、权限点、授权关系、用户直配。".into(),
                     doc_name: String::new(),
+                    folder_path: String::new(),
                     context: String::new(),
                 },
             ])
@@ -1152,6 +1186,7 @@ mod tests {
                 title: (*title).into(),
                 content: (*content).into(),
                 doc_name: String::new(),
+                folder_path: String::new(),
                 context: String::new(),
             })
             .collect();
@@ -1195,6 +1230,7 @@ mod tests {
                     title: "权限判定规则".into(),
                     content: "菜单展示。".into(),
                     doc_name: String::new(),
+                    folder_path: String::new(),
                     context: String::new(),
                 },
                 FtsDoc {
@@ -1203,6 +1239,7 @@ mod tests {
                     title: "会议纪要".into(),
                     content: "本段正文顺带讨论了权限的展示逻辑，篇幅较长用于稀释字段权重差异，权限一词出现在正文中部，另外还记录了权限相关的其他事项与补充说明，让内容字段明显更长以压低单词条目权重。".into(),
                     doc_name: String::new(),
+                    folder_path: String::new(),
                     context: String::new(),
                 },
             ])
@@ -1271,6 +1308,7 @@ mod tests {
                 title: (*title).into(),
                 content: (*content).into(),
                 doc_name: String::new(),
+                folder_path: String::new(),
                 context: String::new(),
             })
             .collect();
@@ -1332,6 +1370,7 @@ mod tests {
                     title: "三、服务期限与费用".into(),
                     content: "乙方为甲方提供原厂服务，期限自2024年1月1日起至2024年12月31日止。".into(),
                     doc_name: "2024服务器维保合同.pdf".into(),
+                    folder_path: String::new(),
                     context: "出自《2024服务器维保合同》第三章。约定服务期限与付款方式。关键实体：华为技术有限公司、12万元。".into(),
                 },
                 FtsDoc {
@@ -1340,6 +1379,7 @@ mod tests {
                     title: "会议纪要".into(),
                     content: "周三例会讨论了季度目标与人员安排。".into(),
                     doc_name: String::new(),
+                    folder_path: String::new(),
                     context: String::new(),
                 },
             ])
@@ -1369,6 +1409,75 @@ mod tests {
         );
 
         // 无关查询不因字段增多而放水：两文档都不含「慢阻肺」时应零命中
+        let hits = index.search("慢阻肺", &allow, 5).unwrap();
+        assert!(hits.is_empty(), "无关查询不应命中，实际 {hits:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 文件夹路径字段（v4）：只在开关打开时写入索引；命中可召回，且空路径
+    /// 不参与任何查询
+    #[test]
+    fn folder_path_is_searchable_and_empty_path_is_inert() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("sanctum-fts-folder-test-{stamp}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut index = FtsIndex::open(&dir).unwrap();
+        index
+            .upsert_chunks(&[
+                FtsDoc {
+                    chunk_id: "c-folder".into(),
+                    doc_id: "d1".into(),
+                    title: "年假".into(),
+                    content: "员工每年享有十天带薪休假，需提前申请。".into(),
+                    doc_name: "员工手册.md".into(),
+                    folder_path: "制度 / 人事制度".into(),
+                    context: String::new(),
+                },
+                FtsDoc {
+                    chunk_id: "c-root".into(),
+                    doc_id: "d2".into(),
+                    title: "考勤".into(),
+                    content: "每日上下班需在系统中打卡。".into(),
+                    doc_name: "考勤制度.md".into(),
+                    folder_path: String::new(),
+                    context: String::new(),
+                },
+            ])
+            .unwrap();
+        let allow = vec!["c-folder".to_string(), "c-root".to_string()];
+
+        // 文件夹名「人事制度」只出现在 folder_path 字段 → 仍可召回
+        let hits = index.search("人事制度", &allow, 5).unwrap();
+        assert!(
+            hits.iter().any(|hit| hit.0 == "c-folder"),
+            "文件夹路径应参与召回，实际 {hits:?}"
+        );
+        let phrase = index
+            .search_phrase(
+                &["人事".to_string(), "事制".to_string(), "制度".to_string()],
+                &allow,
+                5,
+            )
+            .unwrap();
+        assert!(
+            phrase.iter().any(|hit| hit.0 == "c-folder"),
+            "文件夹路径短语应命中，实际 {phrase:?}"
+        );
+
+        // 空 folder_path 的文档不参与文件夹短语命中（词法 OR 兜底候选仍会
+        // 返回，由检索红线按覆盖率剔除——这里只验证字段本身没有串味）
+        let phrase = index
+            .search_phrase(
+                &["人事".to_string(), "事制".to_string(), "制度".to_string()],
+                &["c-root".to_string()],
+                5,
+            )
+            .unwrap();
+        assert!(phrase.is_empty(), "空路径不应短语命中，实际 {phrase:?}");
         let hits = index.search("慢阻肺", &allow, 5).unwrap();
         assert!(hits.is_empty(), "无关查询不应命中，实际 {hits:?}");
 

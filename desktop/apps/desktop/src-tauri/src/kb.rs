@@ -78,6 +78,136 @@ fn docs_in_base(base: &Value, nodes: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+/* ============ 文件夹路径语义（阶段 2.4，全局开关默认关） ============ */
+
+/// kv 配置键：检索增强全局开关
+pub const RETRIEVAL_KV_KEY: &str = "fangcun-kb-retrieval";
+
+/// 检索增强全局开关（默认全关；配置存 kv，后端只读）
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RetrievalConfig {
+    /// 文件夹路径写入全文索引并参与短语放行（实验性；切换会重建全文索引）
+    pub folder_path_enabled: bool,
+}
+
+impl Default for RetrievalConfig {
+    fn default() -> Self {
+        Self { folder_path_enabled: false }
+    }
+}
+
+impl RetrievalConfig {
+    /// 从 kv 读取配置（缺键 / 解析失败回退默认关）
+    pub fn load(conn: &Connection) -> Self {
+        crate::db::kv_get(conn, RETRIEVAL_KV_KEY)
+            .ok()
+            .flatten()
+            .and_then(|text| serde_json::from_str::<RetrievalConfig>(&text).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(conn: &Connection, config: &RetrievalConfig) -> AppResult<()> {
+        crate::db::kv_set(conn, RETRIEVAL_KV_KEY, Some(&serde_json::to_string(config)?))
+    }
+}
+
+/// 由文档树节点（`doc_nodes.data`）计算每个文件的文件夹路径：
+/// 自根向下的文件夹名以 ` / ` 连接；位于根目录、父链断裂或成环的文档为空串。
+/// 纯函数（检索计划与配置 diff 共用）。
+pub fn folder_paths(nodes: &[Value]) -> HashMap<String, String> {
+    let mut folders: HashMap<String, (String, String)> = HashMap::new();
+    for node in nodes {
+        if node_kind(node) != "folder" {
+            continue;
+        }
+        let parent = node.get("parentId").and_then(Value::as_str).unwrap_or("root").to_string();
+        let name = node.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+        folders.insert(node_id(node), (name, parent));
+    }
+    let mut paths = HashMap::new();
+    for node in nodes {
+        if node_kind(node) != "file" {
+            continue;
+        }
+        let mut parts: Vec<String> = Vec::new();
+        let mut cursor = node.get("parentId").and_then(Value::as_str).unwrap_or("root").to_string();
+        let mut seen: HashSet<String> = HashSet::new();
+        for _ in 0..64 {
+            if cursor == "root" || seen.contains(&cursor) {
+                break;
+            }
+            seen.insert(cursor.clone());
+            let Some((name, parent)) = folders.get(&cursor) else { break };
+            if !name.is_empty() {
+                parts.push(name.clone());
+            }
+            cursor = parent.clone();
+        }
+        parts.reverse();
+        paths.insert(node_id(node), parts.join(" / "));
+    }
+    paths
+}
+
+/// 单文档文件夹路径（递归 CTE 只取父链，导入路径不装载整棵文档树）
+fn folder_path_of_doc(conn: &Connection, doc_id: &str) -> AppResult<String> {
+    let mut stmt = conn.prepare(
+        "WITH RECURSIVE chain(name, parent_id, depth) AS (
+            SELECT n.name, n.parent_id, 0
+              FROM doc_nodes n JOIN doc_nodes d ON d.parent_id = n.id
+             WHERE d.id = ?1
+            UNION ALL
+            SELECT n.name, n.parent_id, chain.depth + 1
+              FROM doc_nodes n JOIN chain ON n.id = chain.parent_id
+             WHERE chain.depth < 64
+         ) SELECT name FROM chain ORDER BY depth DESC",
+    )?;
+    let names: Vec<String> = stmt
+        .query_map(params![doc_id], |row| row.get::<_, String>(0))?
+        .filter_map(Result::ok)
+        .collect();
+    Ok(names.join(" / "))
+}
+
+/// 全量文件夹路径映射（重建 / 配置 diff 用；读取 doc_nodes JSON 一次）
+fn folder_path_map(conn: &Connection) -> AppResult<HashMap<String, String>> {
+    let nodes: Vec<Value> =
+        crate::db::read_json_list(conn, "SELECT data FROM doc_nodes", params![])?;
+    Ok(folder_paths(&nodes))
+}
+
+/// 前后文档树之间「文件夹路径发生变化」的文档 id（移动 / 文件夹改名）。
+/// 纯函数：只比较前后都存在的文件；删除 / 新增由各自的路径处理（级联删除 / 导入）。
+pub fn docs_with_folder_path_change(before: &[Value], after: &[Value]) -> Vec<String> {
+    let before_paths = folder_paths(before);
+    let after_paths = folder_paths(after);
+    let mut changed: Vec<String> = after_paths
+        .iter()
+        .filter(|(doc_id, path)| {
+            before_paths.get(*doc_id).map(String::as_str) != Some(path.as_str())
+        })
+        .map(|(doc_id, _)| doc_id.clone())
+        .collect();
+    changed.sort();
+    changed
+}
+
+/// 保存检索增强全局开关；文件夹路径口径变化时立即重建全文索引
+/// （索引是派生数据，重建可保证开关切换后立即可检索）
+pub fn save_retrieval_config(
+    conn: &Connection,
+    fts: &mut FtsIndex,
+    config: RetrievalConfig,
+) -> AppResult<RetrievalConfig> {
+    let before = RetrievalConfig::load(conn);
+    RetrievalConfig::save(conn, &config)?;
+    if before.folder_path_enabled != config.folder_path_enabled {
+        rebuild_index_now(conn, fts)?;
+    }
+    Ok(config)
+}
+
 /// 文档 → 所属知识库 id 列表（忽略文档状态）。批量场景（配置变更置脏 / 统计）
 /// 一次装载文档树后反查，避免逐文档遍历。
 pub fn bases_by_doc(bases: &[Value], nodes: &[Value]) -> HashMap<String, Vec<String>> {
@@ -220,8 +350,9 @@ pub fn ensure_index_version(conn: &Connection, fts: &mut FtsIndex) -> AppResult<
 /* ============ 统一索引文本构造（检索增强 §4.4） ============ */
 
 /// 纯装配：由已读出的行数据组装 FTS 文档。doc_name 恒写入（来源信息参与检索）；
-/// context（所属分段的上下文卡）按 `use_cards` 门控——off / shadow 模式不参与检索。
-/// 全部 FTS 写入点（重建 / 导入重处理 / 启停 / 改名刷新）都必须经此装配，
+/// folder_path 按全局开关门控（关闭时传空串）；context（所属分段的上下文卡）按
+/// `use_cards` 门控——off / shadow 模式不参与检索。
+/// 全部 FTS 写入点（重建 / 导入重处理 / 启停 / 改名刷新 / 移动刷新）都必须经此装配，
 /// 防止新增字段后某处漏写。
 fn assemble_fts_doc(
     chunk_id: &str,
@@ -229,6 +360,7 @@ fn assemble_fts_doc(
     title: &str,
     content: &str,
     doc_name: &str,
+    folder_path: &str,
     context_card: Option<String>,
     use_cards: bool,
 ) -> FtsDoc {
@@ -238,6 +370,7 @@ fn assemble_fts_doc(
         title: title.to_string(),
         content: content.to_string(),
         doc_name: doc_name.to_string(),
+        folder_path: folder_path.to_string(),
         context: match (context_card, use_cards) {
             (Some(card), true) => card,
             _ => String::new(),
@@ -254,6 +387,8 @@ pub struct SegmentCardState {
     pub doc_id: String,
     /// 所属文档名（卡片输入的一部分；也是嵌入文本与 FTS doc_name 的来源）
     pub doc_name: String,
+    /// 文件夹路径（自根向下；FTS folder_path 的来源，开关关闭时不写入索引）
+    pub folder_path: String,
     pub seq: usize,
     pub title: String,
     pub enabled: bool,
@@ -334,6 +469,12 @@ pub fn load_segment_cards(
             names.insert(id, name);
         }
     }
+    // 文件夹路径（FTS folder_path 来源）：开关打开时才读取整棵树，默认关零开销
+    let folder_paths = if RetrievalConfig::load(conn).folder_path_enabled {
+        folder_path_map(conn)?
+    } else {
+        HashMap::new()
+    };
     struct Raw {
         id: String,
         doc_id: String,
@@ -402,6 +543,7 @@ pub fn load_segment_cards(
             id: row.id.clone(),
             doc_id: row.doc_id.clone(),
             doc_name,
+            folder_path: folder_paths.get(&row.doc_id).cloned().unwrap_or_default(),
             seq: row.seq,
             title: row.title.clone(),
             enabled: row.enabled,
@@ -425,6 +567,7 @@ fn segments_fts_docs(
     segments: &[SegmentCardState],
     modes: &DocModes,
 ) -> AppResult<Vec<FtsDoc>> {
+    let retrieval = RetrievalConfig::load(conn);
     let mut docs: Vec<FtsDoc> = Vec::new();
     for segment in segments {
         let config = modes.config_for(&segment.doc_id);
@@ -433,6 +576,7 @@ fn segments_fts_docs(
         } else {
             None
         };
+        let folder_path = if retrieval.folder_path_enabled { segment.folder_path.as_str() } else { "" };
         let mut stmt = conn.prepare(
             "SELECT id, title, content FROM doc_chunks WHERE segment_id = ?1 AND enabled = 1 ORDER BY seq",
         )?;
@@ -447,6 +591,7 @@ fn segments_fts_docs(
                 &title,
                 &content,
                 &segment.doc_name,
+                folder_path,
                 card.clone(),
                 true,
             ));
@@ -528,6 +673,12 @@ pub fn rebuild_index_now(conn: &Connection, fts: &mut FtsIndex) -> AppResult<()>
     let global = ContextualConfig::load(conn);
     let modes = DocModes::load(conn, &global)?;
     let states = load_segment_cards(conn, None)?;
+    let retrieval = RetrievalConfig::load(conn);
+    let folder_paths = if retrieval.folder_path_enabled {
+        folder_path_map(conn)?
+    } else {
+        HashMap::new()
+    };
     let by_id: HashMap<&str, &SegmentCardState> =
         states.values().flatten().map(|segment| (segment.id.as_str(), segment)).collect();
     let mut docs: Vec<FtsDoc> = Vec::new();
@@ -561,12 +712,14 @@ pub fn rebuild_index_now(conn: &Connection, fts: &mut FtsIndex) -> AppResult<()>
                     }
                 })
                 .map(String::from);
+            let folder_path = folder_paths.get(&doc_id).map(String::as_str).unwrap_or("");
             docs.push(assemble_fts_doc(
                 &chunk_id,
                 &doc_id,
                 &title,
                 &content,
                 &doc_name,
+                folder_path,
                 card,
                 true,
             ));
@@ -634,6 +787,22 @@ pub enum DropReason {
     Budget,
 }
 
+/// 候选的向量口径：`card` = 嵌入时携带文档名 + 上下文卡（`embed_card_hash`
+/// 非空）；`legacy` = 旧口径（标题 + 正文）；`none` = 该切片没有可用向量
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VectorCaliber {
+    Card,
+    Legacy,
+    None,
+}
+
+impl Default for VectorCaliber {
+    fn default() -> Self {
+        VectorCaliber::None
+    }
+}
+
 /// 单个候选的诊断记录（诊断模式才产出）：信号值 + 最终去向
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -652,14 +821,34 @@ pub struct CandidateDiagnosis {
     pub coverage: f32,
     pub title_phrase_hit: bool,
     pub doc_name_phrase_hit: bool,
+    /// 文件夹路径整串命中查询意图片段（与文档名同级；开关关闭时恒为 false）
+    pub folder_phrase_hit: bool,
+    /// 有效查询词在上下文卡中的覆盖率（仅诊断信号；卡片不进红线 haystack，
+    /// 用于「卡片字段召回但被剔除」的 X3 决策统计）
+    pub card_coverage: f32,
+    /// 查询意图片段整串命中上下文卡（仅诊断信号，不参与红线放行）
+    pub card_phrase_hit: bool,
     /// 精确余弦（无向量通道时为 0）
     pub vector_score: f32,
+    /// 该候选向量的口径（决定采用哪一档余弦门槛）
+    pub vector_caliber: VectorCaliber,
     /// 剔除前的融合分（预算截断时尚未归一）
     pub fused_score: f32,
     /// 是否最终进入 hits
     pub kept: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drop_reason: Option<DropReason>,
+}
+
+/// 本库本次检索实际采用的相关性阈值（诊断 / 导出口径）
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosisThresholds {
+    pub coverage_floor: f32,
+    pub vector_floor: f32,
+    pub vector_floor_card: f32,
+    pub convergence_trigger: f32,
+    pub convergence_ratio: f32,
 }
 
 /// 单个知识库的诊断汇总
@@ -672,6 +861,8 @@ pub struct BaseDiagnosis {
     pub best_coverage: f32,
     /// 收敛启用时的弱命中剔除线（未启用为 None）
     pub convergence_cutoff: Option<f32>,
+    /// 本库实际采用的阈值（召回策略缺省 = 代码常量）
+    pub thresholds: DiagnosisThresholds,
 }
 
 /// 检索诊断（`SearchInput.diagnose = true` 时随结果返回）
@@ -706,9 +897,13 @@ pub struct BasePlan {
     pub top_k: usize,
     pub allowlist: Vec<String>,
     pub doc_names: HashMap<String, String>,
+    /// 文档 → 文件夹路径（全局开关关闭时为空；多库共享同一份）
+    pub folder_paths: std::sync::Arc<HashMap<String, String>>,
     pub reranker_model_id: Option<String>,
     /// 该库文档涉及的全部 embedding 模型 id
     pub embedding_model_ids: Vec<String>,
+    /// 本库采用的相关性阈值（召回策略缺省 = 代码常量）
+    pub thresholds: RecallThresholds,
 }
 
 /// 候选切片（含相关性信号）
@@ -732,8 +927,16 @@ pub(crate) struct Candidate {
     title_phrase_hit: bool,
     /// 文档名整串命中查询意图片段（「XX 报告说了什么」）：只放行不加成
     doc_name_phrase_hit: bool,
+    /// 文件夹路径整串命中查询意图片段（「XX 文件夹里的制度」）：与文档名同级
+    folder_phrase_hit: bool,
+    /// 有效查询词在上下文卡中的覆盖率（仅诊断统计，不放行）
+    card_coverage: f32,
+    /// 查询意图片段整串命中上下文卡（仅诊断统计 / X3 决策用，不放行）
+    card_phrase_hit: bool,
     /// 向量相似度绝对分（无向量通道时为 0）
     vector_score: f32,
+    /// 向量口径（决定余弦门槛档位）
+    vector_caliber: VectorCaliber,
 }
 
 /// 候选批次（对应一个知识库；重排在批次级执行）
@@ -759,9 +962,14 @@ const HIT_WRAPPER_TOKENS: usize = 24;
 /// 有效查询词（剥疑问词后的 CJK bigram / 字面词）在候选（文档名 + 分段标题 + 正文）
 /// 中的覆盖率下限——低于此值说明候选只是碰巧共享少量通用词（如「格式」「记录」）
 const RELEVANCE_COVERAGE_FLOOR: f32 = 0.25;
-/// 向量相似度绝对下限（Qwen3-Embedding 实测：无关查询余弦 0.2~0.33，相关 0.55+）——
-/// 词法零命中时语义通道仍可召回同义改写的问题；低于此值不注入
+/// 余弦相似度绝对下限（旧口径：嵌入文本 = 标题 + 正文。Qwen3-Embedding 实测：
+/// 无关查询余弦 0.2~0.33，相关 0.55+）——词法零命中时语义通道仍可召回同义
+/// 改写的问题；低于此值不注入
 const VECTOR_SIMILARITY_FLOOR: f32 = 0.5;
+/// 余弦相似度绝对下限（卡片口径：嵌入文本 = 文档名 + 标题 + 卡片 + 正文）。
+/// 携带上下文卡后余弦分布会整体偏移，必须单独标定——阶段 2.1 的实测数据出来前
+/// 沿用旧口径的值（2.2 阈值扫描按 `vectorCaliber` 分档输出推荐值）
+const VECTOR_SIMILARITY_FLOOR_CARD: f32 = 0.5;
 /// 标题短语命中加成：连续意图片段（如「范围与边界」「记录表单格式」）整串
 /// 出现在分段标题里是最强相关信号，在 RRF 基础上叠加（与 RRF 的 1/(k+rank) 同量级）
 const TITLE_PHRASE_BONUS: f32 = 0.008;
@@ -775,40 +983,124 @@ const RERANK_SCORE_WEIGHT: f32 = 0.3;
 const CONVERGENCE_TRIGGER_COVERAGE: f32 = 0.5;
 const CONVERGENCE_RATIO: f32 = 0.5;
 
-/// 相关性红线判定（纯函数）：有效词为空 / 覆盖率达标 / 标题整串命中 / 文档名整串命中 /
-/// 语义达标，任一满足即视为「与问题相关」
+/// 召回策略可覆盖的相关性阈值（阶段 2.3）。缺省 = 代码常量；策略里的字段
+/// 可选、越界时 clamp，非法值回退缺省（旧配置无需迁移）。
+#[derive(Debug, Clone, Copy)]
+pub struct RecallThresholds {
+    pub coverage_floor: f32,
+    /// 旧口径（无卡片）余弦门槛
+    pub vector_floor: f32,
+    /// 卡片口径余弦门槛
+    pub vector_floor_card: f32,
+    pub convergence_trigger: f32,
+    pub convergence_ratio: f32,
+}
+
+impl Default for RecallThresholds {
+    fn default() -> Self {
+        Self {
+            coverage_floor: RELEVANCE_COVERAGE_FLOOR,
+            vector_floor: VECTOR_SIMILARITY_FLOOR,
+            vector_floor_card: VECTOR_SIMILARITY_FLOOR_CARD,
+            convergence_trigger: CONVERGENCE_TRIGGER_COVERAGE,
+            convergence_ratio: CONVERGENCE_RATIO,
+        }
+    }
+}
+
+impl RecallThresholds {
+    /// 诊断口径快照
+    pub fn diagnosis(&self) -> DiagnosisThresholds {
+        DiagnosisThresholds {
+            coverage_floor: self.coverage_floor,
+            vector_floor: self.vector_floor,
+            vector_floor_card: self.vector_floor_card,
+            convergence_trigger: self.convergence_trigger,
+            convergence_ratio: self.convergence_ratio,
+        }
+    }
+
+    /// 按候选向量口径取余弦门槛
+    pub fn vector_floor_for(&self, caliber: VectorCaliber) -> f32 {
+        match caliber {
+            VectorCaliber::Card => self.vector_floor_card,
+            VectorCaliber::Legacy | VectorCaliber::None => self.vector_floor,
+        }
+    }
+
+    /// 从召回策略 JSON 读取（缺省 / 非法 = 代码常量，合法值 clamp 到安全区间）
+    fn from_policy(policy: Option<&Value>) -> Self {
+        let defaults = Self::default();
+        let field = |key: &str| {
+            policy
+                .and_then(|policy| policy.get(key))
+                .and_then(Value::as_f64)
+                .map(|value| value as f32)
+                .filter(|value| value.is_finite())
+        };
+        Self {
+            coverage_floor: field("coverageFloor")
+                .map(|value| value.clamp(0.05, 0.95))
+                .unwrap_or(defaults.coverage_floor),
+            vector_floor: field("vectorFloor")
+                .map(|value| value.clamp(0.0, 0.95))
+                .unwrap_or(defaults.vector_floor),
+            vector_floor_card: field("vectorFloorCard")
+                .map(|value| value.clamp(0.0, 0.95))
+                .unwrap_or(defaults.vector_floor_card),
+            convergence_trigger: field("convergenceTrigger")
+                .map(|value| value.clamp(0.1, 1.0))
+                .unwrap_or(defaults.convergence_trigger),
+            convergence_ratio: field("convergenceRatio")
+                .map(|value| value.clamp(0.1, 1.0))
+                .unwrap_or(defaults.convergence_ratio),
+        }
+    }
+}
+
+/// 相关性红线判定（纯函数）：有效词为空 / 覆盖率达标 / 标题、文档名或文件夹短语
+/// 整串命中 / 语义达标，任一满足即视为「与问题相关」。`vector_floor` 已按候选
+/// 向量口径取档
 fn passes_redline(
     terms_empty: bool,
     coverage: f32,
     title_phrase_hit: bool,
     doc_name_phrase_hit: bool,
+    folder_phrase_hit: bool,
     vector_score: f32,
+    coverage_floor: f32,
+    vector_floor: f32,
 ) -> bool {
     terms_empty
-        || coverage >= RELEVANCE_COVERAGE_FLOOR
+        || coverage >= coverage_floor
         || title_phrase_hit
         || doc_name_phrase_hit
-        || vector_score >= VECTOR_SIMILARITY_FLOOR
+        || folder_phrase_hit
+        || vector_score >= vector_floor
 }
 
 /// 跨文档收敛的弱命中剔除线（纯函数）：整库最高覆盖率达标才启用，返回剔除线
-fn convergence_cutoff(best_coverage: f32) -> Option<f32> {
-    (best_coverage >= CONVERGENCE_TRIGGER_COVERAGE)
-        .then(|| (best_coverage * CONVERGENCE_RATIO).max(RELEVANCE_COVERAGE_FLOOR))
+fn convergence_cutoff(best_coverage: f32, thresholds: &RecallThresholds) -> Option<f32> {
+    (best_coverage >= thresholds.convergence_trigger)
+        .then(|| (best_coverage * thresholds.convergence_ratio).max(thresholds.coverage_floor))
 }
 
-/// 候选是否在跨文档收敛中存活（纯函数）：覆盖率过线，或持有标题 / 文档名短语 / 语义信号
+/// 候选是否在跨文档收敛中存活（纯函数）：覆盖率过线，或持有标题 / 文档名 /
+/// 文件夹短语 / 语义信号
 fn survives_convergence(
     coverage: f32,
     title_phrase_hit: bool,
     doc_name_phrase_hit: bool,
+    folder_phrase_hit: bool,
     vector_score: f32,
+    vector_floor: f32,
     cutoff: f32,
 ) -> bool {
     coverage >= cutoff
         || title_phrase_hit
         || doc_name_phrase_hit
-        || vector_score >= VECTOR_SIMILARITY_FLOOR
+        || folder_phrase_hit
+        || vector_score >= vector_floor
 }
 
 impl Candidate {
@@ -826,7 +1118,11 @@ impl Candidate {
             coverage: self.coverage,
             title_phrase_hit: self.title_phrase_hit,
             doc_name_phrase_hit: self.doc_name_phrase_hit,
+            folder_phrase_hit: self.folder_phrase_hit,
+            card_coverage: self.card_coverage,
+            card_phrase_hit: self.card_phrase_hit,
             vector_score: self.vector_score,
+            vector_caliber: self.vector_caliber,
             fused_score: self.fused_score,
             kept,
             drop_reason,
@@ -873,6 +1169,12 @@ pub fn search_prepare(
         crate::db::read_json_list(conn, "SELECT data FROM kb_chunk_policies", params![])?;
     let providers: Vec<Value> =
         crate::db::read_json_list(conn, "SELECT data FROM providers ORDER BY position", params![])?;
+    // 文件夹路径参与检索（全局开关打开时才计算；关闭时为空表，零额外开销）
+    let document_folder_paths = if RetrievalConfig::load(conn).folder_path_enabled {
+        std::sync::Arc::new(folder_paths(&nodes))
+    } else {
+        std::sync::Arc::new(HashMap::new())
+    };
 
     let mut plans = Vec::new();
     let mut skipped = Vec::new();
@@ -898,6 +1200,8 @@ pub fn search_prepare(
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
             .map(String::from);
+        // 相关性阈值可被召回策略覆盖（缺省 = 代码常量）；旧策略缺字段无需迁移
+        let thresholds = RecallThresholds::from_policy(policy);
 
         let mut allowlist: Vec<String> = Vec::new();
         let mut doc_names = HashMap::new();
@@ -929,8 +1233,10 @@ pub fn search_prepare(
             top_k,
             allowlist,
             doc_names,
+            folder_paths: std::sync::Arc::clone(&document_folder_paths),
             reranker_model_id,
             embedding_model_ids,
+            thresholds,
         });
     }
     Ok((plans, skipped, providers))
@@ -973,11 +1279,14 @@ struct ChunkRow {
     tokens: usize,
     segment_id: Option<String>,
     seq: usize,
+    /// 向量嵌入时携带的卡片 hash（NULL = 旧口径或无向量）
+    embed_card_hash: Option<String>,
 }
 
 fn load_chunk(conn: &Connection, chunk_id: &str) -> AppResult<Option<ChunkRow>> {
     let mut stmt = conn.prepare(
-        "SELECT doc_id, title, content, tokens, segment_id, seq FROM doc_chunks WHERE id = ?1",
+        "SELECT doc_id, title, content, tokens, segment_id, seq, embed_card_hash
+         FROM doc_chunks WHERE id = ?1",
     )?;
     let mut rows = stmt.query(params![chunk_id])?;
     match rows.next()? {
@@ -988,6 +1297,7 @@ fn load_chunk(conn: &Connection, chunk_id: &str) -> AppResult<Option<ChunkRow>> 
             tokens: row.get::<_, i64>(3)? as usize,
             segment_id: row.get(4)?,
             seq: row.get::<_, i64>(5)? as usize,
+            embed_card_hash: row.get(6)?,
         })),
         None => Ok(None),
     }
@@ -1060,18 +1370,24 @@ pub fn search_execute(
         }
         // 向量通道绝对相似度：对候选按原始向量精确算余弦（MonaVec 量化分只作排序
         // 近似，值域不能作绝对门槛）；对全部候选（不止向量 top20）都计算，
-        // 保证词法召回的候选同样有语义分参与相关性判定与重排混合
-        let exact_vector_score = |chunk_id: &str| -> f32 {
+        // 保证词法召回的候选同样有语义分参与相关性判定与重排混合。
+        // 返回 (最高余弦, 是否存在可用向量)——后者用于区分旧口径向量与无向量
+        let exact_vector = |chunk_id: &str| -> (f32, bool) {
             let mut best = 0.0f32;
+            let mut has_vector = false;
             for model_id in &plan.embedding_model_ids {
                 if let Some(query_vector) = query_vectors.get(model_id) {
-                    let cosine = crate::vecs::exact_cosine(conn, model_id, chunk_id, query_vector);
-                    if cosine > best {
-                        best = cosine;
+                    if let Some(cosine) =
+                        crate::vecs::exact_cosine_opt(conn, model_id, chunk_id, query_vector)
+                    {
+                        has_vector = true;
+                        if cosine > best {
+                            best = cosine;
+                        }
                     }
                 }
             }
-            best
+            (best, has_vector)
         };
 
         // —— 相关性判定前置信号：有效查询词 + 标题整串短语 ——
@@ -1093,27 +1409,37 @@ pub fn search_execute(
             let Some(chunk) = load_chunk(conn, chunk_id)? else { continue };
             let doc_id = chunk.doc_id.clone();
             let chunk_seq = chunk.seq;
+            // 向量口径：嵌入时是否携带卡片（NULL = 旧口径或无向量；后者由 exact_vector 判定）
+            let embed_card_hash = chunk.embed_card_hash.clone();
             let mut title = chunk.title;
             let mut content = chunk.content;
             let mut tokens = chunk.tokens;
             let mut context = String::new();
+            let mut card_text = String::new();
             let mut segment_seq = None;
             let segment_id = chunk.segment_id.clone();
+            let doc_config = modes.config_for(&doc_id);
             if let Some(seg_id) = &segment_id {
                 if let Some(segment) = load_segment(conn, seg_id)? {
                     title = segment.title;
                     content = segment.content;
                     tokens = segment.tokens;
                     segment_seq = Some(segment.seq);
-                    if modes.config_for(&doc_id).use_in_rerank() {
-                        context = segment.context;
+                    if doc_config.use_in_rerank() {
+                        context = segment.context.clone();
+                    }
+                    // 卡片短语信号只在卡片真正进入全文索引时才有统计意义（X3 决策）
+                    if doc_config.use_in_keyword_index() {
+                        card_text = segment.context;
                     }
                 }
             }
             let doc_name = plan.doc_names.get(&doc_id).cloned().unwrap_or_default();
+            let folder_path = plan.folder_paths.get(&doc_id).cloned().unwrap_or_default();
             // 相关性信号：文档名 + 分段标题 + 正文（小写归一）中的有效词覆盖率、
-            // 标题 / 文档名整串短语命中。红线只认原文与用户自己的元数据（文档名），
-            // 卡片是模型生成物，不进 haystack
+            // 标题 / 文档名 / 文件夹路径整串短语命中。红线只认原文与用户自己的
+            // 元数据（文档名、文件夹路径），卡片是模型生成物，不进 haystack
+            //（卡片短语命中仅作诊断统计）
             let haystack = format!("{}\n{}\n{}", doc_name, title, content).to_lowercase();
             let matched = relevance_terms
                 .iter()
@@ -1126,7 +1452,28 @@ pub fn search_execute(
             let doc_name_lower = doc_name.to_lowercase();
             let doc_name_phrase_hit =
                 phrase_runs.iter().any(|run| doc_name_lower.contains(run.as_str()));
-            let vector_score = exact_vector_score(chunk_id);
+            // 文件夹路径整串命中（「XX 文件夹里的制度」）：只在开关打开（路径非空）时生效
+            let folder_lower = folder_path.to_lowercase();
+            let folder_phrase_hit = !folder_lower.is_empty()
+                && phrase_runs.iter().any(|run| folder_lower.contains(run.as_str()));
+            let card_lower = card_text.to_lowercase();
+            let card_matched = relevance_terms
+                .iter()
+                .filter(|term| !card_lower.is_empty() && card_lower.contains(term.as_str()))
+                .count();
+            let card_coverage = (card_matched as f32 / term_count).min(1.0);
+            let card_phrase_hit = phrase_runs
+                .iter()
+                .any(|run| !card_lower.is_empty() && card_lower.contains(run.as_str()));
+            let (vector_score, has_vector) = exact_vector(chunk_id);
+            let vector_caliber = if !has_vector {
+                VectorCaliber::None
+            } else if embed_card_hash.is_some() {
+                VectorCaliber::Card
+            } else {
+                VectorCaliber::Legacy
+            };
+            let vector_floor = plan.thresholds.vector_floor_for(vector_caliber);
 
             // 相关性门槛：不相关的候选不进入上下文，也不计入预算裁减
             //（由 flow 的零命中分支告知模型「知识库无相关内容」）
@@ -1135,7 +1482,10 @@ pub fn search_execute(
                 coverage,
                 title_phrase_hit,
                 doc_name_phrase_hit,
+                folder_phrase_hit,
                 vector_score,
+                plan.thresholds.coverage_floor,
+                vector_floor,
             ) {
                 if diagnose {
                     dropped.push(Candidate {
@@ -1153,7 +1503,11 @@ pub fn search_execute(
                         coverage,
                         title_phrase_hit,
                         doc_name_phrase_hit,
+                        folder_phrase_hit,
+                        card_coverage,
+                        card_phrase_hit,
                         vector_score,
+                        vector_caliber,
                     }
                     .diagnosis(false, Some(DropReason::Redline)));
                 }
@@ -1181,7 +1535,11 @@ pub fn search_execute(
                 coverage,
                 title_phrase_hit,
                 doc_name_phrase_hit,
+                folder_phrase_hit,
+                card_coverage,
+                card_phrase_hit,
                 vector_score,
+                vector_caliber,
             };
             // 同分段合并：已有该分段的候选则保留分高者
             if let Some(seg_id) = &candidate.segment_id {
@@ -1203,14 +1561,16 @@ pub fn search_execute(
         // 通用词，如问「记录表单格式」时权限文档只命中「记录」/「格式」）剔除——
         // 否则其他无关文档会混进注入上下文
         let best_coverage = items.iter().map(|item| item.coverage).fold(0.0f32, f32::max);
-        let cutoff = convergence_cutoff(best_coverage);
+        let cutoff = convergence_cutoff(best_coverage, &plan.thresholds);
         if let Some(cutoff) = cutoff {
             let survives = |item: &Candidate| {
                 survives_convergence(
                     item.coverage,
                     item.title_phrase_hit,
                     item.doc_name_phrase_hit,
+                    item.folder_phrase_hit,
                     item.vector_score,
+                    plan.thresholds.vector_floor_for(item.vector_caliber),
                     cutoff,
                 )
             };
@@ -1243,6 +1603,7 @@ pub fn search_execute(
                 .collect(),
             best_coverage,
             convergence_cutoff: cutoff,
+            thresholds: plan.thresholds.diagnosis(),
         });
         batches.push(CandidateBatch {
             items,
@@ -1492,9 +1853,10 @@ pub fn save_config(
         conn.execute("DELETE FROM doc_nodes WHERE id = ?1", params![folder])?;
     }
 
-    // 4) 节点 upsert（检测文档改名：doc_name 已入全文索引，改名需刷新该文档
-    //    全部切片的索引条目；上下文卡的输入指纹含文档名，补偿任务会自动重刷）
-    let mut renamed_docs: Vec<String> = Vec::new();
+    // 4) 节点 upsert（检测文档改名 / 移动：doc_name 与文件夹路径已入全文索引，
+    //    改名或路径变化需刷新该文档全部切片的索引条目；上下文卡的输入指纹含文档名，
+    //    改名后补偿任务会自动重刷）
+    let mut refresh_docs: Vec<String> = Vec::new();
     for node in &payload.doc_nodes {
         if node_kind(node) == "file" {
             let old_name: Option<String> = conn
@@ -1506,15 +1868,23 @@ pub fn save_config(
                 .ok();
             let new_name = node.get("name").and_then(|v| v.as_str()).unwrap_or("");
             if let Some(old) = old_name {
-                if old != new_name && !renamed_docs.contains(&node_id(node)) {
-                    renamed_docs.push(node_id(node));
+                if old != new_name && !refresh_docs.contains(&node_id(node)) {
+                    refresh_docs.push(node_id(node));
                 }
             }
         }
         insert_doc_node(conn, node)?;
     }
-    if !renamed_docs.is_empty() {
-        refresh_docs_fts(conn, fts, &renamed_docs)?;
+    // 文件夹路径口径只在全局开关打开时进索引；移动文档 / 文件夹改名后刷新受影响文档
+    if RetrievalConfig::load(conn).folder_path_enabled {
+        for doc_id in docs_with_folder_path_change(&context_before.nodes, &payload.doc_nodes) {
+            if !deleted_docs.contains(&doc_id) && !refresh_docs.contains(&doc_id) {
+                refresh_docs.push(doc_id);
+            }
+        }
+    }
+    if !refresh_docs.is_empty() {
+        refresh_docs_fts(conn, fts, &refresh_docs)?;
     }
 
     // 5) 切片启用状态同步（差异处更新索引）。启用时重写该切片所属分段的全部启用
@@ -1561,12 +1931,18 @@ pub fn save_config(
                                 |row| row.get(0),
                             )
                             .unwrap_or_default();
+                        let folder_path = if RetrievalConfig::load(conn).folder_path_enabled {
+                            folder_path_of_doc(conn, &chunk.doc_id)?
+                        } else {
+                            String::new()
+                        };
                         fts.upsert_chunks(&[assemble_fts_doc(
                             &flag.id,
                             &chunk.doc_id,
                             &chunk.title,
                             &chunk.content,
                             &doc_name,
+                            &folder_path,
                             None,
                             false,
                         )])?;
@@ -2737,6 +3113,12 @@ fn write_doc_segments_once(
             |row| row.get(0),
         )
         .unwrap_or_default();
+    // 文件夹路径只在全局开关打开时写入索引（开关切换会重建，无需逐文档补偿）
+    let folder_path = if RetrievalConfig::load(conn).folder_path_enabled {
+        folder_path_of_doc(conn, doc_id)?
+    } else {
+        String::new()
+    };
 
     // 写入新分段与子切片
     let mut fts_docs: Vec<FtsDoc> = Vec::new();
@@ -2809,6 +3191,7 @@ fn write_doc_segments_once(
                 &chunk.title,
                 &chunk.content,
                 &doc_name,
+                &folder_path,
                 carried.map(|(text, _)| text.clone()),
                 config.use_in_keyword_index(),
             ));
@@ -3880,6 +4263,7 @@ mod tests {
                     title: title.into(),
                     content: chunk_content.into(),
                     doc_name: String::new(),
+                    folder_path: String::new(),
                     context: String::new(),
                 });
             }
@@ -3904,6 +4288,7 @@ mod tests {
                 title: title.into(),
                 content: content.into(),
                 doc_name: String::new(),
+                folder_path: String::new(),
                 context: String::new(),
             });
         }
@@ -4042,6 +4427,7 @@ mod tests {
                     title: title.into(),
                     content: chunk_content.into(),
                     doc_name: String::new(),
+                    folder_path: String::new(),
                     context: String::new(),
                 });
             }
@@ -4188,6 +4574,7 @@ mod tests {
                         title: title.to_string(),
                         content: content.to_string(),
                         doc_name: doc.fts_doc_name.to_string(),
+                        folder_path: String::new(),
                         context: String::new(),
                     });
                 }
@@ -4518,27 +4905,131 @@ mod tests {
 
     #[test]
     fn redline_and_convergence_pure_functions() {
-        // 红线：任一路信号达标即相关
-        assert!(passes_redline(true, 0.0, false, false, 0.0), "有效词为空视为相关");
-        assert!(passes_redline(false, 0.25, false, false, 0.0), "覆盖率达标");
-        assert!(!passes_redline(false, 0.249, false, false, 0.0), "覆盖率不足");
-        assert!(passes_redline(false, 0.0, true, false, 0.0), "标题短语命中");
-        assert!(passes_redline(false, 0.0, false, true, 0.0), "文档名短语命中");
-        assert!(passes_redline(false, 0.0, false, false, 0.5), "语义达标");
-        assert!(!passes_redline(false, 0.0, false, false, 0.499), "语义不足");
+        let defaults = RecallThresholds::default();
+        // 红线：任一路信号达标即相关（覆盖率 / 余弦门槛已成为参数）
+        assert!(
+            passes_redline(true, 0.0, false, false, false, 0.0, 0.25, 0.5),
+            "有效词为空视为相关"
+        );
+        assert!(passes_redline(false, 0.25, false, false, false, 0.0, 0.25, 0.5), "覆盖率达标");
+        assert!(!passes_redline(false, 0.249, false, false, false, 0.0, 0.25, 0.5), "覆盖率不足");
+        assert!(passes_redline(false, 0.0, true, false, false, 0.0, 0.25, 0.5), "标题短语命中");
+        assert!(passes_redline(false, 0.0, false, true, false, 0.0, 0.25, 0.5), "文档名短语命中");
+        assert!(
+            passes_redline(false, 0.0, false, false, true, 0.0, 0.25, 0.5),
+            "文件夹路径短语命中"
+        );
+        assert!(passes_redline(false, 0.0, false, false, false, 0.5, 0.25, 0.5), "语义达标");
+        assert!(!passes_redline(false, 0.0, false, false, false, 0.499, 0.25, 0.5), "语义不足");
+        // 策略覆盖阈值：覆盖率 0.3 时 0.28 不再达标
+        assert!(
+            !passes_redline(false, 0.28, false, false, false, 0.0, 0.3, 0.5),
+            "策略覆盖率门槛生效"
+        );
+        // 卡片口径余弦门槛独立：同一余弦在不同口径下结论可不同
+        assert!(
+            !passes_redline(false, 0.0, false, false, false, 0.55, 0.25, 0.6),
+            "卡片口径门槛生效"
+        );
+        let card_thresholds = RecallThresholds { vector_floor_card: 0.6, ..defaults };
+        assert_eq!(card_thresholds.vector_floor_for(VectorCaliber::Card), 0.6);
+        assert_eq!(card_thresholds.vector_floor_for(VectorCaliber::Legacy), 0.5);
+        assert_eq!(card_thresholds.vector_floor_for(VectorCaliber::None), 0.5);
 
         // 收敛截止线
-        assert_eq!(convergence_cutoff(0.49), None);
-        assert_eq!(convergence_cutoff(0.5), Some(0.25));
-        assert!((convergence_cutoff(0.6).unwrap() - 0.3).abs() < 1e-6);
-        assert_eq!(convergence_cutoff(1.0), Some(0.5));
+        assert_eq!(convergence_cutoff(0.49, &defaults), None);
+        assert_eq!(convergence_cutoff(0.5, &defaults), Some(0.25));
+        assert!((convergence_cutoff(0.6, &defaults).unwrap() - 0.3).abs() < 1e-6);
+        assert_eq!(convergence_cutoff(1.0, &defaults), Some(0.5));
 
-        // 收敛存活：覆盖率过线，或标题 / 文档名短语 / 语义信号豁免
-        assert!(survives_convergence(0.3, false, false, 0.0, 0.3));
-        assert!(!survives_convergence(0.29, false, false, 0.0, 0.3));
-        assert!(survives_convergence(0.0, true, false, 0.0, 0.3));
-        assert!(survives_convergence(0.0, false, true, 0.0, 0.3));
-        assert!(survives_convergence(0.0, false, false, 0.5, 0.3));
+        // 收敛存活：覆盖率过线，或标题 / 文档名 / 文件夹短语 / 语义信号豁免
+        assert!(survives_convergence(0.3, false, false, false, 0.0, 0.5, 0.3));
+        assert!(!survives_convergence(0.29, false, false, false, 0.0, 0.5, 0.3));
+        assert!(survives_convergence(0.0, true, false, false, 0.0, 0.5, 0.3));
+        assert!(survives_convergence(0.0, false, true, false, 0.0, 0.5, 0.3));
+        assert!(survives_convergence(0.0, false, false, true, 0.0, 0.5, 0.3));
+        assert!(survives_convergence(0.0, false, false, false, 0.5, 0.5, 0.3));
+    }
+
+    #[test]
+    fn recall_thresholds_parse_policy_and_clamp() {
+        // 缺字段 / 缺策略 = 代码常量
+        assert_eq!(RecallThresholds::from_policy(None).coverage_floor, 0.25);
+        assert_eq!(RecallThresholds::from_policy(Some(&json!({}))).vector_floor, 0.5);
+        // 合法覆盖
+        let policy = json!({
+            "coverageFloor": 0.3,
+            "vectorFloor": 0.45,
+            "vectorFloorCard": 0.55,
+            "convergenceTrigger": 0.6,
+            "convergenceRatio": 0.4
+        });
+        let thresholds = RecallThresholds::from_policy(Some(&policy));
+        assert!((thresholds.coverage_floor - 0.3).abs() < 1e-6);
+        assert!((thresholds.vector_floor - 0.45).abs() < 1e-6);
+        assert!((thresholds.vector_floor_card - 0.55).abs() < 1e-6);
+        assert!((thresholds.convergence_trigger - 0.6).abs() < 1e-6);
+        assert!((thresholds.convergence_ratio - 0.4).abs() < 1e-6);
+        // 越界 clamp
+        let clamped = RecallThresholds::from_policy(Some(&json!({
+            "coverageFloor": 1.5,
+            "vectorFloor": -2,
+            "vectorFloorCard": 3,
+            "convergenceTrigger": 0.01
+        })));
+        assert!((clamped.coverage_floor - 0.95).abs() < 1e-6);
+        assert_eq!(clamped.vector_floor, 0.0);
+        assert!((clamped.vector_floor_card - 0.95).abs() < 1e-6);
+        assert!((clamped.convergence_trigger - 0.1).abs() < 1e-6);
+        // 非法类型回退缺省
+        let invalid = RecallThresholds::from_policy(Some(&json!({ "coverageFloor": "高" })));
+        assert_eq!(invalid.coverage_floor, 0.25);
+    }
+
+    #[test]
+    fn search_prepare_reads_thresholds_from_recall_policy() {
+        let conn = test_db();
+        conn.execute(
+            "INSERT INTO doc_nodes (id, kind, name, parent_id, status, created_at, data)
+             VALUES ('d1', 'file', '制度.md', 'root', 'ready', 0, ?1)",
+            params![json!({
+                "id": "d1", "kind": "file", "name": "制度.md",
+                "parentId": "root", "status": "ready", "createdAt": 0
+            })
+            .to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO kb_bases (id, name, data) VALUES ('b1', '制度库', ?1)",
+            params![json!({
+                "id": "b1", "name": "制度库",
+                "docIds": ["d1"], "folderIds": [], "recallPolicyId": "r1"
+            })
+            .to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO kb_recall_policies (id, name, data) VALUES ('r1', '严格', ?1)",
+            params![json!({
+                "id": "r1", "name": "严格", "topK": 20,
+                "coverageFloor": 0.35, "vectorFloor": 0.4, "vectorFloorCard": 0.6
+            })
+            .to_string()],
+        )
+        .unwrap();
+        let input = SearchInput {
+            query: "制度".into(),
+            base_ids: vec!["b1".into()],
+            top_n: 5,
+            budget_tokens: 2400,
+            mode: "auto".into(),
+            diagnose: false,
+        };
+        let (plans, _, _) = search_prepare(&conn, &input).expect("prepare");
+        let thresholds = plans[0].thresholds;
+        assert!((thresholds.coverage_floor - 0.35).abs() < 1e-6);
+        assert!((thresholds.vector_floor - 0.4).abs() < 1e-6);
+        assert!((thresholds.vector_floor_card - 0.6).abs() < 1e-6);
     }
 
     #[test]
@@ -4609,6 +5100,7 @@ mod tests {
                 title: "记录表单格式".into(),
                 content: "设计说明：表单总标题黑体。填写说明：判定方式允许设置是/否、合格/不合格。".into(),
                 doc_name: String::new(),
+                folder_path: String::new(),
                 context: String::new(),
             },
         ];
@@ -4631,6 +5123,7 @@ mod tests {
             title: "第 2 章 现状分析 · 2.1 认证体系现状".into(),
             content: "登录日志记录审计信息；接口返回统一格式。权限判定全部在服务端完成。".into(),
             doc_name: String::new(),
+            folder_path: String::new(),
             context: String::new(),
         });
         fts.upsert_chunks(&fts_docs).unwrap();
@@ -5628,6 +6121,148 @@ mod tests {
         moved.bases[0]["docIds"] = json!([]);
         save_config(&conn, &mut fts, &mut vectors, &moved).expect("保存配置");
         assert_eq!((dirty("d1-seg-1"), dirty("d2-seg-1")), (1, 0));
+
+        let _ = std::fs::remove_dir_all(&fts_dir);
+        let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+
+    /* ============ 文件夹路径语义（阶段 2.4） ============ */
+
+    fn folder_node(id: &str, name: &str, parent: &str) -> Value {
+        json!({
+            "id": id, "kind": "folder", "name": name,
+            "parentId": parent, "createdAt": 0
+        })
+    }
+
+    fn file_node(id: &str, name: &str, parent: &str) -> Value {
+        json!({
+            "id": id, "kind": "file", "name": name,
+            "parentId": parent, "status": "ready", "createdAt": 0
+        })
+    }
+
+    #[test]
+    fn folder_paths_nested_and_move_detection() {
+        let nodes = vec![
+            folder_node("f1", "制度", "root"),
+            folder_node("f2", "人事制度", "f1"),
+            file_node("d1", "员工手册.md", "f2"),
+            file_node("d2", "根目录说明.md", "root"),
+        ];
+        let paths = folder_paths(&nodes);
+        assert_eq!(paths.get("d1").map(String::as_str), Some("制度 / 人事制度"));
+        assert_eq!(paths.get("d2").map(String::as_str), Some(""));
+
+        // 文档移出文件夹 → 路径变化被检出；未变化的文档不刷新
+        let mut moved = nodes.clone();
+        moved[2]["parentId"] = json!("root");
+        assert_eq!(docs_with_folder_path_change(&nodes, &moved), vec!["d1".to_string()]);
+
+        // 文件夹改名 → 其下文档路径变化；根目录文档不刷新
+        let mut renamed = nodes.clone();
+        renamed[1]["name"] = json!("人力资源制度");
+        assert_eq!(docs_with_folder_path_change(&nodes, &renamed), vec!["d1".to_string()]);
+    }
+
+    #[test]
+    fn folder_path_of_doc_walks_parent_chain() {
+        let conn = test_db();
+        insert_doc_node(&conn, &folder_node("f1", "制度", "root")).unwrap();
+        insert_doc_node(&conn, &folder_node("f2", "人事制度", "f1")).unwrap();
+        insert_doc_node(&conn, &file_node("d1", "员工手册.md", "f2")).unwrap();
+        insert_doc_node(&conn, &file_node("d2", "根目录说明.md", "root")).unwrap();
+        assert_eq!(folder_path_of_doc(&conn, "d1").unwrap(), "制度 / 人事制度");
+        assert_eq!(folder_path_of_doc(&conn, "d2").unwrap(), "");
+    }
+
+    /// 文件夹路径只在开关打开时进索引：关闭时「人事制度」无法召回（正文 /
+    /// 标题 / 文档名都不含该词），开启后重建索引即可召回并豁免红线
+    #[test]
+    fn folder_path_recall_follows_global_switch() {
+        let conn = test_db();
+        let fts_dir = temp_dir("folder-switch-fts");
+        let vectors_dir = temp_dir("folder-switch-vecs");
+        let mut fts = FtsIndex::open(&fts_dir).expect("打开 FTS");
+        let mut vectors = VectorStore::new(vectors_dir.clone());
+        insert_doc_node(&conn, &folder_node("f1", "制度", "root")).unwrap();
+        insert_doc_node(&conn, &folder_node("f2", "人事制度", "f1")).unwrap();
+        insert_doc_node(&conn, &file_node("d1", "员工手册.md", "f2")).unwrap();
+        conn.execute(
+            "INSERT INTO kb_bases (id, name, data) VALUES ('b1', '制度库', ?1)",
+            params![json!({
+                "id": "b1", "name": "制度库",
+                "docIds": ["d1"], "folderIds": [], "recallPolicyId": "r1"
+            })
+            .to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO kb_recall_policies (id, name, data) VALUES ('r1', '标准', ?1)",
+            params![json!({ "id": "r1", "name": "标准", "topK": 8 }).to_string()],
+        )
+        .unwrap();
+        let segments = vec![ingest::SegmentChunk {
+            seq: 1,
+            title: "年假".into(),
+            content: "员工每年享有十天带薪休假，需提前申请。".into(),
+            tokens: 20,
+            children: vec![ingest::ChildChunk {
+                seq: 1,
+                title: "年假".into(),
+                content: "员工每年享有十天带薪休假，需提前申请。".into(),
+                tokens: 20,
+            }],
+        }];
+        write_doc_segments(&conn, &mut fts, &mut vectors, "d1", &segments).expect("落库");
+
+        let run = |query: &str, fts: &FtsIndex, vectors: &mut VectorStore, diagnose: bool| {
+            let input = SearchInput {
+                query: query.to_string(),
+                base_ids: vec!["b1".into()],
+                top_n: 5,
+                budget_tokens: 2400,
+                mode: "auto".into(),
+                diagnose,
+            };
+            let (plans, skipped, _) = search_prepare(&conn, &input).expect("prepare");
+            let query_vectors: HashMap<String, Vec<f32>> = HashMap::new();
+            let batches =
+                search_execute(&conn, fts, vectors, &plans, &input, &query_vectors).expect("execute");
+            search_finalize(&input, &plans, skipped, batches)
+        };
+
+        // 默认关闭：路径不进索引，正文 / 标题 / 文档名都不含「人事制度」→ 零命中
+        assert!(
+            run("人事制度", &fts, &mut vectors, false).hits.is_empty(),
+            "关闭时不应命中"
+        );
+
+        // 开启：保存配置触发重建；文件夹路径短语召回并豁免红线（诊断可见）
+        save_retrieval_config(&conn, &mut fts, RetrievalConfig { folder_path_enabled: true })
+            .expect("开启文件夹路径");
+        let outcome = run("人事制度", &fts, &mut vectors, true);
+        assert!(!outcome.hits.is_empty(), "开启后应经文件夹路径召回");
+        let candidate = outcome
+            .diagnosis
+            .as_ref()
+            .and_then(|diagnosis| diagnosis.bases.first())
+            .and_then(|base| base.candidates.iter().find(|item| item.chunk_id == "d1-chunk-1"));
+        let candidate = candidate.expect("诊断应包含文件夹路径召回候选");
+        assert!(candidate.folder_phrase_hit, "文件夹路径短语信号应为 true");
+        // 文件夹路径进索引不放水：知识库中不存在的内容仍然零命中
+        assert!(
+            run("慢阻肺", &fts, &mut vectors, false).hits.is_empty(),
+            "开启后无关查询仍应零命中"
+        );
+
+        // 关闭：重建后恢复旧口径，路径不再参与检索
+        save_retrieval_config(&conn, &mut fts, RetrievalConfig { folder_path_enabled: false })
+            .expect("关闭文件夹路径");
+        assert!(
+            run("人事制度", &fts, &mut vectors, false).hits.is_empty(),
+            "关闭后应恢复零命中"
+        );
 
         let _ = std::fs::remove_dir_all(&fts_dir);
         let _ = std::fs::remove_dir_all(&vectors_dir);
