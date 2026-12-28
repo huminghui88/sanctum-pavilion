@@ -30,6 +30,11 @@ const buttonVariants = cva(
           "min-h-8 w-full justify-start gap-2.5 rounded-md px-2.5 py-1.5 text-left font-normal text-muted-foreground hover:bg-accent hover:text-foreground aria-expanded:bg-accent aria-expanded:text-foreground",
         /** 整行可点击项：列表行、树节点、选择卡 */
         row: "w-full justify-start gap-2 rounded-md px-2 py-1.5 text-left font-normal text-foreground hover:bg-accent aria-pressed:bg-accent-strong",
+        /**
+         * 无语义外观的点击容器：列表行、树节点、图标热区等自带完整样式的场景。
+         * 只保留 Button 的语义（type=button、disabled、focus 可及），外观全交给 className。
+         */
+        bare: "h-auto justify-start gap-0 rounded-none border-0 px-0 py-0 text-left font-normal text-inherit hover:bg-transparent active:scale-100 aria-expanded:bg-transparent",
         /** 自绘标题栏的窗口控制钮 */
         "window-control":
           "h-9 w-11 rounded-none text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-inset",
@@ -54,6 +59,7 @@ const buttonVariants = cva(
     compoundVariants: [
       // 行 / 菜单项 / 窗口控制钮自带高度与内边距：压过 size 的默认值
       { variant: "row", class: "h-auto px-2 py-1.5 text-body-sm" },
+      { variant: "bare", class: "h-auto px-0 py-0" },
       { variant: "menu-item", class: "h-auto px-2.5 py-1.5 text-body-sm" },
       { variant: "window-control", class: "h-9 px-0" },
       { variant: "window-control-close", class: "h-9 px-0" },

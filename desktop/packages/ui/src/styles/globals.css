@@ -126,6 +126,8 @@
     --color-preview-paper: var(--preview-paper);
     /* 遮罩 */
     --color-scrim: var(--scrim);
+    /* 滚动条滑块（ScrollArea 用；原生滚动条见 @layer base） */
+    --color-scroll-thumb: var(--scroll-thumb);
 }
 
 /* ============ 主题无关的令牌 ============ */
