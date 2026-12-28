@@ -565,6 +565,8 @@ pub(crate) struct Candidate {
     coverage: f32,
     /// 标题整串命中查询意图片段（最强相关信号）
     title_phrase_hit: bool,
+    /// 文档名整串命中查询意图片段（「XX 报告说了什么」）：只放行不加成
+    doc_name_phrase_hit: bool,
     /// 向量相似度绝对分（无向量通道时为 0）
     vector_score: f32,
 }
@@ -587,7 +589,7 @@ const LITERAL_FTS_FUSION_WEIGHT: f32 = 0.6;
 /// 单切片注入上下文的包装开销（与前端 HIT_WRAPPER_TOKENS 一致）
 const HIT_WRAPPER_TOKENS: usize = 24;
 /// 相关性门槛（红线：知识库不存在相关内容的查询不得拼凑无关分段注入）：
-/// 有效查询词（剥疑问词后的 CJK bigram / 字面词）在候选（分段标题 + 正文）
+/// 有效查询词（剥疑问词后的 CJK bigram / 字面词）在候选（文档名 + 分段标题 + 正文）
 /// 中的覆盖率下限——低于此值说明候选只是碰巧共享少量通用词（如「格式」「记录」）
 const RELEVANCE_COVERAGE_FLOOR: f32 = 0.25;
 /// 向量相似度绝对下限（Qwen3-Embedding 实测：无关查询余弦 0.2~0.33，相关 0.55+）——
@@ -866,8 +868,11 @@ pub fn search_execute(
                     }
                 }
             }
-            // 相关性信号：分段标题 + 正文（小写归一）中的有效词覆盖率、标题短语命中
-            let haystack = format!("{}\n{}", title, content).to_lowercase();
+            let doc_name = plan.doc_names.get(&doc_id).cloned().unwrap_or_default();
+            // 相关性信号：文档名 + 分段标题 + 正文（小写归一）中的有效词覆盖率、
+            // 标题 / 文档名整串短语命中。红线只认原文与用户自己的元数据（文档名），
+            // 卡片是模型生成物，不进 haystack
+            let haystack = format!("{}\n{}\n{}", doc_name, title, content).to_lowercase();
             let matched = relevance_terms
                 .iter()
                 .filter(|term| haystack.contains(term.as_str()))
@@ -875,20 +880,26 @@ pub fn search_execute(
             let coverage = (matched as f32 / term_count).min(1.0);
             let title_lower = title.to_lowercase();
             let title_phrase_hit = phrase_runs.iter().any(|run| title_lower.contains(run.as_str()));
+            // 查询意图片段整串命中文档名（「XX 报告说了什么」）：与标题短语同级的放行信号
+            let doc_name_lower = doc_name.to_lowercase();
+            let doc_name_phrase_hit =
+                phrase_runs.iter().any(|run| doc_name_lower.contains(run.as_str()));
             let vector_score = exact_vector_score(chunk_id);
 
-            // 相关性门槛：有效词覆盖率达标 / 标题整串命中 / 语义相似度达标，
-            // 三者任一满足才视为「与问题相关」；否则该候选不进入上下文，
+            // 相关性门槛：有效词覆盖率达标 / 标题整串命中 / 文档名整串命中 / 语义相似度达标，
+            // 任一满足才视为「与问题相关」；否则该候选不进入上下文，
             // 也不计入预算裁减（由 flow 的零命中分支告知模型「知识库无相关内容」）
             let relevant = relevance_terms.is_empty()
                 || coverage >= RELEVANCE_COVERAGE_FLOOR
                 || title_phrase_hit
+                || doc_name_phrase_hit
                 || vector_score >= VECTOR_SIMILARITY_FLOOR;
             if !relevant {
                 continue;
             }
             // 标题命中整串短语：在 RRF 分数上叠加显著加成（与 RRF 同量级，
-            // 让标题真正表述问题的分段排到碰巧共享通用词的泛描述段之前）
+            // 让标题真正表述问题的分段排到碰巧共享通用词的泛描述段之前）。
+            // 文档名短语命中只放行不改排序（RRF 加成归 3.2，按评测决定）
             let mut fused_score = *score;
             if title_phrase_hit {
                 fused_score += TITLE_PHRASE_BONUS;
@@ -896,7 +907,7 @@ pub fn search_execute(
             let candidate = Candidate {
                 chunk_id: chunk_id.clone(),
                 segment_id,
-                doc_name: plan.doc_names.get(&doc_id).cloned().unwrap_or_default(),
+                doc_name,
                 doc_id,
                 title,
                 context,
@@ -905,6 +916,7 @@ pub fn search_execute(
                 fused_score,
                 coverage,
                 title_phrase_hit,
+                doc_name_phrase_hit,
                 vector_score,
             };
             // 同分段合并：已有该分段的候选则保留分高者
@@ -930,7 +942,10 @@ pub fn search_execute(
         if best_coverage >= 0.5 {
             let cutoff = (best_coverage * 0.5).max(RELEVANCE_COVERAGE_FLOOR);
             items.retain(|item| {
-                item.coverage >= cutoff || item.title_phrase_hit || item.vector_score >= VECTOR_SIMILARITY_FLOOR
+                item.coverage >= cutoff
+                    || item.title_phrase_hit
+                    || item.doc_name_phrase_hit
+                    || item.vector_score >= VECTOR_SIMILARITY_FLOOR
             });
         }
         items.sort_by(|a, b| {
@@ -3708,6 +3723,196 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&fts_dir);
         let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+
+    /* ============ 红线纳入文档名（阶段 0 · 0.2） ============ */
+
+    /// 检索夹具：知识库 b1 → 若干文档，FTS 条目的 doc_name 字段按 `fts_doc_name`
+    /// 写入（空串 = 旧口径未写文档名）；无向量通道
+    struct FixtureDoc {
+        doc_id: &'static str,
+        name: &'static str,
+        fts_doc_name: &'static str,
+        /// (分段标题, [子切片正文])
+        segments: Vec<(&'static str, Vec<&'static str>)>,
+    }
+
+    struct SearchFixture {
+        conn: Connection,
+        fts: FtsIndex,
+        vectors: VectorStore,
+        fts_dir: std::path::PathBuf,
+        vectors_dir: std::path::PathBuf,
+    }
+
+    fn search_fixture_with(docs: &[FixtureDoc]) -> SearchFixture {
+        let conn = test_db();
+        let fts_dir = temp_dir("doc-name-fts");
+        let vectors_dir = temp_dir("doc-name-vecs");
+        let mut fts = FtsIndex::open(&fts_dir).expect("打开 FTS");
+        let vectors = VectorStore::new(vectors_dir.clone());
+        let doc_ids: Vec<&str> = docs.iter().map(|doc| doc.doc_id).collect();
+        conn.execute(
+            "INSERT INTO kb_bases (id, name, data) VALUES ('b1', '制度库', ?1)",
+            params![json!({
+                "id": "b1", "name": "制度库",
+                "docIds": doc_ids, "folderIds": [], "recallPolicyId": "r1"
+            })
+            .to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO kb_recall_policies (id, name, data) VALUES ('r1', '标准', ?1)",
+            params![json!({ "id": "r1", "name": "标准", "topK": 8 }).to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO kb_chunk_policies (id, name, data) VALUES ('cp1', '默认', ?1)",
+            params![json!({ "id": "cp1", "name": "默认" }).to_string()],
+        )
+        .unwrap();
+        let mut fts_docs: Vec<FtsDoc> = Vec::new();
+        for doc in docs {
+            conn.execute(
+                "INSERT INTO doc_nodes (id, kind, name, parent_id, status, created_at, data)
+                 VALUES (?1, 'file', ?2, 'root', 'ready', 0, ?3)",
+                params![doc.doc_id, doc.name, json!({
+                    "id": doc.doc_id, "kind": "file", "name": doc.name,
+                    "parentId": "root", "status": "ready", "chunkPolicyId": "cp1", "createdAt": 0
+                })
+                .to_string()],
+            )
+            .unwrap();
+            for (seq, (title, contents)) in doc.segments.iter().enumerate() {
+                let segment_id = format!("{}-seg-{}", doc.doc_id, seq + 1);
+                conn.execute(
+                    "INSERT INTO doc_segments (id, doc_id, seq, title, content, tokens, enabled)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 40, 1)",
+                    params![segment_id, doc.doc_id, (seq + 1) as i64, title, contents.join("")],
+                )
+                .unwrap();
+                for (index, content) in contents.iter().enumerate() {
+                    let chunk_id = format!("{}-chunk-{}-{}", doc.doc_id, seq + 1, index + 1);
+                    conn.execute(
+                        "INSERT INTO doc_chunks (id, doc_id, seq, title, content, tokens, enabled, segment_id)
+                         VALUES (?1, ?2, 0, ?3, ?4, 20, 1, ?5)",
+                        params![chunk_id, doc.doc_id, title, content, segment_id],
+                    )
+                    .unwrap();
+                    fts_docs.push(FtsDoc {
+                        chunk_id,
+                        doc_id: doc.doc_id.to_string(),
+                        title: title.to_string(),
+                        content: content.to_string(),
+                        doc_name: doc.fts_doc_name.to_string(),
+                        context: String::new(),
+                    });
+                }
+            }
+        }
+        fts.upsert_chunks(&fts_docs).unwrap();
+        SearchFixture { conn, fts, vectors, fts_dir, vectors_dir }
+    }
+
+    /// 单文档夹具：d1「差旅管理办法.md」，两段的标题与正文都不含文档名里的词
+    fn travel_doc(fts_doc_name: &'static str) -> FixtureDoc {
+        FixtureDoc {
+            doc_id: "d1",
+            name: "差旅管理办法.md",
+            fts_doc_name,
+            segments: vec![
+                ("住宿标准", vec!["一线城市住宿标准为每晚四百元，二线城市三百元。"]),
+                ("交通与审批", vec!["高铁一律二等座，飞机需提前三天审批。"]),
+            ],
+        }
+    }
+
+    impl SearchFixture {
+        fn run(&mut self, query: &str) -> SearchOutcome {
+            let input = SearchInput {
+                query: query.into(),
+                base_ids: vec!["b1".into()],
+                top_n: 5,
+                budget_tokens: 2400,
+                mode: "auto".into(),
+            };
+            let (plans, skipped, _) = search_prepare(&self.conn, &input).expect("prepare");
+            let batches = search_execute(
+                &self.conn,
+                &mut self.fts,
+                &mut self.vectors,
+                &plans,
+                &input,
+                &HashMap::new(),
+            )
+            .expect("execute");
+            search_finalize(&input, &plans, skipped, batches)
+        }
+
+        fn cleanup(self) {
+            let _ = std::fs::remove_dir_all(&self.fts_dir);
+            let _ = std::fs::remove_dir_all(&self.vectors_dir);
+        }
+    }
+
+    /// 相关性红线（阶段 0 · 0.2）：纯文档名提问此前被红线剔除（X2）——
+    /// haystack 不含文档名，正文覆盖率不足即丢弃。文档名进 haystack 后纯文档名
+    /// 查询通过；无关查询仍零命中
+    #[test]
+    fn doc_name_query_passes_relevance_redline() {
+        let mut fixture = search_fixture_with(&[travel_doc("差旅管理办法.md")]);
+        let outcome = fixture.run("差旅管理办法说了什么");
+        assert!(!outcome.hits.is_empty(), "纯文档名查询应通过红线，实际零命中");
+        assert!(outcome
+            .hits
+            .iter()
+            .all(|hit| hit.doc_id == "d1" && hit.doc_name == "差旅管理办法.md"));
+        assert_eq!(outcome.dropped, 0);
+        // 去掉文件扩展名 / 换个问法同样通过
+        let outcome = fixture.run("差旅管理办法主要包括哪些内容");
+        assert!(!outcome.hits.is_empty());
+
+        // 无关查询仍零命中
+        let outcome = fixture.run("什么是慢阻肺");
+        assert!(outcome.hits.is_empty(), "无关查询不得放行：{:?}", outcome.hits);
+        let outcome = fixture.run("公司年报什么时候发布");
+        assert!(outcome.hits.is_empty(), "无关查询不得放行：{:?}", outcome.hits);
+
+        // 对照：FTS 条目没写文档名 → 词法通道召不回（放行的候选来自 doc_name 字段召回）
+        let mut legacy = search_fixture_with(&[travel_doc("")]);
+        let outcome = legacy.run("差旅管理办法说了什么");
+        assert!(outcome.hits.is_empty(), "无 doc_name 字段时纯文档名查询无候选：{:?}", outcome.hits);
+        fixture.cleanup();
+        legacy.cleanup();
+    }
+
+    /// 文档名短语命中是跨文档收敛的豁免信号：另一份文档覆盖率明显更高时，
+    /// 只被文档名点名的文档不因正文覆盖率低而被剔除
+    #[test]
+    fn doc_name_phrase_hit_survives_cross_document_convergence() {
+        let fixture = search_fixture_with(&[
+            FixtureDoc {
+                doc_id: "d1",
+                name: "差旅.md",
+                fts_doc_name: "差旅.md",
+                segments: vec![("住宿标准", vec!["一线城市住宿标准为每晚四百元，二线城市三百元。"])],
+            },
+            FixtureDoc {
+                doc_id: "d2",
+                name: "费用报销制度.md",
+                fts_doc_name: "费用报销制度.md",
+                segments: vec![("报销流程", vec!["员工出差后需在十个工作日内提交报销单并附发票原件。"])],
+            },
+        ]);
+        let mut fixture = fixture;
+        let outcome = fixture.run("差旅 报销流程需要哪些材料");
+        let docs: Vec<&str> = outcome.hits.iter().map(|hit| hit.doc_id.as_str()).collect();
+        assert_eq!(docs, vec!["d2", "d1"], "报销文档覆盖率最高排前，被文档名点名的差旅文档豁免保留");
+        // 对照：去掉「差旅」后 d1 只是碰巧共享「材料」类通用词的弱命中 → 被收敛剔除
+        let outcome = fixture.run("报销流程需要哪些材料");
+        assert!(outcome.hits.iter().all(|hit| hit.doc_id == "d2"), "实际 {:?}",
+            outcome.hits.iter().map(|hit| &hit.doc_id).collect::<Vec<_>>());
+        fixture.cleanup();
     }
 
     /// 复现红线二：查询只针对其中一份文档（「记录表单格式是什么样的」）时，
