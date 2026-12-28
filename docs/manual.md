@@ -787,7 +787,7 @@ cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml   # 后端
 ### 12.2 测试构成
 
 - **前端**：Vitest 4.1（Node 环境），覆盖 `src/**/*.test.ts` 纯函数——过程流 reducer、上下文用量与构成、文档树、会话搜索 / 编辑 / 未读 / 列表、用量统计、自动化排程、备份格式、通知文案、终端尺寸、子代理视图、记忆、设置布局等。不引入 jsdom / Testing Library / E2E，组件行为由 GUI 验收覆盖。
-- **后端**：`src-tauri/src` 内 52 个文件含 `mod tests`，`cargo test --lib` 当前 **486 passed / 5 ignored**；`#[ignore]` 项为本机真实网络 / 外部进程协议级验收（MCP filesystem、真实网页抓取、扫描 PDF 夹具等）。数据库测试使用真实 SQLite 文件与临时目录。
+- **后端**：`src-tauri/src` 内 52 个文件含 `mod tests`，`cargo test --lib` 当前 **487 passed / 5 ignored**；`#[ignore]` 项为本机真实网络 / 外部进程协议级验收（MCP filesystem、真实网页抓取、扫描 PDF 夹具等）。数据库测试使用真实 SQLite 文件与临时目录。
 - 测试职责互补：前端验证纯函数与协议形状，后端验证存储 / 检索 / 解析 / 工具 / 进程 / 安全守卫。
 
 ### 12.3 CI
