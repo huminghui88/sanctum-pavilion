@@ -2034,6 +2034,63 @@ async fn reactive_summarize_history(
 
 /* ============ 主入口 ============ */
 
+/// 账本身份提取：供应商取 `provider.name`、模型取 `model.modelId`（与前端写到
+/// 消息上的 modelProvider / modelLabel 同源同回退），保证看板分组键迁移前后一致。
+fn usage_identity(input: &super::protocol::AgentRunInput) -> (String, String) {
+    let normalize = |value: Option<&str>, fallback: &str| -> String {
+        value
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .unwrap_or(fallback)
+            .to_string()
+    };
+    let provider = input
+        .provider
+        .as_ref()
+        .and_then(|value| value.get("name"))
+        .and_then(Value::as_str);
+    let model = input
+        .model
+        .as_ref()
+        .and_then(|value| value.get("modelId"))
+        .and_then(Value::as_str);
+    (normalize(provider, "未知供应商"), normalize(model, "未知模型"))
+}
+
+/// 轮末把本轮真实消耗写入用量账本（`usage_events`，与消息/会话删除解耦的独立
+/// 事实源）。尽力而为：账本写入失败不阻断轮次收口（消息 stats 镜像不受影响）。
+/// 输入为各模型步完整请求上下文之和（计费口径，同 B-09 预算提醒的累计值）。
+fn record_turn_usage(ctx: &TurnCtx<'_>, interrupted: bool, failed: bool) {
+    let (provider, model) = usage_identity(ctx.input);
+    let event = crate::db::UsageEvent {
+        ts: now_ms(),
+        session_id: ctx.input.session_id.clone(),
+        provider,
+        model,
+        input_tokens: ctx.total_input_tokens,
+        output_tokens: ctx.total_output_tokens,
+        context_tokens: if ctx.last_prompt_tokens > 0 {
+            ctx.last_prompt_tokens
+        } else {
+            estimate_history_tokens(&ctx.history)
+        },
+        cache_read_tokens: ctx.last_cache_read_tokens,
+        cache_write_tokens: ctx.last_cache_write_tokens,
+        latency_ms: ctx.latency_ms,
+        approx: ctx.approx_usage || ctx.last_prompt_tokens <= 0,
+        interrupted,
+        failed,
+        is_subagent: ctx.child.is_some(),
+        source: if ctx.child.is_some() {
+            "subagent"
+        } else {
+            "chat"
+        }
+        .to_string(),
+    };
+    let _ = crate::db::insert_usage_event(&ctx.state.db.lock(), &event);
+}
+
 /// 无项目会话的临时工作区注入（A-26）：workspace_roots 为空（或只有空白）时，
 /// 按会话 id 创建 `cache/agent-scratch/<session>` 并作为完整工作区根。项目会话
 /// 原样保留 roots，返回 None。创建失败时保持空 roots（工具面降级，由提示词
@@ -2572,6 +2629,8 @@ pub(crate) async fn run_turn_with_sink(
                     continue;
                 }
                 ctx.converge_open();
+                // 失败轮同样入账本：失败前各步的真实消耗不遗漏（可能为部分累计值）
+                record_turn_usage(&ctx, false, true);
                 return Err(crate::error::AppError::msg(message));
             }
         };
@@ -2687,6 +2746,12 @@ pub(crate) async fn run_turn_with_sink(
     // 产出页与跨轮 written 都能看到（如脚本生成的 SVG / PNG / PDF）。
     register_generated_files(&mut ctx, &input.workspace_roots, &content, started_at);
     ctx.converge_open();
+    // 用量实时入账本（需求：删除会话 / 轮次不再丢失统计）：正常、中断与计划拒绝
+    // 三种轮末终态共用此收口；无模型步的空轮（进入前已中断等）不记。
+    // 放在 TurnUsage 构造之前——last_breakdown 等字段会随后被 move 走。
+    if model_steps > 0 {
+        record_turn_usage(&ctx, interrupted, false);
+    }
     let usage = TurnUsage {
         input_tokens: if ctx.last_prompt_tokens > 0 {
             ctx.last_prompt_tokens

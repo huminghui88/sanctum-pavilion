@@ -9,7 +9,6 @@ import {
   normalizeReasoningLevel,
 } from "./model-reasoning"
 import { shouldMarkUnread } from "./session-unread"
-import { pruneUsageStats, type UsagePruneResult } from "./usage-stats"
 import {
   attachDelete,
   dbDeleteSession,
@@ -399,11 +398,6 @@ type WorkbenchActions = {
   markSessionUnread: (sessionId: string) => void
   /** 手动清除未读（菜单「标记为已读」；打开会话走 selectSession 自动清除） */
   markSessionRead: (sessionId: string) => void
-  /**
-   * 清理 cutoff 之前的用量统计（B-19）：移除旧消息 stats / compaction.usage，
-   * 正文与历史保留；返回移除计数与新的 sessions（设置页刷新快照用）。
-   */
-  pruneUsageBefore: (cutoff: number) => UsagePruneResult
   /** 新增自定义供应商并返回其 id */
   addProvider: () => string
   updateProvider: (id: string, patch: Partial<Omit<Provider, "id">>) => void
@@ -1124,21 +1118,6 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     [markSessionRead, setSelected]
   )
 
-  /** 清理 30 天前的用量统计（B-19）：只移除 stats / compaction.usage，正文保留 */
-  const pruneUsageBefore = React.useCallback((cutoff: number) => {
-    const current = sessionsRef.current
-    const result = pruneUsageStats(current, cutoff)
-    if (result.messages > 0 || result.compactions > 0) {
-      result.sessions.forEach((session, index) => {
-        if (session !== current[index]) {
-          markSessionDirty(session.id)
-        }
-      })
-      setSessions(result.sessions)
-    }
-    return result
-  }, [])
-
   const deleteSession = React.useCallback((id: string) => {
     const doomed = sessionsRef.current.find((session) => session.id === id)
     const attachIds = doomed ? collectAttachIds(doomed.messages) : []
@@ -1355,7 +1334,6 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       archiveSession,
       markSessionUnread,
       markSessionRead,
-      pruneUsageBefore,
       addProvider,
       getSession,
       enqueueInput,
@@ -1408,7 +1386,6 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       archiveSession,
       markSessionUnread,
       markSessionRead,
-      pruneUsageBefore,
       addProvider,
       getSession,
       enqueueInput,

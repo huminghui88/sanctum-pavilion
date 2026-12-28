@@ -43,7 +43,9 @@ export function AnimatedNumber({
     const tick = (now: number) => {
       const progress = Math.min(1, (now - startedAt) / durationMs)
       const eased = 1 - Math.pow(1 - progress, 3)
-      const current = from + (value - from) * eased
+      // 小数位上限 2 位：中间帧是浮点插值，未经处理会被 String / 原样格式化
+      // 拖出长尾小数（如 372.45631…）；量化到 2 位后交给 format（终帧为真实值）
+      const current = Math.round((from + (value - from) * eased) * 100) / 100
       fromRef.current = current
       setDisplay(formatRef.current(current))
       if (progress < 1) {

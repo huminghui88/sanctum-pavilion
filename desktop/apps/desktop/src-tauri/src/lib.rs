@@ -187,6 +187,9 @@ fn bootstrap_backend(
     let _ = attach::sweep_stale(&conn);
     // 检查点清扫（B-05）：会话行已不存在的孤儿检查点（崩溃 / fork 半成品）
     checkpoints::sweep_orphans(&conn);
+    // 用量账本一次性回填：旧版本的用量只存于消息 stats（随会话删除丢失），
+    // 升级后首轮启动迁入 usage_events（kv 标记防重；失败下轮启动自动重试）
+    let _ = db::backfill_usage_events(&conn);
     let fts_dir = paths::fts_dir()?;
     let mut fts = fts::FtsIndex::open(&fts_dir)?;
     if migrated_from.is_some() || restore_applied {
@@ -295,6 +298,8 @@ pub fn run() {
             commands::db_save_projects,
             commands::db_save_sessions,
             commands::db_delete_session,
+            commands::usage_query,
+            commands::usage_prune,
             commands::db_save_providers,
             commands::kv_get,
             commands::kv_set,

@@ -95,7 +95,7 @@ npm run tauri:build    # 打包 NSIS 安装包
 
 ### 2.2 前端状态管理
 
-- `lib/store.tsx`（`WorkbenchProvider`）：projects / sessions / messages / providers / models / composer / 视图路由 / 侧栏折叠；会话 CRUD、fork / rewind、队列、置顶 / 归档 / 未读、用量清理、持久化 effect。启动由 `bootWorkbenchOnce` 装载 `db_load_all`（幂等，StrictMode 双跑不会重复拉全量），BootGate 在装载失败时显示错误屏且不挂载 Provider；知识域 `bootKbOnce` 不再门禁进入工作台，后台装载完成后经 `useSyncExternalStore` 自动刷新。
+- `lib/store.tsx`（`WorkbenchProvider`）：projects / sessions / messages / providers / models / composer / 视图路由 / 侧栏折叠；会话 CRUD、fork / rewind、队列、置顶 / 归档 / 未读、持久化 effect。启动由 `bootWorkbenchOnce` 装载 `db_load_all`（幂等，StrictMode 双跑不会重复拉全量），BootGate 在装载失败时显示错误屏且不挂载 Provider；知识域 `bootKbOnce` 不再门禁进入工作台，后台装载完成后经 `useSyncExternalStore` 自动刷新。
 - `lib/process-flow/store.tsx`（`ProcessFlowProvider`）：按会话索引的轮次过程流、审批（按会话 `pendingConfirms`）、生成态（`generatingSessionIds`，支持多会话并行）、SSE / 事件重连策略。
 - `lib/process-flow/reducer.ts`：过程流事件纯 reducer（seq 去重 / 乱序缓冲 / 终态丢弃 / rAF 合帧）。
 - `lib/automation-store.ts`：定时任务模块级单源 store（`useSyncExternalStore`）。
@@ -105,7 +105,7 @@ npm run tauri:build    # 打包 NSIS 安装包
 
 `desktop/apps/desktop/src/lib/tauri.ts` 是前端唯一 IPC 出口，Rust 侧 93 个 `#[tauri::command]`。按能力分组：
 
-- **持久化与启动**：`db_load_all`、`db_save_projects`、`db_save_sessions`、`db_delete_session`、`db_save_providers`、`kv_get`、`kv_set`。启动门闩：`boot_state`（不取 `AppState`，数据层就绪前即可轮询）、`boot_exit`（启动层「退出应用」）；原生启动窗：`splash_handoff`（HTML 首帧后交棒、原生窗淡出）、`splash_ready`（回退路径：工作台首帧前触发收束）、`splash_fail`（失败时尽快淡出）、`ui_prefs_save`（下次启动的主题 / 配色预置）。
+- **持久化与启动**：`db_load_all`、`db_save_projects`、`db_save_sessions`、`db_delete_session`、`db_save_providers`、`kv_get`、`kv_set`、`usage_query`（用量账本聚合）、`usage_prune`（清理 30 天外账本记录）。启动门闩：`boot_state`（不取 `AppState`，数据层就绪前即可轮询）、`boot_exit`（启动层「退出应用」）；原生启动窗：`splash_handoff`（HTML 首帧后交棒、原生窗淡出）、`splash_ready`（回退路径：工作台首帧前触发收束）、`splash_fail`（失败时尽快淡出）、`ui_prefs_save`（下次启动的主题 / 配色预置）。
 - **智能体轮次**：`agent_run`、`agent_confirm`、`agent_abort`、`agent_steer`、`agent_aux_request`、`agent_send_to_subagent`、`agent_stop_subagent`、`subagent_list`、`session_control_reply`。
 - **知识库**：`kb_state`、`kb_save_config`、`kb_import`、`kb_reprocess`、`kb_search`、`kb_chunks`、`kb_process_history`、`doc_preview_doc`、`doc_preview_raw`。
 - **文件与附件**：`fs_list_files`、`fs_read_file`、`fs_write_file`、`fs_edit_file`、`fs_delete_file`、`fs_preview_file`、`fs_reveal_file`、`scratch_preview_file`、`pick_files`、`pick_directory`、`pick_attachments`、`attach_import`、`attachment_preview`、`attach_delete`、`checkpoint_preview`、`session_rewind`、`session_fork`。
@@ -141,7 +141,7 @@ npm run tauri:build    # 打包 NSIS 安装包
 
 ### 2.5 数据库与镜像协议
 
-SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`、`kv`、`kb_bases`、`kb_chunk_policies`、`kb_recall_policies`、`doc_nodes`、`doc_chunks`、`doc_segments`、`doc_texts`、`doc_vectors`、`doc_process_runs`、`file_checkpoints`、`meta`。
+SQLite 表：`projects`、`sessions`、`messages`、`usage_events`、`providers`、`config_audit`、`kv`、`kb_bases`、`kb_chunk_policies`、`kb_recall_policies`、`doc_nodes`、`doc_chunks`、`doc_segments`、`doc_texts`、`doc_vectors`、`doc_process_runs`、`file_checkpoints`、`meta`。
 
 镜像协议：projects / providers 全量镜像（400ms debounce）；sessions 只写脏会话，消息按 payload 增量 upsert + 差异删除；删除会话即时调用 `db_delete_session`。数据守护见 §11.4。
 
@@ -210,7 +210,7 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 ### 3.8 上下文与用量呈现
 
 - composer 上下文环显示已用 / 窗口与占比；popover 提供 6 类构成分解（系统提示词 / 技能 / 内置工具 schema / MCP schema / 消息与工具往返 / 知识库注入），分项之和等于真实已用量；旧会话无分解时回退两行估算。
-- 每条 assistant 消息带 token chip（输入 / 输出）与缓存命中明细；设置 → 用量看板聚合 7 / 30 天（见 §9）。
+- 每条 assistant 消息带 token chip（输入 / 输出）与缓存命中明细；设置 → 用量看板聚合 7 / 30 天（数据来自轮末实时写入的用量账本 `usage_events`，删除会话 / 轮次、回退、fork 不影响统计；见 §9）。
 
 ### 3.9 右侧抽屉
 
@@ -624,7 +624,7 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 | 基础设置 | 常规 | 数据存储路径（查看 / 迁移）、数据备份（创建 / 导出 / 恢复 / 删除 / 配置变更记录）、通知开关、关闭行为三选一 |
 | 基础设置 | 外观 | 主题（暗黑 / 明亮 / 跟随系统）、个性化配色（焦糖 / 纯色 / 森林，只改强调色，背景与文字为中性纯白 / 纯黑）、界面缩放 50%–150% |
 | 基础设置 | 模型 | 供应商接入（Base URL / 接口格式 / API Key）、模型同步与分类、推理等级与表达式映射、智能配置（128K / 64K 兜底 + 端点能力探测）、文档模型（VLM / OCR / Embedding / Reranker）、测试连接 |
-| 基础设置 | 用量 | 7 / 30 天指标卡、每日输入 / 输出堆叠柱状、模型分布 Top 6、30 天外统计清理 |
+| 基础设置 | 用量 | 7 / 30 天指标卡、每日输入 / 输出堆叠柱状、模型分布 Top 6、30 天外账本记录清理 |
 | 知识大脑 | 知识库 | 知识库 CRUD、关联项目、绑定切片 / 召回策略 |
 | 知识大脑 | 知识文档 | 文件树、导入 / 重处理 / 删除、切片管理、原文 / 解析预览、处理进度与记录 |
 | 知识大脑 | 切片策略 | 分段 / 子片大小、重叠、标题处理等策略 CRUD |
@@ -651,6 +651,7 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 | 表 | 职责 |
 | --- | --- |
 | `projects` / `sessions` / `messages` | 项目、会话、消息（可查询字段真实列 + 完整对象 JSON） |
+| `usage_events` | 用量账本：每轮模型消耗一条，轮末后端实时写入（独立事实源，与会话 / 消息删除解耦；输入为各步完整请求上下文之和的计费口径） |
 | `providers` | 供应商与模型配置 |
 | `kv` | 扩展配置、偏好、boot-log 等键值 |
 | `kb_bases` / `kb_chunk_policies` / `kb_recall_policies` | 知识库与切片 / 召回策略 |
@@ -679,10 +680,26 @@ SQLite 表：`projects`、`sessions`、`messages`、`providers`、`config_audit`
 - **技能**：删除技能同步清理 `data/skills/<id>`。
 - **scratch**：会话删除清理；`cache` 迁移不复制。
 - **崩溃日志**：panic 记录保留 10 份；boot-log 20 条。
+- **用量账本**：轮末由 Rust 实时写入，随会话 / 消息删除保留（审计口径的独立事实源）；看板「数据维护」可清理 30 天前记录；旧版本只存在消息 `stats` 里的历史用量由启动一次性回填（kv `usage-backfill-v1` 防重，失败下轮启动自动重试）。
 
 ### 10.5 索引一致性
 
 索引可从库内数据重建：Tantivy 由启用切片 `rebuild_all`（无模型）、MonaVec 由 SQLite 向量 BLOB 自愈重建；索引版本升级启动时自动重建一次；恢复备份 / 迁移存储根后强制重建全文索引。`write_doc_segments` 先删后写幂等，失败等 400ms 原地重试一次。
+
+### 10.6 文件持久化清单与保留理由
+
+业务与可查询数据全部落在 SQLite（镜像表 / kv / 用量账本 / 知识库域 / 检查点 / 审计）；仍以文件存在的持久化点均有机制性理由，不迁 SQLite：
+
+| 文件 / 位置 | 内容 | 保留理由 |
+| --- | --- | --- |
+| `<exe_dir>/storage.root` | 当前存储根锚点 | 启动最早期读取（先于任何数据库），存储根迁移机制依赖 |
+| `<root>/storage.just-migrated` | 迁移标记 | 重启后一次性消费，先于数据库可用 |
+| `<root>/data/ui-prefs.json` | 主题 / 配色预置 | 原生启动窗在 SQLite 就绪前绘制首帧时读取；前端主题变化时同步写 |
+| `<root>/data/backups/.restore-pending.json` | 恢复状态机标记 | 下次启动在 `db::open` 之前消费 |
+| `<root>/cache/crash/*.json` | 运行标记 / panic 记录 | panic hook 内禁止触碰 SQLite（防二次崩溃）；崩溃时数据库可能不可用 |
+| `<root>/data/docs|attachments|skills/` | 文档原件 / 附件 / 技能包二进制副本 | 大二进制不入库：避免主库与 `VACUUM INTO` 快照膨胀；SQLite 存元数据与引用 |
+| `<root>/cache/agent-scratch/` | 无项目会话临时工作区 | 工具直接读写的目录，随会话删除整目录清理 |
+| WebView localStorage（`cache/webview`） | 纯 UI 偏好（§10.3） | 平台设施；「迁移不复制」是有意决策（换机不带走个人偏好） |
 
 ---
 
@@ -768,7 +785,7 @@ cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml   # 后端
 ### 12.2 测试构成
 
 - **前端**：Vitest 4.1（Node 环境），覆盖 `src/**/*.test.ts` 纯函数——过程流 reducer、上下文用量与构成、文档树、会话搜索 / 编辑 / 未读 / 列表、用量统计、自动化排程、备份格式、通知文案、终端尺寸、子代理视图、记忆、设置布局等。不引入 jsdom / Testing Library / E2E，组件行为由 GUI 验收覆盖。
-- **后端**：`src-tauri/src` 内 46 个文件含 `mod tests`，`cargo test --lib` 当前 **420 passed / 4 ignored**；`#[ignore]` 项为本机真实网络 / 外部进程协议级验收（MCP filesystem、真实网页抓取、扫描 PDF 夹具等）。数据库测试使用真实 SQLite 文件与临时目录。
+- **后端**：`src-tauri/src` 内 52 个文件含 `mod tests`，`cargo test --lib` 当前 **465 passed / 5 ignored**；`#[ignore]` 项为本机真实网络 / 外部进程协议级验收（MCP filesystem、真实网页抓取、扫描 PDF 夹具等）。数据库测试使用真实 SQLite 文件与临时目录。
 - 测试职责互补：前端验证纯函数与协议形状，后端验证存储 / 检索 / 解析 / 工具 / 进程 / 安全守卫。
 
 ### 12.3 CI
@@ -890,7 +907,7 @@ push / PR 到 main 触发；`docs/**`、`resource/**`、`README*.md` 变更不�
 | `lib/context-usage.ts` | 上下文占用量与锚点 |
 | `lib/context-compact.ts` | 压缩阈值、范围选择、模型摘要计划 |
 | `lib/context-breakdown.ts` | 6 类上下文构成归一与分摊 |
-| `lib/usage-stats.ts` | 7 / 30 天用量聚合与 30 天外清理 |
+| `lib/usage-stats.ts` | 用量看板视图组装（账本聚合载荷 → 补 0 日桶 / 占比 / 命中率）与账本查询 / 清理封装 |
 | `lib/chat-service.ts` | token 估算、端点构造、消息转换 |
 | `lib/model-service.ts` | 远端模型拉取（含 /models 能力探测）与连通性测试 |
 | `lib/model-limits.ts` | 上下文 / 输出缺省口径（128K / 64K）与生效值解析 |

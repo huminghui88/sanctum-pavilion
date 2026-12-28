@@ -205,6 +205,33 @@ pub(crate) fn init_schema(conn: &Connection) -> AppResult<()> {
         CREATE INDEX IF NOT EXISTS idx_vectors_model ON doc_vectors(model_id);
 
         CREATE INDEX IF NOT EXISTS idx_doc_nodes_parent ON doc_nodes(parent_id);
+
+        -- 用量账本：每轮模型消耗一条记录，轮末由后端实时写入（独立事实源，与会话 /
+        -- 消息删除解耦——删除会话 / 轮次 / 回退不再丢失用量，fork 也不重复计入）。
+        -- input_tokens 为各模型步完整请求上下文之和（计费口径，同 B-09 预算提醒）；
+        -- context_tokens 为最后一步请求上下文（缓存命中率分母）。day 由 SQLite 按
+        -- 本地时区从 ts 派生（写入与查询同一表达式，按日聚合 / 裁剪的分组键）。
+        CREATE TABLE IF NOT EXISTS usage_events (
+          id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+          ts                 INTEGER NOT NULL,
+          day                TEXT NOT NULL,
+          session_id         TEXT NOT NULL,
+          provider           TEXT NOT NULL DEFAULT '',
+          model              TEXT NOT NULL DEFAULT '',
+          input_tokens       INTEGER NOT NULL DEFAULT 0,
+          output_tokens      INTEGER NOT NULL DEFAULT 0,
+          context_tokens     INTEGER NOT NULL DEFAULT 0,
+          cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+          cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+          latency_ms         INTEGER NOT NULL DEFAULT 0,
+          approx             INTEGER NOT NULL DEFAULT 0,
+          interrupted        INTEGER NOT NULL DEFAULT 0,
+          failed             INTEGER NOT NULL DEFAULT 0,
+          is_subagent        INTEGER NOT NULL DEFAULT 0,
+          source             TEXT NOT NULL DEFAULT 'chat'
+        );
+        CREATE INDEX IF NOT EXISTS idx_usage_events_day ON usage_events(day);
+        CREATE INDEX IF NOT EXISTS idx_usage_events_session ON usage_events(session_id);
         "#,
     )?;
 
@@ -311,6 +338,343 @@ pub fn kv_set(conn: &Connection, key: &str, value: Option<&str>) -> AppResult<()
     Ok(())
 }
 
+/* ============ 用量账本（usage_events） ============ */
+
+/// 一轮模型消耗的账本事件（写入方：智能体轮循环的收口处）
+#[derive(Debug, Clone)]
+pub struct UsageEvent {
+    /// 轮末时刻（epoch ms）
+    pub ts: i64,
+    pub session_id: String,
+    pub provider: String,
+    pub model: String,
+    /// 各模型步完整请求上下文之和（计费口径，同 B-09 预算提醒）
+    pub input_tokens: i64,
+    /// 各模型步输出之和
+    pub output_tokens: i64,
+    /// 最后一步请求上下文（缓存命中率分母；与 TurnUsage.input_tokens 同锚点）
+    pub context_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub latency_ms: i64,
+    /// usage 缺失走估算
+    pub approx: bool,
+    pub interrupted: bool,
+    /// 模型步失败终止的轮（tokens 为失败前已累计值，可为 0）
+    pub failed: bool,
+    pub is_subagent: bool,
+    /// 记录来源：'chat'（主轮）/ 'subagent'（子代理轮）；回填沿用同口径
+    pub source: String,
+}
+
+/// 看板查询载荷（usage_query 命令返回；日桶只含有数据的日期，前端补 0）
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageQueryPayload {
+    pub summary: UsageSummaryRow,
+    pub daily: Vec<UsageDailyRow>,
+    pub models: Vec<UsageModelRow>,
+    /// 看板「数据维护」的预览：30 天前（相对 `end_at`）可清理的记录量
+    pub prunable: UsagePrunablePreview,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsagePrunablePreview {
+    pub rows: i64,
+    pub tokens: i64,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageSummaryRow {
+    pub requests: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub context_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub approx_requests: i64,
+    pub interrupted_requests: i64,
+    pub failed_requests: i64,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageDailyRow {
+    /// 本地日历日（YYYY-MM-DD，写入时由 SQLite localtime 派生）
+    pub date_key: String,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub requests: i64,
+    pub approx_requests: i64,
+    pub interrupted_requests: i64,
+    pub failed_requests: i64,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageModelRow {
+    pub provider: String,
+    pub model: String,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub requests: i64,
+}
+
+/// 写入一条账本事件。day 由 SQLite 按本地时区从 ts 派生（表达式作用于绑定参数，
+/// 写入与查询共用同一口径，避免应用侧时区 / DST 计算分歧）。
+pub fn insert_usage_event(conn: &Connection, event: &UsageEvent) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO usage_events (
+           ts, day, session_id, provider, model,
+           input_tokens, output_tokens, context_tokens,
+           cache_read_tokens, cache_write_tokens, latency_ms,
+           approx, interrupted, failed, is_subagent, source
+         ) VALUES (
+           ?1, date(?1 / 1000, 'unixepoch', 'localtime'), ?2, ?3, ?4,
+           ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15
+         )",
+        params![
+            event.ts,
+            event.session_id,
+            event.provider,
+            event.model,
+            event.input_tokens,
+            event.output_tokens,
+            event.context_tokens,
+            event.cache_read_tokens,
+            event.cache_write_tokens,
+            event.latency_ms,
+            event.approx as i64,
+            event.interrupted as i64,
+            event.failed as i64,
+            event.is_subagent as i64,
+            event.source,
+        ],
+    )?;
+    Ok(())
+}
+
+/// 聚合窗口内的账本数据（`start_at` 含、`end_at` 含，epoch ms）。
+/// 窗口以本地日历日对齐：`day >= date(start_at)`，日桶由前端按连续日补 0。
+pub fn usage_query(conn: &Connection, start_at: i64, end_at: i64) -> AppResult<UsageQueryPayload> {
+    let day_filter = "day >= date(?1 / 1000, 'unixepoch', 'localtime') AND ts <= ?2";
+
+    let summary = {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT COALESCE(COUNT(*), 0),
+                    COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
+                    COALESCE(SUM(context_tokens), 0),
+                    COALESCE(SUM(cache_read_tokens), 0), COALESCE(SUM(cache_write_tokens), 0),
+                    COALESCE(SUM(approx), 0), COALESCE(SUM(interrupted), 0), COALESCE(SUM(failed), 0)
+             FROM usage_events WHERE {day_filter}"
+        ))?;
+        stmt.query_row(params![start_at, end_at], |row| {
+            Ok(UsageSummaryRow {
+                requests: row.get(0)?,
+                input_tokens: row.get(1)?,
+                output_tokens: row.get(2)?,
+                context_tokens: row.get(3)?,
+                cache_read_tokens: row.get(4)?,
+                cache_write_tokens: row.get(5)?,
+                approx_requests: row.get(6)?,
+                interrupted_requests: row.get(7)?,
+                failed_requests: row.get(8)?,
+            })
+        })?
+    };
+
+    let mut daily_stmt = conn.prepare(&format!(
+        "SELECT day,
+                COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
+                COALESCE(COUNT(*), 0),
+                COALESCE(SUM(approx), 0), COALESCE(SUM(interrupted), 0), COALESCE(SUM(failed), 0)
+         FROM usage_events WHERE {day_filter}
+         GROUP BY day ORDER BY day"
+    ))?;
+    let daily = daily_stmt
+        .query_map(params![start_at, end_at], |row| {
+            Ok(UsageDailyRow {
+                date_key: row.get(0)?,
+                input_tokens: row.get(1)?,
+                output_tokens: row.get(2)?,
+                requests: row.get(3)?,
+                approx_requests: row.get(4)?,
+                interrupted_requests: row.get(5)?,
+                failed_requests: row.get(6)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut model_stmt = conn.prepare(&format!(
+        "SELECT provider, model,
+                COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
+                COALESCE(COUNT(*), 0)
+         FROM usage_events WHERE {day_filter}
+         GROUP BY provider, model
+         ORDER BY SUM(input_tokens + output_tokens) DESC, provider, model"
+    ))?;
+    let models = model_stmt
+        .query_map(params![start_at, end_at], |row| {
+            Ok(UsageModelRow {
+                provider: row.get(0)?,
+                model: row.get(1)?,
+                input_tokens: row.get(2)?,
+                output_tokens: row.get(3)?,
+                requests: row.get(4)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    // 「清理 30 天前」预览（看板固定维护窗口，与 usage_prune 的调用方口径一致）
+    let prunable = {
+        let mut stmt = conn.prepare(
+            "SELECT COALESCE(COUNT(*), 0), COALESCE(SUM(input_tokens + output_tokens), 0)
+             FROM usage_events WHERE day < date(?1 / 1000, 'unixepoch', 'localtime')",
+        )?;
+        stmt.query_row(params![end_at - USAGE_PRUNE_WINDOW_MS], |row| {
+            Ok(UsagePrunablePreview {
+                rows: row.get(0)?,
+                tokens: row.get(1)?,
+            })
+        })?
+    };
+
+    Ok(UsageQueryPayload {
+        summary,
+        daily,
+        models,
+        prunable,
+    })
+}
+
+/// 看板「数据维护」固定窗口：30 天（usage_query 预览与 usage_prune 共用口径）
+const USAGE_PRUNE_WINDOW_MS: i64 = 30 * 86_400_000;
+
+/// 账本裁剪结果
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsagePruneOutcome {
+    /// 删除的事件条数
+    pub rows: i64,
+    /// 被删事件的 tokens 合计（输入 + 输出）
+    pub tokens: i64,
+}
+
+/// 删除 `cutoff`（epoch ms）所在本地日之前的账本记录，返回删除量。
+/// 汇总与删除用同一谓词，事务内完成（失败整体回滚）。
+pub fn usage_prune(conn: &Connection, cutoff: i64) -> AppResult<UsagePruneOutcome> {
+    let tx = conn.unchecked_transaction()?;
+    let tokens: i64 = tx.query_row(
+        "SELECT COALESCE(SUM(input_tokens + output_tokens), 0) FROM usage_events
+         WHERE day < date(?1 / 1000, 'unixepoch', 'localtime')",
+        params![cutoff],
+        |row| row.get(0),
+    )?;
+    let rows = tx.execute(
+        "DELETE FROM usage_events
+         WHERE day < date(?1 / 1000, 'unixepoch', 'localtime')",
+        params![cutoff],
+    )? as i64;
+    tx.commit()?;
+    Ok(UsagePruneOutcome { rows, tokens })
+}
+
+/// 一次性回填标记（kv 键）：旧版本的用量只存在消息 `stats` 里，升级后首轮启动
+/// 把历史消息的 stats 迁入账本，看板数字无缝衔接；标记防重复执行。
+const USAGE_BACKFILL_KEY: &str = "usage-backfill-v1";
+
+/// 把历史 assistant 消息里的 `stats` 回填为账本事件（一次性，kv 标记防重）。
+/// 口径对齐旧看板：输入 = `roundInputTokens ?? inputTokens`（本轮口径），
+/// 上下文 = `inputTokens`；时间戳取消息 `created_at` 列；子代理运行消息标记
+/// source = 'subagent'。返回回填条数（已回填过返回 0）。
+pub fn backfill_usage_events(conn: &Connection) -> AppResult<usize> {
+    if kv_get(conn, USAGE_BACKFILL_KEY)?.is_some() {
+        return Ok(0);
+    }
+
+    // LIKE 预过滤：只搬运可能带 stats 的消息行，避免全量 JSON 解析
+    let mut stmt = conn.prepare(
+        "SELECT session_id, created_at, data FROM messages
+         WHERE role = 'assistant' AND data LIKE '%\"stats\"%'",
+    )?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    let tx = conn.unchecked_transaction()?;
+    let mut inserted = 0usize;
+    for (session_id, created_at, data) in rows {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&data) else {
+            continue;
+        };
+        let Some(stats) = value.get("stats") else {
+            continue;
+        };
+        let number = |key: &str| -> i64 {
+            stats
+                .get(key)
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0)
+                .max(0)
+        };
+        let input_tokens = number("roundInputTokens");
+        let context_tokens = number("inputTokens");
+        let event = UsageEvent {
+            ts: created_at,
+            session_id,
+            provider: value
+                .get("modelProvider")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .unwrap_or("未知供应商")
+                .to_string(),
+            model: value
+                .get("modelLabel")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .unwrap_or("未知模型")
+                .to_string(),
+            // 旧看板展示口径：输入优先取「本轮输入」，缺失回退完整上下文
+            input_tokens: if input_tokens > 0 {
+                input_tokens
+            } else {
+                context_tokens
+            },
+            output_tokens: number("outputTokens"),
+            context_tokens,
+            cache_read_tokens: number("cacheReadTokens"),
+            cache_write_tokens: number("cacheWriteTokens"),
+            latency_ms: 0,
+            approx: stats.get("approx").and_then(serde_json::Value::as_bool) == Some(true),
+            interrupted: stats.get("interrupted").and_then(serde_json::Value::as_bool)
+                == Some(true),
+            failed: false,
+            is_subagent: value.get("subagent").is_some(),
+            source: if value.get("subagent").is_some() {
+                "subagent".to_string()
+            } else {
+                "chat".to_string()
+            },
+        };
+        insert_usage_event(&tx, &event)?;
+        inserted += 1;
+    }
+    kv_set(&tx, USAGE_BACKFILL_KEY, Some("1"))?;
+    tx.commit()?;
+    Ok(inserted)
+}
+
 /* ============ 数据守护：一致性快照备份 ============ */
 
 /// 把当前库一致性快照到 `dir`（`VACUUM INTO`，与运行中的连接互不影响），
@@ -390,5 +754,137 @@ mod backup_tests {
         let remain = std::fs::read_dir(&dir).unwrap().count();
         assert_eq!(remain, 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    fn event(ts: i64, provider: &str, model: &str, input: i64, output: i64) -> UsageEvent {
+        UsageEvent {
+            ts,
+            session_id: "sess-1".to_string(),
+            provider: provider.to_string(),
+            model: model.to_string(),
+            input_tokens: input,
+            output_tokens: output,
+            context_tokens: input,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            latency_ms: 0,
+            approx: false,
+            interrupted: false,
+            failed: false,
+            is_subagent: false,
+            source: "chat".to_string(),
+        }
+    }
+
+    #[test]
+    fn usage_event_query_aggregates_by_day_and_model() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        // 同一天的两组（本地日由 SQLite localtime 派生；测试用相对当天 ±1 天的
+        // 毫秒时间戳，不固定日期，聚合键与查询窗口同口径所以结果稳定）
+        let now = 1_700_000_000_000i64;
+        insert_usage_event(&conn, &event(now, "供应商A", "模型X", 100, 20)).unwrap();
+        insert_usage_event(&conn, &event(now, "供应商A", "模型X", 200, 30)).unwrap();
+        insert_usage_event(&conn, &event(now, "供应商B", "模型Y", 500, 50)).unwrap();
+
+        let payload = usage_query(&conn, now - 86_400_000, now).unwrap();
+        assert_eq!(payload.summary.requests, 3);
+        assert_eq!(payload.summary.input_tokens, 800);
+        assert_eq!(payload.summary.output_tokens, 100);
+        // 模型分组：两家供应商两行，排序按 tokens 降序（B 先：550 > 350）
+        assert_eq!(payload.models.len(), 2);
+        assert_eq!(payload.models[0].provider, "供应商B");
+        assert_eq!(payload.models[0].requests, 1);
+        assert_eq!(payload.models[1].model, "模型X");
+        assert_eq!(payload.models[1].input_tokens, 300);
+        // 日桶：同一本地日合并为一行
+        assert_eq!(payload.daily.len(), 1);
+        assert_eq!(payload.daily[0].requests, 3);
+
+        // 窗口外不聚合
+        let outside = usage_query(&conn, now + 86_400_000, now + 2 * 86_400_000).unwrap();
+        assert_eq!(outside.summary.requests, 0);
+    }
+
+    #[test]
+    fn usage_prune_removes_rows_before_cutoff_day() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let now = 1_700_000_000_000i64;
+        insert_usage_event(&conn, &event(now, "p", "m", 10, 5)).unwrap();
+        insert_usage_event(&conn, &event(now + 40 * 86_400_000, "p", "m", 20, 8)).unwrap();
+
+        // 清理 30 天前（cutoff = now + 30 天）：第一条在窗口外被删，第二条保留
+        let outcome = usage_prune(&conn, now + 30 * 86_400_000).unwrap();
+        assert_eq!(outcome.rows, 1);
+        assert_eq!(outcome.tokens, 15);
+        let after = usage_query(&conn, 0, now + 90 * 86_400_000).unwrap();
+        assert_eq!(after.summary.requests, 1);
+        assert_eq!(after.summary.input_tokens, 20);
+
+        // 幂等：再清一次无变化
+        let again = usage_prune(&conn, now + 30 * 86_400_000).unwrap();
+        assert_eq!(again.rows, 0);
+    }
+
+    #[test]
+    fn backfill_usage_events_runs_once_and_matches_old_dashboard_semantics() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let ts = 1_700_000_000_000i64;
+        // 两条带 stats 的消息：普通轮 + 子代理运行消息（roundInput 缺失回退上下文）
+        let message = |id: &str, stats: &str, subagent: bool| {
+            let extra = if subagent {
+                r#", "subagent": {"agentId": "a1"}"#
+            } else {
+                ""
+            };
+            format!(
+                r#"{{ "id": "{id}", "role": "assistant", "content": "hi", "modelProvider": "供应商A", "modelLabel": "模型X", "stats": {stats}{extra} }}"#
+            )
+        };
+        for (id, stats, subagent) in [
+            (
+                "m1",
+                r#"{ "inputTokens": 900, "outputTokens": 40, "roundInputTokens": 120, "approx": true }"#,
+                false,
+            ),
+            ("m2", r#"{ "inputTokens": 700, "outputTokens": 60 }"#, true),
+        ] {
+            conn.execute(
+                "INSERT INTO messages (id, session_id, seq, role, status, created_at, data)
+                 VALUES (?1, 's1', 1, 'assistant', 'done', ?2, ?3)",
+                params![id, ts, message(id, stats, subagent)],
+            )
+            .unwrap();
+        }
+        // 无 stats 的消息不参与回填
+        conn.execute(
+            "INSERT INTO messages (id, session_id, seq, role, status, created_at, data)
+             VALUES ('m3', 's1', 2, 'assistant', 'done', ?1, '{\"id\":\"m3\"}')",
+            params![ts],
+        )
+        .unwrap();
+
+        let inserted = backfill_usage_events(&conn).unwrap();
+        assert_eq!(inserted, 2);
+
+        let payload = usage_query(&conn, ts - 86_400_000, ts + 86_400_000).unwrap();
+        assert_eq!(payload.summary.requests, 2);
+        // 口径：roundInputTokens 优先（120），缺失回退 inputTokens（700）
+        assert_eq!(payload.summary.input_tokens, 820);
+        assert_eq!(payload.summary.context_tokens, 1600);
+        assert_eq!(payload.summary.approx_requests, 1);
+        assert_eq!(payload.models.len(), 1);
+        assert_eq!(payload.models[0].requests, 2);
+
+        // 标记防重：再次执行返回 0，条数不变
+        assert_eq!(backfill_usage_events(&conn).unwrap(), 0);
+        assert_eq!(kv_get(&conn, USAGE_BACKFILL_KEY).unwrap().is_some(), true);
     }
 }

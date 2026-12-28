@@ -1,38 +1,69 @@
 /**
- * 用量统计聚合（B-19）：从会话消息的 `stats` 派生按日 / 按模型视图。
+ * 用量统计（B-19 账本口径）：数据源是后端 `usage_events` 账本——每轮模型消耗由
+ * Rust 轮循环收口时实时写入（独立事实源，与会话 / 消息删除解耦），本模块把
+ * `usage_query` 返回的聚合载荷组装成看板视图（连续日补 0、占比、命中率）。
  *
- * 口径（对标 ZCode App Usage，按方寸阁现有数据收敛）：
- * - 唯一数据源是 assistant 消息的 `stats`（随消息完整落库，刷新 / 重启可恢复）；
- * - 单条「输入」与消息用量 chip 同口径：`roundInputTokens ?? inputTokens`；
- *   `contextTokens = inputTokens`（请求上下文，缓存命中率的分母）；
- * - 缓存命中率 = `cacheRead / contextTokens`（ZCode 口径：input 已归一化包含 cache）；
- * - 7 / 30 天按**本地日历日**开窗（今天 + 前 N-1 天），日桶连续补 0；
- * - 模型按 `modelProvider + modelLabel` 展示名分组；改名会拆成两组（历史数据
- *   没有更稳定的 providerId / modelConfigId）。
- *
- * 已知边界：
- * - 压缩、回退 / 编辑重发、删除轮次 / 会话会物理删除消息，其用量自然从看板消失
- *   （ZCode 的 usage 表是独立账本，方寸阁按 todo「消息 stats 已有数据」不另建账本）；
- * - fork 复制的历史消息沿用原 `createdAt` / `stats`，会重复计入；
- * - 旧消息没有 `roundInputTokens` 时回退完整 prompt，数值会偏大；
- * - 中断 / 计划拒绝 / API 未返回 usage 的轮次是前端估算（`approx`）。
+ * 口径（相对「消息 stats 派生」时代的迁移说明）：
+ * - 输入 = 各模型步完整请求上下文之和（计费口径，同后端 B-09 预算提醒的累计值）；
+ *   上下文 = 最后一步请求上下文（缓存命中率分母）；输出 = 各步输出之和；
+ * - 删除会话 / 轮次、回退 / 编辑重发、fork 均不再影响统计；
+ * - 旧版本历史由启动时一次性回填（kv 标记防重），回填行沿用旧看板的
+ *   「本轮输入」口径（roundInputTokens ?? inputTokens）；
+ * - 子代理轮以 source = "subagent" 入账，与主轮一并计入看板；
+ * - 辅助请求（标题生成 / 记忆提取 / 压缩摘要）暂不入账本，为已知边界。
  */
-import type { ChatMessage, Session } from "@/lib/types"
+import { invoke } from "@tauri-apps/api/core"
 
 export type UsageRangeDays = 7 | 30
 
+/** usage_query 载荷（src-tauri db.rs `UsageQueryPayload` 的镜像契约） */
+export type UsageQueryPayload = {
+  summary: {
+    requests: number
+    inputTokens: number
+    outputTokens: number
+    contextTokens: number
+    cacheReadTokens: number
+    cacheWriteTokens: number
+    approxRequests: number
+    interruptedRequests: number
+    failedRequests: number
+  }
+  /** 只含有数据的本地日（YYYY-MM-DD），其余日期由前端补 0 */
+  daily: {
+    dateKey: string
+    inputTokens: number
+    outputTokens: number
+    requests: number
+    approxRequests: number
+    interruptedRequests: number
+    failedRequests: number
+  }[]
+  models: {
+    provider: string
+    model: string
+    inputTokens: number
+    outputTokens: number
+    requests: number
+  }[]
+  /** 「数据维护」预览：30 天前可清理的记录量 */
+  prunable: { rows: number; tokens: number }
+}
+
 export type UsageSummary = {
-  /** 输入（本轮口径，与消息 chip 的 ↑ 一致） */
+  /** 输入（各模型步完整请求上下文之和，计费口径） */
   inputTokens: number
   outputTokens: number
   totalTokens: number
-  /** 带 stats 的 assistant 消息数（一次轮次终态算一条） */
+  /** 账本事件数（一次轮次终态算一条） */
   requests: number
-  /** 接口未返回 usage、按本地估算的请求数 */
+  /** 接口未返回 usage、按本地估算的轮次 */
   approxRequests: number
-  /** 被用户中断的请求数 */
+  /** 被用户中断的轮次 */
   interruptedRequests: number
-  /** 请求上下文 tokens（inputTokens 之和，含缓存） */
+  /** 模型步失败终止的轮次 */
+  failedRequests: number
+  /** 请求上下文 tokens（最后一步口径之和，缓存命中率分母） */
   contextTokens: number
   cacheReadTokens: number
   cacheWriteTokens: number
@@ -52,6 +83,7 @@ export type UsageDailyBucket = {
   requests: number
   approxRequests: number
   interruptedRequests: number
+  failedRequests: number
 }
 
 export type UsageModelRow = {
@@ -76,25 +108,8 @@ export type UsageSnapshot = {
   summary: UsageSummary
   daily: UsageDailyBucket[]
   models: UsageModelRow[]
-}
-
-export type PrunableUsageCount = {
-  /** 30 天前、仍带 stats 的 assistant 消息数 */
-  messages: number
-  /** 30 天前、仍带 compaction.usage 的摘要消息数 */
-  compactions: number
-  /** 将被移除的统计对应的 tokens（输入本轮口径 + 输出） */
-  tokens: number
-}
-
-export type UsagePruneResult = PrunableUsageCount & {
-  sessions: Session[]
-}
-
-function finite(value: number | undefined): number {
-  return typeof value === "number" && Number.isFinite(value)
-    ? Math.max(0, value)
-    : 0
+  /** 「数据维护」预览：30 天前可清理的记录量（后端随载荷返回） */
+  prunable: { rows: number; tokens: number }
 }
 
 /** 本地日 key（YYYY-MM-DD），按日历字段而非时区偏移，避免 DST 跨日误差 */
@@ -105,50 +120,32 @@ export function localDayKey(timestamp: number): string {
   return `${date.getFullYear()}-${month}-${day}`
 }
 
-function usageInputTokens(message: ChatMessage): number {
-  const stats = message.stats
-  if (!stats) {
-    return 0
-  }
-  return finite(stats.roundInputTokens ?? stats.inputTokens)
-}
-
-type ModelAccumulator = {
-  provider: string
-  model: string
-  inputTokens: number
-  outputTokens: number
-  totalTokens: number
-  requests: number
-}
-
-function modelIdentity(message: ChatMessage): {
-  key: string
-  provider: string
-  model: string
-} {
-  const provider = message.modelProvider?.trim() || "未知供应商"
-  const model = message.modelLabel?.trim() || "未知模型"
-  return { key: `${provider}\u0000${model}`, provider, model }
-}
-
-/** 聚合窗口内（本地日历日）的 assistant 消息用量 */
-export function collectUsage(
-  sessions: Session[],
-  input: { days: UsageRangeDays; now?: number }
-): UsageSnapshot {
-  const now = input.now ?? Date.now()
-  const days = input.days
+/** 看板窗口：今天往前 days-1 天的本地 00:00 到 now（与日历日对齐，含两端） */
+export function usageWindow(
+  now: number,
+  days: UsageRangeDays
+): { startAt: number; endAt: number } {
   const today = new Date(now)
   const firstDay = new Date(
     today.getFullYear(),
     today.getMonth(),
     today.getDate() - (days - 1)
   )
-  const startAt = firstDay.getTime()
+  return { startAt: firstDay.getTime(), endAt: now }
+}
 
+/** 把账本聚合载荷组装成看板快照：日桶连续补 0、算占比与命中率（纯函数） */
+export function buildUsageSnapshot(
+  payload: UsageQueryPayload,
+  input: { days: UsageRangeDays; now?: number }
+): UsageSnapshot {
+  const now = input.now ?? Date.now()
+  const days = input.days
+  const { startAt } = usageWindow(now, days)
+
+  const dailyRows = new Map(payload.daily.map((row) => [row.dateKey, row]))
   const daily: UsageDailyBucket[] = []
-  const buckets = new Map<string, UsageDailyBucket>()
+  const today = new Date(now)
   for (let offset = 0; offset < days; offset += 1) {
     const date = new Date(
       today.getFullYear(),
@@ -156,194 +153,89 @@ export function collectUsage(
       today.getDate() - (days - 1) + offset
     )
     const dateKey = localDayKey(date.getTime())
-    const bucket: UsageDailyBucket = {
+    const row = dailyRows.get(dateKey)
+    const inputTokens = row?.inputTokens ?? 0
+    const outputTokens = row?.outputTokens ?? 0
+    daily.push({
       dateKey,
       label: `${date.getMonth() + 1}/${date.getDate()}`,
-      inputTokens: 0,
-      outputTokens: 0,
-      totalTokens: 0,
-      requests: 0,
-      approxRequests: 0,
-      interruptedRequests: 0,
-    }
-    daily.push(bucket)
-    buckets.set(dateKey, bucket)
+      inputTokens,
+      outputTokens,
+      totalTokens: inputTokens + outputTokens,
+      requests: row?.requests ?? 0,
+      approxRequests: row?.approxRequests ?? 0,
+      interruptedRequests: row?.interruptedRequests ?? 0,
+      failedRequests: row?.failedRequests ?? 0,
+    })
   }
 
   const summary: UsageSummary = {
-    inputTokens: 0,
-    outputTokens: 0,
-    totalTokens: 0,
-    requests: 0,
-    approxRequests: 0,
-    interruptedRequests: 0,
-    contextTokens: 0,
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-    cacheHitRate: 0,
-    activeDays: 0,
-  }
-  const models = new Map<string, ModelAccumulator>()
-
-  for (const session of sessions) {
-    for (const message of session.messages) {
-      if (message.role !== "assistant" || !message.stats) {
-        continue
-      }
-      if (message.createdAt < startAt || message.createdAt > now) {
-        continue
-      }
-      const bucket = buckets.get(localDayKey(message.createdAt))
-      if (!bucket) {
-        continue
-      }
-      const stats = message.stats
-      const inputTokens = usageInputTokens(message)
-      const outputTokens = finite(stats.outputTokens)
-      const contextTokens = finite(stats.inputTokens)
-      const cacheReadTokens = finite(stats.cacheReadTokens)
-      const cacheWriteTokens = finite(stats.cacheWriteTokens)
-      const totalTokens = inputTokens + outputTokens
-
-      bucket.inputTokens += inputTokens
-      bucket.outputTokens += outputTokens
-      bucket.totalTokens += totalTokens
-      bucket.requests += 1
-      if (stats.approx) {
-        bucket.approxRequests += 1
-        summary.approxRequests += 1
-      }
-      if (stats.interrupted) {
-        bucket.interruptedRequests += 1
-        summary.interruptedRequests += 1
-      }
-
-      summary.inputTokens += inputTokens
-      summary.outputTokens += outputTokens
-      summary.totalTokens += totalTokens
-      summary.requests += 1
-      summary.contextTokens += contextTokens
-      summary.cacheReadTokens += cacheReadTokens
-      summary.cacheWriteTokens += cacheWriteTokens
-
-      const identity = modelIdentity(message)
-      const accumulator = models.get(identity.key) ?? {
-        provider: identity.provider,
-        model: identity.model,
-        inputTokens: 0,
-        outputTokens: 0,
-        totalTokens: 0,
-        requests: 0,
-      }
-      accumulator.inputTokens += inputTokens
-      accumulator.outputTokens += outputTokens
-      accumulator.totalTokens += totalTokens
-      accumulator.requests += 1
-      models.set(identity.key, accumulator)
-    }
+    inputTokens: payload.summary.inputTokens,
+    outputTokens: payload.summary.outputTokens,
+    totalTokens: payload.summary.inputTokens + payload.summary.outputTokens,
+    requests: payload.summary.requests,
+    approxRequests: payload.summary.approxRequests,
+    interruptedRequests: payload.summary.interruptedRequests,
+    failedRequests: payload.summary.failedRequests,
+    contextTokens: payload.summary.contextTokens,
+    cacheReadTokens: payload.summary.cacheReadTokens,
+    cacheWriteTokens: payload.summary.cacheWriteTokens,
+    cacheHitRate:
+      payload.summary.contextTokens > 0
+        ? Math.round(
+            (payload.summary.cacheReadTokens / payload.summary.contextTokens) * 100
+          )
+        : 0,
+    activeDays: daily.filter((bucket) => bucket.requests > 0).length,
   }
 
-  summary.activeDays = daily.filter((bucket) => bucket.requests > 0).length
-  summary.cacheHitRate =
-    summary.contextTokens > 0
-      ? Math.round((summary.cacheReadTokens / summary.contextTokens) * 100)
-      : 0
-
-  const modelRows = Array.from(models.entries())
-    .map(([key, accumulator]) => ({
-      key,
-      provider: accumulator.provider,
-      model: accumulator.model,
-      inputTokens: accumulator.inputTokens,
-      outputTokens: accumulator.outputTokens,
-      totalTokens: accumulator.totalTokens,
-      requests: accumulator.requests,
-      share:
-        summary.totalTokens > 0
-          ? accumulator.totalTokens / summary.totalTokens
-          : 0,
+  const totalTokens = summary.totalTokens
+  const models = payload.models
+    .map((row) => ({
+      key: `${row.provider}\u0000${row.model}`,
+      provider: row.provider,
+      model: row.model,
+      inputTokens: row.inputTokens,
+      outputTokens: row.outputTokens,
+      totalTokens: row.inputTokens + row.outputTokens,
+      requests: row.requests,
+      share: totalTokens > 0 ? (row.inputTokens + row.outputTokens) / totalTokens : 0,
     }))
     .sort(
       (left, right) =>
         right.totalTokens - left.totalTokens || left.key.localeCompare(right.key)
     )
 
-  return { days, startAt, endAt: now, summary, daily, models: modelRows }
-}
-
-/** 统计 cutoff 之前可清理的统计条目（不修改数据） */
-export function countPrunableUsage(
-  sessions: Session[],
-  cutoff: number
-): PrunableUsageCount {
-  let messages = 0
-  let compactions = 0
-  let tokens = 0
-  for (const session of sessions) {
-    for (const message of session.messages) {
-      if (
-        message.role === "assistant" &&
-        message.stats &&
-        message.createdAt < cutoff
-      ) {
-        messages += 1
-        tokens += usageInputTokens(message) + finite(message.stats.outputTokens)
-      }
-      if (message.compaction?.usage && message.compaction.at < cutoff) {
-        compactions += 1
-      }
-    }
-  }
-  return { messages, compactions, tokens }
-}
-
-/**
- * 清理 cutoff 之前的用量统计：
- * - 移除 assistant 消息的 `stats`（正文 / 思考 / 过程 / 检查点不受影响）；
- * - 移除摘要消息的 `compaction.usage`；
- * - 只克隆发生变更的会话 / 消息，未变更的保持原引用。
- */
-export function pruneUsageStats(
-  sessions: Session[],
-  cutoff: number
-): UsagePruneResult {
-  let removedMessages = 0
-  let removedCompactions = 0
-  let removedTokens = 0
-
-  const nextSessions = sessions.map((session) => {
-    let changed = false
-    const messages = session.messages.map((message) => {
-      let next = message
-      if (
-        next.role === "assistant" &&
-        next.stats &&
-        next.createdAt < cutoff
-      ) {
-        removedMessages += 1
-        removedTokens +=
-          usageInputTokens(next) + finite(next.stats.outputTokens)
-        const withoutStats = { ...next }
-        delete withoutStats.stats
-        next = withoutStats
-        changed = true
-      }
-      if (next.compaction?.usage && next.compaction.at < cutoff) {
-        removedCompactions += 1
-        const compaction = { ...next.compaction }
-        delete compaction.usage
-        next = { ...next, compaction }
-        changed = true
-      }
-      return next
-    })
-    return changed ? { ...session, messages } : session
-  })
-
   return {
-    sessions: nextSessions,
-    messages: removedMessages,
-    compactions: removedCompactions,
-    tokens: removedTokens,
+    days,
+    startAt,
+    endAt: now,
+    summary,
+    daily,
+    models,
+    prunable: payload.prunable,
   }
+}
+
+/** 查询账本并组装看板快照（打开面板 / 刷新 / 切换范围时调用） */
+export async function fetchUsageSnapshot(
+  days: UsageRangeDays,
+  now = Date.now()
+): Promise<UsageSnapshot> {
+  const { startAt, endAt } = usageWindow(now, days)
+  const payload = await invoke<UsageQueryPayload>("usage_query", {
+    startAt,
+    endAt,
+  })
+  return buildUsageSnapshot(payload, { days, now })
+}
+
+/** 「数据维护」固定窗口：30 天（与后端 usage_query 预览口径一致） */
+export const USAGE_PRUNE_WINDOW_MS = 30 * 86_400_000
+
+/** 清理 cutoff（epoch ms）所在本地日之前的账本记录 */
+export function pruneUsageLedger(
+  cutoff: number
+): Promise<{ rows: number; tokens: number }> {
+  return invoke<{ rows: number; tokens: number }>("usage_prune", { cutoff })
 }

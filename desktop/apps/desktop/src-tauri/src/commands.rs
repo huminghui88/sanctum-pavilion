@@ -250,6 +250,26 @@ pub fn db_delete_session(state: State<'_, AppState>, id: String) -> AppResult<()
     Ok(())
 }
 
+/// 用量看板查询（B-19 改账本口径）：聚合 `usage_events`（轮末实时写入的独立
+/// 事实源，与会话 / 消息删除解耦）。窗口 `[start_at, end_at]` epoch ms，按本地
+/// 日历日对齐；返回总计、有数据的日桶与模型分组，前端补 0 / 算占比。
+#[tauri::command]
+pub fn usage_query(
+    state: State<'_, AppState>,
+    start_at: i64,
+    end_at: i64,
+) -> AppResult<db::UsageQueryPayload> {
+    let conn = state.db.lock();
+    db::usage_query(&conn, start_at, end_at)
+}
+
+/// 清理 `cutoff`（epoch ms）所在本地日之前的账本记录，返回删除条数与 tokens。
+#[tauri::command]
+pub fn usage_prune(state: State<'_, AppState>, cutoff: i64) -> AppResult<db::UsagePruneOutcome> {
+    let conn = state.db.lock();
+    db::usage_prune(&conn, cutoff)
+}
+
 /// 供应商全量镜像（含模型配置；API Key 一并入库）。
 /// A-25：落库前按旧行做字段级 diff，审计与镜像同一事务提交——空覆盖被拦截时
 /// 不会留下「已删除」的假记录。

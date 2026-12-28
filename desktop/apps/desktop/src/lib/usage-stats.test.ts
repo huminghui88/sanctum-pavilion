@@ -1,56 +1,50 @@
 import { describe, expect, it } from "vitest"
 
-import type {
-  ChatMessage,
-  ContextCompaction,
-  MessageStats,
-  Session,
-} from "@/lib/types"
-
 import {
-  collectUsage,
-  countPrunableUsage,
+  buildUsageSnapshot,
   localDayKey,
-  pruneUsageStats,
+  usageWindow,
+  type UsageQueryPayload,
 } from "./usage-stats"
 
-function stats(patch: Partial<MessageStats> = {}): MessageStats {
-  return { inputTokens: 0, outputTokens: 0, approx: false, ...patch }
-}
-
-function assistant(
-  createdAt: number,
-  messageStats: MessageStats,
-  extra: Partial<ChatMessage> = {}
-): ChatMessage {
-  return {
-    id: `m-${createdAt}-${Math.random().toString(36).slice(2)}`,
-    role: "assistant",
-    content: "回答",
-    status: "done",
-    createdAt,
-    stats: messageStats,
-    ...extra,
-  }
-}
-
-function session(
-  id: string,
-  messages: ChatMessage[],
-  extra: Partial<Session> = {}
-): Session {
-  return {
-    id,
-    title: id,
-    projectId: null,
-    updatedAt: 1,
-    status: "idle",
-    messages,
-    ...extra,
-  }
-}
-
 const NOW = new Date(2026, 11, 23, 12, 0, 0).getTime()
+
+function payload(patch: Partial<UsageQueryPayload> = {}): UsageQueryPayload {
+  return {
+    summary: {
+      requests: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      contextTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      approxRequests: 0,
+      interruptedRequests: 0,
+      failedRequests: 0,
+    },
+    daily: [],
+    models: [],
+    prunable: { rows: 0, tokens: 0 },
+    ...patch,
+  }
+}
+
+/** 载荷日桶行（dateKey 用本地日历日生成，模拟后端 SQLite localtime 口径） */
+function dailyRow(
+  date: Date,
+  patch: Partial<UsageQueryPayload["daily"][number]> = {}
+): UsageQueryPayload["daily"][number] {
+  return {
+    dateKey: localDayKey(date.getTime()),
+    inputTokens: 0,
+    outputTokens: 0,
+    requests: 0,
+    approxRequests: 0,
+    interruptedRequests: 0,
+    failedRequests: 0,
+    ...patch,
+  }
+}
 
 describe("localDayKey", () => {
   it("按本地日历字段生成 YYYY-MM-DD", () => {
@@ -58,177 +52,121 @@ describe("localDayKey", () => {
   })
 })
 
-describe("collectUsage", () => {
-  it("7 天窗口为连续本地日桶，边界日包含、窗口外与未来排除", () => {
-    const start = new Date(2026, 11, 17, 0, 0, 0).getTime()
-    const before = new Date(2026, 11, 16, 23, 59, 59).getTime()
-    const future = new Date(2026, 11, 24, 0, 0, 0).getTime()
-    const result = collectUsage(
-      [
-        session("s1", [
-          assistant(start, stats({ roundInputTokens: 10, outputTokens: 5 })),
-          assistant(before, stats({ roundInputTokens: 999, outputTokens: 999 })),
-          assistant(future, stats({ roundInputTokens: 999, outputTokens: 999 })),
-        ]),
-      ],
+describe("usageWindow", () => {
+  it("7 天窗口起点是 today-6 的本地 00:00，终点为 now", () => {
+    const { startAt, endAt } = usageWindow(NOW, 7)
+    expect(startAt).toBe(new Date(2026, 11, 17, 0, 0, 0).getTime())
+    expect(endAt).toBe(NOW)
+  })
+
+  it("30 天窗口起点是 today-29 的本地 00:00", () => {
+    const { startAt } = usageWindow(NOW, 30)
+    expect(startAt).toBe(new Date(2026, 10, 24, 0, 0, 0).getTime())
+  })
+})
+
+describe("buildUsageSnapshot", () => {
+  it("日桶连续补 0，载荷行按 dateKey 合入，窗口外日期被丢弃", () => {
+    const inWindow = new Date(2026, 11, 17, 9, 0, 0)
+    const outOfWindow = new Date(2026, 11, 15, 8, 0, 0)
+    const result = buildUsageSnapshot(
+      payload({
+        daily: [
+          dailyRow(inWindow, { inputTokens: 10, outputTokens: 5, requests: 1 }),
+          dailyRow(outOfWindow, { inputTokens: 999, outputTokens: 999, requests: 9 }),
+        ],
+        summary: {
+          requests: 1,
+          inputTokens: 10,
+          outputTokens: 5,
+          contextTokens: 10,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          approxRequests: 0,
+          interruptedRequests: 0,
+          failedRequests: 0,
+        },
+      }),
       { days: 7, now: NOW }
     )
 
     expect(result.daily).toHaveLength(7)
     expect(result.daily[0].dateKey).toBe("2026-12-17")
-    expect(result.daily[6].dateKey).toBe("2026-12-23")
+    expect(result.daily[0].label).toBe("12/17")
+    expect(result.daily[0].inputTokens).toBe(10)
+    expect(result.daily[0].totalTokens).toBe(15)
     expect(result.daily[0].requests).toBe(1)
+    // 空白日补 0
+    expect(result.daily[1].inputTokens).toBe(0)
+    expect(result.daily[1].requests).toBe(0)
+    expect(result.daily[6].dateKey).toBe("2026-12-23")
+    // 窗口外的载荷行不影响汇总
     expect(result.summary.requests).toBe(1)
     expect(result.summary.inputTokens).toBe(10)
   })
 
-  it("输入优先 roundInputTokens，缺失回退 inputTokens；输出直接累计", () => {
-    const result = collectUsage(
-      [
-        session("s1", [
-          assistant(NOW - 1_000, stats({ inputTokens: 1000, roundInputTokens: 100, outputTokens: 50 })),
-          assistant(NOW - 2_000, stats({ inputTokens: 200, outputTokens: 20 })),
-        ]),
-      ],
+  it("汇总直传 + totalTokens / 命中率 / 活跃天数派生；失败与估算条数透传", () => {
+    const busy = new Date(2026, 11, 20, 10, 0, 0)
+    const result = buildUsageSnapshot(
+      payload({
+        summary: {
+          requests: 4,
+          inputTokens: 1200,
+          outputTokens: 300,
+          contextTokens: 1000,
+          cacheReadTokens: 300,
+          cacheWriteTokens: 100,
+          approxRequests: 2,
+          interruptedRequests: 1,
+          failedRequests: 1,
+        },
+        daily: [dailyRow(busy, { requests: 3 })],
+        prunable: { rows: 7, tokens: 4321 },
+      }),
       { days: 7, now: NOW }
     )
 
-    expect(result.summary.inputTokens).toBe(300)
-    expect(result.summary.outputTokens).toBe(70)
-    expect(result.summary.totalTokens).toBe(370)
-    expect(result.summary.contextTokens).toBe(1200)
-    expect(result.summary.requests).toBe(2)
-  })
-
-  it("缓存命中率按请求上下文（inputTokens）作分母", () => {
-    const result = collectUsage(
-      [
-        session("s1", [
-          assistant(
-            NOW - 1_000,
-            stats({ inputTokens: 1000, cacheReadTokens: 300, cacheWriteTokens: 100 })
-          ),
-        ]),
-      ],
-      { days: 7, now: NOW }
-    )
-
+    expect(result.summary.totalTokens).toBe(1500)
     expect(result.summary.cacheHitRate).toBe(30)
-    expect(result.summary.cacheReadTokens).toBe(300)
-    expect(result.summary.cacheWriteTokens).toBe(100)
-  })
-
-  it("按 provider + model 分组、按 total 降序并计算 share；归档会话照常计入", () => {
-    const result = collectUsage(
-      [
-        session("s1", [
-          assistant(
-            NOW - 1_000,
-            stats({ roundInputTokens: 50, outputTokens: 50 }),
-            { modelProvider: "魔搭", modelLabel: "Qwen" }
-          ),
-          assistant(
-            NOW - 2_000,
-            stats({ roundInputTokens: 75, outputTokens: 25 }),
-            { modelProvider: "本地", modelLabel: "GLM" }
-          ),
-          assistant(NOW - 3_000, stats({ roundInputTokens: 10, outputTokens: 10 })),
-        ]),
-        session(
-          "s2",
-          [
-            assistant(
-              NOW - 4_000,
-              stats({ roundInputTokens: 100, outputTokens: 100 }),
-              { modelProvider: "魔搭", modelLabel: "Qwen" }
-            ),
-          ],
-          { archived: true }
-        ),
-      ],
-      { days: 7, now: NOW }
-    )
-
-    expect(result.models.map((item) => item.model)).toEqual([
-      "Qwen",
-      "GLM",
-      "未知模型",
-    ])
-    expect(result.models[0].totalTokens).toBe(300)
-    expect(result.models[1].totalTokens).toBe(100)
-    expect(result.models[0].requests).toBe(2)
-    expect(result.summary.totalTokens).toBe(420)
-    expect(result.models[0].share).toBeCloseTo(300 / 420)
-  })
-
-  it("统计 approx / interrupted 与活跃天数", () => {
-    const yesterday = new Date(2026, 11, 22, 9, 0, 0).getTime()
-    const result = collectUsage(
-      [
-        session("s1", [
-          assistant(NOW - 1_000, stats({ approx: true })),
-          assistant(NOW - 2_000, stats({ approx: true, interrupted: true })),
-          assistant(yesterday, stats()),
-        ]),
-      ],
-      { days: 7, now: NOW }
-    )
-
+    expect(result.summary.activeDays).toBe(1)
     expect(result.summary.approxRequests).toBe(2)
     expect(result.summary.interruptedRequests).toBe(1)
-    expect(result.summary.activeDays).toBe(2)
-    expect(result.daily.filter((bucket) => bucket.requests > 0)).toHaveLength(2)
+    expect(result.summary.failedRequests).toBe(1)
+    expect(result.daily.find((bucket) => bucket.dateKey === "2026-12-20")?.failedRequests).toBe(0)
+    expect(result.prunable).toEqual({ rows: 7, tokens: 4321 })
   })
 
-  it("30 天窗口生成 30 个日桶", () => {
-    const result = collectUsage([], { days: 30, now: NOW })
-    expect(result.daily).toHaveLength(30)
-    expect(result.daily[29].dateKey).toBe("2026-12-23")
-    expect(result.daily[0].dateKey).toBe("2026-11-24")
-  })
-})
+  it("模型按 total 降序并计算 share；总 tokens 为 0 时 share 归 0", () => {
+    const result = buildUsageSnapshot(
+      payload({
+        models: [
+          { provider: "本地", model: "GLM", inputTokens: 75, outputTokens: 25, requests: 1 },
+          { provider: "魔搭", model: "Qwen", inputTokens: 200, outputTokens: 100, requests: 2 },
+          { provider: "未知供应商", model: "未知模型", inputTokens: 10, outputTokens: 10, requests: 1 },
+        ],
+        summary: {
+          requests: 4,
+          inputTokens: 285,
+          outputTokens: 135,
+          contextTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          approxRequests: 0,
+          interruptedRequests: 0,
+          failedRequests: 0,
+        },
+      }),
+      { days: 7, now: NOW }
+    )
 
-describe("pruneUsageStats", () => {
-  const oldTs = new Date(2026, 10, 1, 9, 0, 0).getTime()
-  const newTs = new Date(2026, 11, 20, 9, 0, 0).getTime()
-  const cutoff = new Date(2026, 11, 1, 0, 0, 0).getTime()
-
-  const compaction: ContextCompaction = {
-    rounds: 1,
-    messages: 2,
-    tokensBefore: 100,
-    tokensAfter: 20,
-    at: oldTs,
-    trigger: "manual",
-    usage: { inputTokens: 40, outputTokens: 10, approx: false },
-  }
-
-  it("只移除 cutoff 前的 stats 与 compaction.usage，保留正文与其他消息", () => {
-    const oldMessage = assistant(oldTs, stats({ roundInputTokens: 100, outputTokens: 50 }))
-    const newMessage = assistant(newTs, stats({ roundInputTokens: 10, outputTokens: 5 }))
-    const summary: ChatMessage = {
-      id: "summary",
-      role: "assistant",
-      content: "摘要",
-      status: "done",
-      createdAt: oldTs,
-      compaction,
-    }
-    const source = session("s1", [oldMessage, newMessage, summary])
-    const untouched = session("s2", [assistant(newTs, stats())])
-
-    const count = countPrunableUsage([source, untouched], cutoff)
-    expect(count).toMatchObject({ messages: 1, compactions: 1, tokens: 150 })
-
-    const result = pruneUsageStats([source, untouched], cutoff)
-    expect(result).toMatchObject({ messages: 1, compactions: 1, tokens: 150 })
-
-    const [pruned, same] = result.sessions
-    expect(pruned.messages[0].stats).toBeUndefined()
-    expect(pruned.messages[0].content).toBe("回答")
-    expect(pruned.messages[1].stats).toBeDefined()
-    expect(pruned.messages[2].compaction?.usage).toBeUndefined()
-    expect(pruned.messages[2].content).toBe("摘要")
-    expect(same).toBe(untouched)
+    expect(result.models.map((row) => row.model)).toEqual(["Qwen", "GLM", "未知模型"])
+    expect(result.models[0].totalTokens).toBe(300)
+    expect(result.models[0].share).toBeCloseTo(300 / 420, 10)
+    expect(result.models[0].key).toBe(`魔搭\u0000Qwen`)
+    // 全 0 载荷：share 归 0 不出现 NaN
+    const empty = buildUsageSnapshot(payload(), { days: 7, now: NOW })
+    expect(empty.models).toEqual([])
+    expect(empty.summary.cacheHitRate).toBe(0)
+    expect(empty.summary.activeDays).toBe(0)
   })
 })
