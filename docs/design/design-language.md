@@ -10,7 +10,7 @@
 - **名称**：方寸阁（Sanctum Pavilion）——「方寸之间，掌控一切」。
 - **Logo**：`resource/svgs/logo.svg`（方火：圆角方框 + 四角星芒），单色 `currentColor`。
 - **方印**：朱砂实底的方火徽标（`BrandLogo`），圆角 8px，是品牌位与 favicon 的形态。工作区只有标题栏这一处常驻品牌色块；关于页的品牌块只在设置页可见。
-- **液态方印**：同一「方火」几何的距离场着色器版本（WebGL2，实现见 `src/lib/liquid-logo/`，移植自 Inspira UI 的 Liquid Logo，MIT）。用于启动层与关于页：启动层的液态动画是唯一允许的装饰性循环；关于页默认静止，首次出现播放 1.6s，之后仅在指针悬停时流动。颜色从 `--splash-accent*` / `--primary` / `--primary-foreground` 读取，跟随三套配色；WebGL2 不可用时回落到静态 SVG。
+- **液态方印**：同一「方火」几何的距离场着色器版本（WebGL2，实现见 `src/lib/liquid-logo/`，移植自 Inspira UI 的 Liquid Logo，MIT）。用于启动层与关于页：启动层的液态动画是启动期唯一的装饰性循环；关于页常驻缓慢流动（`IDLE_SPEED`），指针悬停时加速（`HOVER_SPEED`），离开后回落。窗口切到后台时引擎自行暂停。颜色从 `--splash-accent*` / `--primary` / `--primary-foreground` 读取，跟随三套配色；WebGL2 不可用时回落到静态 SVG。
 - **强调色**：朱砂，取印泥色。只出现在三类位置——**选中标记、主操作、键盘焦点环**。每屏可见的朱砂不超过两处。
 - **与危险色的区分**：朱砂偏橙（色相约 15°）且只做图标钮与标记；危险色「胭脂」偏粉（约 350°）且只出现在带文字和图标的按钮上。
 

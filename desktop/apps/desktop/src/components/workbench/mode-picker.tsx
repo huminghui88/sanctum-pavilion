@@ -251,7 +251,7 @@ function FullAccessDialog({
               type="checkbox"
               checked={acknowledged}
               onChange={(event) => setAcknowledged(event.target.checked)}
-              className="size-4 shrink-0 cursor-pointer accent-text-1"
+              className="size-4 shrink-0 cursor-pointer accent-foreground"
             />
             我已了解风险，并对自己的数据安全负责。
           </label>

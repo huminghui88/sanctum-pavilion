@@ -146,7 +146,7 @@ export function SubagentCapsule({
                 {active.slice(0, 2).map((message) => (
                   <span
                     key={message.subagent.agentId}
-                    className="grid size-4 place-items-center rounded-full border border-surface-2 bg-status-success/15 text-status-success"
+                    className="grid size-4 place-items-center rounded-full border border-card bg-status-success/15 text-status-success"
                   >
                     <Bot className="size-2.5" />
                   </span>

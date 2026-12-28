@@ -1785,7 +1785,7 @@ function HtmlCard({
           </span>
         ) : (
           <span className="flex shrink-0 items-center gap-1 text-caption text-subtle-foreground">
-            <span className="size-1.5 animate-pulse rounded-full bg-accent" aria-hidden="true" />
+            <span className="size-1.5 animate-pulse rounded-full bg-brand" aria-hidden="true" />
             生成中…
           </span>
         )}

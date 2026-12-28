@@ -35,6 +35,8 @@ export type LiquidLogoHandle = {
   stop: () => void
   /** 立即按当前时间绘制一帧（暂停状态也有效） */
   render: () => void
+  /** 运行中调整流动速度（悬停加速等），下一帧生效 */
+  setSpeed: (next: number) => void
   resize: () => void
   destroy: () => void
 }
@@ -162,7 +164,7 @@ export async function mountLiquidLogo(
   gl.uniform1f(uniforms.time, 0)
   gl.uniform1f(uniforms.imgRatio, field.width / Math.max(1, field.height))
 
-  const speed = options.speed ?? 0.3
+  let speed = options.speed ?? 0.3
   const maxDpr = options.maxDpr ?? 2
   let totalTime = 0
   let lastFrame = 0
@@ -287,6 +289,11 @@ export async function mountLiquidLogo(
     start,
     stop,
     render: draw,
+    setSpeed: (next: number) => {
+      if (Number.isFinite(next) && next > 0) {
+        speed = next
+      }
+    },
     resize,
     destroy: () => {
       if (destroyed) {

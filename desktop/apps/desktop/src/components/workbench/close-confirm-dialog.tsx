@@ -76,7 +76,7 @@ export function CloseConfirmDialog({ onCancel }: { onCancel: () => void }) {
               checked={remember}
               disabled={applying}
               onChange={(event) => setRemember(event.target.checked)}
-              className="mt-0.5 size-4 shrink-0 cursor-pointer accent-text-1 disabled:cursor-not-allowed"
+              className="mt-0.5 size-4 shrink-0 cursor-pointer accent-foreground disabled:cursor-not-allowed"
             />
             <span className="min-w-0 flex-1">
               <span className="block font-medium text-foreground">

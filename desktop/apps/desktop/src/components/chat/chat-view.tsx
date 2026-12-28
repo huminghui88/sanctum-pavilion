@@ -4697,7 +4697,7 @@ export function ChatView({
                   className={cn(
                     "relative flex h-full cursor-pointer items-center gap-1.5 px-2.5 text-body-sm font-medium transition-colors duration-(--duration-instant) ease-glass outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                     active
-                      ? "text-foreground after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-t-full after:bg-accent"
+                      ? "text-foreground after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-t-full after:bg-brand"
                       : "text-subtle-foreground hover:bg-accent hover:text-foreground"
                   )}
                 >
