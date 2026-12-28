@@ -2269,6 +2269,36 @@ pub(crate) fn doc_embedding_model(
     Ok(resolve_policy_embedding(&policy, &providers))
 }
 
+/// 全部「绑定了可解析 embedding 模型」的文档 id（成本预演用：只有这些文档的
+/// 子切片会真正重嵌）。口径与 [`doc_embedding_model`] 一致（策略 + 模型启用）
+pub fn docs_with_embedding_model(conn: &Connection) -> AppResult<HashSet<String>> {
+    let providers: Vec<Value> =
+        crate::db::read_json_list(conn, "SELECT data FROM providers ORDER BY position", params![])?;
+    let policies: Vec<Value> =
+        crate::db::read_json_list(conn, "SELECT data FROM kb_chunk_policies", params![])?;
+    let resolvable: HashSet<&str> = policies
+        .iter()
+        .filter(|policy| resolve_policy_embedding(policy, &providers).is_some())
+        .filter_map(|policy| policy.get("id").and_then(Value::as_str))
+        .collect();
+    if resolvable.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let nodes: Vec<Value> =
+        crate::db::read_json_list(conn, "SELECT data FROM doc_nodes", params![])?;
+    Ok(nodes
+        .iter()
+        .filter(|node| node.get("kind").and_then(Value::as_str) == Some("file"))
+        .filter(|node| {
+            node.get("chunkPolicyId")
+                .and_then(Value::as_str)
+                .map(|policy_id| resolvable.contains(policy_id))
+                .unwrap_or(false)
+        })
+        .filter_map(|node| node.get("id").and_then(Value::as_str).map(String::from))
+        .collect())
+}
+
 /// 阶段一（锁库）：读切片策略与 embedding 配置，插入 processing 文档节点。
 /// 文档卡片在处理开始时就可见（status=processing），不必等处理完成才出现。
 pub fn import_prepare(
@@ -2733,8 +2763,9 @@ fn write_doc_segments_once(
             if carried.is_some() && config.use_in_keyword_index() { Some(hash.as_str()) } else { None };
         conn.execute(
             "INSERT INTO doc_segments (id, doc_id, seq, title, content, tokens, enabled,
-                context_text, context_hash, context_prompt_version, context_status, fts_card_hash)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?10, ?11)",
+                context_text, context_hash, context_prompt_version, context_status,
+                fts_card_hash, context_tokens, context_reused)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?10, ?11, 0, ?12)",
             params![
                 segment_id,
                 doc_id,
@@ -2747,6 +2778,7 @@ fn write_doc_segments_once(
                 prompt_version,
                 context_status,
                 fts_card_hash,
+                carried.is_some() as i64,
             ],
         )?;
         for chunk in &segment.children {
@@ -4824,6 +4856,11 @@ mod tests {
             .unwrap();
         assert_eq!(status, 1, "指纹未变应继承旧卡");
         assert!(text.contains("关键实体：安装包"), "{text}");
+        assert_eq!(
+            column_i64(&conn, "SELECT context_reused FROM doc_segments WHERE id = ?1", "d1-seg-1"),
+            1,
+            "继承的卡片记为缓存命中"
+        );
         let status2: i64 = conn
             .query_row(
                 "SELECT context_status FROM doc_segments WHERE id = 'd1-seg-2'",
@@ -4832,6 +4869,11 @@ mod tests {
             )
             .unwrap();
         assert_eq!(status2, 0, "无旧卡的分段应回到待生成");
+        assert_eq!(
+            column_i64(&conn, "SELECT context_reused FROM doc_segments WHERE id = ?1", "d1-seg-2"),
+            0,
+            "新分段不是缓存命中"
+        );
 
         // FTS context 字段：卡片独有词「安装包」命中该分段的子切片
         let allow: Vec<String> = conn

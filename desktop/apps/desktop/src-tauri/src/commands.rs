@@ -972,14 +972,48 @@ pub fn kb_context_stats(state: State<'_, AppState>) -> AppResult<Value> {
 }
 
 /// 上下文卡配置（设置页「索引增强」的唯一写入口）：校验 mode、clamp 数值、
-/// 归一 enabled；按文档比较写前写后的索引口径，只置脏受影响的文档
+/// 归一 enabled；按文档比较写前写后的索引口径，只置脏受影响的文档。
+/// 配置变化后唤醒补偿任务，不必等 30s 轮询
 #[tauri::command]
 pub fn kb_context_configure(
     state: State<'_, AppState>,
     config: crate::context::ContextualConfig,
 ) -> AppResult<Value> {
     let conn = state.db.lock();
-    crate::context::save_config(&conn, config)
+    let stats = crate::context::save_config(&conn, config)?;
+    drop(conn);
+    crate::context::wake_worker();
+    Ok(stats)
+}
+
+/// 模式预演（切 on 前的确认弹窗）：预计重嵌入子切片数 / 需重写 FTS 的分段数 /
+/// 置脏分段数，不改配置、不写索引
+#[tauri::command]
+pub fn kb_context_preview(state: State<'_, AppState>, mode: String) -> AppResult<Value> {
+    let conn = state.db.lock();
+    crate::context::preview_mode(&conn, &mode)
+}
+
+/// 重试失败的分段（清零失败计数重新入队），返回最新统计并唤醒补偿任务
+#[tauri::command]
+pub fn kb_context_retry_failed(state: State<'_, AppState>) -> AppResult<Value> {
+    let conn = state.db.lock();
+    crate::context::retry_failed(&conn)?;
+    let stats = crate::context::context_stats(&conn)?;
+    drop(conn);
+    crate::context::wake_worker();
+    Ok(stats)
+}
+
+/// 立即补齐：全部置脏并唤醒补偿任务，返回最新统计
+#[tauri::command]
+pub fn kb_context_reconcile_now(state: State<'_, AppState>) -> AppResult<Value> {
+    let conn = state.db.lock();
+    crate::context::mark_dirty(&conn, None)?;
+    let stats = crate::context::context_stats(&conn)?;
+    drop(conn);
+    crate::context::wake_worker();
+    Ok(stats)
 }
 
 /// 切片列表（按文档）：分段（父级，注入单元）+ 子切片（检索单元，带 segmentId 归属）
