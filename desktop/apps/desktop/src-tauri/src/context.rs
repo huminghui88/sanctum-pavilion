@@ -230,10 +230,18 @@ impl DocModes {
         Self { config: config.clone(), global: global_mode.to_string(), by_doc }
     }
 
-    /// 批量装载：读全部知识库与文档树，反查文档归属（配置变更置脏 / 补齐 / 统计）
+    /// 批量装载：读全部知识库与文档树，反查文档归属（配置变更置脏 / 补齐 / 统计）。
+    /// 快速路径：没有任何知识库设置覆盖时所有文档跟随全局，无需装载文档树
     pub fn load(conn: &Connection, config: &ContextualConfig) -> AppResult<Self> {
         let bases: Vec<Value> =
             crate::db::read_json_list(conn, "SELECT data FROM kb_bases", params![])?;
+        if base_mode_map(&bases).is_empty() {
+            return Ok(Self {
+                config: config.clone(),
+                global: config.global_mode().to_string(),
+                by_doc: HashMap::new(),
+            });
+        }
         let nodes: Vec<Value> =
             crate::db::read_json_list(conn, "SELECT data FROM doc_nodes", params![])?;
         let owners = crate::kb::bases_by_doc(&bases, &nodes);
@@ -369,17 +377,17 @@ impl ContextSnapshot {
 pub fn docs_with_gate_change(before: &ContextSnapshot, after: &ContextSnapshot) -> Vec<String> {
     let before_owners = before.owners();
     let after_owners = after.owners();
-    let mut ids: Vec<String> = before.file_ids();
-    for id in after.file_ids() {
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
-    ids.into_iter()
+    let mut ids: std::collections::HashSet<String> =
+        before.file_ids().into_iter().collect();
+    ids.extend(after.file_ids());
+    let mut changed: Vec<String> = ids
+        .into_iter()
         .filter(|doc_id| {
             before.gate(doc_id, &before_owners) != after.gate(doc_id, &after_owners)
         })
-        .collect()
+        .collect();
+    changed.sort();
+    changed
 }
 
 /// 置脏指定文档中「已有卡片 / FTS 带卡 / 向量带卡」的分段：指数口径变化后需要
