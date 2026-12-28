@@ -322,6 +322,23 @@ export function IndexEnhancePanel() {
             }
           />
         </SettingRow>
+        <SettingRow
+          label="合批生成"
+          desc="同一文档的多个待生成分段合并为一次请求（按分段序号对齐；请求失败或漏卡自动回退逐段）。只改变请求组织方式，卡片口径不变，默认开启。"
+        >
+          <Switch
+            checked={config.useBatchGeneration}
+            disabled={config.mode === "off" || busy === "batch"}
+            aria-label="同文档多分段合批生成"
+            onCheckedChange={(checked) =>
+              void apply(
+                { useBatchGeneration: checked },
+                "batch",
+                checked ? "后续生成按文档合批" : "后续生成恢复逐段请求"
+              )
+            }
+          />
+        </SettingRow>
       </GroupCard>
 
       {/* 进度与成本 */}

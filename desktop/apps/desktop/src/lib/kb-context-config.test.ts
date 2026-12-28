@@ -52,6 +52,12 @@ describe("normalizeContextConfig", () => {
     expect(config.paused).toBe(true)
     expect(normalizeContextConfig({ maxChars: "800" }).maxChars).toBe(800)
   })
+
+  it("合批开关缺省为开，显式 false 才关闭", () => {
+    expect(normalizeContextConfig({ mode: "on" }).useBatchGeneration).toBe(true)
+    expect(normalizeContextConfig({ useBatchGeneration: false }).useBatchGeneration).toBe(false)
+    expect(normalizeContextConfig({ useBatchGeneration: "no" }).useBatchGeneration).toBe(true)
+  })
 })
 
 describe("effectiveMode", () => {
