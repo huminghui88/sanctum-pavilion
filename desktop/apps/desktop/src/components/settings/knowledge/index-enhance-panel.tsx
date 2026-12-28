@@ -132,18 +132,24 @@ export function IndexEnhancePanel() {
   }, [])
 
   const apply = React.useCallback(
-    async (patch: Partial<ContextualConfig>, key: string, successTitle: string) => {
+    async (
+      patch: Partial<ContextualConfig>,
+      key: string,
+      successTitle: string
+    ): Promise<boolean> => {
       const current = stats
       if (!current) {
-        return
+        return false
       }
       setBusy(key)
       try {
         const next = { ...current.config, ...patch }
         setStats(normalizeContextStats(await kbContextConfigure(next)))
         toast("success", successTitle)
+        return true
       } catch (error) {
         toast("danger", "配置保存失败", String((error as Error).message ?? error))
+        return false
       } finally {
         setBusy(null)
       }
@@ -572,12 +578,12 @@ export function IndexEnhancePanel() {
           onConfirm={() => {
             const preview = pendingMode
             setPendingMode(null)
-            void apply({ mode: "on" }, "mode", "索引增强已启用").then(() => {
-              if (preview.reembedChunks > 0) {
+            void apply({ mode: "on" }, "mode", "索引增强已启用").then((ok) => {
+              if (ok && preview.reembedChunks > 0) {
                 toast(
                   "info",
                   "后台补齐已开始",
-                  `约 ${formatNumber(preview.reembedChunks)} 条子切片将在补任务中重嵌入`
+                  `约 ${formatNumber(preview.reembedChunks)} 条子切片将在补偿任务中重嵌入`
                 )
               }
             })
