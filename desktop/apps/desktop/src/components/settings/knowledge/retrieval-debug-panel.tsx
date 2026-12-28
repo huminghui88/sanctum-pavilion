@@ -1,5 +1,15 @@
 import * as React from "react"
-import { AlertTriangle, Download, FolderTree, Loader2, Play, Search, Square } from "lucide-react"
+import {
+  AlertTriangle,
+  Download,
+  FolderTree,
+  Loader2,
+  LocateFixed,
+  Play,
+  Search,
+  Sparkles,
+  Square,
+} from "lucide-react"
 
 import { useToast } from "@/components/toast"
 import { PopoverSelect, type PopoverSelectOption } from "@/components/popover-select"
@@ -31,6 +41,7 @@ import {
 } from "@/lib/retrieval-diagnosis"
 import { DEFAULT_RECALL_THRESHOLDS, formatCosine, formatPercent } from "@/lib/recall-thresholds"
 import { docsInBase } from "@/lib/doc-tree"
+import { useWorkbench } from "@/lib/store"
 import { useDocNodes, useKnowledgeBases } from "@/lib/use-knowledge"
 import {
   kbRetrievalConfigure,
@@ -48,6 +59,7 @@ const REASON_VARIANT: Record<DropReason, "danger" | "warning" | "default"> = {
   convergence: "warning",
   topK: "default",
   budget: "default",
+  duplicate: "default",
 }
 
 const BATCH_EXAMPLE = [
@@ -80,6 +92,7 @@ export function RetrievalDebugPanel() {
   const [retrieval, setRetrieval] = React.useState<KbRetrievalConfig | null>(null)
   const [retrievalBusy, setRetrievalBusy] = React.useState(false)
   const [retrievalConfirm, setRetrievalConfirm] = React.useState(false)
+  const [metadataBusy, setMetadataBusy] = React.useState(false)
 
   React.useEffect(() => {
     let alive = true
@@ -102,7 +115,10 @@ export function RetrievalDebugPanel() {
       return
     }
     setRetrievalBusy(true)
-    kbRetrievalConfigure({ folderPathEnabled: !retrieval.folderPathEnabled })
+    kbRetrievalConfigure({
+      ...retrieval,
+      folderPathEnabled: !retrieval.folderPathEnabled,
+    })
       .then((config) => {
         setRetrieval(config)
         toast(
@@ -118,6 +134,30 @@ export function RetrievalDebugPanel() {
         setRetrievalBusy(false)
         setRetrievalConfirm(false)
       })
+  }
+
+  /** 元数据短语加成：只影响排序，不重建索引，切换无需确认弹窗 */
+  const toggleMetadataBonus = () => {
+    if (!retrieval) {
+      return
+    }
+    setMetadataBusy(true)
+    kbRetrievalConfigure({
+      ...retrieval,
+      metadataPhraseBonus: !retrieval.metadataPhraseBonus,
+    })
+      .then((config) => {
+        setRetrieval(config)
+        toast(
+          "success",
+          config.metadataPhraseBonus ? "元数据短语加成已开启" : "元数据短语加成已关闭",
+          "仅影响排序（文档名 / 文件夹名整串命中），不重建索引"
+        )
+      })
+      .catch((reason: unknown) => {
+        toast("danger", "切换失败", String((reason as Error).message ?? reason))
+      })
+      .finally(() => setMetadataBusy(false))
   }
 
   const baseOptions: PopoverSelectOption<string>[] = [
@@ -266,6 +306,31 @@ export function RetrievalDebugPanel() {
         >
           {retrievalBusy ? <Loader2 className="size-4 animate-spin" /> : null}
           {retrieval?.folderPathEnabled ? "已开启" : "已关闭"}
+        </Button>
+      </div>
+
+      <div className="lite mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-3">
+        <div className="flex items-start gap-2">
+          <Sparkles className="mt-0.5 size-4 shrink-0 text-text-3" />
+          <div>
+            <p className="text-body-sm font-semibold text-text-1">
+              元数据短语加成（实验性）
+            </p>
+            <p className="mt-0.5 text-caption leading-relaxed text-text-3">
+              文档名 / 文件夹名整串命中意图片段时，在融合分上叠加小幅加成（只影响排序，
+              不放宽红线；切换不重建索引）。默认关闭，待实测数据确认后再定默认值。
+            </p>
+          </div>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant={retrieval?.metadataPhraseBonus ? "secondary" : "ghost"}
+          disabled={!retrieval || metadataBusy}
+          onClick={toggleMetadataBonus}
+        >
+          {metadataBusy ? <Loader2 className="size-4 animate-spin" /> : null}
+          {retrieval?.metadataPhraseBonus ? "已开启" : "已关闭"}
         </Button>
       </div>
 
@@ -665,6 +730,20 @@ function CandidateTable({
   candidates: CandidateDiagnosis[]
   showReason?: boolean
 }) {
+  // 「在切片中定位」：与证据来源卡同一请求信号，跳到知识文档抽屉的切片页签
+  const { requestDocLocate, openSettings } = useWorkbench()
+  const locate = (candidate: CandidateDiagnosis) => {
+    if (!candidate.docId) {
+      return
+    }
+    requestDocLocate({
+      docId: candidate.docId,
+      segmentId: candidate.segmentId ?? undefined,
+      chunkId: candidate.chunkId,
+      title: candidate.title || undefined,
+    })
+    openSettings("knowledge-docs")
+  }
   if (candidates.length === 0) {
     return <p className="mt-2 text-caption text-text-3">{title}：无</p>
   }
@@ -735,15 +814,28 @@ function CandidateTable({
                   {formatScore(candidate.fusedScore)}
                 </td>
                 <td className="py-1.5 pl-2">
-                  {showReason && candidate.dropReason ? (
-                    <span title={DROP_REASON_HINTS[candidate.dropReason]}>
-                      <Badge variant={REASON_VARIANT[candidate.dropReason]}>
-                        {DROP_REASON_LABELS[candidate.dropReason]}
-                      </Badge>
-                    </span>
-                  ) : (
-                    <Badge variant="success">保留</Badge>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    {showReason && candidate.dropReason ? (
+                      <span title={DROP_REASON_HINTS[candidate.dropReason]}>
+                        <Badge variant={REASON_VARIANT[candidate.dropReason]}>
+                          {DROP_REASON_LABELS[candidate.dropReason]}
+                        </Badge>
+                      </span>
+                    ) : (
+                      <Badge variant="success">保留</Badge>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        locate(candidate)
+                      }
+                      title="在文档切片中定位该候选"
+                      aria-label={`在文档切片中定位「${candidate.docName || candidate.docId}」的命中分片`}
+                      className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-selected hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <LocateFixed className="size-3.5" />
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}

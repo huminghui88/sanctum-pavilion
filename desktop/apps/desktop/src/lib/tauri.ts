@@ -306,10 +306,12 @@ export function kbContextReconcileNow(): Promise<Record<string, unknown>> {
   return invoke("kb_context_reconcile_now")
 }
 
-/** 检索增强全局开关（阶段 2.4；默认关） */
+/** 检索增强全局开关（阶段 2.4 / 3.2；默认关） */
 export type KbRetrievalConfig = {
   /** 文件夹路径写入全文索引并参与短语放行（切换会重建全文索引） */
   folderPathEnabled: boolean
+  /** 文档名 / 文件夹名短语命中叠加融合分（实验性，仅影响排序，不重建索引） */
+  metadataPhraseBonus: boolean
 }
 
 export function kbRetrievalState(): Promise<KbRetrievalConfig> {

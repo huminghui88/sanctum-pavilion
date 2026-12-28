@@ -72,7 +72,7 @@ export type ChatMessage = {
   stats?: MessageStats
   /** 失败原因（status === "error" 时展示） */
   error?: string
-  /** 本轮发送前执行的知识库检索记录（仅 user 消息携带） */
+  /** 本轮知识库检索记录（挂在助手消息上：证据来源卡展示注入的分段） */
   retrieval?: RetrievalRecord
   /** 发送时附带的上下文引用（仅 user 消息携带） */
   contextRefs?: MessageContextRef[]
@@ -244,7 +244,7 @@ export type ContextCompaction = {
   usage?: { inputTokens: number; outputTokens: number; approx: boolean }
 }
 
-/** 一次知识库检索的记录：注入了哪些切片，以及受上下文余量限制的情况 */
+/** 一次知识库检索的记录：注入了哪些分段，以及受上下文余量限制的情况 */
 export type RetrievalRecord = {
   /** 检索触发方式：用户显式指定知识库 / 模型自行判定 */
   mode: "explicit" | "auto"
@@ -256,7 +256,7 @@ export type RetrievalRecord = {
   budgetTokens: number
   /** 模型未配置上下文窗口，预算为保守默认值 */
   budgetApprox: boolean
-  /** 实际注入的切片 */
+  /** 实际注入的分段（每个分段一条，同段多子切片已合并） */
   hits: RetrievalHit[]
   /** 相关性达标但因余量不足未注入的条数 */
   dropped: number
@@ -272,18 +272,22 @@ export type RetrievalPlan = {
   requestedButUnavailable: boolean
 }
 
-/** 注入上下文的一个切片 */
+/** 注入上下文的一个分段命中（检索粒度为子切片，注入单元为所属分段全文） */
 export type RetrievalHit = {
   docId: string
   docName: string
-  /** 切片自身 tokens */
+  /** 分段全文的 tokens（预算口径） */
   tokens: number
   /** 相关性得分（0-1，越高越相关） */
   score: number
-  /** 命中的子切片 id（桌面端后端检索返回；供追溯 / 展开切片） */
+  /** 命中的子切片 id（检索粒度；旧会话消息可能缺省） */
   chunkId?: string
   /** 所属分段 id（检索命中子切片 → 注入分段全文；旧数据无分段时缺省） */
   segmentId?: string
+  /** 命中子切片的序号（文档内从 1 起；旧会话消息缺省） */
+  chunkSeq?: number
+  /** 所属分段的序号（旧数据无分段 / 旧会话消息缺省） */
+  segmentSeq?: number
   /** 分段标题（桌面端后端检索返回） */
   title?: string
   /** 分段全文（桌面端后端检索返回；注入模型上下文用） */

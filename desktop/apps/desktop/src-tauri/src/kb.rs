@@ -89,11 +89,14 @@ pub const RETRIEVAL_KV_KEY: &str = "fangcun-kb-retrieval";
 pub struct RetrievalConfig {
     /// 文件夹路径写入全文索引并参与短语放行（实验性；切换会重建全文索引）
     pub folder_path_enabled: bool,
+    /// 文档名 / 文件夹名短语命中的 RRF 加成（实验性，仅影响排序；不动红线、
+    /// 不重建索引）。默认关：待 2.1 / 2.2 的实测数据确认后再决定是否开启
+    pub metadata_phrase_bonus: bool,
 }
 
 impl Default for RetrievalConfig {
     fn default() -> Self {
-        Self { folder_path_enabled: false }
+        Self { folder_path_enabled: false, metadata_phrase_bonus: false }
     }
 }
 
@@ -767,6 +770,11 @@ pub struct SearchHit {
     /// 所属分段 id（旧数据无分段时为 None）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub segment_id: Option<String>,
+    /// 命中子切片的序号（文档内，从 1 起；证据卡与调试面板展示「命中分片序号」）
+    pub chunk_seq: usize,
+    /// 所属分段的序号（旧数据无分段时为 None）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub segment_seq: Option<usize>,
     pub title: String,
     pub content: String,
     pub tokens: usize,
@@ -777,7 +785,7 @@ pub struct SearchHit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DropReason {
-    /// 相关性红线：三信号均不达标
+    /// 相关性红线：覆盖率 / 标题 / 文档名 / 文件夹短语 / 余弦信号均不达标
     Redline,
     /// 跨文档范围收敛：弱命中
     Convergence,
@@ -785,6 +793,8 @@ pub enum DropReason {
     TopK,
     /// 上下文预算不足
     Budget,
+    /// 跨库合并时同一分段已被更高分候选代表（去重口径：`segmentId ?? chunkId`）
+    Duplicate,
 }
 
 /// 候选的向量口径：`card` = 嵌入时携带文档名 + 上下文卡（`embed_card_hash`
@@ -904,6 +914,8 @@ pub struct BasePlan {
     pub embedding_model_ids: Vec<String>,
     /// 本库采用的相关性阈值（召回策略缺省 = 代码常量）
     pub thresholds: RecallThresholds,
+    /// 文档名 / 文件夹名短语命中是否叠加融合分（全局实验开关，默认关）
+    pub metadata_phrase_bonus: bool,
 }
 
 /// 候选切片（含相关性信号）
@@ -943,6 +955,8 @@ pub(crate) struct Candidate {
 pub struct CandidateBatch {
     pub items: Vec<Candidate>,
     pub reranker_model_id: Option<String>,
+    /// 文档名 / 文件夹名短语命中是否叠加融合分（重排后在同一批次内再次叠加）
+    pub metadata_phrase_bonus: bool,
     /// 诊断模式：本库保留 / 被剔除候选的记录（非诊断为 None）
     pub diagnosis: Option<BaseDiagnosis>,
 }
@@ -956,7 +970,7 @@ const VECTOR_FUSION_WEIGHT: f32 = 0.7;
 const FTS_FUSION_WEIGHT: f32 = 0.3;
 const LITERAL_VECTOR_FUSION_WEIGHT: f32 = 0.4;
 const LITERAL_FTS_FUSION_WEIGHT: f32 = 0.6;
-/// 单切片注入上下文的包装开销（与前端 HIT_WRAPPER_TOKENS 一致）
+/// 单条命中注入上下文时的包装开销（标题行 / 来源标注等固定成本；预算裁减口径）
 const HIT_WRAPPER_TOKENS: usize = 24;
 /// 相关性门槛（红线：知识库不存在相关内容的查询不得拼凑无关分段注入）：
 /// 有效查询词（剥疑问词后的 CJK bigram / 字面词）在候选（文档名 + 分段标题 + 正文）
@@ -973,6 +987,25 @@ const VECTOR_SIMILARITY_FLOOR_CARD: f32 = 0.5;
 /// 标题短语命中加成：连续意图片段（如「范围与边界」「记录表单格式」）整串
 /// 出现在分段标题里是最强相关信号，在 RRF 基础上叠加（与 RRF 的 1/(k+rank) 同量级）
 const TITLE_PHRASE_BONUS: f32 = 0.008;
+/// 文档名 / 文件夹名短语命中的融合分加成（预重排）：元数据整串命中是放行级
+/// 信号，弱于「标题直接表述问题」，取标题加成的低一档值。
+/// 开关默认关（`RetrievalConfig.metadataPhraseBonus`），待 2.1 / 2.2 实测数据确认
+const METADATA_PHRASE_BONUS: f32 = 0.006;
+/// 重排混合后的同信号加成：重排分是 0~1 归一量（标题在重排后加 0.15），
+/// 元数据短语取一半——不加的话预重排加成会被 `0.7 × 归一化召回` 抹平
+const METADATA_PHRASE_RERANK_BONUS: f32 = 0.08;
+
+/// 元数据短语加成（纯函数便于单测）：开关关闭或无命中时为 0
+fn metadata_phrase_bonus(hit: bool, enabled: bool, after_rerank: bool) -> f32 {
+    if !enabled || !hit {
+        return 0.0;
+    }
+    if after_rerank {
+        METADATA_PHRASE_RERANK_BONUS
+    } else {
+        METADATA_PHRASE_BONUS
+    }
+}
 /// 重排混合权重（对齐 eBot：召回信号 0.7 + 重排 0.3）——此前重排分数直接
 /// 覆盖召回分数，重排模型对无关短文本（版权行等）给出高噪声分时会压过标题强命中
 const RERANK_RECALL_WEIGHT: f32 = 0.7;
@@ -1169,8 +1202,9 @@ pub fn search_prepare(
         crate::db::read_json_list(conn, "SELECT data FROM kb_chunk_policies", params![])?;
     let providers: Vec<Value> =
         crate::db::read_json_list(conn, "SELECT data FROM providers ORDER BY position", params![])?;
-    // 文件夹路径参与检索（全局开关打开时才计算；关闭时为空表，零额外开销）
-    let document_folder_paths = if RetrievalConfig::load(conn).folder_path_enabled {
+    // 检索增强全局开关：文件夹路径（关时为空表，零额外开销）与元数据短语加成
+    let retrieval_config = RetrievalConfig::load(conn);
+    let document_folder_paths = if retrieval_config.folder_path_enabled {
         std::sync::Arc::new(folder_paths(&nodes))
     } else {
         std::sync::Arc::new(HashMap::new())
@@ -1237,6 +1271,7 @@ pub fn search_prepare(
             reranker_model_id,
             embedding_model_ids,
             thresholds,
+            metadata_phrase_bonus: retrieval_config.metadata_phrase_bonus,
         });
     }
     Ok((plans, skipped, providers))
@@ -1476,7 +1511,7 @@ pub fn search_execute(
             let vector_floor = plan.thresholds.vector_floor_for(vector_caliber);
 
             // 相关性门槛：不相关的候选不进入上下文，也不计入预算裁减
-            //（由 flow 的零命中分支告知模型「知识库无相关内容」）
+            //（零命中分支在工具层 agent/tools/kb.rs 告知模型「知识库无相关内容」）
             if !passes_redline(
                 relevance_terms.is_empty(),
                 coverage,
@@ -1515,11 +1550,17 @@ pub fn search_execute(
             }
             // 标题命中整串短语：在 RRF 分数上叠加显著加成（与 RRF 同量级，
             // 让标题真正表述问题的分段排到碰巧共享通用词的泛描述段之前）。
-            // 文档名短语命中只放行不改排序（RRF 加成归 3.2，按评测决定）
+            // 文档名 / 文件夹名短语命中：默认只放行不改排序；实验开关打开时叠加
+            // 小幅加成（阶段 3.2，待实测数据决定默认值）
             let mut fused_score = *score;
             if title_phrase_hit {
                 fused_score += TITLE_PHRASE_BONUS;
             }
+            fused_score += metadata_phrase_bonus(
+                doc_name_phrase_hit || folder_phrase_hit,
+                plan.metadata_phrase_bonus,
+                false,
+            );
             let candidate = Candidate {
                 chunk_id: chunk_id.clone(),
                 chunk_seq,
@@ -1608,6 +1649,7 @@ pub fn search_execute(
         batches.push(CandidateBatch {
             items,
             reranker_model_id: plan.reranker_model_id.clone(),
+            metadata_phrase_bonus: plan.metadata_phrase_bonus,
             diagnosis,
         });
     }
@@ -1667,6 +1709,13 @@ pub async fn search_rerank(
                 if candidate.title_phrase_hit {
                     candidate.fused_score += 0.15;
                 }
+                // 文档名 / 文件夹名短语命中：同一实验开关在重排后再次叠加
+                //（预重排的加成会被上面的归一化抹平）
+                candidate.fused_score += metadata_phrase_bonus(
+                    candidate.doc_name_phrase_hit || candidate.folder_phrase_hit,
+                    batch.metadata_phrase_bonus,
+                    true,
+                );
             }
             batch.items.sort_by(|a, b| {
                 b.fused_score.partial_cmp(&a.fused_score).unwrap_or(std::cmp::Ordering::Equal)
@@ -1675,7 +1724,19 @@ pub async fn search_rerank(
     }
 }
 
-/// 阶段五（纯内存）：全局合并 + 预算装载（与前端 selectHitsWithinBudget 同口径）
+/// 跨库去重键：分段优先、无分段的旧数据回退子切片。工具层、多轮合并与前端
+/// 证据卡共用同一口径（`segmentId ?? chunkId`）
+fn dedupe_key(candidate: &Candidate) -> String {
+    candidate.segment_id.clone().unwrap_or_else(|| candidate.chunk_id.clone())
+}
+
+/// 诊断去向映射的键：库名 + 子切片 id。同一子切片可能被多个库命中，单用
+/// chunk_id 会把真正保留的那条也误标成截断 / 预算不足
+fn fate_key(base_name: &str, chunk_id: &str) -> (String, String) {
+    (base_name.to_string(), chunk_id.to_string())
+}
+
+/// 阶段五（纯内存）：跨库合并去重 + 全局 topN 与预算装载（后端唯一实现）
 pub fn search_finalize(
     input: &SearchInput,
     plans: &[BasePlan],
@@ -1688,25 +1749,42 @@ pub fn search_finalize(
         phrase_runs: crate::fts::query_phrase_runs(&input.query),
         bases: batches.iter().filter_map(|batch| batch.diagnosis.clone()).collect(),
     });
-    let mut fate: Option<HashMap<String, DropReason>> = input.diagnose.then(HashMap::new);
+    let mut fate: Option<HashMap<(String, String), DropReason>> =
+        input.diagnose.then(HashMap::new);
 
-    let mut candidates: Vec<Candidate> = Vec::new();
+    // 跨库合并：同一分段可能在多个知识库分别命中不同子切片。按 `segmentId ?? chunkId`
+    // 去重，只保留融合分最高的一条（已按分数降序，首次出现即最高）——否则同一分段
+    // 会重复占用全局 topN 与上下文预算，工具层再按同一口径去重也只是亡羊补牢
+    let mut merged: Vec<(Option<String>, Candidate)> = Vec::new();
     for batch in batches {
-        candidates.extend(batch.items);
+        let base_name = batch.diagnosis.as_ref().map(|diagnosis| diagnosis.base_name.clone());
+        for item in batch.items {
+            merged.push((base_name.clone(), item));
+        }
     }
-    candidates
-        .sort_by(|a, b| b.fused_score.partial_cmp(&a.fused_score).unwrap_or(std::cmp::Ordering::Equal));
-    let max_score = candidates.first().map(|c| c.fused_score).unwrap_or(1.0);
+    merged.sort_by(|a, b| {
+        b.1.fused_score.partial_cmp(&a.1.fused_score).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut candidates: Vec<(Option<String>, Candidate)> = Vec::with_capacity(merged.len());
+    for (base_name, candidate) in merged {
+        if seen.insert(dedupe_key(&candidate)) {
+            candidates.push((base_name, candidate));
+        } else if let (Some(fate), Some(base_name)) = (fate.as_mut(), base_name) {
+            fate.insert(fate_key(&base_name, &candidate.chunk_id), DropReason::Duplicate);
+        }
+    }
+    let max_score = candidates.first().map(|(_, candidate)| candidate.fused_score).unwrap_or(1.0);
 
     let mut hits: Vec<SearchHit> = Vec::new();
     let mut dropped = 0usize;
     let mut used_tokens = 0usize;
     let take = input.top_n.max(1);
-    for (index, candidate) in candidates.iter().enumerate() {
+    for (index, (base_name, candidate)) in candidates.iter().enumerate() {
         if index >= take {
             // 超出全局 topN：记为数量截断，不计入预算裁减
-            if let Some(fate) = fate.as_mut() {
-                fate.insert(candidate.chunk_id.clone(), DropReason::TopK);
+            if let (Some(fate), Some(base_name)) = (fate.as_mut(), base_name.as_ref()) {
+                fate.insert(fate_key(base_name, &candidate.chunk_id), DropReason::TopK);
             }
             continue;
         }
@@ -1719,6 +1797,8 @@ pub fn search_finalize(
                 doc_name: candidate.doc_name.clone(),
                 chunk_id: candidate.chunk_id.clone(),
                 segment_id: candidate.segment_id.clone(),
+                chunk_seq: candidate.chunk_seq,
+                segment_seq: candidate.segment_seq,
                 title: candidate.title.clone(),
                 content: candidate.content.clone(),
                 tokens: candidate.tokens,
@@ -1726,16 +1806,17 @@ pub fn search_finalize(
             });
         } else {
             dropped += 1;
-            if let Some(fate) = fate.as_mut() {
-                fate.insert(candidate.chunk_id.clone(), DropReason::Budget);
+            if let (Some(fate), Some(base_name)) = (fate.as_mut(), base_name.as_ref()) {
+                fate.insert(fate_key(base_name, &candidate.chunk_id), DropReason::Budget);
             }
         }
     }
     if let (Some(diagnosis), Some(fate)) = (diagnosis.as_mut(), fate) {
         for base in &mut diagnosis.bases {
+            let base_name = base.base_name.clone();
             for record in &mut base.candidates {
                 if record.kept {
-                    if let Some(reason) = fate.get(&record.chunk_id) {
+                    if let Some(reason) = fate.get(&fate_key(&base_name, &record.chunk_id)) {
                         record.kept = false;
                         record.drop_reason = Some(*reason);
                     }
@@ -4362,6 +4443,98 @@ mod tests {
         let _ = std::fs::remove_dir_all(&vectors_dir);
     }
 
+    /// 元数据短语加成：默认关零变化；开启后预重排与重排后各用一档常数
+    #[test]
+    fn metadata_phrase_bonus_respects_switch_and_stage() {
+        assert_eq!(metadata_phrase_bonus(true, false, false), 0.0, "默认关：不加分");
+        assert_eq!(metadata_phrase_bonus(true, false, true), 0.0, "默认关：重排后也不加");
+        assert_eq!(metadata_phrase_bonus(false, true, false), 0.0, "无短语命中不加分");
+        assert_eq!(metadata_phrase_bonus(true, true, false), METADATA_PHRASE_BONUS);
+        assert_eq!(metadata_phrase_bonus(true, true, true), METADATA_PHRASE_RERANK_BONUS);
+        assert!(
+            METADATA_PHRASE_BONUS < TITLE_PHRASE_BONUS,
+            "元数据短语弱于标题短语（放行级信号）"
+        );
+    }
+
+    /// 跨库合并按 `segmentId ?? chunkId` 去重：同一分段在两个库各命中不同子切片
+    /// 时只注入一条（保留分高者），被合并的那条在诊断里标为「重复分段」
+    #[test]
+    fn search_finalize_dedupes_across_bases_by_segment() {
+        fn candidate(chunk: &str, segment: Option<&str>, score: f32) -> Candidate {
+            Candidate {
+                chunk_id: chunk.into(),
+                chunk_seq: 2,
+                segment_id: segment.map(String::from),
+                segment_seq: segment.map(|_| 1),
+                doc_id: "d1".into(),
+                doc_name: "文档.md".into(),
+                title: "标题".into(),
+                content: "正文".into(),
+                context: String::new(),
+                tokens: 10,
+                fused_score: score,
+                coverage: 1.0,
+                title_phrase_hit: false,
+                doc_name_phrase_hit: false,
+                folder_phrase_hit: false,
+                card_coverage: 0.0,
+                card_phrase_hit: false,
+                vector_score: 0.0,
+                vector_caliber: VectorCaliber::None,
+            }
+        }
+        fn batch(base_name: &str, items: Vec<Candidate>) -> CandidateBatch {
+            let records = items.iter().map(|item| item.diagnosis(true, None)).collect();
+            CandidateBatch {
+                items,
+                reranker_model_id: None,
+                metadata_phrase_bonus: false,
+                diagnosis: Some(BaseDiagnosis {
+                    base_name: base_name.into(),
+                    candidates: records,
+                    best_coverage: 1.0,
+                    convergence_cutoff: None,
+                    thresholds: RecallThresholds::default().diagnosis(),
+                }),
+            }
+        }
+        let input = SearchInput {
+            query: "权限".into(),
+            base_ids: Vec::new(),
+            top_n: 5,
+            budget_tokens: 10_000,
+            mode: "auto".into(),
+            diagnose: true,
+        };
+        let outcome = search_finalize(
+            &input,
+            &[],
+            Vec::new(),
+            vec![
+                batch("库A", vec![candidate("c1", Some("s1"), 0.9)]),
+                batch(
+                    "库B",
+                    vec![candidate("c2", Some("s1"), 0.8), candidate("c3", Some("s2"), 0.6)],
+                ),
+            ],
+        );
+        assert_eq!(outcome.hits.len(), 2, "同分段只注入一条");
+        assert_eq!(outcome.hits[0].chunk_id, "c1");
+        assert_eq!(outcome.hits[0].chunk_seq, 2, "命中分片序号随 hit 下发");
+        assert_eq!(outcome.hits[0].segment_seq, Some(1));
+        assert_eq!(outcome.hits[1].chunk_id, "c3");
+        let bases = outcome.diagnosis.expect("诊断").bases;
+        assert!(bases[0].candidates[0].kept, "高分候选保留");
+        let duplicate = bases[1]
+            .candidates
+            .iter()
+            .find(|record| record.chunk_id == "c2")
+            .expect("被合并候选仍在诊断里");
+        assert!(!duplicate.kept);
+        assert_eq!(duplicate.drop_reason, Some(DropReason::Duplicate));
+    }
+
     /// 复现红线一：知识库中不存在相关内容的提问（「什么是慢阻肺」）不得
     /// 拼凑无关分段注入——词法零覆盖 + 向量低相似度 → 候选为空，走零命中分支
     #[test]
@@ -6239,7 +6412,7 @@ mod tests {
         );
 
         // 开启：保存配置触发重建；文件夹路径短语召回并豁免红线（诊断可见）
-        save_retrieval_config(&conn, &mut fts, RetrievalConfig { folder_path_enabled: true })
+        save_retrieval_config(&conn, &mut fts, RetrievalConfig { folder_path_enabled: true, ..Default::default() })
             .expect("开启文件夹路径");
         let outcome = run("人事制度", &fts, &mut vectors, true);
         assert!(!outcome.hits.is_empty(), "开启后应经文件夹路径召回");
@@ -6257,7 +6430,7 @@ mod tests {
         );
 
         // 关闭：重建后恢复旧口径，路径不再参与检索
-        save_retrieval_config(&conn, &mut fts, RetrievalConfig { folder_path_enabled: false })
+        save_retrieval_config(&conn, &mut fts, RetrievalConfig { folder_path_enabled: false, ..Default::default() })
             .expect("关闭文件夹路径");
         assert!(
             run("人事制度", &fts, &mut vectors, false).hits.is_empty(),

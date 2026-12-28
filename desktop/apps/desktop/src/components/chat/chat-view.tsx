@@ -21,6 +21,7 @@ import {
   Image,
   Lightbulb,
   ListChecks,
+  LocateFixed,
   MessagesSquare,
   Package,
   PanelRight,
@@ -161,6 +162,7 @@ import {
   shouldExtractMemory,
 } from "@/lib/memory"
 import { findSubagentTab, pruneSubagentTabs } from "@/lib/drawer-tabs"
+import { positionLabel, resolveLocateTarget, retrievalHitKey } from "@/lib/kb-locate"
 import { CONVERSATION_COLUMN_CLASS } from "@/lib/layout"
 import {
   useSelectedModel,
@@ -555,31 +557,21 @@ function RoundNavigator({
   )
 }
 
-/** 单条消息：user 右侧气泡 / assistant 全宽正文；footer 为 复制+删除+用量+时间 */
-/** 分段去重键：优先 segmentId（检索命中按分段装配，同段合并），缺失时退化为 chunkId，
- * 再退化到 文档 + 标题 + 内容前缀（同一分段重复注入只展示一条） */
-function chunkKey(hit: RetrievalHit): string {
-  if (hit.segmentId) {
-    return hit.segmentId
-  }
-  if (hit.chunkId) {
-    return hit.chunkId
-  }
-  return `${hit.docId}:${hit.title || ""}:${(hit.content ?? "").slice(0, 48)}`
-}
-
 /**
  * 知识库证据来源卡：本轮检索命中后展示在回答下方，
- * 粒度为「文档 · 分段」——一行一个去重后的分段（切片），回答里引用的每个出处都能对上号；
+ * 粒度为「文档 · 分段」——一行一个去重后的分段，回答里引用的每个出处都能对上号；
  * 默认折叠为一行摘要（知识库 + 分段数），点击标题行展开 / 收起逐条列表；
- * 展开后点击任意分段：分段原文（markdown）在抽屉页签渲染预览。
+ * 展开后点击任意分段：分段原文（markdown）在抽屉页签渲染预览；
+ * 行尾「定位」入口打开设置页文档抽屉的切片页签并定位到命中分片。
  */
 function RetrievalSources({
   record,
   onOpenChunk,
+  onLocateChunk,
 }: {
   record: RetrievalRecord
   onOpenChunk?: (hit: RetrievalHit) => void
+  onLocateChunk?: (hit: RetrievalHit) => void
 }) {
   // 折叠态先行声明（hooks 顺序稳定），再按命中数决定是否渲染
   const [open, setOpen] = React.useState(false)
@@ -589,7 +581,7 @@ function RetrievalSources({
     if (!hit.docId) {
       continue
     }
-    const key = chunkKey(hit)
+    const key = retrievalHitKey(hit)
     if (seen.has(key)) {
       continue
     }
@@ -621,28 +613,51 @@ function RetrievalSources({
       </button>
       {open ? (
         <div className="mt-1 flex flex-col">
-          {chunks.map((hit, index) => (
-            <button
-              key={chunkKey(hit) || index}
-              type="button"
-              onClick={() => onOpenChunk?.(hit)}
-              title="点击预览该分段原文"
-              className="group flex w-full min-w-0 cursor-pointer items-baseline gap-1.5 rounded-md px-1.5 py-1 text-left text-body-sm outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <span className="shrink-0 font-medium text-text-2 group-hover:text-text-1">
-                {hit.docName}
-              </span>
-              <span aria-hidden className="shrink-0 text-text-3">
-                ·
-              </span>
-              <span className="min-w-0 truncate text-text-3 group-hover:text-text-2">
-                {hit.title?.trim() || "分段正文"}
-              </span>
-              <span className="ml-auto shrink-0 text-label text-text-3 tabular-nums">
-                相关度 {Math.round(hit.score * 100)}%
-              </span>
-            </button>
-          ))}
+          {chunks.map((hit, index) => {
+            const position = positionLabel(hit.chunkSeq, hit.segmentSeq)
+            return (
+              // 行内两个独立动作（预览 / 定位）：外层用 div，避免 button 嵌套
+              <div
+                key={retrievalHitKey(hit) || index}
+                className="group flex min-w-0 items-center gap-1 rounded-md pr-1 transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover"
+              >
+                <button
+                  type="button"
+                  onClick={() => onOpenChunk?.(hit)}
+                  title="点击预览该分段原文"
+                  className="flex min-w-0 flex-1 cursor-pointer items-baseline gap-1.5 rounded-md px-1.5 py-1 text-left text-body-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <span className="shrink-0 font-medium text-text-2 group-hover:text-text-1">
+                    {hit.docName}
+                  </span>
+                  <span aria-hidden className="shrink-0 text-text-3">
+                    ·
+                  </span>
+                  <span className="min-w-0 truncate text-text-3 group-hover:text-text-2">
+                    {hit.title?.trim() || "分段正文"}
+                  </span>
+                  {position ? (
+                    <span className="shrink-0 text-label text-text-3 tabular-nums">
+                      分片 {position}
+                    </span>
+                  ) : null}
+                  <span className="ml-auto shrink-0 text-label text-text-3 tabular-nums">
+                    相关度 {Math.round(hit.score * 100)}%
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onLocateChunk?.(hit)}
+                  disabled={!onLocateChunk}
+                  title="在文档切片中定位该命中"
+                  aria-label={`在文档切片中定位「${hit.docName}」的命中分片`}
+                  className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-tint hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-40"
+                >
+                  <LocateFixed className="size-3.5" />
+                </button>
+              </div>
+            )
+          })}
         </div>
       ) : null}
     </div>
@@ -668,6 +683,7 @@ function MessageRow({
   onOpenSubagent,
   onOpenFile,
   onOpenChunkSource,
+  onLocateChunkSource,
   onAttachClick,
   onOpenLink,
   resolveImage,
@@ -703,6 +719,8 @@ function MessageRow({
   onAttachClick?: (id: string, name: string) => void
   /** 证据来源点击：以 Markdown 渲染该分段原文预览 */
   onOpenChunkSource?: (hit: RetrievalHit) => void
+  /** 证据来源「定位」：打开文档抽屉切片页签并定位到命中分片 */
+  onLocateChunkSource?: (hit: RetrievalHit) => void
   /** 正文外链点击 → 应用内浏览器面板 */
   onOpenLink?: (url: string) => void
   /** 正文本地行内图片源 → data URL（工作区文件 / 附件） */
@@ -881,7 +899,11 @@ function MessageRow({
       ) : null}
 
       {message.status === "done" && message.retrieval && message.retrieval.hits.length > 0 ? (
-        <RetrievalSources record={message.retrieval} onOpenChunk={onOpenChunkSource} />
+        <RetrievalSources
+          record={message.retrieval}
+          onOpenChunk={onOpenChunkSource}
+          onLocateChunk={onLocateChunkSource}
+        />
       ) : null}
 
       <MessageFooter
@@ -1704,6 +1726,8 @@ export function ChatView({
     sidebarCollapsed,
     setSidebarCollapsed,
     settingsSection,
+    openSettings,
+    requestDocLocate,
     getSession,
     enqueueInput,
     removeQueuedInput,
@@ -4383,6 +4407,19 @@ export function ChatView({
   }
 
   /**
+   * 证据来源「定位」：在设置页「知识文档」抽屉的切片管理页签里定位到命中分片。
+   * 先置定位请求再切分区（面板挂载后消费信号），不改变当前会话抽屉的状态。
+   */
+  const locateChunkSource = (hit: RetrievalHit) => {
+    const target = resolveLocateTarget(hit)
+    if (!target) {
+      return
+    }
+    requestDocLocate(target)
+    openSettings("knowledge-docs")
+  }
+
+  /**
    * 证据来源回退：按 doc_id 走后端 doc_preview_doc（读摄入时缓存的原始副本，
    * 原件移动后仍可预览），页签先开、解析中占位，完成后原位刷新内容。
    */
@@ -4585,6 +4622,7 @@ export function ChatView({
             onOpenSubagent={openSubagentTab}
             onOpenFile={openWorkspaceFile}
             onOpenChunkSource={openChunkSource}
+            onLocateChunkSource={locateChunkSource}
             onAttachClick={openAttachmentPreview}
             onOpenLink={openLinkInBrowser}
             resolveImage={resolveInlineImage}

@@ -59,6 +59,18 @@ pub fn strip_question_words(text: &str) -> String {
     PHRASE_STRIP_WORDS.iter().fold(text.to_string(), |acc, word| acc.replace(word, " "))
 }
 
+/// 词法通道（AND / OR / 区分词）的查询词：先剥疑问 / 口语功能词再分词，与短语
+/// 通道、红线覆盖率同一口径——口语化长问题不再把「详细 / 展开说说 / 哪些」等
+/// 无区分度 bigram 带进 BM25。剥后没有有效词（纯标点 / 单字查询）时回退原文分词。
+fn lexical_terms(query_text: &str) -> Vec<String> {
+    let cleaned = strip_question_words(query_text);
+    let terms: Vec<String> = tokenize(&cleaned).into_iter().map(|token| token.text).collect();
+    if !terms.is_empty() {
+        return terms;
+    }
+    tokenize(query_text).into_iter().map(|token| token.text).collect()
+}
+
 /// 从查询中提取「有检索意义的词」：剥疑问词后分词（CJK bigram + 拉丁/数字字面），
 /// 过滤单个汉字（噪声太大）与重复 token。用于相关性判定——有效词全部不在文档
 /// 里出现即视为无关查询（如「什么是慢阻肺」在权限文档库中无任何命中）。
@@ -525,10 +537,7 @@ impl FtsIndex {
         if allowlist.is_empty() {
             return Ok(Vec::new());
         }
-        let terms = tokenize(query_text)
-            .into_iter()
-            .map(|token| token.text)
-            .collect::<Vec<_>>();
+        let terms = lexical_terms(query_text);
         if terms.is_empty() {
             return Ok(Vec::new());
         }
@@ -1051,7 +1060,7 @@ mod tests {
         index.upsert_chunks(&fts_docs).unwrap();
         let allow: Vec<String> = docs.iter().map(|(id, _, _)| (*id).to_string()).collect();
 
-        // flow 实际生成的关键词串形态（retrieval_query 输出）
+        // 词法通道实际收到的关键词串形态（剥疑问词 + bigram）
         let hits = index.search("不涵盖哪些范围 权限细化设计", &allow, 5).unwrap();
         assert!(!hits.is_empty(), "应召回候选");
         assert_eq!(hits[0].0, "c3", "含「不涵盖范围」的子切片应排第一，实际 {:?}", hits);
@@ -1159,7 +1168,7 @@ mod tests {
     #[test]
     fn boundary_expansion_query_recalls_section_body() {
         // 复现用户真实输入「详细展开说说权限细化设计中的范围和边界」的完整链路：
-        // 检索词（extract_retrieval_terms）= 「详细展开说说权限细化设计 范围 边界」。
+        // 词法 / 短语通道的检索词 = 「详细展开说说权限细化设计 范围 边界」（剥词前形态）。
         // 修复前：关键词截断丢掉「边界」→ 正文子节 coord=0 完全无法命中，
         // 只有目录段（目录行恰好含「边界」字样）与 1.1/2.5 等泛权限段命中；
         // 修复后：正文子节 title 带父链「范围与边界 · 覆盖范围」，
@@ -1277,6 +1286,24 @@ mod tests {
         assert!(runs.iter().any(|r| r == "范围与边界"), "{runs:?}");
         let runs = query_phrase_runs("什么是慢阻肺");
         assert!(runs.iter().any(|r| r == "慢阻肺"), "{runs:?}");
+    }
+
+    #[test]
+    fn lexical_terms_strip_question_words_and_fall_back() {
+        // 口语化长问题：疑问 / 口语词不进入词法通道（AND / OR / 区分词）
+        let terms = lexical_terms("详细展开说说住宿标准有哪些");
+        assert!(terms.contains(&"住宿".to_string()), "{terms:?}");
+        assert!(terms.contains(&"标准".to_string()), "{terms:?}");
+        for noise in ["详细", "细展", "展开", "开说", "说说", "哪些"] {
+            assert!(
+                !terms.iter().any(|term| term == noise),
+                "噪声词 {noise} 不应进入词法通道：{terms:?}"
+            );
+        }
+        // 剥词后无有效词（纯口语 / 单字）→ 回退原文分词，避免空查询零召回
+        let fallback = lexical_terms("详细");
+        assert!(!fallback.is_empty(), "剥空时应回退原文分词");
+        assert!(fallback.iter().any(|term| term == "详细"), "{fallback:?}");
     }
 
     #[test]

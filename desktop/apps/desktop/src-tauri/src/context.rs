@@ -46,8 +46,12 @@ pub const CONTEXT_PROGRESS_EVENT: &str = "kb-context-progress";
 /// 补偿扫描的轮询间隔：本地单用户场景下 30s 足够及时，且天然限速
 const WORKER_INTERVAL_SECS: u64 = 30;
 
-/// 单轮最多生成的卡片数（批量合批留给后续优化；逐段请求让失败隔离到段）
+/// 单轮最多生成的卡片数（一轮扫描的上限；单文档内可合批减少请求数）
 const DEFAULT_BATCH_SIZE: usize = 4;
+
+/// 合批上限：单次请求最多合并的同文档分段数（输入按段数放大，输出预算与超时
+/// 同步放大；超过则拆成多次请求）
+const CARD_BATCH_MAX_SEGMENTS: usize = 4;
 
 /// 单段失败重试上限（`context_attempts` 持久化，重启不清零）：持续失败的段
 /// （如模型持续超时）不再逐轮空烧 API Key；输入变化（重切 / 改名后 hash 失配）
@@ -72,6 +76,22 @@ pub const CARD_SYSTEM_PROMPT: &str = r#"你是知识库检索的上下文重建�
 3. entities 只收原文实际出现的实体；原文没有的不得出现。
 4. 用分段原文的相同语言输出；不要输出 JSON 以外的任何文字（包括代码块围栏）。"#;
 
+/// 合批生成的 System 提示词：同文档多段一次请求，输出带 label 的卡片数组。
+/// 五字段语义与单段提示词一致（卡片口径不变，`CONTEXT_PROMPT_VERSION` 不升级）；
+/// label 必须原样回填——缺卡 / 重复 / 多余一律由调用方按段回退，绝不按数组位置猜。
+pub const CARD_BATCH_SYSTEM_PROMPT: &str = r#"你是知识库检索的上下文重建助手。用户会给出同一文档的多个分段，每个分段以「【分段 S序号】」开头。请为每个分段各生成一张「上下文卡」，用途是帮助检索系统在没有全文上下文时仍能正确匹配与理解该分段。你不回答问题、不做评价、不调用任何工具，只输出卡片。
+
+输出要求（严格 JSON 对象，cards 数组与输入分段一一对应）：
+{"cards":[{"label":"S1","source":"出自《文档名》的哪个章节","topic":"该分段核心内容的一句话概括","entities":["原文出现的关键实体：产品/人物/指标/编号/时间等"],"coreference":"分段中代词或指代表述的消歧，如「它」指××；没有指代则留空","scope":"该分段结论的适用范围或前提条件；没有则留空"}]}
+
+硬性约束：
+1. label 必须原样使用输入里的 S序号；不得新增、遗漏、重复或合并分段。
+2. 每张卡只写它自己那个分段的内容，不得把相邻分段的信息混进来。
+3. 忠实原文：只写原文与给定上下文中可验证的信息，严禁编造任何实体、数字或结论。
+4. source 必须使用给定的文档名与章节路径原文，不要改写、不要省略。
+5. entities 只收原文实际出现的实体；原文没有的不得出现。
+6. 用分段原文的相同语言输出；不要输出 JSON 以外的任何文字（包括代码块围栏）。"#;
+
 /// 上下文卡配置（§4.6；存于 kv 的 JSON，前端可在设置页维护，后端只读）。
 /// 未知字段忽略，缺省字段走默认值——形状演进不要求迁移。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,6 +114,9 @@ pub struct ContextualConfig {
     pub max_input_tokens: usize,
     /// 单轮补偿扫描最多生成的卡片数
     pub batch_size: usize,
+    /// 同文档多分段合批一次请求（按标签对齐；批量失败 / 缺卡回退逐段生成）。
+    /// 只改变请求组织方式，卡片语义不变，因此不参与 `card_hash`（切换不重刷旧卡）
+    pub use_batch_generation: bool,
     /// 回填暂停：生成与补齐都暂停（配置持久化，重启后保持；不影响检索现有索引）
     pub paused: bool,
 }
@@ -109,6 +132,7 @@ impl Default for ContextualConfig {
             max_chars: CARD_MAX_CHARS,
             max_input_tokens: CARD_INPUT_MAX_TOKENS,
             batch_size: DEFAULT_BATCH_SIZE,
+            use_batch_generation: true,
             paused: false,
         }
     }
@@ -523,6 +547,11 @@ fn parse_card_json(text: &str) -> Option<String> {
         return None;
     }
     let value: Value = serde_json::from_str(&text[start..=end]).ok()?;
+    card_from_value(&value)
+}
+
+/// 五字段对象 → 可读卡片正文（单卡与批量解析共用）。空对象 / 全空字段返回 None。
+fn card_from_value(value: &Value) -> Option<String> {
     if !value.is_object() {
         return None;
     }
@@ -596,6 +625,154 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     out
 }
 
+/* ============ 合批生成（阶段 3.3） ============ */
+
+/// 分段在批量请求里的标签：文档内序号（seq 唯一且稳定；标题可能重复，不能做标签）
+fn card_label(seq: usize) -> String {
+    format!("S{seq}")
+}
+
+/// 按文档连续分组：扫描顺序已保证文档优先、段内 seq 升序，组内不跨文档，
+/// 每组最多 `cap` 段。返回每组的 `due` 下标。
+fn batch_groups(due: &[DueCard], cap: usize) -> Vec<Vec<usize>> {
+    let cap = cap.max(1);
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    for (index, item) in due.iter().enumerate() {
+        let same_doc = current
+            .last()
+            .map(|&last| due[last].doc_id == item.doc_id)
+            .unwrap_or(true);
+        if !current.is_empty() && (!same_doc || current.len() >= cap) {
+            groups.push(std::mem::take(&mut current));
+        }
+        current.push(index);
+    }
+    if !current.is_empty() {
+        groups.push(current);
+    }
+    groups
+}
+
+/// 批量生成的用户输入：各段以「【分段 S序号】」分隔，段内直接复用 `card_input_text`
+/// （含文档名 / 章节路径 / 邻块标题 / 正文），保证批量与逐段的卡片输入口径一致。
+fn card_batch_input_text(items: &[&DueCard]) -> String {
+    let mut text = String::new();
+    text.push_str(&format!(
+        "以下为同一文档的 {} 个分段，请为每个分段各生成一张上下文卡，label 原样回填。\n",
+        items.len()
+    ));
+    for item in items {
+        text.push_str(&format!("\n【分段 {}】\n", card_label(item.seq)));
+        text.push_str(&item.input_text);
+        text.push('\n');
+    }
+    text
+}
+
+/// 解析模型输出为批量卡片：接受 `{"cards":[...]}` 或裸数组，label 取自
+/// `label` / `segment` / `seq`；重复 label 以首个为准，缺 label 的条目丢弃。
+/// 调用方按 label 严格映射回分段——**不按数组位置兜底**（错配会把错卡写成有效卡）。
+fn parse_batch_cards(raw: &str, max_chars: usize) -> HashMap<String, String> {
+    let mut cards: HashMap<String, String> = HashMap::new();
+    let Some(value) = parse_json_envelope(raw) else {
+        return cards;
+    };
+    let items = value
+        .get("cards")
+        .and_then(Value::as_array)
+        .or_else(|| value.as_array())
+        .cloned()
+        .unwrap_or_default();
+    for item in items {
+        let label = item
+            .get("label")
+            .or_else(|| item.get("segment"))
+            .or_else(|| item.get("seq"))
+            .and_then(card_label_of);
+        let Some(label) = label else { continue };
+        let Some(card) = card_from_value(&item) else { continue };
+        cards.entry(label).or_insert_with(|| truncate_chars(&card, max_chars));
+    }
+    cards
+}
+
+/// 模型给的 label → 规范形式 `S{n}`：接受 `S3` / `s3` / `#3` / `3`
+fn card_label_of(value: &Value) -> Option<String> {
+    let raw = match value {
+        Value::String(text) => text.trim().to_string(),
+        Value::Number(number) => number.to_string(),
+        _ => return None,
+    };
+    let digits: String = raw
+        .trim_start_matches(['#', 's', 'S', ' '])
+        .chars()
+        .take_while(|ch| ch.is_ascii_digit())
+        .collect();
+    if digits.is_empty() {
+        return None;
+    }
+    Some(format!("S{digits}"))
+}
+
+/// 从可能带围栏 / 前后说明的文本里截取 JSON 主体（对象或数组）
+fn parse_json_envelope(text: &str) -> Option<Value> {
+    let trimmed = strip_fences(text).trim().to_string();
+    let object_start = trimmed.find('{');
+    let array_start = trimmed.find('[');
+    let (start, end) = match (object_start, array_start) {
+        // 数组先出现（裸数组）或只有数组
+        (Some(object), Some(array)) if array < object => (array, trimmed.rfind(']')?),
+        (None, Some(array)) => (array, trimmed.rfind(']')?),
+        (Some(object), _) => (object, trimmed.rfind('}')?),
+        (None, None) => return None,
+    };
+    if end < start {
+        return None;
+    }
+    serde_json::from_str(&trimmed[start..=end]).ok()
+}
+
+/// 把一次批量请求的总 tokens 按各段输入估算权重分摊：余数归最后一段，
+/// 保证 `sum(分摊) == total`——每段都写 total 会让成本统计翻 N 倍。
+/// 权重全为 0 时平均分；`total <= 0` 或空列表返回全 0。
+fn allocate_batch_tokens(total: i64, weights: &[usize]) -> Vec<i64> {
+    if weights.is_empty() {
+        return Vec::new();
+    }
+    if total <= 0 {
+        return vec![0; weights.len()];
+    }
+    let sum: usize = weights.iter().sum();
+    if sum == 0 {
+        let each = total / weights.len() as i64;
+        let mut out = vec![each; weights.len()];
+        if let Some(last) = out.last_mut() {
+            *last += total - each * weights.len() as i64;
+        }
+        return out;
+    }
+    let mut out: Vec<i64> = weights
+        .iter()
+        .map(|&weight| total * weight as i64 / sum as i64)
+        .collect();
+    let allocated: i64 = out.iter().sum();
+    if let Some(last) = out.last_mut() {
+        *last += total - allocated;
+    }
+    out
+}
+
+/// 一次请求的实际计费 tokens：端点未回传 usage（approx）时按输入 / 输出估算，
+/// 避免成本统计恒为 0（批量与逐段共用）
+fn request_tokens(usage: &crate::net::AuxUsage, input: &str, output: &str) -> i64 {
+    if usage.approx {
+        (crate::ingest::estimate_tokens(input) + crate::ingest::estimate_tokens(output)) as i64
+    } else {
+        usage.input_tokens + usage.output_tokens
+    }
+}
+
 /* ============ 补偿扫描 Worker（常驻） ============ */
 
 /// 手动唤醒补偿任务（「立即补齐」不必等 30s 轮询）。`notify_one` 在 worker
@@ -646,7 +823,15 @@ pub fn spawn_worker(runtime: crate::agent::TurnRuntime, app: tauri::AppHandle) {
 /// 扫描到的待生成分段（锁内产出，锁外消费）
 struct DueCard {
     segment_id: String,
+    /// 所属文档（合批分组键）
+    doc_id: String,
+    /// 文档名（批量输入只写一次公共头）
+    doc_name: String,
+    /// 文档内分段序号（批量请求的稳定标签 `S{seq}`；标题可能重复，不做标签）
+    seq: usize,
     input_text: String,
+    /// 输入文本的 token 估算（批量成本分摊权重）
+    input_tokens: usize,
     expected_hash: String,
     /// 该文档的卡片会进索引（on + 任一子开关开）→ 生成后置脏
     affects_index: bool,
@@ -664,7 +849,7 @@ pub fn should_run(config: &ContextualConfig, modes: &DocModes) -> bool {
     !config.paused && modes.any_generating()
 }
 
-/// 阶段一（生成）：锁库取待生成清单 → 锁外逐段请求 → 锁库回写结果。
+/// 阶段一（生成）：锁库取待生成清单 → 锁外按文档合批 / 逐段请求 → 锁库回写。
 /// 返回 (生成数, 仍有待生成分段的文档集合)——后者交给补齐阶段门控：
 /// 文档的卡片没生成完就不补齐，补齐因此每文档只发生一次。
 async fn generate_due_cards(
@@ -687,60 +872,161 @@ async fn generate_due_cards(
         return Ok((0, pending_docs));
     }
 
-    // —— 锁外：逐段生成（失败隔离到段；不阻断其他段与主管线） ——
+    // —— 锁外：按文档分组生成。多段一组时先试合批；批量整体失败 / 缺卡回退逐段，
+    //    失败只由逐段请求记账（批量层失败不额外消耗每段重试预算） ——
     let mut processed = 0usize;
-    for item in &due {
-        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let outcome = crate::net::aux_model_request(
-            &runtime.client,
-            &plan.provider,
-            &plan.model,
-            CARD_SYSTEM_PROMPT,
-            &item.input_text,
-            Some(crate::reasoning::aux_max_output(&plan.model, 1_024)),
-            std::time::Duration::from_secs(90),
-            crate::net::AuxReasoning {
-                thinking: crate::reasoning::aux_reasoning_level(&plan.model),
-            },
-            &cancelled,
-            None,
-        )
-        .await;
-        match outcome {
-            Ok(output) => {
-                let card = parse_card_text(&output.text, config.max_chars());
-                let tokens = output.usage.input_tokens + output.usage.output_tokens;
-                let guard = runtime.db.lock();
-                match card {
-                    Some(card) => {
-                        write_card(
-                            &guard,
-                            &item.segment_id,
-                            &card,
-                            &item.expected_hash,
-                            item.affects_index,
-                            tokens,
-                        )?;
-                    }
-                    None => {
-                        // 空输出 / 不可解析：按失败记（重试上限内下一轮再试）
-                        mark_card_failed(&guard, &item.segment_id)?;
-                    }
-                }
-            }
-            Err(error) => {
-                let guard = runtime.db.lock();
-                let attempts = mark_card_failed(&guard, &item.segment_id)?;
-                drop(guard);
-                eprintln!(
-                    "[sanctum] 上下文卡生成失败（segment {}，已失败 {attempts}/{}）：{error:?}",
-                    item.segment_id, MAX_ATTEMPTS_PER_SEGMENT
-                );
-            }
+    for group in batch_groups(&due, CARD_BATCH_MAX_SEGMENTS) {
+        let mut pending = group;
+        if config.use_batch_generation && pending.len() > 1 {
+            let missing = generate_batch_cards(runtime, &plan, &config, &due, &pending).await?;
+            processed += pending.len().saturating_sub(missing.len());
+            pending = missing;
         }
-        processed += 1;
+        for index in pending {
+            generate_one_card(runtime, &plan, &config, &due[index]).await?;
+            processed += 1;
+        }
     }
     Ok((processed, pending_docs))
+}
+
+/// 单段生成（原有逐段路径）：请求 → 解析 → 回写 / 记失败。失败隔离到段。
+async fn generate_one_card(
+    runtime: &crate::agent::TurnRuntime,
+    plan: &CardModelPlan,
+    config: &ContextualConfig,
+    item: &DueCard,
+) -> AppResult<()> {
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let outcome = crate::net::aux_model_request(
+        &runtime.client,
+        &plan.provider,
+        &plan.model,
+        CARD_SYSTEM_PROMPT,
+        &item.input_text,
+        Some(crate::reasoning::aux_max_output(&plan.model, 1_024)),
+        std::time::Duration::from_secs(90),
+        crate::net::AuxReasoning {
+            thinking: crate::reasoning::aux_reasoning_level(&plan.model),
+        },
+        &cancelled,
+        None,
+    )
+    .await;
+    match outcome {
+        Ok(output) => {
+            let card = parse_card_text(&output.text, config.max_chars());
+            let tokens = request_tokens(&output.usage, &item.input_text, &output.text);
+            let guard = runtime.db.lock();
+            match card {
+                Some(card) => {
+                    write_card(
+                        &guard,
+                        &item.segment_id,
+                        &card,
+                        &item.expected_hash,
+                        item.affects_index,
+                        tokens,
+                    )?;
+                }
+                None => {
+                    // 空输出 / 不可解析：按失败记（重试上限内下一轮再试）
+                    mark_card_failed(&guard, &item.segment_id)?;
+                }
+            }
+        }
+        Err(error) => {
+            let guard = runtime.db.lock();
+            let attempts = mark_card_failed(&guard, &item.segment_id)?;
+            drop(guard);
+            eprintln!(
+                "[sanctum] 上下文卡生成失败（segment {}，已失败 {attempts}/{}）：{error:?}",
+                item.segment_id, MAX_ATTEMPTS_PER_SEGMENT
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 同文档多段合批：一次请求生成多张卡，按 label 严格映射回分段。
+/// 返回需要逐段回退的下标（批量失败 = 全组；部分缺卡 = 缺失的那些）。
+/// 卡片写回沿用各段自己的 `expected_hash`——标签错配的卡不会被 `current_card` 采信。
+async fn generate_batch_cards(
+    runtime: &crate::agent::TurnRuntime,
+    plan: &CardModelPlan,
+    config: &ContextualConfig,
+    due: &[DueCard],
+    group: &[usize],
+) -> AppResult<Vec<usize>> {
+    let items: Vec<&DueCard> = group.iter().map(|&index| &due[index]).collect();
+    let input = card_batch_input_text(&items);
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // 输出 / 超时按段数放大（单段 1024 tokens / 90s 是单卡预算）
+    let segments = items.len() as i64;
+    let timeout = std::time::Duration::from_secs((90 * segments as u64).min(300));
+    let outcome = crate::net::aux_model_request(
+        &runtime.client,
+        &plan.provider,
+        &plan.model,
+        CARD_BATCH_SYSTEM_PROMPT,
+        &input,
+        Some(crate::reasoning::aux_max_output(&plan.model, 1_024 * segments)),
+        timeout,
+        crate::net::AuxReasoning {
+            thinking: crate::reasoning::aux_reasoning_level(&plan.model),
+        },
+        &cancelled,
+        None,
+    )
+    .await;
+    let Ok(output) = outcome else {
+        // 传输层失败：整组回退逐段（逐段请求自己记 attempts）
+        return Ok(group.to_vec());
+    };
+    let cards = parse_batch_cards(&output.text, config.max_chars());
+    if cards.is_empty() {
+        return Ok(group.to_vec());
+    }
+    let mut missing: Vec<usize> = Vec::new();
+    let mut written: Vec<usize> = Vec::new();
+    for &index in group {
+        if cards.contains_key(&card_label(due[index].seq)) {
+            written.push(index);
+        } else {
+            missing.push(index);
+        }
+    }
+    if written.is_empty() {
+        return Ok(group.to_vec());
+    }
+    if !missing.is_empty() {
+        let labels: Vec<String> = missing.iter().map(|&index| card_label(due[index].seq)).collect();
+        eprintln!(
+            "[sanctum] 上下文卡合批缺卡（{}，段 {}），缺失段回退逐段生成",
+            due[group[0]].doc_name,
+            labels.join(" / ")
+        );
+    }
+    // 批量请求的 tokens 只分摊给真正由批量写回的段（回退段记自己的请求成本）
+    let weights: Vec<usize> = written.iter().map(|&index| due[index].input_tokens.max(1)).collect();
+    let total = request_tokens(&output.usage, &input, &output.text);
+    let allocation = allocate_batch_tokens(total, &weights);
+    let guard = runtime.db.lock();
+    for (slot, &index) in written.iter().enumerate() {
+        let item = &due[index];
+        let label = card_label(item.seq);
+        if let Some(card) = cards.get(&label) {
+            write_card(
+                &guard,
+                &item.segment_id,
+                card,
+                &item.expected_hash,
+                item.affects_index,
+                allocation.get(slot).copied().unwrap_or(0),
+            )?;
+        }
+    }
+    Ok(missing)
 }
 
 /// 阶段二（补齐）：为「已无待生成分段」的 ready 文档把 FTS / 向量对齐到当前卡片
@@ -873,9 +1159,14 @@ fn scan_due_segments(
                     .map(|next| next.title.as_str())
                     .unwrap_or(""),
             };
+            let input_text = card_input_text(&input, config.max_input_tokens());
             due.push(DueCard {
                 segment_id: segment.id.clone(),
-                input_text: card_input_text(&input, config.max_input_tokens()),
+                doc_id: doc_id.clone(),
+                doc_name: segment.doc_name.clone(),
+                seq: segment.seq,
+                input_tokens: crate::ingest::estimate_tokens(&input_text),
+                input_text,
                 expected_hash: segment.current_hash.clone(),
                 affects_index,
             });
@@ -1998,5 +2289,108 @@ mod tests {
         assert_eq!(preview["ftsSegments"], 0);
 
         assert!(preview_mode(&conn, "bogus").is_err(), "非法模式拒绝预演");
+    }
+
+    /* ============ 合批生成（阶段 3.3） ============ */
+
+    fn due_card(doc_id: &str, seq: usize) -> DueCard {
+        DueCard {
+            segment_id: format!("{doc_id}-seg-{seq}"),
+            doc_id: doc_id.to_string(),
+            doc_name: format!("{doc_id}.md"),
+            seq,
+            input_text: format!("【文档名】{doc_id}.md\n【分段正文】\n第 {seq} 段"),
+            input_tokens: 10,
+            expected_hash: format!("hash-{seq}"),
+            affects_index: true,
+        }
+    }
+
+    #[test]
+    fn batch_groups_stay_within_doc_and_cap() {
+        let due = vec![
+            due_card("d1", 0),
+            due_card("d1", 1),
+            due_card("d1", 2),
+            due_card("d2", 0),
+            due_card("d2", 1),
+        ];
+        assert_eq!(
+            batch_groups(&due, 2),
+            vec![vec![0, 1], vec![2], vec![3, 4]],
+            "组内不跨文档，且不超过单次请求上限"
+        );
+        assert_eq!(batch_groups(&due, 4), vec![vec![0, 1, 2], vec![3, 4]]);
+        assert!(batch_groups(&[], 4).is_empty());
+    }
+
+    #[test]
+    fn batch_input_carries_stable_labels() {
+        let due = vec![due_card("d1", 0), due_card("d1", 1)];
+        let text = card_batch_input_text(&[&due[0], &due[1]]);
+        assert!(text.starts_with("以下为同一文档的 2 个分段"), "{text}");
+        assert!(text.contains("【分段 S0】"), "{text}");
+        assert!(text.contains("【分段 S1】"), "{text}");
+        // 段内仍带自己的文档名（与逐段输入同口径）
+        assert_eq!(text.matches("【文档名】d1.md").count(), 2, "{text}");
+    }
+
+    #[test]
+    fn parse_batch_cards_maps_by_label_only() {
+        // 围栏 + 对象包裹 + label 大小写 / 纯数字 / 重复：重复以首个为准
+        let raw = "```json\n{\"cards\":[\
+            {\"label\":\"S1\",\"source\":\"《A》\",\"topic\":\"甲\"},\
+            {\"label\":\"s2\",\"topic\":\"乙\"},\
+            {\"label\":3,\"topic\":\"丙\"},\
+            {\"label\":\"S1\",\"topic\":\"重复\"}]}\n```";
+        let cards = parse_batch_cards(raw, 400);
+        assert_eq!(cards.len(), 3, "重复 label 只保留第一条");
+        assert!(cards["S1"].contains("甲"));
+        assert!(!cards["S1"].contains("重复"));
+        assert!(cards.contains_key("S2"));
+        assert!(cards.contains_key("S3"));
+
+        // 缺 label 的条目丢弃——绝不按数组位置兜底
+        assert!(parse_batch_cards("{\"cards\":[{\"topic\":\"无标签\"}]}", 400).is_empty());
+        // 裸数组与不可解析输入
+        assert!(parse_batch_cards("[{\"label\":\"S1\",\"topic\":\"甲\"}]", 400).contains_key("S1"));
+        assert!(parse_batch_cards("模型跑偏了", 400).is_empty());
+    }
+
+    #[test]
+    fn allocate_batch_tokens_preserves_total() {
+        assert_eq!(allocate_batch_tokens(100, &[1, 1, 1]), vec![33, 33, 34]);
+        assert_eq!(allocate_batch_tokens(100, &[10, 30, 60]), vec![10, 30, 60]);
+        assert_eq!(allocate_batch_tokens(7, &[0, 0]), vec![3, 4], "权重全 0 平均分");
+        assert_eq!(allocate_batch_tokens(0, &[1]), vec![0]);
+        assert!(allocate_batch_tokens(10, &[]).is_empty());
+        let total: i64 = allocate_batch_tokens(999, &[3, 5, 7, 11]).iter().sum();
+        assert_eq!(total, 999, "余数归最后一段，SUM 等于请求总量");
+    }
+
+    #[test]
+    fn request_tokens_estimates_when_usage_missing() {
+        let approx = crate::net::AuxUsage {
+            input_tokens: 0,
+            output_tokens: 0,
+            approx: true,
+            latency_ms: 0,
+        };
+        assert!(request_tokens(&approx, "住宿标准为每晚四百元", "卡片正文") > 0);
+        let real = crate::net::AuxUsage {
+            input_tokens: 30,
+            output_tokens: 20,
+            approx: false,
+            latency_ms: 1,
+        };
+        assert_eq!(request_tokens(&real, "任意", "任意"), 50);
+    }
+
+    #[test]
+    fn batch_generation_defaults_on_for_old_configs() {
+        let old: ContextualConfig =
+            serde_json::from_str("{\"mode\":\"on\",\"enabled\":true}").unwrap();
+        assert!(old.use_batch_generation, "旧配置缺字段 → 默认开启合批");
+        assert!(ContextualConfig::default().use_batch_generation);
     }
 }

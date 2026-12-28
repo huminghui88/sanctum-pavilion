@@ -153,6 +153,12 @@ pub struct RetrievalHit {
     /// 所属分段 id（旧数据无分段时为 None）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub segment_id: Option<String>,
+    /// 命中子切片的序号（文档内，从 1 起；证据卡展示与「在切片中定位」用）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chunk_seq: Option<usize>,
+    /// 所属分段的序号（旧数据无分段 / 旧会话消息时为 None）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segment_seq: Option<usize>,
     pub title: String,
     pub content: String,
 }
@@ -607,6 +613,8 @@ mod tests {
                 score: 0.87,
                 chunk_id: "c1".into(),
                 segment_id: Some("s1".into()),
+                chunk_seq: Some(3),
+                segment_seq: Some(2),
                 title: "权限模型".into(),
                 content: "……".into(),
             }],
@@ -617,12 +625,13 @@ mod tests {
             value["hits"][0],
             json!({
                 "docId": "d1", "docName": "白皮书.md", "tokens": 320, "score": 0.87,
-                "chunkId": "c1", "segmentId": "s1", "title": "权限模型", "content": "……",
+                "chunkId": "c1", "segmentId": "s1", "chunkSeq": 3, "segmentSeq": 2,
+                "title": "权限模型", "content": "……",
             })
         );
         assert_eq!(value["budgetApprox"], true);
         assert_eq!(value["topN"], 5);
-        // 旧数据（无分段）不产生 segmentId 键
+        // 旧数据（无分段）不产生 segmentId / 序号键
         let legacy = RetrievalHit {
             doc_id: "d1".into(),
             doc_name: "白皮书.md".into(),
@@ -630,10 +639,14 @@ mod tests {
             score: 0.87,
             chunk_id: "c1".into(),
             segment_id: None,
+            chunk_seq: None,
+            segment_seq: None,
             title: "权限模型".into(),
             content: "……".into(),
         };
         let legacy_value = serde_json::to_value(&legacy).unwrap();
         assert!(legacy_value.get("segmentId").is_none());
+        assert!(legacy_value.get("chunkSeq").is_none());
+        assert!(legacy_value.get("segmentSeq").is_none());
     }
 }

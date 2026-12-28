@@ -15,7 +15,7 @@ import {
   type RecallThresholds,
 } from "./recall-thresholds"
 
-export type DropReason = "redline" | "convergence" | "topK" | "budget"
+export type DropReason = "redline" | "convergence" | "topK" | "budget" | "duplicate"
 
 /** 候选向量口径：card = 嵌入携带卡片；legacy = 旧口径；none = 无可用向量 */
 export type VectorCaliber = "card" | "legacy" | "none"
@@ -72,6 +72,9 @@ export type SearchHitView = {
   docId: string
   docName: string
   chunkId: string
+  /** 命中分片序号 / 分段序号（旧后端可能缺省） */
+  chunkSeq: number | null
+  segmentSeq: number | null
   title: string
   tokens: number
   score: number
@@ -92,6 +95,7 @@ export const DROP_REASON_LABELS: Record<DropReason, string> = {
   convergence: "范围收敛",
   topK: "数量截断",
   budget: "预算不足",
+  duplicate: "重复分段",
 }
 
 export const DROP_REASON_HINTS: Record<DropReason, string> = {
@@ -99,6 +103,7 @@ export const DROP_REASON_HINTS: Record<DropReason, string> = {
   convergence: "整库存在更强命中，弱命中被剔除",
   topK: "超出每库 topK 或全局 topN",
   budget: "上下文预算放不下",
+  duplicate: "跨库合并时同一分段已有更高分候选（去重口径 segmentId ?? chunkId）",
 }
 
 export const VECTOR_CALIBER_LABELS: Record<VectorCaliber, string> = {
@@ -148,7 +153,11 @@ function asStringArray(value: unknown): string[] {
 }
 
 export function asDropReason(value: unknown): DropReason | null {
-  return value === "redline" || value === "convergence" || value === "topK" || value === "budget"
+  return value === "redline" ||
+    value === "convergence" ||
+    value === "topK" ||
+    value === "budget" ||
+    value === "duplicate"
     ? value
     : null
 }
@@ -225,6 +234,8 @@ function normalizeHit(raw: unknown): SearchHitView | null {
     docId: asString(value.docId),
     docName: asString(value.docName),
     chunkId,
+    chunkSeq: asNumberOrNull(value.chunkSeq),
+    segmentSeq: asNumberOrNull(value.segmentSeq),
     title: asString(value.title),
     tokens: asInt(value.tokens),
     score: asNumber(value.score),

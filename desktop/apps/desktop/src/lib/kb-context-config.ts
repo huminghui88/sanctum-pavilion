@@ -17,6 +17,8 @@ export type ContextualConfig = {
   maxChars: number
   maxInputTokens: number
   batchSize: number
+  /** 同文档多分段合批一次请求（失败 / 缺卡自动回退逐段；默认开） */
+  useBatchGeneration: boolean
   paused: boolean
 }
 
@@ -97,6 +99,7 @@ export const DEFAULT_CONTEXT_CONFIG: ContextualConfig = {
   maxChars: 400,
   maxInputTokens: 4096,
   batchSize: 4,
+  useBatchGeneration: true,
   paused: false,
 }
 
@@ -152,6 +155,10 @@ export function normalizeContextConfig(raw: unknown): ContextualConfig {
       32768
     ),
     batchSize: asInt(value.batchSize, DEFAULT_CONTEXT_CONFIG.batchSize, 1, 32),
+    useBatchGeneration: asBool(
+      value.useBatchGeneration,
+      DEFAULT_CONTEXT_CONFIG.useBatchGeneration
+    ),
     paused: asBool(value.paused, false),
   }
 }
