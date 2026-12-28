@@ -89,11 +89,14 @@ pub const RETRIEVAL_KV_KEY: &str = "fangcun-kb-retrieval";
 pub struct RetrievalConfig {
     /// 文件夹路径写入全文索引并参与短语放行（实验性；切换会重建全文索引）
     pub folder_path_enabled: bool,
+    /// 文档名 / 文件夹名短语命中的 RRF 加成（实验性，仅影响排序；不动红线、
+    /// 不重建索引）。默认关：待 2.1 / 2.2 的实测数据确认后再决定是否开启
+    pub metadata_phrase_bonus: bool,
 }
 
 impl Default for RetrievalConfig {
     fn default() -> Self {
-        Self { folder_path_enabled: false }
+        Self { folder_path_enabled: false, metadata_phrase_bonus: false }
     }
 }
 
@@ -911,6 +914,8 @@ pub struct BasePlan {
     pub embedding_model_ids: Vec<String>,
     /// 本库采用的相关性阈值（召回策略缺省 = 代码常量）
     pub thresholds: RecallThresholds,
+    /// 文档名 / 文件夹名短语命中是否叠加融合分（全局实验开关，默认关）
+    pub metadata_phrase_bonus: bool,
 }
 
 /// 候选切片（含相关性信号）
@@ -950,6 +955,8 @@ pub(crate) struct Candidate {
 pub struct CandidateBatch {
     pub items: Vec<Candidate>,
     pub reranker_model_id: Option<String>,
+    /// 文档名 / 文件夹名短语命中是否叠加融合分（重排后在同一批次内再次叠加）
+    pub metadata_phrase_bonus: bool,
     /// 诊断模式：本库保留 / 被剔除候选的记录（非诊断为 None）
     pub diagnosis: Option<BaseDiagnosis>,
 }
@@ -980,6 +987,25 @@ const VECTOR_SIMILARITY_FLOOR_CARD: f32 = 0.5;
 /// 标题短语命中加成：连续意图片段（如「范围与边界」「记录表单格式」）整串
 /// 出现在分段标题里是最强相关信号，在 RRF 基础上叠加（与 RRF 的 1/(k+rank) 同量级）
 const TITLE_PHRASE_BONUS: f32 = 0.008;
+/// 文档名 / 文件夹名短语命中的融合分加成（预重排）：元数据整串命中是放行级
+/// 信号，弱于「标题直接表述问题」，取标题加成的低一档值。
+/// 开关默认关（`RetrievalConfig.metadataPhraseBonus`），待 2.1 / 2.2 实测数据确认
+const METADATA_PHRASE_BONUS: f32 = 0.006;
+/// 重排混合后的同信号加成：重排分是 0~1 归一量（标题在重排后加 0.15），
+/// 元数据短语取一半——不加的话预重排加成会被 `0.7 × 归一化召回` 抹平
+const METADATA_PHRASE_RERANK_BONUS: f32 = 0.08;
+
+/// 元数据短语加成（纯函数便于单测）：开关关闭或无命中时为 0
+fn metadata_phrase_bonus(hit: bool, enabled: bool, after_rerank: bool) -> f32 {
+    if !enabled || !hit {
+        return 0.0;
+    }
+    if after_rerank {
+        METADATA_PHRASE_RERANK_BONUS
+    } else {
+        METADATA_PHRASE_BONUS
+    }
+}
 /// 重排混合权重（对齐 eBot：召回信号 0.7 + 重排 0.3）——此前重排分数直接
 /// 覆盖召回分数，重排模型对无关短文本（版权行等）给出高噪声分时会压过标题强命中
 const RERANK_RECALL_WEIGHT: f32 = 0.7;
@@ -1176,8 +1202,9 @@ pub fn search_prepare(
         crate::db::read_json_list(conn, "SELECT data FROM kb_chunk_policies", params![])?;
     let providers: Vec<Value> =
         crate::db::read_json_list(conn, "SELECT data FROM providers ORDER BY position", params![])?;
-    // 文件夹路径参与检索（全局开关打开时才计算；关闭时为空表，零额外开销）
-    let document_folder_paths = if RetrievalConfig::load(conn).folder_path_enabled {
+    // 检索增强全局开关：文件夹路径（关时为空表，零额外开销）与元数据短语加成
+    let retrieval_config = RetrievalConfig::load(conn);
+    let document_folder_paths = if retrieval_config.folder_path_enabled {
         std::sync::Arc::new(folder_paths(&nodes))
     } else {
         std::sync::Arc::new(HashMap::new())
@@ -1244,6 +1271,7 @@ pub fn search_prepare(
             reranker_model_id,
             embedding_model_ids,
             thresholds,
+            metadata_phrase_bonus: retrieval_config.metadata_phrase_bonus,
         });
     }
     Ok((plans, skipped, providers))
@@ -1522,11 +1550,17 @@ pub fn search_execute(
             }
             // 标题命中整串短语：在 RRF 分数上叠加显著加成（与 RRF 同量级，
             // 让标题真正表述问题的分段排到碰巧共享通用词的泛描述段之前）。
-            // 文档名短语命中只放行不改排序（RRF 加成归 3.2，按评测决定）
+            // 文档名 / 文件夹名短语命中：默认只放行不改排序；实验开关打开时叠加
+            // 小幅加成（阶段 3.2，待实测数据决定默认值）
             let mut fused_score = *score;
             if title_phrase_hit {
                 fused_score += TITLE_PHRASE_BONUS;
             }
+            fused_score += metadata_phrase_bonus(
+                doc_name_phrase_hit || folder_phrase_hit,
+                plan.metadata_phrase_bonus,
+                false,
+            );
             let candidate = Candidate {
                 chunk_id: chunk_id.clone(),
                 chunk_seq,
@@ -1615,6 +1649,7 @@ pub fn search_execute(
         batches.push(CandidateBatch {
             items,
             reranker_model_id: plan.reranker_model_id.clone(),
+            metadata_phrase_bonus: plan.metadata_phrase_bonus,
             diagnosis,
         });
     }
@@ -1674,6 +1709,13 @@ pub async fn search_rerank(
                 if candidate.title_phrase_hit {
                     candidate.fused_score += 0.15;
                 }
+                // 文档名 / 文件夹名短语命中：同一实验开关在重排后再次叠加
+                //（预重排的加成会被上面的归一化抹平）
+                candidate.fused_score += metadata_phrase_bonus(
+                    candidate.doc_name_phrase_hit || candidate.folder_phrase_hit,
+                    batch.metadata_phrase_bonus,
+                    true,
+                );
             }
             batch.items.sort_by(|a, b| {
                 b.fused_score.partial_cmp(&a.fused_score).unwrap_or(std::cmp::Ordering::Equal)
@@ -4401,6 +4443,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&vectors_dir);
     }
 
+    /// 元数据短语加成：默认关零变化；开启后预重排与重排后各用一档常数
+    #[test]
+    fn metadata_phrase_bonus_respects_switch_and_stage() {
+        assert_eq!(metadata_phrase_bonus(true, false, false), 0.0, "默认关：不加分");
+        assert_eq!(metadata_phrase_bonus(true, false, true), 0.0, "默认关：重排后也不加");
+        assert_eq!(metadata_phrase_bonus(false, true, false), 0.0, "无短语命中不加分");
+        assert_eq!(metadata_phrase_bonus(true, true, false), METADATA_PHRASE_BONUS);
+        assert_eq!(metadata_phrase_bonus(true, true, true), METADATA_PHRASE_RERANK_BONUS);
+        assert!(
+            METADATA_PHRASE_BONUS < TITLE_PHRASE_BONUS,
+            "元数据短语弱于标题短语（放行级信号）"
+        );
+    }
+
     /// 跨库合并按 `segmentId ?? chunkId` 去重：同一分段在两个库各命中不同子切片
     /// 时只注入一条（保留分高者），被合并的那条在诊断里标为「重复分段」
     #[test]
@@ -4433,6 +4489,7 @@ mod tests {
             CandidateBatch {
                 items,
                 reranker_model_id: None,
+                metadata_phrase_bonus: false,
                 diagnosis: Some(BaseDiagnosis {
                     base_name: base_name.into(),
                     candidates: records,
@@ -6355,7 +6412,7 @@ mod tests {
         );
 
         // 开启：保存配置触发重建；文件夹路径短语召回并豁免红线（诊断可见）
-        save_retrieval_config(&conn, &mut fts, RetrievalConfig { folder_path_enabled: true })
+        save_retrieval_config(&conn, &mut fts, RetrievalConfig { folder_path_enabled: true, ..Default::default() })
             .expect("开启文件夹路径");
         let outcome = run("人事制度", &fts, &mut vectors, true);
         assert!(!outcome.hits.is_empty(), "开启后应经文件夹路径召回");
@@ -6373,7 +6430,7 @@ mod tests {
         );
 
         // 关闭：重建后恢复旧口径，路径不再参与检索
-        save_retrieval_config(&conn, &mut fts, RetrievalConfig { folder_path_enabled: false })
+        save_retrieval_config(&conn, &mut fts, RetrievalConfig { folder_path_enabled: false, ..Default::default() })
             .expect("关闭文件夹路径");
         assert!(
             run("人事制度", &fts, &mut vectors, false).hits.is_empty(),
