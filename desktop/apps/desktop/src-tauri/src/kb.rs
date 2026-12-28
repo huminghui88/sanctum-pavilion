@@ -158,41 +158,228 @@ fn assemble_fts_doc(
     }
 }
 
-/// 单切片装配（带查库）：切片启停 / 改名刷新等零散写入点使用；
-/// 批量写入点（重建 / 导入）用 JOIN 一次读出后走 [`assemble_fts_doc`]。
-fn make_fts_doc(
+/* ============ 卡片有效性（索引只采用 hash 与当前输入一致的卡片） ============ */
+
+/// 分段的卡片状态：库中卡片 + 按当前输入重算的指纹 + 索引携带记录（[`load_segment_cards`] 产出）
+#[derive(Debug, Clone)]
+pub struct SegmentCardState {
+    pub id: String,
+    pub doc_id: String,
+    /// 所属文档名（卡片输入的一部分；也是嵌入文本与 FTS doc_name 的来源）
+    pub doc_name: String,
+    pub seq: usize,
+    pub title: String,
+    pub enabled: bool,
+    /// 0=未生成 1=已生成 2=失败
+    pub context_status: i64,
+    pub context_text: Option<String>,
+    /// 生成时写入的输入指纹
+    pub stored_hash: Option<String>,
+    /// 按当前输入（文档名 / 标题 / 正文 / 邻块标题 / prompt 版本）重算的指纹
+    pub current_hash: String,
+    /// FTS 条目当前携带的卡片 hash（NULL = 未带）
+    pub fts_card_hash: Option<String>,
+    /// 待补齐标记
+    pub index_dirty: bool,
+    /// 生成失败计数（持久化）
+    pub context_attempts: i64,
+}
+
+impl SegmentCardState {
+    /// 当前有效卡片：已生成 ∧ 指纹与当前输入一致 ∧ 文本非空。
+    /// 改名 / 重切 / prompt 升级后的旧卡在此显形，不会被任何索引采用
+    pub fn current_card(&self) -> Option<&str> {
+        if self.context_status != 1 || self.stored_hash.as_deref() != Some(self.current_hash.as_str())
+        {
+            return None;
+        }
+        self.context_text.as_deref().map(str::trim).filter(|text| !text.is_empty())
+    }
+
+    /// 期望 FTS 条目携带的卡片 hash（on 且子开关开才带）
+    pub fn expected_fts_hash<'a>(&'a self, config: &ContextualConfig) -> Option<&'a str> {
+        Self::expected_hash(config.use_in_keyword_index(), self)
+    }
+
+    /// 期望向量嵌入携带的卡片 hash（on 且子开关开才带）
+    pub fn expected_embed_hash<'a>(&'a self, config: &ContextualConfig) -> Option<&'a str> {
+        Self::expected_hash(config.use_in_embedding(), self)
+    }
+
+    fn expected_hash<'a>(enabled: bool, segment: &'a SegmentCardState) -> Option<&'a str> {
+        if enabled && segment.current_card().is_some() {
+            Some(&segment.current_hash)
+        } else {
+            None
+        }
+    }
+}
+
+/// `IN (?,?,…)` 占位符
+fn placeholders(count: usize) -> String {
+    std::iter::repeat("?").take(count).collect::<Vec<_>>().join(",")
+}
+
+/// 读取一组文档的全部分段卡片状态（按 doc_id, seq 升序；`doc_ids = None` 为全部文档）。
+/// 邻块标题按同文档 seq 相邻取（含停用段——位置语境不随启停变化，与导入时
+/// `write_doc_segments` 按全量 segments 算 hash 的口径一致）。
+pub fn load_segment_cards(
     conn: &Connection,
-    config: &ContextualConfig,
-    chunk_id: &str,
-    chunk: &ChunkRow,
-) -> FtsDoc {
-    let doc_name: String = conn
-        .query_row(
-            "SELECT name FROM doc_nodes WHERE id = ?1",
-            params![chunk.doc_id],
-            |row| row.get(0),
-        )
+    doc_ids: Option<&[String]>,
+) -> AppResult<HashMap<String, Vec<SegmentCardState>>> {
+    if matches!(doc_ids, Some(ids) if ids.is_empty()) {
+        return Ok(HashMap::new());
+    }
+    // 可选的文档过滤：None 不过滤，Some 走 IN 列表（同一代码路径）
+    let id_refs: Vec<&dyn rusqlite::ToSql> = doc_ids
+        .map(|ids| ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect())
         .unwrap_or_default();
-    let context_card: Option<String> = match &chunk.segment_id {
-        Some(segment_id) => conn
-            .query_row(
-                "SELECT context_text FROM doc_segments WHERE id = ?1",
-                params![segment_id],
-                |row| row.get::<_, Option<String>>(0),
-            )
-            .ok()
-            .flatten(),
-        None => None,
+    let column = |name: &str| match doc_ids {
+        Some(_) => format!(" WHERE {name} IN ({})", placeholders(id_refs.len())),
+        None => String::new(),
     };
-    assemble_fts_doc(
-        chunk_id,
-        &chunk.doc_id,
-        &chunk.title,
-        &chunk.content,
-        &doc_name,
-        context_card,
-        config.use_in_keyword_index(),
-    )
+    let mut names: HashMap<String, String> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(&format!("SELECT id, name FROM doc_nodes{}", column("id")))?;
+        let rows = stmt.query_map(id_refs.as_slice(), |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (id, name) = row?;
+            names.insert(id, name);
+        }
+    }
+    struct Raw {
+        id: String,
+        doc_id: String,
+        seq: usize,
+        title: String,
+        content: String,
+        enabled: bool,
+        context_status: i64,
+        context_text: Option<String>,
+        stored_hash: Option<String>,
+        fts_card_hash: Option<String>,
+        index_dirty: bool,
+        context_attempts: i64,
+    }
+    let mut raw: Vec<Raw> = Vec::new();
+    {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, doc_id, seq, title, content, enabled, context_status, context_text,
+                    context_hash, fts_card_hash, index_dirty, context_attempts
+             FROM doc_segments{} ORDER BY doc_id, seq",
+            column("doc_id")
+        ))?;
+        let rows = stmt.query_map(id_refs.as_slice(), |row| {
+            Ok(Raw {
+                id: row.get(0)?,
+                doc_id: row.get(1)?,
+                seq: row.get::<_, i64>(2)? as usize,
+                title: row.get(3)?,
+                content: row.get(4)?,
+                enabled: row.get::<_, i64>(5)? != 0,
+                context_status: row.get(6)?,
+                context_text: row.get(7)?,
+                stored_hash: row.get(8)?,
+                fts_card_hash: row.get(9)?,
+                index_dirty: row.get::<_, i64>(10)? != 0,
+                context_attempts: row.get(11)?,
+            })
+        })?;
+        for row in rows {
+            raw.push(row?);
+        }
+    }
+    let mut result: HashMap<String, Vec<SegmentCardState>> = HashMap::new();
+    for (index, row) in raw.iter().enumerate() {
+        let doc_name = names.get(&row.doc_id).cloned().unwrap_or_default();
+        // 邻块标题：同文档内前后一段（rows 已按 doc_id, seq 排序）
+        let prev_title = index
+            .checked_sub(1)
+            .and_then(|i| raw.get(i))
+            .filter(|prev| prev.doc_id == row.doc_id)
+            .map(|prev| prev.title.as_str())
+            .unwrap_or("");
+        let next_title = raw
+            .get(index + 1)
+            .filter(|next| next.doc_id == row.doc_id)
+            .map(|next| next.title.as_str())
+            .unwrap_or("");
+        let current_hash = crate::context::card_hash(&crate::context::CardInput {
+            doc_name: &doc_name,
+            segment_title: &row.title,
+            segment_content: &row.content,
+            prev_title,
+            next_title,
+        });
+        result.entry(row.doc_id.clone()).or_default().push(SegmentCardState {
+            id: row.id.clone(),
+            doc_id: row.doc_id.clone(),
+            doc_name,
+            seq: row.seq,
+            title: row.title.clone(),
+            enabled: row.enabled,
+            context_status: row.context_status,
+            context_text: row.context_text.clone(),
+            stored_hash: row.stored_hash.clone(),
+            current_hash,
+            fts_card_hash: row.fts_card_hash.clone(),
+            index_dirty: row.index_dirty,
+            context_attempts: row.context_attempts,
+        });
+    }
+    Ok(result)
+}
+
+/// 装配一组分段各自的 FTS 条目（启用子切片 × 期望卡片）。
+/// 改名刷新 / 切片启停 / 全量重建 / 索引补齐共用；调用方写入索引后须经
+/// [`sync_fts_card_hashes`] 回写，`fts_card_hash` 才是「FTS 当前携带的卡片」的可靠记录。
+fn segments_fts_docs(
+    conn: &Connection,
+    segments: &[SegmentCardState],
+    config: &ContextualConfig,
+) -> AppResult<Vec<FtsDoc>> {
+    let mut docs: Vec<FtsDoc> = Vec::new();
+    for segment in segments {
+        let card = if config.use_in_keyword_index() {
+            segment.current_card().map(String::from)
+        } else {
+            None
+        };
+        let mut stmt = conn.prepare(
+            "SELECT id, title, content FROM doc_chunks WHERE segment_id = ?1 AND enabled = 1 ORDER BY seq",
+        )?;
+        let rows = stmt.query_map(params![segment.id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+        })?;
+        for row in rows {
+            let (chunk_id, title, content) = row?;
+            docs.push(assemble_fts_doc(
+                &chunk_id,
+                &segment.doc_id,
+                &title,
+                &content,
+                &segment.doc_name,
+                card.clone(),
+                true,
+            ));
+        }
+    }
+    Ok(docs)
+}
+
+/// 把各分段的 `fts_card_hash` 同步为期望值（索引写入成功后调用）
+fn sync_fts_card_hashes(
+    conn: &Connection,
+    segments: &[SegmentCardState],
+    config: &ContextualConfig,
+) -> AppResult<()> {
+    for segment in segments {
+        conn.execute(
+            "UPDATE doc_segments SET fts_card_hash = ?2 WHERE id = ?1",
+            params![segment.id, segment.expected_fts_hash(config)],
+        )?;
+    }
+    Ok(())
 }
 
 /// 统一嵌入文本构造器（替代 embed_doc 内联的「标题 + 正文」）：
@@ -212,12 +399,16 @@ pub fn build_embedding_text(
     }
 }
 
-/// 嵌入所需的上下文（锁库一次读出，随后的向量化无锁）：
-/// (文档名, 分段 seq → 上下文卡)。卡片仅在配置 on 且已生成时返回。
-pub fn load_embed_context(
-    conn: &Connection,
-    doc_id: &str,
-) -> AppResult<(String, HashMap<usize, String>)> {
+/// 嵌入所需的上下文（锁库一次读出，随后的向量化无锁）
+#[derive(Debug, Clone)]
+pub struct EmbedContext {
+    pub doc_name: String,
+    /// 分段 seq → (卡片 hash, 卡片文本)。只含 on 且 hash 与当前输入一致的分段——
+    /// 改名 / 重切后的旧卡不会被带上；缺失的分段回退旧口径「标题 + 正文」
+    pub cards: HashMap<usize, (String, String)>,
+}
+
+pub fn load_embed_context(conn: &Connection, doc_id: &str) -> AppResult<EmbedContext> {
     let config = ContextualConfig::load(conn);
     let doc_name: String = conn
         .query_row(
@@ -228,51 +419,71 @@ pub fn load_embed_context(
         .unwrap_or_default();
     let mut cards = HashMap::new();
     if config.use_in_embedding() {
-        let mut stmt = conn.prepare(
-            "SELECT seq, context_text FROM doc_segments
-             WHERE doc_id = ?1 AND enabled = 1
-               AND context_text IS NOT NULL AND context_text != ''",
-        )?;
-        let rows = stmt.query_map(params![doc_id], |row| {
-            Ok((row.get::<_, i64>(0)? as usize, row.get::<_, String>(1)?))
-        })?;
-        for row in rows {
-            let (seq, card) = row?;
-            cards.insert(seq, card);
+        let states = load_segment_cards(conn, Some(&[doc_id.to_string()]))?;
+        for segment in states.get(doc_id).into_iter().flatten() {
+            if let Some(card) = segment.current_card() {
+                cards.insert(segment.seq, (segment.current_hash.clone(), card.to_string()));
+            }
         }
     }
-    Ok((doc_name, cards))
+    Ok(EmbedContext { doc_name, cards })
 }
 
 /// 无条件按库里启用切片全量重建全文索引，并写入版本标记。
 /// 迁移到新存储根后 cache/tantivy 为空，但库里版本标记仍是最新——若不强制重建，
 /// 检索会对着空索引返回空结果，故启动消费迁移标记时走这里。
 pub fn rebuild_index_now(conn: &Connection, fts: &mut FtsIndex) -> AppResult<()> {
-    // 文档名 JOIN doc_nodes；上下文卡 JOIN doc_segments（门控在 assemble 统一执行）
+    // 卡片有效性经 load_segment_cards 统一判定（文档名 / 邻块标题 / hash 比对）
     let config = ContextualConfig::load(conn);
-    let mut stmt = conn.prepare(
-        "SELECT c.id, c.doc_id, c.title, c.content, COALESCE(n.name, ''), s.context_text
-         FROM doc_chunks c
-         LEFT JOIN doc_nodes n ON n.id = c.doc_id
-         LEFT JOIN doc_segments s ON s.id = c.segment_id
-         WHERE c.enabled = 1",
-    )?;
-    let rows = stmt.query_map(params![], |row| {
-        Ok(assemble_fts_doc(
-            &row.get::<_, String>(0)?,
-            &row.get::<_, String>(1)?,
-            &row.get::<_, String>(2)?,
-            &row.get::<_, String>(3)?,
-            &row.get::<_, String>(4)?,
-            row.get::<_, Option<String>>(5)?,
-            config.use_in_keyword_index(),
-        ))
-    })?;
+    let states = load_segment_cards(conn, None)?;
+    let by_id: HashMap<&str, &SegmentCardState> =
+        states.values().flatten().map(|segment| (segment.id.as_str(), segment)).collect();
     let mut docs: Vec<FtsDoc> = Vec::new();
-    for row in rows {
-        docs.push(row?);
+    {
+        let mut stmt = conn.prepare(
+            "SELECT c.id, c.doc_id, c.title, c.content, COALESCE(n.name, ''), c.segment_id
+             FROM doc_chunks c
+             LEFT JOIN doc_nodes n ON n.id = c.doc_id
+             WHERE c.enabled = 1",
+        )?;
+        let rows = stmt.query_map(params![], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+            ))
+        })?;
+        for row in rows {
+            let (chunk_id, doc_id, title, content, doc_name, segment_id) = row?;
+            let card = segment_id
+                .as_deref()
+                .and_then(|segment_id| by_id.get(segment_id))
+                .and_then(|segment| {
+                    if config.use_in_keyword_index() {
+                        segment.current_card()
+                    } else {
+                        None
+                    }
+                })
+                .map(String::from);
+            docs.push(assemble_fts_doc(
+                &chunk_id,
+                &doc_id,
+                &title,
+                &content,
+                &doc_name,
+                card,
+                true,
+            ));
+        }
     }
     fts.rebuild_all(&docs)?;
+    // 索引携带的卡片与期望对齐：按期望值回写，补齐阶段才不会误判差异
+    let all: Vec<SegmentCardState> = states.into_values().flatten().collect();
+    sync_fts_card_hashes(conn, &all, &config)?;
     crate::db::kv_set(conn, "fts-index-version", Some(crate::fts::INDEX_VERSION))?;
     Ok(())
 }
@@ -964,7 +1175,9 @@ pub fn save_config(
         refresh_docs_fts(conn, fts, &renamed_docs)?;
     }
 
-    // 5) 切片启用状态同步（差异处更新索引；统一走 make_fts_doc 装配）
+    // 5) 切片启用状态同步（差异处更新索引）。启用时重写该切片所属分段的全部启用
+    //    条目并同步 fts_card_hash——分段级记录必须与整段条目一致；旧数据无分段
+    //    归属（或分段行缺失）的切片不带卡片，单独装配
     let config = ContextualConfig::load(conn);
     for flag in &payload.chunk_flags {
         let enabled_now: Option<i64> = conn
@@ -982,7 +1195,40 @@ pub fn save_config(
         )?;
         if flag.enabled {
             if let Some(chunk) = load_chunk(conn, &flag.id)? {
-                fts.upsert_chunks(&[make_fts_doc(conn, &config, &flag.id, &chunk)])?;
+                let states = load_segment_cards(conn, Some(&[chunk.doc_id.clone()]))?;
+                let segment = chunk.segment_id.as_deref().and_then(|segment_id| {
+                    states
+                        .get(&chunk.doc_id)
+                        .and_then(|segments| segments.iter().find(|segment| segment.id == segment_id))
+                });
+                match segment {
+                    Some(segment) => {
+                        let segment = std::slice::from_ref(segment);
+                        let docs = segments_fts_docs(conn, segment, &config)?;
+                        if !docs.is_empty() {
+                            fts.upsert_chunks(&docs)?;
+                        }
+                        sync_fts_card_hashes(conn, segment, &config)?;
+                    }
+                    None => {
+                        let doc_name: String = conn
+                            .query_row(
+                                "SELECT name FROM doc_nodes WHERE id = ?1",
+                                params![chunk.doc_id],
+                                |row| row.get(0),
+                            )
+                            .unwrap_or_default();
+                        fts.upsert_chunks(&[assemble_fts_doc(
+                            &flag.id,
+                            &chunk.doc_id,
+                            &chunk.title,
+                            &chunk.content,
+                            &doc_name,
+                            None,
+                            false,
+                        )])?;
+                    }
+                }
             }
         } else {
             fts.delete_chunks(&[flag.id.clone()])?;
@@ -1114,43 +1360,23 @@ fn delete_docs_cascade(
     Ok(())
 }
 
-/// 文档改名后刷新其全部启用切片的全文索引条目（doc_name 字段即时更新；
-/// 向量侧内嵌的旧文档名接受异步延迟——卡片重刷后重处理才一致，
-/// 本地单用户场景下 FTS 先行已覆盖「按文档名提问」的主要路径）
+/// 文档改名后刷新其全部启用切片的全文索引条目并同步 fts_card_hash：
+/// doc_name 字段即时更新；卡片输入含旧文档名，指纹失配后旧卡即刻退出索引
+/// （补偿任务重刷新卡后再由补齐阶段带回）。向量侧内嵌的旧文档名接受异步延迟——
+/// 本地单用户场景下 FTS 先行已覆盖「按文档名提问」的主要路径
 fn refresh_docs_fts(
     conn: &Connection,
     fts: &mut FtsIndex,
     doc_ids: &[String],
 ) -> AppResult<()> {
     let config = ContextualConfig::load(conn);
-    for doc_id in doc_ids {
-        let mut stmt = conn.prepare(
-            "SELECT c.id, c.doc_id, c.title, c.content, c.segment_id,
-                    COALESCE(n.name, ''), s.context_text
-             FROM doc_chunks c
-             LEFT JOIN doc_nodes n ON n.id = c.doc_id
-             LEFT JOIN doc_segments s ON s.id = c.segment_id
-             WHERE c.doc_id = ?1 AND c.enabled = 1",
-        )?;
-        let rows = stmt.query_map(params![doc_id], |row| {
-            Ok(assemble_fts_doc(
-                &row.get::<_, String>(0)?,
-                &row.get::<_, String>(1)?,
-                &row.get::<_, String>(2)?,
-                &row.get::<_, String>(3)?,
-                &row.get::<_, String>(5)?,
-                row.get::<_, Option<String>>(6)?,
-                config.use_in_keyword_index(),
-            ))
-        })?;
-        let mut docs: Vec<FtsDoc> = Vec::new();
-        for row in rows {
-            docs.push(row?);
-        }
-        if !docs.is_empty() {
-            fts.upsert_chunks(&docs)?;
-        }
+    let states = load_segment_cards(conn, Some(doc_ids))?;
+    let segments: Vec<SegmentCardState> = states.into_values().flatten().collect();
+    let docs = segments_fts_docs(conn, &segments, &config)?;
+    if !docs.is_empty() {
+        fts.upsert_chunks(&docs)?;
     }
+    sync_fts_card_hashes(conn, &segments, &config)?;
     Ok(())
 }
 
@@ -1241,7 +1467,30 @@ pub fn steps_after(step: &str) -> &'static [&'static str] {
 type ChunkPolicyConfig = (usize, usize, Option<(String, Value, Value, usize)>);
 
 /// 单个文档向量化产物（model_id, [(chunk_id, vector)]）
-type DocEmbeddings = (String, Vec<(String, Vec<f32>)>);
+/// 单个已向量化的子切片（含嵌入时携带的卡片 hash，落库时回写 embed_card_hash）
+#[derive(Debug, Clone)]
+pub struct EmbeddedChunk {
+    pub chunk_id: String,
+    pub vector: Vec<f32>,
+    /// 嵌入时携带的卡片 hash（None = 旧口径「标题 + 正文」）
+    pub card_hash: Option<String>,
+}
+
+/// 一篇文档的向量化结果：(embedding 模型 id, 各子切片向量)
+#[derive(Debug, Clone)]
+pub struct DocEmbeddings {
+    pub model_id: String,
+    pub chunks: Vec<EmbeddedChunk>,
+}
+
+/// 待向量化的条目（embed_doc 与索引补齐共用）
+#[derive(Debug, Clone)]
+pub(crate) struct EmbedItem {
+    pub chunk_id: String,
+    pub text: String,
+    /// 嵌入文本携带的卡片 hash（None = 旧口径）
+    pub card_hash: Option<String>,
+}
 
 /// 处理步骤事件（经 Tauri Channel 逐帧推给前端步骤条）。
 /// 一个事件 = 一个节点的状态变化；`doc_status` / `chunk_count` 仅在 finish 步骤携带，
@@ -1629,12 +1878,19 @@ fn load_chunk_policy(
     let child_max = policy.get("childMaxTokens").and_then(|v| v.as_u64()).unwrap_or(256) as usize;
     let providers: Vec<Value> =
         crate::db::read_json_list(conn, "SELECT data FROM providers ORDER BY position", params![])?;
+    let embedding = resolve_policy_embedding(&policy, &providers);
+    Ok((parent_max, child_max, embedding))
+}
+
+/// 切片策略 data → embedding 模型 (model_id, provider, model, max_batch)；
+/// 策略未绑定 / 模型不存在或已停用返回 None
+fn resolve_policy_embedding(policy: &Value, providers: &[Value]) -> Option<(String, Value, Value, usize)> {
     let embedding_model_id = policy
         .get("embeddingModelId")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty());
-    let embedding = embedding_model_id.and_then(|id| {
-        find_model(&providers, id, true, Some("embedding")).map(|(provider, model)| {
+    embedding_model_id.and_then(|id| {
+        find_model(providers, id, true, Some("embedding")).map(|(provider, model)| {
             let max_batch = model
                 .get("maxBatch")
                 .and_then(|v| v.as_u64())
@@ -1643,8 +1899,33 @@ fn load_chunk_policy(
                 .clamp(1, 128);
             (id.to_string(), provider.clone(), model.clone(), max_batch)
         })
-    });
-    Ok((parent_max, child_max, embedding))
+    })
+}
+
+/// 文档绑定的 embedding 模型（doc_nodes.data.chunkPolicyId → 切片策略 → 模型）。
+/// 索引补齐按文档解析；文档无节点 / 策略已删 / 模型未配置返回 None（只补 FTS）
+pub(crate) fn doc_embedding_model(
+    conn: &Connection,
+    doc_id: &str,
+) -> AppResult<Option<(String, Value, Value, usize)>> {
+    let Some(node) = crate::db::read_json::<Value>(
+        conn,
+        "SELECT data FROM doc_nodes WHERE id = ?1",
+        params![doc_id],
+    )? else {
+        return Ok(None);
+    };
+    let policy_id = node.get("chunkPolicyId").and_then(|v| v.as_str()).unwrap_or("");
+    let Some(policy) = crate::db::read_json::<Value>(
+        conn,
+        "SELECT data FROM kb_chunk_policies WHERE id = ?1",
+        params![policy_id],
+    )? else {
+        return Ok(None);
+    };
+    let providers: Vec<Value> =
+        crate::db::read_json_list(conn, "SELECT data FROM providers ORDER BY position", params![])?;
+    Ok(resolve_policy_embedding(&policy, &providers))
 }
 
 /// 阶段一（锁库）：读切片策略与 embedding 配置，插入 processing 文档节点。
@@ -2103,10 +2384,14 @@ fn write_doc_segments_once(
             Some((text, version)) => (Some(text.as_str()), Some(version.as_str()), 1),
             None => (None, None, 0),
         };
+        // 继承的卡按当前指纹直接进 FTS：同步记录 fts_card_hash（补齐阶段据此判断差异）；
+        // 向量尚未生成，embed_card_hash 留空由 finish 步回写
+        let fts_card_hash: Option<&str> =
+            if carried.is_some() && config.use_in_keyword_index() { Some(hash.as_str()) } else { None };
         conn.execute(
             "INSERT INTO doc_segments (id, doc_id, seq, title, content, tokens, enabled,
-                context_text, context_hash, context_prompt_version, context_status)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?10)",
+                context_text, context_hash, context_prompt_version, context_status, fts_card_hash)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?10, ?11)",
             params![
                 segment_id,
                 doc_id,
@@ -2118,6 +2403,7 @@ fn write_doc_segments_once(
                 hash,
                 prompt_version,
                 context_status,
+                fts_card_hash,
             ],
         )?;
         for chunk in &segment.children {
@@ -2209,50 +2495,67 @@ pub fn load_doc_segments(
     Ok(segments)
 }
 
+/// 按批调用 embedding 接口（embed_doc 与索引补齐共用）：任一批失败即停止，
+/// 返回已成功的子切片与错误信息（全部成功时为 None）
+pub(crate) async fn embed_texts_batched(
+    client: &reqwest::Client,
+    provider: &Value,
+    model: &Value,
+    max_batch: usize,
+    items: &[EmbedItem],
+) -> (Vec<EmbeddedChunk>, Option<String>) {
+    let mut chunks: Vec<EmbeddedChunk> = Vec::new();
+    for batch in items.chunks(max_batch.max(1)) {
+        let texts: Vec<String> = batch.iter().map(|item| item.text.clone()).collect();
+        match net::embed_texts(client, provider, model, &texts).await {
+            Ok(vectors) => {
+                chunks.extend(batch.iter().zip(vectors).map(|(item, vector)| EmbeddedChunk {
+                    chunk_id: item.chunk_id.clone(),
+                    vector,
+                    card_hash: item.card_hash.clone(),
+                }));
+            }
+            Err(error) => return (chunks, Some(error.to_string())),
+        }
+    }
+    (chunks, None)
+}
+
 /// 阶段五（无锁，async）：按 embedding 模型分批向量化。
-/// `doc_name` / `cards`（分段 seq → 上下文卡）由调用方锁库一次读出
-/// （[`load_embed_context`]）；卡片按配置门控，缺失的分段回退旧口径
-/// 「标题 + 正文」。返回 (model_id, pairs)（无 embedding 配置或全部失败时返回 None）。
+/// `context`（文档名 + 分段 seq → hash 一致的卡片）由调用方锁库一次读出
+/// （[`load_embed_context`]）；缺失的分段回退旧口径「标题 + 正文」。
+/// 返回 None = 无 embedding 配置或全部失败
 pub async fn embed_doc(
     client: &reqwest::Client,
     job: &DocJob,
     segments: &[ingest::SegmentChunk],
-    doc_name: &str,
-    cards: &HashMap<usize, String>,
+    context: &EmbedContext,
 ) -> Option<DocEmbeddings> {
     let (model_id, provider, model, max_batch) = job.embedding.as_ref()?;
-    let items: Vec<(String, String)> = segments
+    let items: Vec<EmbedItem> = segments
         .iter()
         .flat_map(|segment| {
-            let card = cards.get(&segment.seq).map(String::as_str);
-            segment.children.iter().map(move |chunk| {
-                (
-                    format!("{}-chunk-{}", job.doc_id, chunk.seq),
-                    build_embedding_text(doc_name, &chunk.title, card, &chunk.content),
-                )
+            let card = context.cards.get(&segment.seq);
+            segment.children.iter().map(move |chunk| EmbedItem {
+                chunk_id: format!("{}-chunk-{}", job.doc_id, chunk.seq),
+                text: build_embedding_text(
+                    &context.doc_name,
+                    &chunk.title,
+                    card.map(|(_, text)| text.as_str()),
+                    &chunk.content,
+                ),
+                card_hash: card.map(|(hash, _)| hash.clone()),
             })
         })
         .collect();
-    let mut pairs: Vec<(String, Vec<f32>)> = Vec::new();
-    for batch in items.chunks(*max_batch) {
-        let texts: Vec<String> = batch.iter().map(|(_, text)| text.clone()).collect();
-        let chunk_ids: Vec<String> = batch.iter().map(|(id, _)| id.clone()).collect();
-        match net::embed_texts(client, provider, model, &texts).await {
-            Ok(vectors) => {
-                for (chunk_id, vector) in chunk_ids.into_iter().zip(vectors) {
-                    pairs.push((chunk_id, vector));
-                }
-            }
-            Err(error) => {
-                eprintln!("[sanctum] 向量化失败（全文检索仍可用）：{error}");
-                break;
-            }
-        }
+    let (chunks, error) = embed_texts_batched(client, provider, model, *max_batch, &items).await;
+    if let Some(error) = error {
+        eprintln!("[sanctum] 向量化失败（全文检索仍可用）：{error}");
     }
-    if pairs.is_empty() {
+    if chunks.is_empty() {
         return None;
     }
-    Some((model_id.clone(), pairs))
+    Some(DocEmbeddings { model_id: model_id.clone(), chunks })
 }
 
 /// 阶段六（锁库 + 向量库）：向量落库 + 文档状态更新；返回文档节点 JSON。
@@ -2265,8 +2568,20 @@ pub fn finish_doc(
     ok: bool,
     chunk_count: Option<usize>,
 ) -> AppResult<Value> {
-    if let Some((model_id, pairs)) = embedded {
-        vectors.upsert_vectors(conn, model_id, pairs)?;
+    if let Some(embedded) = embedded {
+        let pairs: Vec<(String, Vec<f32>)> = embedded
+            .chunks
+            .iter()
+            .map(|chunk| (chunk.chunk_id.clone(), chunk.vector.clone()))
+            .collect();
+        vectors.upsert_vectors(conn, &embedded.model_id, &pairs)?;
+        // 回写向量携带的卡片 hash：补齐阶段据此判断哪些子切片需要重嵌
+        for chunk in &embedded.chunks {
+            conn.execute(
+                "UPDATE doc_chunks SET embed_card_hash = ?2 WHERE id = ?1",
+                params![chunk.chunk_id, chunk.card_hash],
+            )?;
+        }
     }
     match (ok, chunk_count) {
         (true, Some(count)) => update_doc_status(conn, &job.doc_id, "ready", Some(count))?,
@@ -2299,6 +2614,237 @@ fn kind_label(kind: ingest::DocKind) -> &'static str {
         ingest::DocKind::DocLegacy => "file",
         ingest::DocKind::File => "file",
     }
+}
+
+/* ============ 索引补齐（检索增强阶段 0 · X1） ============ */
+//
+// 卡片由补偿任务在主管线之后生成，FTS 条目与向量必须事后跟上。补齐以
+// 「索引当前携带的卡片 hash」（fts_card_hash / embed_card_hash）对比「期望值」
+// （当前配置 ∧ hash 与当前输入一致的卡片）得出差异，分步执行：
+//   计划（锁 db）→ FTS 写入（锁 db → fts）→ 向量化（无锁 HTTP）→ 向量落库（锁 db → vectors）
+// 任一步失败保持脏，下一轮重试。
+
+/// 同一 embedding 模型的一组待嵌条目
+pub(crate) struct EmbedGroup {
+    pub model_id: String,
+    pub provider: Value,
+    pub model: Value,
+    pub max_batch: usize,
+    pub items: Vec<EmbedItem>,
+}
+
+/// 本轮参与补齐的分段：向量落库后据此判断一致性并清脏
+pub(crate) struct ReconcileSegment {
+    pub id: String,
+    /// 期望向量携带的卡片 hash
+    pub expected_embed_hash: Option<String>,
+    /// 文档绑定了 embedding 模型才需要向量步骤；未绑定则 FTS 写入后即可清脏
+    pub embed_applicable: bool,
+}
+
+/// 补齐计划（锁 db 一次算出；索引写入与 HTTP 在计划之外执行）
+pub(crate) struct ReconcilePlan {
+    /// 需重写的 FTS 条目（所属分段的启用子切片）
+    pub fts_docs: Vec<FtsDoc>,
+    /// FTS 写入成功后要回写 (segment_id → 期望 hash) 的分段
+    pub fts_segments: Vec<(String, Option<String>)>,
+    /// 需重嵌的条目（按 embedding 模型分组；每组攒成一次 upsert_vectors）
+    pub embed_groups: Vec<EmbedGroup>,
+    pub segments: Vec<ReconcileSegment>,
+}
+
+impl ReconcilePlan {
+    pub fn is_empty(&self) -> bool {
+        self.segments.is_empty()
+    }
+}
+
+/// 补齐计划：找出「ready ∧ 存在脏分段 ∧ 不在生成队列」的文档（每轮最多 `cap` 篇），
+/// 按文档算出期望 hash 与索引携带 hash 的差异。只处理 ready 文档，避免与处理主管线并发。
+pub(crate) fn reconcile_plan(
+    conn: &Connection,
+    busy_docs: &HashSet<String>,
+    cap: usize,
+) -> AppResult<ReconcilePlan> {
+    let mut plan = ReconcilePlan {
+        fts_docs: Vec::new(),
+        fts_segments: Vec::new(),
+        embed_groups: Vec::new(),
+        segments: Vec::new(),
+    };
+    let doc_ids: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT s.doc_id FROM doc_segments s
+             JOIN doc_nodes n ON n.id = s.doc_id AND n.status = 'ready'
+             WHERE s.index_dirty = 1
+             ORDER BY s.doc_id",
+        )?;
+        let rows = stmt.query_map(params![], |row| row.get::<_, String>(0))?;
+        rows.filter_map(Result::ok)
+            .filter(|doc_id| !busy_docs.contains(doc_id))
+            .take(cap)
+            .collect()
+    };
+    if doc_ids.is_empty() {
+        return Ok(plan);
+    }
+    let config = ContextualConfig::load(conn);
+    let states = load_segment_cards(conn, Some(&doc_ids))?;
+    for doc_id in &doc_ids {
+        let Some(segments) = states.get(doc_id) else { continue };
+        let embedding = doc_embedding_model(conn, doc_id)?;
+        for segment in segments.iter().filter(|segment| segment.index_dirty) {
+            // —— FTS：条目携带的卡片 ≠ 期望 → 重写该分段全部启用子切片 ——
+            let expected_fts = segment.expected_fts_hash(&config);
+            if segment.fts_card_hash.as_deref() != expected_fts {
+                plan.fts_docs
+                    .extend(segments_fts_docs(conn, std::slice::from_ref(segment), &config)?);
+                plan.fts_segments.push((segment.id.clone(), expected_fts.map(String::from)));
+            }
+            // —— 向量：子切片携带的卡片 ≠ 期望 → 重嵌（文档有 embedding 模型才适用）——
+            let expected_embed = segment.expected_embed_hash(&config);
+            if let Some((model_id, provider, model, max_batch)) = embedding.as_ref() {
+                let mut stmt = conn.prepare(
+                    "SELECT c.id, c.title, c.content, c.embed_card_hash
+                     FROM doc_chunks c
+                     WHERE c.segment_id = ?1 AND c.enabled = 1
+                     ORDER BY c.seq",
+                )?;
+                let rows = stmt.query_map(params![segment.id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                })?;
+                let card =
+                    if expected_embed.is_some() { segment.current_card().map(String::from) } else { None };
+                let mut pending: Vec<EmbedItem> = Vec::new();
+                for row in rows {
+                    let (chunk_id, title, content, embed_card_hash) = row?;
+                    if embed_card_hash.as_deref() == expected_embed {
+                        continue;
+                    }
+                    pending.push(EmbedItem {
+                        chunk_id,
+                        text: build_embedding_text(&segment.doc_name, &title, card.as_deref(), &content),
+                        card_hash: expected_embed.map(String::from),
+                    });
+                }
+                if !pending.is_empty() {
+                    match plan.embed_groups.iter_mut().find(|group| group.model_id == *model_id) {
+                        Some(group) => group.items.extend(pending),
+                        None => plan.embed_groups.push(EmbedGroup {
+                            model_id: model_id.clone(),
+                            provider: provider.clone(),
+                            model: model.clone(),
+                            max_batch: *max_batch,
+                            items: pending,
+                        }),
+                    }
+                }
+            }
+            plan.segments.push(ReconcileSegment {
+                id: segment.id.clone(),
+                expected_embed_hash: expected_embed.map(String::from),
+                embed_applicable: embedding.is_some(),
+            });
+        }
+    }
+    Ok(plan)
+}
+
+/// FTS 写入：一次 upsert 全部待重写条目，成功后回写各分段的 fts_card_hash。
+/// 锁序 db → fts；调用方持锁，作用域内只做同步读写
+pub(crate) fn reconcile_apply_fts(
+    conn: &Connection,
+    fts: &mut FtsIndex,
+    plan: &ReconcilePlan,
+) -> AppResult<()> {
+    if !plan.fts_docs.is_empty() {
+        fts.upsert_chunks(&plan.fts_docs)
+            .map_err(|e| AppError::Index(format!("补齐全文索引失败：{e}")))?;
+    }
+    for (segment_id, hash) in &plan.fts_segments {
+        conn.execute(
+            "UPDATE doc_segments SET fts_card_hash = ?2 WHERE id = ?1",
+            params![segment_id, hash],
+        )?;
+    }
+    Ok(())
+}
+
+/// 向量化（无锁 HTTP）：按模型分批请求；某批失败即停止该组，保留已成功部分
+pub(crate) async fn reconcile_embed(
+    client: &reqwest::Client,
+    plan: &ReconcilePlan,
+) -> Vec<(String, Vec<EmbeddedChunk>)> {
+    let mut embedded = Vec::new();
+    for group in &plan.embed_groups {
+        let (chunks, error) =
+            embed_texts_batched(client, &group.provider, &group.model, group.max_batch, &group.items)
+                .await;
+        if let Some(error) = error {
+            eprintln!("[sanctum] 索引补齐向量化失败（保持脏，下一轮重试）：{error}");
+        }
+        if !chunks.is_empty() {
+            embedded.push((group.model_id.clone(), chunks));
+        }
+    }
+    embedded
+}
+
+/// 分段启用子切片当前携带的向量卡片 hash（补齐清脏前的一致性检查）
+fn segment_embed_hashes(conn: &Connection, segment_id: &str) -> AppResult<Vec<Option<String>>> {
+    let mut stmt =
+        conn.prepare("SELECT embed_card_hash FROM doc_chunks WHERE segment_id = ?1 AND enabled = 1")?;
+    let rows = stmt.query_map(params![segment_id], |row| row.get::<_, Option<String>>(0))?;
+    Ok(rows.filter_map(Result::ok).collect())
+}
+
+/// 向量落库：每模型一次 upsert_vectors（MonaVec 按模型全量重建，攒批写入）并回写
+/// 成功子切片的 embed_card_hash；分段的启用子切片全部与期望一致（或文档未绑定
+/// embedding 模型）才清脏，否则保持脏下一轮重试。锁序 db → vectors
+pub(crate) fn reconcile_apply_vectors(
+    conn: &Connection,
+    vectors: &mut VectorStore,
+    plan: &ReconcilePlan,
+    embedded: &[(String, Vec<EmbeddedChunk>)],
+) -> AppResult<()> {
+    for (model_id, chunks) in embedded {
+        let pairs: Vec<(String, Vec<f32>)> = chunks
+            .iter()
+            .map(|chunk| (chunk.chunk_id.clone(), chunk.vector.clone()))
+            .collect();
+        vectors.upsert_vectors(conn, model_id, &pairs)?;
+        for chunk in chunks {
+            conn.execute(
+                "UPDATE doc_chunks SET embed_card_hash = ?2 WHERE id = ?1",
+                params![chunk.chunk_id, chunk.card_hash],
+            )?;
+        }
+    }
+    let mut aligned = 0usize;
+    let mut pending = 0usize;
+    for segment in &plan.segments {
+        let consistent = if !segment.embed_applicable {
+            true
+        } else {
+            let hashes = segment_embed_hashes(conn, &segment.id)?;
+            hashes
+                .iter()
+                .all(|hash| hash.as_deref() == segment.expected_embed_hash.as_deref())
+        };
+        if consistent {
+            conn.execute("UPDATE doc_segments SET index_dirty = 0 WHERE id = ?1", params![segment.id])?;
+            aligned += 1;
+        } else {
+            pending += 1;
+        }
+    }
+    eprintln!("[sanctum] 索引补齐：{aligned} 段已对齐，{pending} 段待下轮重试");
+    Ok(())
 }
 
 /* ============ 状态读取 ============ */
@@ -3516,6 +4062,516 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&fts_dir);
         let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+
+    /* ============ 索引补齐（阶段 0 · 0.1） ============ */
+
+    /// 写入上下文卡配置（kv）
+    fn set_context_config(conn: &Connection, config: Value) {
+        crate::db::kv_set(
+            conn,
+            crate::context::CONTEXTUAL_KV_KEY,
+            Some(&config.to_string()),
+        )
+        .unwrap();
+    }
+
+    fn context_config(mode: &str) -> Value {
+        json!({
+            "enabled": true, "mode": mode,
+            "useInEmbedding": true, "useInKeywordIndex": true, "useInRerank": true
+        })
+    }
+
+    /// 样例卡（含原文没有的独有词「凤凰」）。注意 FTS 是 CJK 二元分词：
+    /// 「安装包」会拆出「安装」命中标题，不能当卡片独有词用
+    const CARD: &str = "出自《凤凰手册》的安装章节。关键实体：安装包。";
+    const CARD_ONLY_TERM: &str = "凤凰";
+
+    /// 模拟补偿任务为 `doc_id` 第 `index` 个分段写入按当前输入算出指纹的卡片
+    /// （等价 `context::write_card` 的落库效果）；返回卡片 hash
+    fn seed_card(conn: &Connection, doc_id: &str, index: usize, card: &str, dirty: bool) -> String {
+        let states = load_segment_cards(conn, Some(&[doc_id.to_string()])).unwrap();
+        let segment = &states[doc_id][index];
+        conn.execute(
+            "UPDATE doc_segments SET context_text = ?2, context_hash = ?3,
+                context_prompt_version = 'v1', context_status = 1, index_dirty = ?4
+             WHERE id = ?1",
+            params![segment.id, card, segment.current_hash, dirty as i64],
+        )
+        .unwrap();
+        segment.current_hash.clone()
+    }
+
+    /// 为文档绑定带 embedding 模型的切片策略（补齐的向量步骤需要）
+    fn bind_embedding_model(conn: &Connection, doc_id: &str) {
+        let provider = json!({
+            "id": "p1", "name": "P", "enabled": true, "baseUrl": "https://api.example.com/v1",
+            "apiFormat": "chat-completions", "apiKey": "k",
+            "models": [
+                { "id": "emb-1", "modelId": "text-emb", "category": "embedding", "enabled": true }
+            ]
+        });
+        conn.execute(
+            "INSERT INTO providers (id, name, position, data) VALUES ('p1', 'P', 0, ?1)",
+            params![provider.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO kb_chunk_policies (id, name, data) VALUES ('cp1', '默认', ?1)",
+            params![json!({ "id": "cp1", "name": "默认", "embeddingModelId": "emb-1" }).to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE doc_nodes SET data = ?2 WHERE id = ?1",
+            params![doc_id, json!({ "chunkPolicyId": "cp1" }).to_string()],
+        )
+        .unwrap();
+    }
+
+    fn column_i64(conn: &Connection, sql: &str, id: &str) -> i64 {
+        conn.query_row(sql, params![id], |row| row.get(0)).unwrap()
+    }
+
+    fn column_text(conn: &Connection, sql: &str, id: &str) -> Option<String> {
+        conn.query_row(sql, params![id], |row| row.get(0)).unwrap()
+    }
+
+    fn enabled_chunk_ids_of(conn: &Connection, doc_id: &str) -> Vec<String> {
+        conn.prepare(&format!("SELECT id FROM doc_chunks WHERE doc_id = '{doc_id}' AND enabled = 1"))
+            .unwrap()
+            .query_map(params![], |row| row.get::<_, String>(0))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect()
+    }
+
+    fn synthetic_vectors(hash: Option<&str>) -> Vec<EmbeddedChunk> {
+        vec![
+            EmbeddedChunk {
+                chunk_id: "d1-chunk-1".into(),
+                vector: vec![1.0, 0.0],
+                card_hash: hash.map(String::from),
+            },
+            EmbeddedChunk {
+                chunk_id: "d1-chunk-2".into(),
+                vector: vec![0.0, 1.0],
+                card_hash: hash.map(String::from),
+            },
+        ]
+    }
+
+    #[test]
+    fn segment_cards_only_trust_hash_matching_cards() {
+        // 索引只采用 hash 与当前输入一致的卡片：改名 / 失败状态的旧卡一律不算数；
+        // 停用相邻分段不改变位置语境（邻块标题按 seq 物理顺序取）
+        let conn = test_db();
+        write_sample(&conn);
+        let hash = seed_card(&conn, "d1", 0, CARD, false);
+        let states = load_segment_cards(&conn, Some(&["d1".to_string()])).unwrap();
+        let segments = &states["d1"];
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0].current_card(), Some(CARD));
+        assert_eq!(segments[0].current_hash, hash);
+        assert_eq!(segments[1].current_card(), None, "未生成分段无卡");
+
+        conn.execute("UPDATE doc_nodes SET name = '改名.md' WHERE id = 'd1'", params![]).unwrap();
+        let states = load_segment_cards(&conn, None).unwrap();
+        let segment = &states["d1"][0];
+        assert_eq!(segment.current_card(), None, "改名后的旧卡不得被索引采用");
+        assert_eq!(segment.doc_name, "改名.md");
+        assert_ne!(segment.current_hash, hash, "文档名是指纹输入");
+
+        conn.execute("UPDATE doc_nodes SET name = '样本.md' WHERE id = 'd1'", params![]).unwrap();
+        assert_eq!(load_segment_cards(&conn, None).unwrap()["d1"][0].current_card(), Some(CARD));
+
+        conn.execute("UPDATE doc_segments SET context_status = 2 WHERE id = 'd1-seg-1'", params![]).unwrap();
+        assert_eq!(
+            load_segment_cards(&conn, None).unwrap()["d1"][0].current_card(),
+            None,
+            "失败状态即便文本与指纹都在也不采用"
+        );
+        conn.execute("UPDATE doc_segments SET context_status = 1 WHERE id = 'd1-seg-1'", params![]).unwrap();
+
+        conn.execute("UPDATE doc_segments SET enabled = 0 WHERE id = 'd1-seg-2'", params![]).unwrap();
+        let states = load_segment_cards(&conn, Some(&["d1".to_string()])).unwrap();
+        assert_eq!(states["d1"][0].current_card(), Some(CARD), "停用邻段不得使卡片失效");
+        assert!(!states["d1"][1].enabled);
+        assert!(load_segment_cards(&conn, Some(&[] as &[String])).unwrap().is_empty());
+    }
+
+    #[test]
+    fn load_embed_context_ignores_stale_card_after_rename() {
+        // 「改名后从 embed 步骤重跑会带上旧名卡片」的隐患：嵌入上下文只给 hash 一致的卡
+        let conn = test_db();
+        set_context_config(&conn, context_config("on"));
+        write_sample(&conn);
+        let hash = seed_card(&conn, "d1", 0, CARD, false);
+        let context = load_embed_context(&conn, "d1").unwrap();
+        assert_eq!(context.doc_name, "样本.md");
+        assert_eq!(
+            context.cards.get(&1).map(|(hash, text)| (hash.as_str(), text.as_str())),
+            Some((hash.as_str(), CARD))
+        );
+
+        conn.execute("UPDATE doc_nodes SET name = '改名.md' WHERE id = 'd1'", params![]).unwrap();
+        let context = load_embed_context(&conn, "d1").unwrap();
+        assert!(context.cards.is_empty(), "改名后旧名卡片不得进入嵌入文本");
+        assert_eq!(context.doc_name, "改名.md");
+
+        conn.execute("UPDATE doc_nodes SET name = '样本.md' WHERE id = 'd1'", params![]).unwrap();
+        set_context_config(&conn, context_config("shadow"));
+        assert!(load_embed_context(&conn, "d1").unwrap().cards.is_empty(), "shadow 不参与嵌入");
+    }
+
+    #[test]
+    fn write_doc_segments_records_fts_card_hash_for_carried_cards() {
+        let conn = test_db();
+        insert_doc_row(&conn, "d1");
+        set_context_config(&conn, context_config("on"));
+        let fts_dir = temp_dir("fts-hash");
+        let vectors_dir = temp_dir("fts-hash-vecs");
+        let mut fts = FtsIndex::open(&fts_dir).expect("打开 FTS");
+        let mut vectors = VectorStore::new(vectors_dir.clone());
+        write_doc_segments(&conn, &mut fts, &mut vectors, "d1", &sample_doc()).expect("首轮落库");
+        let hash = seed_card(&conn, "d1", 0, CARD, true);
+
+        // 重处理：指纹未变继承卡片，FTS 条目带卡 → 记录 fts_card_hash；新行不脏、无向量 hash
+        write_doc_segments(&conn, &mut fts, &mut vectors, "d1", &sample_doc()).expect("重复落库");
+        assert_eq!(
+            column_text(&conn, "SELECT fts_card_hash FROM doc_segments WHERE id = ?1", "d1-seg-1")
+                .as_deref(),
+            Some(hash.as_str())
+        );
+        assert_eq!(
+            column_text(&conn, "SELECT fts_card_hash FROM doc_segments WHERE id = ?1", "d1-seg-2"),
+            None,
+            "无卡分段不记录"
+        );
+        assert_eq!(column_i64(&conn, "SELECT index_dirty FROM doc_segments WHERE id = ?1", "d1-seg-1"), 0);
+        assert_eq!(
+            column_text(&conn, "SELECT embed_card_hash FROM doc_chunks WHERE id = ?1", "d1-chunk-1"),
+            None
+        );
+
+        // shadow：卡片仍继承落库，但不进 FTS → fts_card_hash 为空
+        set_context_config(&conn, context_config("shadow"));
+        write_doc_segments(&conn, &mut fts, &mut vectors, "d1", &sample_doc()).expect("shadow 落库");
+        assert_eq!(
+            column_text(&conn, "SELECT fts_card_hash FROM doc_segments WHERE id = ?1", "d1-seg-1"),
+            None
+        );
+        assert_eq!(
+            column_i64(&conn, "SELECT context_status FROM doc_segments WHERE id = ?1", "d1-seg-1"),
+            1,
+            "shadow 仍继承卡片"
+        );
+
+        let _ = std::fs::remove_dir_all(&fts_dir);
+        let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+
+    #[test]
+    fn finish_doc_records_embed_card_hash() {
+        let conn = test_db();
+        let (dir, fts_dir) = write_sample(&conn);
+        let vectors_dir = temp_dir("embed-hash");
+        let mut vectors = VectorStore::new(vectors_dir.clone());
+        let job = DocJob {
+            doc_id: "d1".into(),
+            kind: ingest::DocKind::Md,
+            source_path: std::path::PathBuf::from("x.md"),
+            copy_path: std::path::PathBuf::from("x.md"),
+            store_copy: false,
+            parent_max: 1024,
+            child_max: 256,
+            embedding: None,
+        };
+        let embedded = DocEmbeddings {
+            model_id: "emb-1".into(),
+            chunks: vec![
+                EmbeddedChunk {
+                    chunk_id: "d1-chunk-1".into(),
+                    vector: vec![1.0, 0.0],
+                    card_hash: Some("card-a".into()),
+                },
+                EmbeddedChunk {
+                    chunk_id: "d1-chunk-2".into(),
+                    vector: vec![0.0, 1.0],
+                    card_hash: None,
+                },
+            ],
+        };
+        finish_doc(&conn, &mut vectors, &job, Some(&embedded), true, Some(3)).expect("收尾");
+        assert_eq!(
+            column_text(&conn, "SELECT embed_card_hash FROM doc_chunks WHERE id = ?1", "d1-chunk-1"),
+            Some("card-a".into())
+        );
+        assert_eq!(
+            column_text(&conn, "SELECT embed_card_hash FROM doc_chunks WHERE id = ?1", "d1-chunk-2"),
+            None
+        );
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM doc_vectors WHERE model_id = 'emb-1'", params![], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&fts_dir);
+        let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+
+    #[test]
+    fn reconcile_after_card_ready_updates_fts_and_clears_dirty() {
+        // 卡片生成 → 置脏 → 补齐：无 embedding 模型的文档只补 FTS，卡片独有词可检索
+        let conn = test_db();
+        insert_doc_row(&conn, "d1");
+        set_context_config(&conn, context_config("on"));
+        let fts_dir = temp_dir("reconcile-fts");
+        let vectors_dir = temp_dir("reconcile-vecs");
+        let mut fts = FtsIndex::open(&fts_dir).expect("打开 FTS");
+        let mut vectors = VectorStore::new(vectors_dir.clone());
+        write_doc_segments(&conn, &mut fts, &mut vectors, "d1", &sample_doc()).expect("落库");
+        let allow = enabled_chunk_ids_of(&conn, "d1");
+        assert!(
+            fts.search(CARD_ONLY_TERM, &allow, 5).unwrap().is_empty(),
+            "卡片生成前索引里没有卡片独有词"
+        );
+
+        let hash = seed_card(&conn, "d1", 0, CARD, true);
+        let plan = reconcile_plan(&conn, &HashSet::new(), 20).unwrap();
+        assert_eq!(plan.fts_docs.len(), 2, "分段 1 的两个启用子切片都要重写");
+        assert!(plan.fts_docs.iter().all(|doc| doc.context == CARD));
+        assert_eq!(plan.fts_segments, vec![("d1-seg-1".to_string(), Some(hash.clone()))]);
+        assert!(plan.embed_groups.is_empty(), "文档未绑定 embedding 模型：只补 FTS");
+
+        reconcile_apply_fts(&conn, &mut fts, &plan).unwrap();
+        let hits = fts.search(CARD_ONLY_TERM, &allow, 5).unwrap();
+        assert_eq!(hits.len(), 2, "补齐后卡片独有词经 context 字段召回两个子切片：{hits:?}");
+        assert_eq!(
+            column_text(&conn, "SELECT fts_card_hash FROM doc_segments WHERE id = ?1", "d1-seg-1"),
+            Some(hash)
+        );
+        reconcile_apply_vectors(&conn, &mut vectors, &plan, &[]).unwrap();
+        assert_eq!(column_i64(&conn, "SELECT index_dirty FROM doc_segments WHERE id = ?1", "d1-seg-1"), 0);
+        assert!(reconcile_plan(&conn, &HashSet::new(), 20).unwrap().is_empty(), "已对齐不再产生计划");
+
+        let _ = std::fs::remove_dir_all(&fts_dir);
+        let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+
+    #[test]
+    fn reconcile_reembeds_and_keeps_dirty_on_embedding_failure() {
+        // 配了 embedding 模型：补齐要重嵌；向量化失败保持脏并在下一轮重试
+        let conn = test_db();
+        insert_doc_row(&conn, "d1");
+        bind_embedding_model(&conn, "d1");
+        set_context_config(&conn, context_config("on"));
+        let fts_dir = temp_dir("reembed-fts");
+        let vectors_dir = temp_dir("reembed-vecs");
+        let mut fts = FtsIndex::open(&fts_dir).expect("打开 FTS");
+        let mut vectors = VectorStore::new(vectors_dir.clone());
+        write_doc_segments(&conn, &mut fts, &mut vectors, "d1", &sample_doc()).expect("落库");
+
+        let hash = seed_card(&conn, "d1", 0, CARD, true);
+        let plan = reconcile_plan(&conn, &HashSet::new(), 20).unwrap();
+        assert_eq!(plan.embed_groups.len(), 1);
+        let group = &plan.embed_groups[0];
+        assert_eq!(group.model_id, "emb-1");
+        assert_eq!(group.items.len(), 2, "分段 1 两个子切片都要重嵌");
+        assert!(group.items.iter().all(|item| item.card_hash.as_deref() == Some(hash.as_str())));
+        assert!(
+            group.items[0].text.starts_with("样本.md\n安装\n"),
+            "嵌入文本 = 文档名 + 标题 + 卡片 + 正文：{}",
+            group.items[0].text
+        );
+        assert!(group.items[0].text.contains(CARD));
+
+        reconcile_apply_fts(&conn, &mut fts, &plan).unwrap();
+        // 向量化失败（无结果）：hash 不回写、保持脏；FTS 已对齐不回退
+        reconcile_apply_vectors(&conn, &mut vectors, &plan, &[]).unwrap();
+        assert_eq!(
+            column_text(&conn, "SELECT embed_card_hash FROM doc_chunks WHERE id = ?1", "d1-chunk-1"),
+            None
+        );
+        assert_eq!(
+            column_i64(&conn, "SELECT index_dirty FROM doc_segments WHERE id = ?1", "d1-seg-1"),
+            1,
+            "embedding 失败保持脏"
+        );
+        assert_eq!(
+            column_text(&conn, "SELECT fts_card_hash FROM doc_segments WHERE id = ?1", "d1-seg-1"),
+            Some(hash.clone())
+        );
+
+        // 下一轮：FTS 无差异，只剩重嵌
+        let plan = reconcile_plan(&conn, &HashSet::new(), 20).unwrap();
+        assert!(plan.fts_docs.is_empty() && plan.fts_segments.is_empty());
+        assert_eq!(plan.embed_groups[0].items.len(), 2);
+
+        // 恢复：向量落库 → 回写 hash、清脏
+        reconcile_apply_vectors(&conn, &mut vectors, &plan, &[("emb-1".to_string(), synthetic_vectors(Some(&hash)))])
+            .unwrap();
+        assert_eq!(
+            column_text(&conn, "SELECT embed_card_hash FROM doc_chunks WHERE id = ?1", "d1-chunk-1"),
+            Some(hash)
+        );
+        assert_eq!(column_i64(&conn, "SELECT index_dirty FROM doc_segments WHERE id = ?1", "d1-seg-1"), 0);
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM doc_vectors WHERE model_id = 'emb-1'", params![], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 2);
+        assert!(reconcile_plan(&conn, &HashSet::new(), 20).unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&fts_dir);
+        let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+
+    #[test]
+    fn config_change_marks_dirty_and_reconcile_follows_mode() {
+        // shadow↔on 切换：置脏范围 = 已有卡片的分段（→on）/ 索引里带卡片的分段（→off·shadow），
+        // 补齐后 FTS 与向量口径随之切换
+        let conn = test_db();
+        insert_doc_row(&conn, "d1");
+        bind_embedding_model(&conn, "d1");
+        set_context_config(&conn, context_config("shadow"));
+        let fts_dir = temp_dir("mode-fts");
+        let vectors_dir = temp_dir("mode-vecs");
+        let mut fts = FtsIndex::open(&fts_dir).expect("打开 FTS");
+        let mut vectors = VectorStore::new(vectors_dir.clone());
+        write_doc_segments(&conn, &mut fts, &mut vectors, "d1", &sample_doc()).expect("落库");
+        let allow = enabled_chunk_ids_of(&conn, "d1");
+        let hash = seed_card(&conn, "d1", 0, CARD, false);
+        let shadow = crate::context::ContextualConfig { enabled: true, mode: "shadow".into(), ..Default::default() };
+        let on = crate::context::ContextualConfig { enabled: true, mode: "on".into(), ..Default::default() };
+        let dirty = |id: &str| column_i64(&conn, "SELECT index_dirty FROM doc_segments WHERE id = ?1", id);
+
+        // 索引口径相关的子开关没变（shadow 下只改批量）→ 不动索引
+        crate::context::mark_dirty_for_config_change(&conn, &shadow, &crate::context::ContextualConfig { batch_size: 8, ..shadow.clone() }).unwrap();
+        assert_eq!(dirty("d1-seg-1"), 0);
+
+        // shadow → on：只有已有卡片的分段置脏
+        set_context_config(&conn, context_config("on"));
+        crate::context::mark_dirty_for_config_change(&conn, &shadow, &on).unwrap();
+        assert_eq!(dirty("d1-seg-1"), 1);
+        assert_eq!(dirty("d1-seg-2"), 0, "无卡分段不置脏");
+        let plan = reconcile_plan(&conn, &HashSet::new(), 20).unwrap();
+        assert!(plan.fts_docs.iter().all(|doc| doc.context == CARD));
+        assert!(plan.embed_groups[0].items.iter().all(|item| item.card_hash.as_deref() == Some(hash.as_str())));
+        reconcile_apply_fts(&conn, &mut fts, &plan).unwrap();
+        reconcile_apply_vectors(&conn, &mut vectors, &plan, &[("emb-1".to_string(), synthetic_vectors(Some(&hash)))])
+            .unwrap();
+        assert_eq!(fts.search(CARD_ONLY_TERM, &allow, 5).unwrap().len(), 2, "切 on 后卡片进入索引");
+        assert_eq!(dirty("d1-seg-1"), 0);
+
+        // on → shadow：索引里带卡片的分段置脏，补齐后卡片退出索引、向量回到旧口径
+        set_context_config(&conn, context_config("shadow"));
+        crate::context::mark_dirty_for_config_change(&conn, &on, &shadow).unwrap();
+        assert_eq!(dirty("d1-seg-1"), 1);
+        let plan = reconcile_plan(&conn, &HashSet::new(), 20).unwrap();
+        assert_eq!(plan.fts_docs.len(), 2);
+        assert!(plan.fts_docs.iter().all(|doc| doc.context.is_empty()), "退出索引：context 为空");
+        let items = &plan.embed_groups[0].items;
+        assert!(items.iter().all(|item| item.card_hash.is_none()));
+        assert_eq!(items[0].text, "安装\n下载后解压", "重嵌为旧口径「标题 + 正文」");
+        reconcile_apply_fts(&conn, &mut fts, &plan).unwrap();
+        assert!(fts.search(CARD_ONLY_TERM, &allow, 5).unwrap().is_empty(), "回滚后卡片独有词不再命中");
+        assert_eq!(column_text(&conn, "SELECT fts_card_hash FROM doc_segments WHERE id = ?1", "d1-seg-1"), None);
+        reconcile_apply_vectors(&conn, &mut vectors, &plan, &[("emb-1".to_string(), synthetic_vectors(None))])
+            .unwrap();
+        assert_eq!(column_text(&conn, "SELECT embed_card_hash FROM doc_chunks WHERE id = ?1", "d1-chunk-1"), None);
+        assert_eq!(dirty("d1-seg-1"), 0);
+
+        let _ = std::fs::remove_dir_all(&fts_dir);
+        let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+
+    #[test]
+    fn reconcile_plan_skips_busy_docs_and_caps_docs_per_round() {
+        let conn = test_db();
+        insert_doc_row(&conn, "d1");
+        insert_doc_row(&conn, "d2");
+        set_context_config(&conn, context_config("on"));
+        let fts_dir = temp_dir("plan-fts");
+        let vectors_dir = temp_dir("plan-vecs");
+        let mut fts = FtsIndex::open(&fts_dir).expect("打开 FTS");
+        let mut vectors = VectorStore::new(vectors_dir.clone());
+        write_doc_segments(&conn, &mut fts, &mut vectors, "d1", &sample_doc()).expect("落库");
+        write_doc_segments(&conn, &mut fts, &mut vectors, "d2", &sample_doc()).expect("落库");
+        seed_card(&conn, "d1", 0, CARD, true);
+        seed_card(&conn, "d2", 0, CARD, true);
+
+        // 仍在生成队列的文档不补齐（等卡片生成完一次性对齐）
+        let busy: HashSet<String> = ["d1".to_string()].into();
+        let plan = reconcile_plan(&conn, &busy, 20).unwrap();
+        assert_eq!(plan.segments.len(), 1);
+        assert!(plan.segments.iter().all(|segment| segment.id == "d2-seg-1"));
+        // 每轮文档数上限
+        let plan = reconcile_plan(&conn, &HashSet::new(), 1).unwrap();
+        assert_eq!(plan.segments.len(), 1);
+        // 非缺口
+        assert!(reconcile_plan(&conn, &HashSet::new(), 0).unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&fts_dir);
+        let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+
+    #[tokio::test]
+    async fn embed_texts_batched_stops_at_first_failed_batch() {
+        use crate::net::tests::{MockServer, mock_provider};
+        let embedding_response = |vectors: &[&[f32]]| {
+            let data: Vec<Value> = vectors
+                .iter()
+                .enumerate()
+                .map(|(index, vector)| json!({ "index": index, "embedding": vector }))
+                .collect();
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{}",
+                json!({ "data": data })
+            )
+        };
+        let items: Vec<EmbedItem> = (1..=4)
+            .map(|index| EmbedItem {
+                chunk_id: format!("c{index}"),
+                text: format!("t{index}"),
+                card_hash: (index % 2 == 1).then(|| "card-hash".to_string()),
+            })
+            .collect();
+        let model = json!({ "modelId": "text-emb" });
+
+        // 批 1 成功、批 2 失败即停：返回已成功部分 + 错误
+        let server = MockServer::new(vec![
+            embedding_response(&[&[0.1, 0.2], &[0.3, 0.4]]),
+            "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n{}".to_string(),
+        ]);
+        let (chunks, error) =
+            embed_texts_batched(&reqwest::Client::new(), &mock_provider(&server), &model, 2, &items).await;
+        assert_eq!(server.requests.load(std::sync::atomic::Ordering::SeqCst), 2, "失败后不再请求后续批次");
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].chunk_id, "c1");
+        assert_eq!(chunks[0].vector, vec![0.1, 0.2]);
+        assert_eq!(chunks[0].card_hash.as_deref(), Some("card-hash"));
+        assert_eq!(chunks[1].chunk_id, "c2");
+        assert_eq!(chunks[1].vector, vec![0.3, 0.4]);
+        assert_eq!(chunks[1].card_hash, None);
+        assert!(error.is_some());
+
+        // 全部成功：分批请求、顺序与卡片 hash 原样带回
+        let server = MockServer::new(vec![
+            embedding_response(&[&[0.1, 0.2], &[0.3, 0.4]]),
+            embedding_response(&[&[0.5, 0.6], &[0.7, 0.8]]),
+        ]);
+        let (chunks, error) =
+            embed_texts_batched(&reqwest::Client::new(), &mock_provider(&server), &model, 2, &items).await;
+        assert!(error.is_none());
+        assert_eq!(chunks.len(), 4);
+        assert_eq!(chunks[3].chunk_id, "c4");
+        assert_eq!(chunks[3].vector, vec![0.7, 0.8]);
+        assert_eq!(server.requests.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[test]
