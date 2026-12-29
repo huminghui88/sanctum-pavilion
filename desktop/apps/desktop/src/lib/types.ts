@@ -971,7 +971,8 @@ export type DocChunk = {
   segmentId?: string | null
 }
 
-/** 知识文档处理所用的模型（模型配置 id；null 表示未设置） */
+/** 知识文档处理所用的模型与图片选项（模型配置 id；null 表示未设置）。
+ *  后端按缺字段取默认（kb.rs DocImageConfig），旧配置装载时经 kb-store 归一化补齐 */
 export type DocModelSettings = {
   /** 内容整理与清洗（可选 LLM 或 VLM） */
   llmModelId: string | null
@@ -979,6 +980,12 @@ export type DocModelSettings = {
   vlmModelId: string | null
   /** 图片文字识别（OCR） */
   ocrModelId: string | null
+  /** 图片解读开关：关闭后不抽取文档内嵌图片；不影响扫描 PDF / 纯图片整页转写（图片处理阶段 0） */
+  imageEnabled: boolean
+  /** 每文档最多抽取 / 落盘的图片数（1–200，默认 40） */
+  imageMaxPerDoc: number
+  /** 图片最小边长 px（32–1024，默认 120；小于该值视为图标跳过） */
+  imageMinSide: number
 }
 
 /* ============ 数据备份与配置审计（A-25） ============ */

@@ -4,6 +4,7 @@ import {
   DEFAULT_DOC_MODELS,
   initialChunkPolicies,
   initialRecallPolicies,
+  normalizeDocModels,
 } from "./knowledge-data"
 import type {
   ChunkPolicy,
@@ -268,12 +269,7 @@ export async function bootKb(): Promise<void> {
       ? (payload.docSegments as DocSegment[])
       : [],
     docChunks: Array.isArray(payload.docChunks) ? (payload.docChunks as DocChunk[]) : [],
-    docModels:
-      payload.docModels &&
-      typeof payload.docModels === "object" &&
-      "llmModelId" in payload.docModels
-        ? (payload.docModels as DocModelSettings)
-        : DEFAULT_DOC_MODELS,
+    docModels: normalizeDocModels(payload.docModels),
     docProcess: state.docProcess,
   }
   emit()

@@ -62,6 +62,184 @@ pub fn estimate_tokens(text: &str) -> usize {
     ((cjk as f64 * 0.6).ceil() as usize + rest.div_ceil(4)).max(1)
 }
 
+/* ============ 知识库图片占位符（kbimg:，图片处理阶段 0） ============ */
+
+/// `kbimg:` 占位符契约（阶段 0 定死，阶段 1–3 消费：占位符写入 / 切片图片块
+/// 识别 / 索引清洗 / 检索图片清单）。阶段 0 只落契约与双端单测，生产调用点
+/// 尚未接入，dead_code 属预期（与 kb_eval 同模式）；阶段 1 起接入后移除 allow。
+#[allow(dead_code)]
+pub mod kb_image {
+    /// `kbimg:` 引用允许的图片扩展名白名单（小写）。
+    /// 与 `read_image_for_vision` 的 MIME 白名单一致（svg / emf / wmf / tiff 落盘前
+    /// 必须转换；未转换的编码不进入该白名单）。
+    pub const KB_IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+
+    /// 已解析的 `kbimg:` 引用：`kbimg:<doc_id>/<image_id>`。
+    /// `image_id` 自带扩展名（即文件名），前端据此确定 Blob MIME。
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct KbImageRef {
+        pub doc_id: String,
+        pub image_id: String,
+        /// image_id 的扩展名（归一为小写，来自白名单）
+        pub ext: String,
+    }
+
+    /// id 段（doc_id / image_id）字符集：ASCII 字母数字与 `.` `_` `-`。
+    /// 拒绝空格 / 中文 / 引号 / 百分号编码 / 路径分隔符——`kbimg:` 会进正文
+    /// Markdown、FTS 清洗与 IPC 参数，必须是安全的单段标识。
+    fn kb_image_id_segment_valid(segment: &str) -> bool {
+        !segment.is_empty()
+            && segment
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+    }
+
+/// image_id → 扩展名（最后一个 `.` 之后；主干非空；白名单比对，大小写归一）。
+    /// 与落盘规则一致：转换后的 emf/wmf/tiff 已是 png，不会出现在白名单外。
+    fn kb_image_ext_of(image_id: &str) -> Option<String> {
+        let (stem, ext) = image_id.rsplit_once('.')?;
+        if stem.is_empty() {
+            return None;
+        }
+        let ext = ext.to_ascii_lowercase();
+        if KB_IMAGE_EXTS.contains(&ext.as_str()) {
+            Some(ext)
+        } else {
+            None
+        }
+    }
+
+    /// 解析 `kbimg:` 引用。规则与前端 `lib/kb-image.ts::parseKbImageToken` 共用
+    /// 同一套（双端单测各自覆盖，禁止单端放宽）：
+    /// - 前缀 `kbimg:`；恰好一段 `doc_id/image_id`，两段均非空；
+    /// - 两段字符集均为 `[A-Za-z0-9._-]`（额外的 `/` / 空格 / `%` 编码因此被拒）；
+    /// - image_id 必须带已知图片扩展名（大小写不敏感，归一为小写）。
+    pub fn parse_kb_image_ref(src: &str) -> Option<KbImageRef> {
+        let rest = src.strip_prefix("kbimg:")?;
+        let (doc_id, image_id) = rest.split_once('/')?;
+        if !kb_image_id_segment_valid(doc_id) || !kb_image_id_segment_valid(image_id) {
+            return None;
+        }
+        let ext = kb_image_ext_of(image_id)?;
+        Some(KbImageRef {
+            doc_id: doc_id.to_string(),
+            image_id: image_id.to_string(),
+            ext,
+        })
+    }
+
+    /// 构建 `kbimg:` 引用文本（占位符生成用）。输入经与解析同一套校验，
+    /// 防止把脏 id 写进正文；非法输入返回 None。
+    pub fn build_kb_image_ref(doc_id: &str, image_id: &str) -> Option<String> {
+        let text = format!("kbimg:{doc_id}/{image_id}");
+        parse_kb_image_ref(&text)?;
+        Some(text)
+    }
+
+    /// 行内图片语法 `![alt](url)` 的命中：(全匹配起止字节, alt, ref)。
+    fn find_kb_image_spans(content: &str) -> Vec<(usize, usize, String, KbImageRef)> {
+        let bytes = content.as_bytes();
+        let mut spans = Vec::new();
+        let mut cursor = 0usize;
+        while cursor + 1 < bytes.len() {
+            if bytes[cursor] != b'!' || bytes[cursor + 1] != b'[' {
+                cursor += 1;
+                continue;
+            }
+            let alt_start = cursor + 2;
+            let Some(offset) = content.get(alt_start..).and_then(|slice| slice.find(']')) else {
+                break;
+            };
+            let alt_end = alt_start + offset;
+            if bytes.get(alt_end + 1) != Some(&b'(') {
+                cursor += 1;
+                continue;
+            }
+            let url_start = alt_end + 2;
+            let Some(offset) = content.get(url_start..).and_then(|slice| slice.find(')')) else {
+                break;
+            };
+            let url_end = url_start + offset;
+            if let Some(reference) = parse_kb_image_ref(&content[url_start..url_end]) {
+                spans.push((
+                    cursor,
+                    url_end + 1,
+                    content[alt_start..alt_end].to_string(),
+                    reference,
+                ));
+                cursor = url_end + 1;
+            } else {
+                // 非 kbimg / 非法引用：从 `!` 后继续（嵌套与连续语法都能接着扫）
+                cursor += 1;
+            }
+        }
+        spans
+    }
+
+    /// 从 Markdown 内容提取全部 `kbimg:` 引用：按出现顺序、同 (doc_id, image_id)
+    /// 去重。供检索图片清单回查（阶段 3）与证据卡旧消息回退（阶段 4）复用。
+    pub fn extract_kb_image_refs(content: &str) -> Vec<KbImageRef> {
+        let mut refs = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (_, _, _, reference) in find_kb_image_spans(content) {
+            let key = (reference.doc_id.clone(), reference.image_id.clone());
+            if seen.insert(key) {
+                refs.push(reference);
+            }
+        }
+        refs
+    }
+
+    /// 索引清洗：`![alt](kbimg:doc/img)` → `alt`。只用于 FTS / 向量 / 上下文卡 /
+    /// 重排 / haystack 等检索侧文本（阶段 3 接入调用点），不改 doc_segments /
+    /// doc_chunks 的原始 Markdown——占位符是前端渲染与证据卡的事实源。
+    /// 非 kbimg 的图片语法（远程 / 非法引用）原样保留。
+    pub fn clean_image_refs(text: &str) -> String {
+        let spans = find_kb_image_spans(text);
+        if spans.is_empty() {
+            return text.to_string();
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut cursor = 0usize;
+        for (start, end, alt, _) in spans {
+            out.push_str(&text[cursor..start]);
+            out.push_str(&alt);
+            cursor = end;
+        }
+        out.push_str(&text[cursor..]);
+        out
+    }
+
+    /// 占位符 alt 构造：`图 {seq}` + 可选 ` · 第 {page} 页` + 可选说明；
+    /// 清洗 `]` `(` `)` 与换行（防止破坏 Markdown 链接词法与切片分段），
+    /// 总长 ≤ 40 字。阶段 1 写占位符、阶段 3 取切片标题兜底时共用同一口径。
+    pub fn kb_image_alt(seq: usize, page_no: Option<usize>, caption: &str) -> String {
+        let sanitize = |text: &str| {
+            text.chars()
+                .map(|ch| match ch {
+                    ']' | '(' | ')' | '\n' | '\r' => ' ',
+                    _ => ch,
+                })
+                .collect::<String>()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let mut alt = format!("图 {seq}");
+        if let Some(page) = page_no {
+            alt.push_str(&format!(" · 第 {page} 页"));
+        }
+        let caption = sanitize(caption);
+        if !caption.is_empty() {
+            alt.push_str(&format!(" · {caption}"));
+        }
+        if alt.chars().count() > 40 {
+            alt = alt.chars().take(40).collect::<String>();
+        }
+        alt.trim_end().to_string()
+    }
+}
+
 /* ============ 正文提取 ============ */
 
 /// 从文件提取 Markdown 风格正文
@@ -866,7 +1044,91 @@ pub fn all_pages_failed(pages: &[(usize, Result<String, String>)]) -> Option<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::kb_image::*;
     use crate::doc::pdf::{PdfDocument, PdfOutlineEntry, PdfPage};
+
+    /// 图片处理阶段 0：`kbimg:` 引用解析。验收口径：合法解析、非法拒绝
+    /// （与前端 lib/kb-image.ts::parseKbImageToken 同一套规则）。
+    #[test]
+    fn kb_image_ref_parse_accepts_and_rejects() {
+        // 合法：两段 id + 白名单扩展名（大小写归一）
+        let parsed = parse_kb_image_ref("kbimg:doc-1730000000000-1/img-3f2a1c9e8b7d4a10.png")
+            .expect("合法引用应解析成功");
+        assert_eq!(parsed.doc_id, "doc-1730000000000-1");
+        assert_eq!(parsed.image_id, "img-3f2a1c9e8b7d4a10.png");
+        assert_eq!(parsed.ext, "png");
+        assert_eq!(parse_kb_image_ref("kbimg:d1/i2.JPEG").unwrap().ext, "jpeg");
+        // 拒绝：无前缀 / 前缀拼写不符
+        assert!(parse_kb_image_ref("kbimg-doc-1/img-1.png").is_none());
+        assert!(parse_kb_image_ref("KBIMG:doc-1/img-1.png").is_none());
+        assert!(parse_kb_image_ref("https://example.com/a.png").is_none());
+        // 拒绝：缺 / 多斜杠、空段
+        assert!(parse_kb_image_ref("kbimg:doc-1").is_none());
+        assert!(parse_kb_image_ref("kbimg:doc-1/").is_none());
+        assert!(parse_kb_image_ref("kbimg:/img-1.png").is_none());
+        assert!(parse_kb_image_ref("kbimg:doc-1//img-1.png").is_none());
+        assert!(parse_kb_image_ref("kbimg:doc-1/sub/img-1.png").is_none());
+        // 拒绝：百分号编码 / 空格 / 中文 / 引号（字符集外）
+        assert!(parse_kb_image_ref("kbimg:doc-1/img%2F1.png").is_none());
+        assert!(parse_kb_image_ref("kbimg:doc-1/img 1.png").is_none());
+        assert!(parse_kb_image_ref("kbimg:doc-1/图片.png").is_none());
+        assert!(parse_kb_image_ref("kbimg:doc-1/\"img.png\"").is_none());
+        // 拒绝：未知扩展名 / 无扩展名 / 裸点
+        assert!(parse_kb_image_ref("kbimg:doc-1/img-1.txt").is_none());
+        assert!(parse_kb_image_ref("kbimg:doc-1/img-1.svg").is_none());
+        assert!(parse_kb_image_ref("kbimg:doc-1/img-1").is_none());
+        assert!(parse_kb_image_ref("kbimg:doc-1/.png").is_none());
+        // 构建：合法往返、脏输入拒绝
+        assert_eq!(
+            build_kb_image_ref("doc-1", "img-abc.png").as_deref(),
+            Some("kbimg:doc-1/img-abc.png")
+        );
+        assert!(build_kb_image_ref("doc-1", "../secret.png").is_none());
+        assert!(build_kb_image_ref("do c", "img-abc.png").is_none());
+    }
+
+    /// 图片处理阶段 0：内容提取与索引清洗。验收口径：提取按序去重、
+    /// 清洗只替换 kbimg: 引用且保留 alt，非 kbimg 图片原样保留。
+    #[test]
+    fn kb_image_extract_and_clean_refs() {
+        let content = "前文\n\n\
+            ![图 1 · 第 3 页 · 销售趋势](kbimg:doc-1/img-a.png)\n\n\
+            正文段落引用 [链接](https://example.com)。\n\n\
+            ![远程图](https://example.com/pic.jpg)\n\n\
+            ![图 2](kbimg:doc-1/img-b.jpg)\n\n\
+            ![重复](kbimg:doc-1/img-a.png)\n\n\
+            ![非法](kbimg:doc-1/../evil.png)\n";
+        // 提取：按序、去重、非法与远程不收
+        let refs = extract_kb_image_refs(content);
+        assert_eq!(refs.len(), 2, "只收合法 kbimg: 引用：{refs:?}");
+        assert_eq!(refs[0].image_id, "img-a.png");
+        assert_eq!(refs[1].image_id, "img-b.jpg");
+        // 清洗：kbimg: 原文 → alt；远程 / 链接原样保留；非法 kbimg:（解析不出
+        // 合法 ref）按「不可处理的图片保留原样」原则不动，也不会被再提取
+        let cleaned = clean_image_refs(content);
+        assert!(cleaned.contains("图 1 · 第 3 页 · 销售趋势"), "{cleaned}");
+        assert!(cleaned.contains("图 2"), "{cleaned}");
+        assert!(extract_kb_image_refs(&cleaned).is_empty(), "合法引用应清洗干净：{cleaned}");
+        assert!(cleaned.contains("![远程图](https://example.com/pic.jpg)"), "{cleaned}");
+        assert!(cleaned.contains("![非法](kbimg:doc-1/../evil.png)"), "{cleaned}");
+        assert!(cleaned.contains("[链接](https://example.com)"), "{cleaned}");
+        // 无引用内容原样返回（零拷贝等价）
+        assert_eq!(clean_image_refs("纯文本 ![x](https://a/b.png) 原样"), "纯文本 ![x](https://a/b.png) 原样");
+    }
+
+    /// 图片处理阶段 0：占位符 alt 构造。验收口径：清洗 ] ( ) 与换行、总长 ≤ 40。
+    #[test]
+    fn kb_image_alt_sanitizes_and_clamps() {
+        assert_eq!(kb_image_alt(1, None, ""), "图 1");
+        assert_eq!(kb_image_alt(2, Some(3), ""), "图 2 · 第 3 页");
+        assert_eq!(kb_image_alt(3, Some(4), "销售趋势"), "图 3 · 第 4 页 · 销售趋势");
+        // 清洗破坏 Markdown 词法的字符与换行
+        assert_eq!(kb_image_alt(4, None, "a]b(c)d\ne\r\nf"), "图 4 · a b c d e f");
+        // 超长截断到 40 字
+        let long = "长".repeat(60);
+        let alt = kb_image_alt(5, None, &long);
+        assert_eq!(alt.chars().count(), 40);
+    }
 
     #[test]
     fn pick_page_image_requires_dct_and_min_side() {

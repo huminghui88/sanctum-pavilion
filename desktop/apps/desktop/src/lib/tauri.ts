@@ -762,6 +762,12 @@ export function docPreviewRaw(docId: string): Promise<ArrayBuffer> {
   return invoke<ArrayBuffer>("doc_preview_raw", { docId })
 }
 
+/** 知识库文档内嵌图片原始字节（渲染正文 / 证据卡里的 `kbimg:` 占位符；
+ *  后端按 doc_images 行解析路径并做越界校验，前端按 imageId 扩展名转 blob） */
+export function docImageRaw(docId: string, imageId: string): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("doc_image_raw", { docId, imageId })
+}
+
 /** HTML 预览发布（A-14）：把待预览 HTML 放进后端进程内存储，返回协议路径 token。
  *  预览 iframe 用 `convertFileSrc(token, "preview")` 指向独立来源（自有 CSP），
  *  不再用 srcDoc——srcDoc 会继承主文档 CSP，内联脚本会被 script-src 'self' 拦掉。 */

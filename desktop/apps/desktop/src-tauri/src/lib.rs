@@ -370,6 +370,7 @@ pub fn run() {
             commands::session_fork,
             commands::doc_preview_doc,
             commands::doc_preview_raw,
+            commands::doc_image_raw,
             commands::mcp_sync_tools,
             commands::skill_delete,
             shell::close_behavior_state,

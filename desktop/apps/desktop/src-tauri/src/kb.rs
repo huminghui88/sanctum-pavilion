@@ -2893,6 +2893,67 @@ pub fn extract_doc_text(job: &DocJob) -> Result<String, String> {
 
 /* ============ 视觉转写（A-02） ============ */
 
+/// 文档图片处理配置（kv `fangcun-doc-models` 的扩展字段，图片处理阶段 0）。
+/// 与 llmModelId / vlmModelId / ocrModelId 同存一个 JSON：后端按缺字段取默认、
+/// 字段类型不符取默认、越界 clamp；前端 DocModelSettings / DEFAULT_DOC_MODELS
+/// 同步维护同一组默认值。阶段 1 抽取编排接入调用点后移除 allow。
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocImageConfig {
+    /// 图片解读开关：关闭后不抽取文档内嵌图片；不影响扫描 PDF / 纯图片整页转写
+    pub image_enabled: bool,
+    /// 每文档最多抽取 / 落盘的图片数（clamp 1..=200；超出不抽取）
+    pub image_max_per_doc: i64,
+    /// 图片最小边长 px（clamp 32..=1024；小于该值的视为图标 / 印章跳过）
+    pub image_min_side: i64,
+}
+
+impl Default for DocImageConfig {
+    fn default() -> Self {
+        Self {
+            image_enabled: true,
+            image_max_per_doc: 40,
+            image_min_side: 120,
+        }
+    }
+}
+
+#[allow(dead_code)]
+impl DocImageConfig {
+    /// 从 kv 读取（缺键 / JSON 损坏 → 全默认；缺字段 / 类型不符 → 该字段默认；
+    /// 数值越界 → clamp 到合法区间）
+    pub fn load(conn: &Connection) -> AppResult<Self> {
+        let raw = crate::db::kv_get(conn, "fangcun-doc-models")?;
+        Ok(Self::parse(raw.as_deref()))
+    }
+
+    /// 纯解析（可单测）：raw 为 kv 里的 JSON 文本（可能缺失 / 损坏 / 含旧字段）
+    pub fn parse(raw: Option<&str>) -> Self {
+        let value = raw.and_then(|text| serde_json::from_str::<Value>(text).ok());
+        let field_bool = |key: &str, default: bool| -> bool {
+            value
+                .as_ref()
+                .and_then(|v| v.get(key))
+                .and_then(Value::as_bool)
+                .unwrap_or(default)
+        };
+        let field_i64 = |key: &str, default: i64, min: i64, max: i64| -> i64 {
+            value
+                .as_ref()
+                .and_then(|v| v.get(key))
+                .and_then(Value::as_i64)
+                .unwrap_or(default)
+                .clamp(min, max)
+        };
+        let default = Self::default();
+        Self {
+            image_enabled: field_bool("imageEnabled", default.image_enabled),
+            image_max_per_doc: field_i64("imageMaxPerDoc", default.image_max_per_doc, 1, 200),
+            image_min_side: field_i64("imageMinSide", default.image_min_side, 32, 1024),
+        }
+    }
+}
+
 /// 已解析出的视觉模型（provider + model 原文 Value，供 net::vision_transcribe）
 #[derive(Debug, Clone)]
 pub struct VisionPlan {
@@ -6439,5 +6500,59 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&fts_dir);
         let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+}
+
+#[cfg(test)]
+/// 图片处理阶段 0：DocImageConfig 解析。验收口径：缺字段取默认；
+/// imageMaxPerDoc clamp 1–200；imageMinSide clamp 32–1024；类型不符取默认。
+mod doc_image_config_tests {
+    use super::*;
+
+    #[test]
+    fn doc_image_config_defaults_and_clamps() {
+        // 缺键 / 损坏 JSON / 空对象 → 全默认
+        assert_eq!(DocImageConfig::parse(None), DocImageConfig::default());
+        assert_eq!(DocImageConfig::parse(Some("not-json{")), DocImageConfig::default());
+        assert_eq!(DocImageConfig::parse(Some("{}")), DocImageConfig::default());
+        // 只带旧字段（阶段 0 前的存量配置）→ 新字段取默认
+        assert_eq!(
+            DocImageConfig::parse(Some(r#"{"llmModelId":"m-1","vlmModelId":null}"#)),
+            DocImageConfig::default()
+        );
+        // 合法值原样保留
+        assert_eq!(
+            DocImageConfig::parse(Some(
+                r#"{"imageEnabled":false,"imageMaxPerDoc":80,"imageMinSide":300}"#
+            )),
+            DocImageConfig {
+                image_enabled: false,
+                image_max_per_doc: 80,
+                image_min_side: 300,
+            }
+        );
+        // 越界 clamp：imageMaxPerDoc 1–200、imageMinSide 32–1024（区间端点合法）
+        let clamped = |raw: &str| DocImageConfig::parse(Some(raw));
+        assert_eq!(clamped(r#"{"imageMaxPerDoc":0}"#).image_max_per_doc, 1);
+        assert_eq!(clamped(r#"{"imageMaxPerDoc":1}"#).image_max_per_doc, 1);
+        assert_eq!(clamped(r#"{"imageMaxPerDoc":200}"#).image_max_per_doc, 200);
+        assert_eq!(clamped(r#"{"imageMaxPerDoc":10000}"#).image_max_per_doc, 200);
+        assert_eq!(clamped(r#"{"imageMinSide":0}"#).image_min_side, 32);
+        assert_eq!(clamped(r#"{"imageMinSide":32}"#).image_min_side, 32);
+        assert_eq!(clamped(r#"{"imageMinSide":1024}"#).image_min_side, 1024);
+        assert_eq!(clamped(r#"{"imageMinSide":5000}"#).image_min_side, 1024);
+        // 类型不符 → 该字段取默认（不因单字段损坏放弃整段配置）
+        let mixed = clamped(r#"{"imageMaxPerDoc":"很多","imageMinSide":true}"#);
+        assert_eq!(mixed.image_max_per_doc, DocImageConfig::default().image_max_per_doc);
+        assert_eq!(mixed.image_min_side, DocImageConfig::default().image_min_side);
+        // load：与 parse 同路径，走 kv 读取
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        assert_eq!(DocImageConfig::load(&conn).unwrap(), DocImageConfig::default());
+        crate::db::kv_set(&conn, "fangcun-doc-models", Some(r#"{"imageMaxPerDoc":500}"#)).unwrap();
+        let loaded = DocImageConfig::load(&conn).unwrap();
+        assert_eq!(loaded.image_max_per_doc, 200);
+        assert!(loaded.image_enabled);
+        assert_eq!(loaded.image_min_side, 120);
     }
 }

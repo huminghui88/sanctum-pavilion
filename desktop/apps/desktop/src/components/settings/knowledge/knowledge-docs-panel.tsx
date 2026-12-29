@@ -1242,6 +1242,8 @@ function DocModelsDialog({
   const [llmModelId, setLlmModelId] = useState<string | null>(settings.llmModelId)
   const [vlmModelId, setVlmModelId] = useState<string | null>(settings.vlmModelId)
   const [ocrModelId, setOcrModelId] = useState<string | null>(settings.ocrModelId)
+  // 保存载荷展开保留图片选项字段（imageEnabled 等，阶段 0 先随配置镜像存取；
+  // 本弹窗暂不提供编辑入口，字段透传即可，避免整段回写把新字段冲掉）
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -1308,7 +1310,11 @@ function DocModelsDialog({
           <Button variant="ghost" onClick={onClose}>
             取消
           </Button>
-          <Button onClick={() => onSave({ llmModelId, vlmModelId, ocrModelId })}>保存</Button>
+          <Button
+            onClick={() => onSave({ ...settings, llmModelId, vlmModelId, ocrModelId })}
+          >
+            保存
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

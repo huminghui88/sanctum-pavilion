@@ -2,6 +2,7 @@
 //! 异步命令遵守「锁库读参数 → 无锁网络 → 锁库写结果」的阶段编排。
 
 use std::collections::{HashMap, HashSet};
+use rusqlite::OptionalExtension;
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::State;
@@ -2117,6 +2118,77 @@ pub async fn doc_preview_raw(doc_id: String) -> AppResult<tauri::ipc::Response> 
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+/// 文档图片允许的落盘 MIME（与 ingest::KB_IMAGE_EXTS 一一对应；转换后的
+/// emf/wmf/tiff 已是 png，不会出现白名单外的 MIME）
+const DOC_IMAGE_MIMES: [&str; 5] = [
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/bmp",
+];
+
+/// `doc_image_raw` 的查询与解析核心（可单测）：按 (image_id, doc_id) 主键精确
+/// 查行（image_id 自带扩展名；doc_id 必须与行一致，拒绝跨文档取图）→ 校验行内
+/// mime → 越界校验解析到绝对路径。路径解析只接受 `docs/<doc_id>/images/` 下的
+/// 文件，`..` / 绝对路径 / 符号链接逃逸 / doc_id 穿越一律拒绝。
+fn doc_image_path_under(
+    docs_root: &std::path::Path,
+    conn: &rusqlite::Connection,
+    doc_id: &str,
+    image_id: &str,
+) -> AppResult<std::path::PathBuf> {
+    let (rel_path, mime): (String, String) = conn
+        .query_row(
+            "SELECT path, mime FROM doc_images WHERE id = ?1 AND doc_id = ?2",
+            rusqlite::params![image_id, doc_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(AppError::from)?
+        .ok_or_else(|| AppError::msg("图片记录不存在或已删除，请重新处理文档"))?;
+    if !DOC_IMAGE_MIMES.contains(&mime.as_str()) {
+        return Err(AppError::msg(format!("图片记录的 MIME 异常（{mime}），请重新处理文档")));
+    }
+    let base = docs_root.join(doc_id);
+    crate::paths::resolve_under_base(docs_root, &base, &rel_path).map_err(AppError::from)
+}
+
+/// 命令壳用的路径解析（全局 docs 根）
+fn doc_image_path(
+    conn: &rusqlite::Connection,
+    doc_id: &str,
+    image_id: &str,
+) -> AppResult<std::path::PathBuf> {
+    doc_image_path_under(&crate::paths::docs_dir()?, conn, doc_id, image_id)
+}
+
+/// 知识库文档图片原始字节（会话 / 预览渲染 `kbimg:` 占位符；前端转 blob URL）。
+/// 返回原始字节（tauri IPC raw → 前端 ArrayBuffer），上限与 `doc_preview_raw`
+/// 一致（20MB）。读取用 tokio::fs，不阻塞 Tauri 主线程 / 运行时 worker。
+#[tauri::command]
+pub async fn doc_image_raw(
+    state: State<'_, AppState>,
+    doc_id: String,
+    image_id: String,
+) -> AppResult<tauri::ipc::Response> {
+    // 锁内只做行查询 + 路径解析（同步短操作），文件 IO 在锁外
+    let path = {
+        let conn = state.db.lock();
+        doc_image_path(&conn, &doc_id, &image_id)?
+    };
+    let meta = tokio::fs::metadata(&path).await?;
+    if meta.len() > RAW_PREVIEW_MAX_BYTES {
+        return Err(AppError::msg(format!(
+            "图片过大（{} MB），超出内嵌预览上限 {} MB",
+            (meta.len() as f64 / 1024.0 / 1024.0 * 10.0).round() / 10.0,
+            RAW_PREVIEW_MAX_BYTES / 1024 / 1024
+        )));
+    }
+    let bytes = tokio::fs::read(&path).await?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
 // ============ 智能体轮次循环（tool-calling loop） ============
 
 /// 运行一轮智能体对话：事件帧经 Channel 逐帧推送，命令在轮次结束时结束，
@@ -2375,6 +2447,76 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM providers", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    /// 图片处理阶段 0：`doc_image_raw` 的查询与解析核心。验收口径：有效行
+    /// 解析出文件；未知 id / 跨文档 / 越界 / 文件缺失给出明确错误。
+    #[test]
+    fn doc_image_path_under_resolves_and_rejects() {
+        let dir = std::env::temp_dir().join(format!(
+            "sanctum-docimg-cmd-test-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let docs = dir.join("docs");
+        let images = docs.join("doc-1").join("images");
+        std::fs::create_dir_all(&images).unwrap();
+        std::fs::write(images.join("img-abc.png"), b"png-bytes").unwrap();
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO doc_images (id, doc_id, path, mime, byte_size, sha256, seq)
+             VALUES ('img-abc.png', 'doc-1', 'images/img-abc.png', 'image/png', 9, 'h1', 1)",
+            [],
+        )
+        .unwrap();
+
+        // 有效行：解析到落盘文件
+        let path = doc_image_path_under(&docs, &conn, "doc-1", "img-abc.png").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"png-bytes");
+
+        // 未知 id / 跨文档：同一错误文案（查询按 (id, doc_id) 联合匹配）
+        for (doc, image) in [
+            ("doc-1", "img-missing.png"),   // 不存在的图片 id
+            ("doc-2", "img-abc.png"),       // 跨文档取图
+        ] {
+            let error = doc_image_path_under(&docs, &conn, doc, image).unwrap_err();
+            assert!(error.to_string().contains("图片记录不存在"), "{doc}/{image}: {error}");
+        }
+
+        // 行内 MIME 异常（数据库被篡改的防御）：拒绝
+        conn.execute(
+            "INSERT INTO doc_images (id, doc_id, path, mime, byte_size, sha256, seq)
+             VALUES ('img-bad.png', 'doc-1', 'images/img-bad.png', 'application/octet-stream', 9, 'h2', 2)",
+            [],
+        )
+        .unwrap();
+        let error = doc_image_path_under(&docs, &conn, "doc-1", "img-bad.png").unwrap_err();
+        assert!(error.to_string().contains("MIME 异常"), "{error}");
+
+        // 越界：path 指向 images/ 之外（DB 被篡改场景的防线）
+        conn.execute(
+            "INSERT INTO doc_images (id, doc_id, path, mime, byte_size, sha256, seq)
+             VALUES ('img-out.png', 'doc-1', 'secret.txt', 'image/png', 9, 'h3', 3)",
+            [],
+        )
+        .unwrap();
+        let error = doc_image_path_under(&docs, &conn, "doc-1", "img-out.png").unwrap_err();
+        assert!(error.to_string().contains("非法的图片路径"), "{error}");
+
+        // 文件缺失：行存在但落盘文件被清（仅数据库恢复场景）
+        conn.execute(
+            "INSERT INTO doc_images (id, doc_id, path, mime, byte_size, sha256, seq)
+             VALUES ('img-gone.png', 'doc-1', 'images/img-gone.png', 'image/png', 9, 'h4', 4)",
+            [],
+        )
+        .unwrap();
+        let error = doc_image_path_under(&docs, &conn, "doc-1", "img-gone.png").unwrap_err();
+        assert!(error.to_string().contains("图片文件缺失"), "{error}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

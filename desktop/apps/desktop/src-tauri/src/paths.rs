@@ -110,6 +110,80 @@ pub fn docs_dir() -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// 文档图片目录：`data/docs/<doc_id>/images/`（图片处理阶段 0）。
+/// 与原件副本同住文档目录，随文档删除一起被 `remove_dir_all` 清理。
+/// 阶段 1 抽取落盘接入调用点后移除 allow。
+#[allow(dead_code)]
+pub fn doc_images_dir(doc_id: &str) -> std::io::Result<PathBuf> {
+    let dir = docs_dir()?.join(doc_id).join("images");
+    ensure_dir(&dir)?;
+    Ok(dir)
+}
+
+/// 校验 `doc_images.path` 的形状并规范化：必须是相对路径、位于 `images/` 一级
+/// 之下、无 `..` / `.` / 空 / 盘符成分。手工按分隔符分段校验（不依赖 Path::
+/// components 对 `.` 的静默规范化，跨平台语义一致）。只做字符串形状校验，
+/// 不触碰文件系统（可单测）。
+pub fn validate_doc_image_rel_path(rel_path: &str) -> std::io::Result<PathBuf> {
+    let invalid = |why: &str| std::io::Error::other(format!("非法的图片路径：{why}"));
+    if rel_path.is_empty() {
+        return Err(invalid("路径为空"));
+    }
+    let segments: Vec<&str> = rel_path.split(['/', '\\']).collect();
+    if segments.first() != Some(&"images") {
+        return Err(invalid("必须位于 images/ 目录下"));
+    }
+    if segments.len() < 2 {
+        return Err(invalid("缺少文件名"));
+    }
+    let mut out = PathBuf::from("images");
+    for segment in &segments[1..] {
+        if segment.is_empty() {
+            return Err(invalid("存在空段"));
+        }
+        if *segment == "." || *segment == ".." {
+            return Err(invalid("不允许 . / .. 段"));
+        }
+        out.push(segment);
+    }
+    if out.file_name().is_none() {
+        return Err(invalid("缺少文件名"));
+    }
+    Ok(out)
+}
+
+/// 解析 `doc_images.path`（相对 `docs/<doc_id>/`）到绝对路径。先查形状，
+/// 再对 base 与目标各自 canonicalize：base 必须仍在 docs/ 内（防 doc_id 穿越），
+/// 目标必须仍在 base 内（防符号链接逃逸）；任何一步越界即拒绝。
+/// 阶段 1 落盘 / 启动清扫接入调用点后移除 allow（doc_image_raw 走 resolve_under_base）。
+#[allow(dead_code)]
+pub fn resolve_doc_image_path(doc_id: &str, rel_path: &str) -> std::io::Result<PathBuf> {
+    let docs = docs_dir()?;
+    resolve_under_base(&docs, &docs.join(doc_id), rel_path)
+}
+
+/// 越界校验核心（可测）：`root` 为数据根（docs/），`base` 为文档目录。
+pub fn resolve_under_base(root: &Path, base: &Path, rel_path: &str) -> std::io::Result<PathBuf> {
+    let rel = validate_doc_image_rel_path(rel_path)?;
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|error| std::io::Error::other(format!("文档目录不可用：{error}")))?;
+    let canonical_base = base
+        .canonicalize()
+        .map_err(|_| std::io::Error::other("文档目录缺失，图片已随文档删除"))?;
+    if canonical_base == canonical_root || !canonical_base.starts_with(&canonical_root) {
+        return Err(std::io::Error::other("非法的文档标识"));
+    }
+    let canonical_target = base
+        .join(rel)
+        .canonicalize()
+        .map_err(|_| std::io::Error::other("图片文件缺失，请重新处理文档"))?;
+    if !canonical_target.starts_with(&canonical_base) {
+        return Err(std::io::Error::other("图片路径越界"));
+    }
+    Ok(canonical_target)
+}
+
 /// 会话附件库目录（A-05）：选中附件材料化复制到 `attachments/<id>/<name>`，
 /// 供轮次内联 / 读文件工具附加根 / 会话恢复后预览共用
 pub fn attachments_dir() -> std::io::Result<PathBuf> {
@@ -345,5 +419,74 @@ mod tests {
         assert_eq!(sanitize_skill_id(""), "skill");
         // 超长 id 截断
         assert_eq!(sanitize_skill_id(&"x".repeat(200)).len(), 80);
+    }
+
+    /// 图片处理阶段 0：`doc_images.path` 形状校验与越界拒绝。
+    /// 验收口径：只能解析到 docs/<doc_id>/images/；`..` / 绝对路径 / 符号链接拒绝。
+    #[test]
+    fn validate_doc_image_rel_path_rejects_unsafe_shapes() {
+        // 合法：images/ 一级之下的文件（正反斜杠都规范化）
+        assert_eq!(
+            validate_doc_image_rel_path("images/img-abc.png")
+                .unwrap()
+                .to_string_lossy(),
+            if cfg!(windows) { "images\\img-abc.png" } else { "images/img-abc.png" }
+        );
+        // 拒绝：绝对路径（盘符 / POSIX 根）
+        assert!(validate_doc_image_rel_path("C:\\data\\x.png").is_err());
+        assert!(validate_doc_image_rel_path("/etc/x.png").is_err());
+        // 拒绝：`..` 越界（首段 / 中段 / 尾段）与 `.` 段
+        assert!(validate_doc_image_rel_path("../x.png").is_err());
+        assert!(validate_doc_image_rel_path("images/../../x.png").is_err());
+        assert!(validate_doc_image_rel_path("images/../secret.png").is_err());
+        assert!(validate_doc_image_rel_path("images/./x.png").is_err());
+        // 拒绝：不在 images/ 下（直指文档目录其他文件 / 其他子目录）
+        assert!(validate_doc_image_rel_path("original.docx").is_err());
+        assert!(validate_doc_image_rel_path("others/x.png").is_err());
+        // 拒绝：空 / 缺文件名
+        assert!(validate_doc_image_rel_path("").is_err());
+        assert!(validate_doc_image_rel_path("images").is_err());
+        assert!(validate_doc_image_rel_path("images/").is_err());
+    }
+
+    #[test]
+    fn resolve_under_base_rejects_escape_and_missing() {
+        let dir = std::env::temp_dir().join(format!(
+            "sanctum-imgpath-test-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let docs = dir.join("docs");
+        let base = docs.join("doc-1");
+        let images = base.join("images");
+        std::fs::create_dir_all(&images).unwrap();
+        std::fs::write(images.join("img-abc.png"), b"png").unwrap();
+        // 邻居目录：doc_id 穿越（../doc-2）时的落点；escape 供穿越断言使用
+        // （canonicalize 需要目录真实存在，否则先报「文档目录缺失」）
+        let sibling = docs.join("doc-2");
+        std::fs::create_dir_all(&sibling).unwrap();
+        std::fs::create_dir_all(dir.join("escape")).unwrap();
+
+        // 合法：解析到 images/ 下的文件
+        let resolved = resolve_under_base(&docs, &base, "images/img-abc.png").unwrap();
+        assert!(resolved.starts_with(std::fs::canonicalize(&images).unwrap()));
+        // 拒绝：目标文件缺失（区分「文档目录缺失」与「图片缺失」两种文案）
+        let error = resolve_under_base(&docs, &base, "images/missing.png").unwrap_err();
+        assert!(error.to_string().contains("图片文件缺失"), "{error}");
+        // 拒绝：doc_id 穿越（canonicalize 后 base 不在 docs/ 内）
+        let error = resolve_under_base(&docs, &docs.join("..").join("escape"), "images/x.png")
+            .unwrap_err();
+        assert!(error.to_string().contains("非法的文档标识"), "{error}");
+        // 拒绝：doc_id 为空段时 base 即 docs/ 本身（不允许解析到目录级别）
+        let error =
+            resolve_under_base(&docs, &docs, "images/img-abc.png").unwrap_err();
+        assert!(error.to_string().contains("非法的文档标识"), "{error}");
+        // doc_id 指向邻居目录：文件不存在时按缺失报错（不因 doc_id 而误判穿越——
+        // 邻居目录本身仍在 docs/ 内，真正的防线是 doc_id 只来自数据库登记）
+        assert!(resolve_under_base(&docs, &sibling, "images/img-abc.png").is_err());
+        // 形状非法在触碰文件系统前就拒绝
+        assert!(resolve_under_base(&docs, &base, "secret.docx").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
