@@ -61,6 +61,8 @@ grep-matcher = "0.1.9"
 portable-pty = "0.9"
 # 上下文卡输入指纹（context_hash）：幂等生成与跨版本复用的缓存键
 sha2 = "0.10"
+# PDF Flate 像素 → PNG 编码（图片处理阶段 1；轻量、已在依赖树，无新增传递依赖）
+png = "0.18"
 
 # B-26：主 WebView2 截图（CDP Page.captureScreenshot + 面板几何回传）
 # B-27：原生启动窗（GDI+ 绘制 + 窗口子类化 + 系统主题注册表）。
@@ -70,6 +72,8 @@ windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_Graphics_GdiPlus",
+  # GDI+ 内存流（IStream / CreateStreamOnHGlobal）：EMF/WMF/TIFF → PNG 转换（图片处理阶段 1）
+  "Win32_System_Com",
   "Win32_System_Registry",
   "Win32_UI_HiDpi",
   "Win32_UI_Shell",

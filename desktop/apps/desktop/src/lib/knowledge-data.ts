@@ -53,11 +53,46 @@ export const initialRecallPolicies: RecallPolicy[] = [
   },
 ]
 
-/** 文档处理模型的初始设置（均未选择） */
+/** 文档处理模型的初始设置（均未选择；图片选项与后端 DocImageConfig 默认值一致） */
 export const DEFAULT_DOC_MODELS: DocModelSettings = {
   llmModelId: null,
   vlmModelId: null,
   ocrModelId: null,
+  imageEnabled: true,
+  imageMaxPerDoc: 40,
+  imageMinSide: 120,
+}
+
+/**
+ * 归一化后端回读的文档模型设置：旧配置缺图片字段（阶段 0 前的存量 JSON）时
+ * 补默认值，字段类型不符也取默认——保证前端拿到的对象字段完整，避免
+ * `undefined` 混入保存载荷把配置冲坏。与后端 DocImageConfig::parse 同口径。
+ */
+export function normalizeDocModels(raw: unknown): DocModelSettings {
+  const source = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}
+  const boolOf = (key: string, fallback: boolean): boolean =>
+    typeof source[key] === "boolean" ? (source[key] as boolean) : fallback
+  const numOf = (key: string, fallback: number, min: number, max: number): number => {
+    const value = typeof source[key] === "number" ? (source[key] as number) : fallback
+    return Math.min(Math.max(Math.round(value), min), max)
+  }
+  const stringIdOf = (key: string): string | null =>
+    typeof source[key] === "string" && (source[key] as string).trim().length > 0
+      ? (source[key] as string)
+      : null
+  return {
+    llmModelId: stringIdOf("llmModelId"),
+    vlmModelId: stringIdOf("vlmModelId"),
+    ocrModelId: stringIdOf("ocrModelId"),
+    imageEnabled: boolOf("imageEnabled", DEFAULT_DOC_MODELS.imageEnabled),
+    imageMaxPerDoc: numOf(
+      "imageMaxPerDoc",
+      DEFAULT_DOC_MODELS.imageMaxPerDoc,
+      1,
+      200,
+    ),
+    imageMinSide: numOf("imageMinSide", DEFAULT_DOC_MODELS.imageMinSide, 32, 1024),
+  }
 }
 
 /** 文档类型的展示元数据：图标方块内的缩写与配色（配色引用 globals.css 的 --file-* 令牌） */

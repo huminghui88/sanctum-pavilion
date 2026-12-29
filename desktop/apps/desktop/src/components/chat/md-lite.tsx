@@ -33,6 +33,7 @@ import {
 } from "@workspace/ui/components/popover"
 import { useToast } from "@/components/toast"
 import { attachmentIdFromToken } from "@/lib/attach-policy"
+import { parseKbImageToken } from "@/lib/kb-image"
 import { absoluteFileTarget, fileRefFromCode, fileRefPath } from "@/lib/file-ref"
 import {
   findInlineLinkStart,
@@ -128,13 +129,16 @@ function isRenderableInlineLink(link: ParsedInlineLink, basePath: string | null)
  * 链接保持新窗口、图片保持原样）：
  * - `openUrl`：外部 http(s) 链接 → 应用内浏览器面板；
  * - `openAttachment`：`attach:<id>` 引用 → 侧边栏附件预览；
- * - `resolveImage`：本地图片源（工作区相对路径 / `attach:<id>`）→ 可内联的
- *   data URL，解析不了返回 null（WebView 不能直接读工作区文件）。
+ * - `resolveImage`：本地图片源（工作区相对路径 / `attach:<id>`）/ 知识库
+ *   `kbimg:` 引用 → 可内联的 data URL 或 blob URL，解析不了返回 null；
+ * - `openKbImage`：点击知识库图片 → 宿主打开大图查看器（缺省时不可点击，
+ *   避免 `kbimg:` 被当成外部链接打开）。
  */
 export type MdLinkHost = {
   openUrl?: (url: string) => void
   openAttachment?: (id: string, name: string) => void
   resolveImage?: (src: string) => Promise<string | null>
+  openKbImage?: (docId: string, imageId: string, alt: string) => void
 }
 const LinkHostContext = React.createContext<MdLinkHost | null>(null)
 
@@ -329,12 +333,15 @@ function InlineImage({
   const onOpenFile = React.useContext(FileRefContext)
   const host = React.useContext(LinkHostContext)
   const baseDir = React.useContext(LinkBaseContext)
-  const remote = EXTERNAL_URL_RE.test(src) || INLINE_DATA_URL_RE.test(src)
-  const attachId = host?.resolveImage ? attachmentIdFromToken(src) : null
-  const localPath = !remote && !attachId ? localFileTarget(src, baseDir) : null
-  const absolutePath = !remote && !attachId && !localPath ? absoluteFileTarget(src) : null
-  // 宿主只按工作区相对路径解析内联图片；绝对路径点击可预览，但不做内联
-  const resolveTarget = localPath ?? (attachId ? src : null)
+  // 知识库图片（kbimg:）先于远程 / 附件 / 工作区路径判定：它有独立协议，
+  // 不能被 fileRefPath 当成相对路径，也不能走新窗口
+  const kbRef = parseKbImageToken(src)
+  const remote = !kbRef && (EXTERNAL_URL_RE.test(src) || INLINE_DATA_URL_RE.test(src))
+  const attachId = !kbRef && host?.resolveImage ? attachmentIdFromToken(src) : null
+  const localPath = !kbRef && !remote && !attachId ? localFileTarget(src, baseDir) : null
+  const absolutePath = !kbRef && !remote && !attachId && !localPath ? absoluteFileTarget(src) : null
+  // 宿主按工作区相对路径 / kbimg: 解析内联图片；绝对路径点击可预览，但不做内联
+  const resolveTarget = kbRef ? src : (localPath ?? (attachId ? src : null))
   const resolvable = Boolean(resolveTarget) && Boolean(host?.resolveImage)
   // 解析结果按目标键控：流式输出中 src 截断变化时自然失效，effect 内不做同步 setState
   const [state, setState] = React.useState<{
@@ -371,26 +378,56 @@ function InlineImage({
     return (
       <span className="inline-flex items-center gap-1 rounded-md border border-border bg-muted px-1.5 py-0.5 text-label text-subtle-foreground">
         <ImageOff className="size-3" />
-        {alt || (localPath || absolutePath ? "图片无法预览" : "图片加载失败")}
+        {alt || (kbRef || localPath || absolutePath ? "图片无法预览" : "图片加载失败")}
       </span>
     )
   }
+  const kbInteractive = Boolean(kbRef && host?.openKbImage)
   const interactive =
+    kbInteractive ||
     Boolean(attachId && host?.openAttachment) ||
     Boolean(localPath && onOpenFile) ||
     Boolean(absolutePath && onOpenFile) ||
     Boolean(remote && host?.openUrl && EXTERNAL_URL_RE.test(src))
   const displayTitle =
     title ||
-    (attachId
-      ? "点击预览附件"
-      : localPath
-        ? `点击在侧边栏预览：${localPath}`
-        : absolutePath
-          ? `点击在侧边栏预览：${absolutePath}`
-          : host?.openUrl && remote
-            ? `在应用内浏览器打开：${src}`
-            : `${alt || "查看图片"}（点击在新窗口打开）`)
+    (kbRef
+      ? kbInteractive
+        ? `点击查看大图：${alt || "图片"}`
+        : alt || "图片"
+      : attachId
+        ? "点击预览附件"
+        : localPath
+          ? `点击在侧边栏预览：${localPath}`
+          : absolutePath
+            ? `点击在侧边栏预览：${absolutePath}`
+            : host?.openUrl && remote
+              ? `在应用内浏览器打开：${src}`
+              : `${alt || "查看图片"}（点击在新窗口打开）`)
+  const body =
+    !remote && !dataUrl ? (
+      // 本地 / 知识库图片源在解析完成前 / 无法解析（流式截断、非图片扩展名、超限）时
+      // WebView 加载不了相对路径，直接给占位而不是破图
+      <span className="inline-flex items-center gap-1 rounded-md border border-border bg-muted px-1.5 py-0.5 text-label text-subtle-foreground">
+        {alt || (resolvable ? "图片加载中…" : "图片")}
+      </span>
+    ) : (
+      <img
+        src={dataUrl ?? src}
+        alt={alt}
+        loading="lazy"
+        onError={() => setState({ target: resolveTarget, dataUrl: null, failed: true })}
+        className="inline-block max-h-72 max-w-full rounded-lg border border-border"
+      />
+    )
+  if (kbRef && !kbInteractive) {
+    // 宿主没有大图查看器（如设置页）：只内联展示，不生成 kbimg: 外链
+    return (
+      <span className="inline-block align-middle" title={displayTitle}>
+        {body}
+      </span>
+    )
+  }
   return (
     <a
       href={src}
@@ -398,7 +435,9 @@ function InlineImage({
         ? {
             onClick: (event: React.MouseEvent<HTMLAnchorElement>) => {
               event.preventDefault()
-              if (attachId) {
+              if (kbRef) {
+                host?.openKbImage?.(kbRef.docId, kbRef.imageId, alt)
+              } else if (attachId) {
                 host?.openAttachment?.(attachId, alt || "附件图片")
               } else if (localPath && onOpenFile) {
                 onOpenFile(localPath)
@@ -413,21 +452,7 @@ function InlineImage({
       className="inline-block align-middle outline-hidden"
       title={displayTitle}
     >
-      {!remote && !dataUrl ? (
-        // 本地图片源在解析完成前 / 无法解析（流式截断、非图片扩展名、超限）时
-        // WebView 加载不了相对路径，直接给占位而不是破图
-        <span className="inline-flex items-center gap-1 rounded-md border border-border bg-muted px-1.5 py-0.5 text-label text-subtle-foreground">
-          {alt || (resolvable ? "图片加载中…" : "图片")}
-        </span>
-      ) : (
-        <img
-          src={dataUrl ?? src}
-          alt={alt}
-          loading="lazy"
-          onError={() => setState({ target: resolveTarget, dataUrl: null, failed: true })}
-          className="inline-block max-h-72 max-w-full rounded-lg border border-border"
-        />
-      )}
+      {body}
     </a>
   )
 }

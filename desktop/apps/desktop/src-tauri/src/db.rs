@@ -204,6 +204,40 @@ pub(crate) fn init_schema(conn: &Connection) -> AppResult<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_vectors_model ON doc_vectors(model_id);
 
+        -- 文档图片资源（图片处理阶段 0）：抽取的内嵌图片按文档落盘（原件副本同目录
+        -- images/ 子目录），解读状态与缓存随行。id 自带扩展名（img-<sha256 前 16 位>.png），
+        -- 即文件名；path 存相对 docs/<doc_id>/ 的路径，解析时经越界校验（见 paths::
+        -- resolve_doc_image_path）。UNIQUE(doc_id, sha256)：同文档重复出现的图（logo /
+        -- 页眉）只留一条、一份文件、一次解读；source_key 记录原始引用键（rId / 页码 /
+        -- 原始 src）服务重处理缓存与诊断，不参与索引。status：0 未解读 / 1 成功 / 2 失败。
+        CREATE TABLE IF NOT EXISTS doc_images (
+          id             TEXT PRIMARY KEY,
+          doc_id         TEXT NOT NULL,
+          path           TEXT NOT NULL,
+          mime           TEXT NOT NULL,
+          byte_size      INTEGER NOT NULL,
+          width          INTEGER,
+          height         INTEGER,
+          sha256         TEXT NOT NULL,
+          seq            INTEGER NOT NULL,
+          source_key     TEXT NOT NULL DEFAULT '',
+          page_no        INTEGER,
+          alt            TEXT NOT NULL DEFAULT '',
+          status         INTEGER NOT NULL DEFAULT 0,
+          engine         TEXT NOT NULL DEFAULT '',
+          prompt_version TEXT NOT NULL DEFAULT '',
+          ocr_text       TEXT,
+          vlm_text       TEXT,
+          text           TEXT,
+          error          TEXT,
+          attempts       INTEGER NOT NULL DEFAULT 0,
+          tokens         INTEGER NOT NULL DEFAULT 0,
+          created_at     INTEGER NOT NULL DEFAULT 0,
+          updated_at     INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_doc_images_doc ON doc_images(doc_id, seq);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_doc_images_hash ON doc_images(doc_id, sha256);
+
         CREATE INDEX IF NOT EXISTS idx_doc_nodes_parent ON doc_nodes(parent_id);
 
         -- 用量账本：每轮模型消耗一条记录，轮末由后端实时写入（独立事实源，与会话 /
@@ -943,7 +977,6 @@ mod migration_tests {
             .filter_map(Result::ok)
             .collect()
     }
-
     #[test]
     fn index_reconcile_columns_migrate_existing_rows_idempotently() {
         let conn = Connection::open_in_memory().unwrap();
@@ -1031,5 +1064,130 @@ mod migration_tests {
             columns(&conn, "doc_segments").iter().filter(|name| *name == "index_dirty").count(),
             1
         );
+    }
+}
+
+#[cfg(test)]
+/// 图片处理阶段 0：doc_images 建表。验证新旧库均可启动、列形状与默认值、
+/// 唯一索引（同文档同哈希只留一条）、重复 init_schema 幂等且不影响既有表迁移。
+mod doc_images_tests {
+    use super::*;
+
+    /// (name, type, notnull, dflt_value) 形状
+    fn shape(conn: &Connection, table: &str) -> Vec<(String, String, i64, Option<String>)> {
+        conn.prepare(&format!(
+            "SELECT name, type, `notnull`, dflt_value FROM pragma_table_info('{table}') ORDER BY cid"
+        ))
+        .unwrap()
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect()
+    }
+
+    #[test]
+    fn doc_images_schema_is_complete_and_idempotent() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let got = shape(&conn, "doc_images");
+        let expect: Vec<(&str, &str, i64, Option<&str>)> = vec![
+            // 注：SQLite 的 TEXT PRIMARY KEY 在 pragma_table_info 里 notnull=0（引擎
+            // 特性，与 doc_chunks / doc_segments 等既有表一致），靠主键唯一性兜底
+            ("id", "TEXT", 0, None),
+            ("doc_id", "TEXT", 1, None),
+            ("path", "TEXT", 1, None),
+            ("mime", "TEXT", 1, None),
+            ("byte_size", "INTEGER", 1, None),
+            ("width", "INTEGER", 0, None),
+            ("height", "INTEGER", 0, None),
+            ("sha256", "TEXT", 1, None),
+            ("seq", "INTEGER", 1, None),
+            ("source_key", "TEXT", 1, Some("''")),
+            ("page_no", "INTEGER", 0, None),
+            ("alt", "TEXT", 1, Some("''")),
+            ("status", "INTEGER", 1, Some("0")),
+            ("engine", "TEXT", 1, Some("''")),
+            ("prompt_version", "TEXT", 1, Some("''")),
+            ("ocr_text", "TEXT", 0, None),
+            ("vlm_text", "TEXT", 0, None),
+            ("text", "TEXT", 0, None),
+            ("error", "TEXT", 0, None),
+            ("attempts", "INTEGER", 1, Some("0")),
+            ("tokens", "INTEGER", 1, Some("0")),
+            ("created_at", "INTEGER", 1, Some("0")),
+            ("updated_at", "INTEGER", 1, Some("0")),
+        ];
+        assert_eq!(got.len(), expect.len(), "doc_images 列数不符：{got:?}");
+        for (i, (name, kind, notnull, dflt)) in expect.iter().enumerate() {
+            let (g_name, g_kind, g_notnull, g_dflt) = &got[i];
+            assert_eq!(g_name, name, "第 {i} 列名不符");
+            assert_eq!(g_kind, kind, "{name} 类型不符");
+            assert_eq!(g_notnull, notnull, "{name} NOT NULL 不符");
+            assert_eq!(
+                g_dflt.as_deref().map(str::trim),
+                dflt.map(str::trim),
+                "{name} 默认值不符"
+            );
+        }
+        // 写入一行走默认值，验证默认值可用
+        conn.execute(
+            "INSERT INTO doc_images (id, doc_id, path, mime, byte_size, sha256, seq)
+             VALUES ('img-abc.png', 'doc-1', 'images/img-abc.png', 'image/png', 10, 'h1', 1)",
+            [],
+        )
+        .unwrap();
+        let (status, alt, attempts, tokens): (i64, String, i64, i64) = conn
+            .query_row(
+                "SELECT status, alt, attempts, tokens FROM doc_images WHERE id = 'img-abc.png'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!((status, alt.as_str(), attempts, tokens), (0, "", 0, 0));
+
+        // 旧库（无 doc_images 的历史 schema）启动补建，既有表迁移不受影响
+        let legacy = Connection::open_in_memory().unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE doc_segments (id TEXT PRIMARY KEY, doc_id TEXT NOT NULL,
+                   seq INTEGER NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL,
+                   tokens INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1);
+                 INSERT INTO doc_segments VALUES ('s1', 'd1', 1, '旧标题', '旧正文', 10, 1);",
+            )
+            .unwrap();
+        init_schema(&legacy).unwrap();
+        assert!(!shape(&legacy, "doc_images").is_empty(), "旧库未补建 doc_images");
+        let (title, content): (String, String) = legacy
+            .query_row("SELECT title, content FROM doc_segments WHERE id = 's1'", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((title.as_str(), content.as_str()), ("旧标题", "旧正文"));
+
+        // 幂等：重复 init_schema 不报错、不重复建索引；唯一索引生效
+        init_schema(&conn).unwrap();
+        assert_eq!(shape(&conn, "doc_images").len(), expect.len());
+        let dup = conn.execute(
+            "INSERT INTO doc_images (id, doc_id, path, mime, byte_size, sha256, seq)
+             VALUES ('img-other.png', 'doc-1', 'images/img-other.png', 'image/png', 10, 'h1', 2)",
+            [],
+        );
+        assert!(dup.is_err(), "同文档同哈希应被 UNIQUE(doc_id, sha256) 拒绝");
+        let indexes: i64 = legacy
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index'
+                 AND tbl_name = 'doc_images' AND sql IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(indexes, 2, "应有 doc 索引与 hash 唯一索引两条");
     }
 }

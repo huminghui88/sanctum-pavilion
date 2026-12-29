@@ -49,7 +49,9 @@ pub struct PdfDocument {
 
 impl PdfDocument {
     /// 摄入正文：多页时每页注入「章节标签 · 第 N 页」标题；单页不插页号，
-    /// 保留正文提炼标题的原有行为。
+    /// 保留正文提炼标题的原有行为。每页正文末尾追加页组位置 token
+    /// （`p{n}`，图片处理阶段 1）——预览块流（to_blocks）不带 token，
+    /// 只有摄入投影带，供替换阶段挂载该页的图片块组。
     pub fn compose_markdown(&self) -> String {
         let mut out = String::new();
         for page in &self.pages {
@@ -63,6 +65,8 @@ impl PdfDocument {
                 out.push_str(text);
                 out.push_str("\n\n");
             }
+            out.push_str(&super::media::build_image_token(&format!("p{}", page.number)));
+            out.push_str("\n\n");
         }
         while out.ends_with('\n') {
             out.pop();
@@ -491,6 +495,9 @@ mod tests {
         assert!(markdown.contains("## 第一章 概述 · 第 1 页"));
         assert!(markdown.contains("## 第一章 概述 · 第 2 页"), "页内无新书签应沿用上一节");
         assert!(markdown.contains("## 第二章 方法 · 第 3 页"));
+        // 每页正文末尾带页组 token（图片处理阶段 1），页序正确
+        assert!(markdown.contains("a\n\n\u{1}IMG:p1\u{1}"), "{markdown}");
+        assert!(markdown.contains("c\n\n\u{1}IMG:p3\u{1}"), "{markdown}");
     }
 
     #[test]
@@ -500,7 +507,7 @@ mod tests {
             outline: vec![entry(1, 0, "第一章", "第一章")],
         };
         let markdown = doc.compose_markdown();
-        assert_eq!(markdown, "## 第一章\n\n正文");
+        assert_eq!(markdown, "## 第一章\n\n正文\n\n\u{1}IMG:p1\u{1}");
     }
 
     #[test]

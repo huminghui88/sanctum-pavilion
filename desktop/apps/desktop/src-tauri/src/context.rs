@@ -489,11 +489,14 @@ pub fn card_input_text(input: &CardInput<'_>, max_input_tokens: usize) -> String
         text.push_str("\n【下一分段标题】");
         text.push_str(input.next_title);
     }
-    // 正文按预算截断：头部元信息（文档名 / 标题 / 邻块）固定开销先扣除
-    let content = input.segment_content.trim();
+    // 正文按预算截断：头部元信息（文档名 / 标题 / 邻块）固定开销先扣除。
+    // `kbimg:` URL 在进入卡片提示词前清洗（图片处理阶段 3）：alt 与图片解读
+    // 保留，避免文档 id / 图片 id 混入卡片；card_hash 仍用原始正文，指纹口径不变。
+    let raw_content = input.segment_content.trim();
+    let content = crate::ingest::kb_image::clean_image_refs(raw_content);
     let head_tokens = ingest::estimate_tokens(&text);
     let budget = max_input_tokens.saturating_sub(head_tokens).max(256);
-    let truncated = truncate_by_tokens(content, budget);
+    let truncated = truncate_by_tokens(&content, budget);
     text.push_str("\n【分段正文】\n");
     text.push_str(&truncated);
     if truncated.chars().count() < content.chars().count() {
@@ -1712,6 +1715,20 @@ mod tests {
             "输入应贴近预算（含兜底下限余量），实际 {}",
             ingest::estimate_tokens(&text)
         );
+    }
+
+    #[test]
+    fn input_text_cleans_kbimg_refs_but_keeps_alt_and_reading() {
+        // 图片处理阶段 3：卡片输入不含 kbimg URL；alt 与「图片解读」保留
+        let content =
+            "![图 1 · 第 3 页 · 架构图](kbimg:doc-1/img-a.png)\n图片解读：网关与存储两层。\n正文";
+        let text = card_input_text(&input("手册.md", "2.1 架构", content, "", ""), 4_096);
+        assert!(!text.contains("kbimg:"), "{text}");
+        assert!(text.contains("图 1 · 第 3 页 · 架构图"), "{text}");
+        assert!(text.contains("图片解读：网关与存储两层。"), "{text}");
+        // 纯文本输入不受影响
+        let plain = card_input_text(&input("手册.md", "2.1 登录", "下载后解压", "", ""), 4_096);
+        assert!(plain.contains("【分段正文】\n下载后解压"), "{plain}");
     }
 
     #[test]

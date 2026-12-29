@@ -1,7 +1,8 @@
 //! Tauri 命令层：前端 IPC 契约。所有数据访问经 AppState 的锁完成；
 //! 异步命令遵守「锁库读参数 → 无锁网络 → 锁库写结果」的阶段编排。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use rusqlite::OptionalExtension;
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::State;
@@ -9,7 +10,7 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::agent::TurnRuntime;
 use crate::error::{AppError, AppResult};
-use crate::{agent, db, kb, net, permissions, AppState};
+use crate::{agent, db, ingest, kb, net, permissions, AppState};
 
 /* ============ 启动装载与元数据镜像 ============ */
 
@@ -547,8 +548,14 @@ pub(crate) async fn run_search(
     };
     // 阶段四：重排（无锁）
     kb::search_rerank(&client, &providers, &input.query, &mut batches).await;
-    // 阶段五：装配
-    Ok(kb::search_finalize(input, &plans, skipped, batches))
+    // 阶段五：装配（纯内存）
+    let mut outcome = kb::search_finalize(input, &plans, skipped, batches);
+    // 阶段六：图片清单（短锁，只对含 kbimg: 标记的命中回查 doc_images）
+    {
+        let conn = state.db.lock();
+        kb::attach_hit_images(&conn, &mut outcome)?;
+    }
+    Ok(outcome)
 }
 
 /// 步骤事件出口：Channel 推送（前端步骤条 / 弹窗实时）+ 运行记录落库（doc_process_runs）双写。
@@ -557,14 +564,28 @@ struct StepSink<'a> {
     doc_id: String,
     channel: &'a tauri::ipc::Channel<kb::ProcessStepEvent>,
     recorder: kb::RunRecorder<'a>,
+    /// extract 步骤最近一次 detail（图片抽取统计 / 解读进度 / 读取失败原因）。
+    /// extract 收口时并入 done 事件：RunRecorder 的终态 detail 会覆盖 running
+    /// 中间进度，不并入则处理记录里看不到图片处理结果。
+    last_extract_detail: parking_lot::Mutex<Option<String>>,
 }
 
 impl StepSink<'_> {
     fn send(&self, step: &str, status: &str, detail: Option<String>) {
+        if step == kb::STEP_EXTRACT {
+            if let Some(detail) = &detail {
+                *self.last_extract_detail.lock() = Some(detail.clone());
+            }
+        }
         let _ = self
             .channel
             .send(kb::step_event(&self.doc_id, step, status, detail.clone()));
         self.recorder.step(step, status, detail.as_deref());
+    }
+
+    /// extract 收口 detail（无图片处理信息时为 None）
+    fn extract_detail(&self) -> Option<String> {
+        self.last_extract_detail.lock().clone()
     }
 
     /// 携带附加字段（doc_status / chunk_count / doc_node）的事件
@@ -576,6 +597,8 @@ impl StepSink<'_> {
 
 /// 提取正文（含视觉转写兜底，A-02）：常规提取失败且属图片 / 无文本层扫描 PDF 时，
 /// 读「文档模型」配置（VLM 优先、OCR 兜底）逐页转写；进度经 extract 步骤 detail 推进。
+/// 提取成功后接图片抽取落盘（图片处理阶段 1）：内嵌图走抽取器，扫描页 / 独立
+/// 图片在转写产物上落盘 + 占位符。
 async fn extract_with_visual(
     state: &AppState,
     job: &kb::DocJob,
@@ -585,29 +608,270 @@ async fn extract_with_visual(
         sink.send(kb::STEP_EXTRACT, status, detail);
     };
     match kb::extract_doc_text(job) {
-        Ok(text) => Ok(text),
+        Ok(text) => extract_and_replace_images(state, job, text, sink).await,
         Err(message) => {
             if !kb::needs_visual(job, &message) {
                 return Err(message);
             }
-            let plan = {
+            let (plans, cache) = {
                 let conn = state.db.lock();
-                kb::resolve_vision_model(&conn)
+                let plans = kb::resolve_vision_plans(&conn)?;
+                let cache = kb::load_visual_cache(&conn, &job.doc_id).unwrap_or_default();
+                (plans, cache)
             };
-            let plan = match plan {
-                Ok(plan) => plan,
-                Err(reason) => return Err(format!("{message}（{reason}）")),
-            };
+            if !plans.any() {
+                return Err(format!("{message}（{}）", plans.unavailable_error()));
+            }
             let mut progress = |detail: String| send("running", Some(detail));
-            match kb::transcribe_visual(&state.client, job, &plan, &mut progress).await {
-                Ok(text) if text.trim().is_empty() => {
+            match kb::transcribe_visual(&state.client, job, &plans, &cache, &mut progress).await {
+                Ok(transcription) if transcription.text.trim().is_empty() => {
                     Err("视觉转写完成但未得到文字内容".to_string())
                 }
-                Ok(text) => Ok(text),
+                Ok(transcription) => {
+                    persist_visual_images(state, job, transcription, sink).await
+                }
                 Err(reason) => Err(format!("视觉转写失败：{reason}（常规提取：{message}）")),
             }
         }
     }
+}
+
+/// 嵌入图片抽取 + 占位符替换（图片处理阶段 1）：spawn_blocking 抽取落盘（锁外，
+/// 大文件不阻塞 tokio worker）→ 短锁写 doc_images + stale 清理 → 纯函数重写正文。
+/// 单图失败不阻断；整体抽取失败也不阻断文档（token 静默剥离，原因进步骤 detail）。
+async fn extract_and_replace_images(
+    state: &AppState,
+    job: &kb::DocJob,
+    text: String,
+    sink: &StepSink<'_>,
+) -> Result<String, String> {
+    let send = |status: &str, detail: Option<String>| {
+        sink.send(kb::STEP_EXTRACT, status, detail);
+    };
+    let format = kb::media_format_for(job.kind);
+    if format.is_none() {
+        return Ok(text);
+    }
+    let config = {
+        let conn = state.db.lock();
+        kb::DocImageConfig::load(&conn).map_err(|e| e.to_string())?
+    };
+    if !config.image_enabled {
+        // 关闭图片解读：不抽取内嵌图片；按空集合做 stale 清理——旧 doc_images
+        // 行与 images/ 文件随重新处理移除（与弹窗「重新处理时移除」和手册口径
+        // 一致），解析产物中的位置 token 静默剥离，正文与切片不含控制字符
+        //（md/html 无 token，原样返回）
+        {
+            let conn = state.db.lock();
+            let keep: HashSet<String> = HashSet::new();
+            kb::cleanup_stale_doc_images(&conn, &job.doc_id, &keep)
+                .map_err(|error| error.to_string())?;
+        }
+        send(
+            "running",
+            Some("图片解读已关闭：旧图片已清理，跳过内嵌图片抽取".to_string()),
+        );
+        return Ok(ingest::image_token::strip_all_tokens(&text));
+    }
+    send("running", Some("抽取图片中…".to_string()));
+    let mut options = kb::image_extract_options(&config);
+    if format == Some(kb::MediaFormat::Pdf) {
+        options.page_text_chars = kb::pdf_page_text_chars(&text);
+    }
+    let blocking_job = job.clone();
+    let blocking_text = text.clone();
+    let outcome = match tokio::task::spawn_blocking(move || {
+        kb::extract_and_store_images(&blocking_job, &blocking_text, &options)
+    })
+    .await
+    {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(error)) => {
+            send("running", Some(format!("图片抽取失败：{error}")));
+            return Ok(ingest::image_token::strip_all_tokens(&text));
+        }
+        Err(error) => {
+            send("running", Some(format!("图片抽取任务失败：{error}")));
+            return Ok(ingest::image_token::strip_all_tokens(&text));
+        }
+    };
+    let extracted_count = outcome.rows.len();
+    // 短锁：写行 + stale 清理 + 读保留行（md/html 复用与解读注解的事实源）+ 视觉计划
+    let (rows, plans) = {
+        let conn = state.db.lock();
+        kb::persist_doc_images(&conn, &job.doc_id, &outcome.rows).map_err(|e| e.to_string())?;
+        let existing = kb::load_doc_image_rows(&conn, &job.doc_id).map_err(|e| e.to_string())?;
+        let keep = kb::stale_keep_ids(&outcome, &existing);
+        kb::cleanup_stale_doc_images(&conn, &job.doc_id, &keep).map_err(|e| e.to_string())?;
+        let rows: Vec<kb::DocImageRow> = existing
+            .into_iter()
+            .filter(|row| keep.contains(&row.id))
+            .collect();
+        // 无图片的文档不读视觉配置、不做解读编排（纯文本 / 全部跳过不产生噪音）
+        let plans = if rows.is_empty() {
+            kb::VisionPlans::default()
+        } else {
+            kb::resolve_vision_plans(&conn).map_err(|e| e.to_string())?
+        };
+        (rows, plans)
+    };
+    // 步骤 detail：抽取图片 · N 张（标注型跳过保留首因；静默跳过按原因归类，
+    // 避免把远程图片未下载 / 文件缺失 / 背景图一并误标为「小图」）
+    let annotated: Vec<&kb::SkippedImageEntry> =
+        outcome.skipped.iter().filter(|skip| skip.annotate).collect();
+    let mut silent_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for skip in outcome.skipped.iter().filter(|skip| !skip.annotate) {
+        *silent_counts.entry(skip.reason.as_str()).or_default() += 1;
+    }
+    let mut notes: Vec<String> = Vec::new();
+    if let Some(first) = annotated.first() {
+        notes.push(format!("跳过 {}：{}", annotated.len(), first.reason));
+    }
+    if !silent_counts.is_empty() {
+        let total: usize = silent_counts.values().sum();
+        let breakdown: Vec<String> = silent_counts
+            .iter()
+            .map(|(reason, count)| format!("{reason} {count} 张"))
+            .collect();
+        notes.push(format!("未抽取 {total}：{}", breakdown.join("、")));
+    }
+    let mut detail = format!("抽取图片 · {extracted_count} 张");
+    if !notes.is_empty() {
+        detail.push_str(&format!("（{}）", notes.join("；")));
+    }
+    send("running", Some(detail));
+    let interpretation = if rows.is_empty() {
+        kb::ImageInterpretationOutcome::default()
+    } else {
+        let skip_reason = plans.skip_reason();
+        if let Some(reason) = &skip_reason {
+            send(
+                "running",
+                Some(format!("图片解读 · 未执行（{reason}）；图片已落盘，可在解析结果预览")),
+            );
+        } else if !plans.issues.is_empty() {
+            send(
+                "running",
+                Some(format!("图片解读提示：{}", plans.issues.join("；"))),
+            );
+        }
+        // 解读编排：网络 / 文件读取在锁外；无模型时仍调用以继承缓存、展示旧失败
+        let mut progress = |detail: String| send("running", Some(detail));
+        let outcome =
+            kb::interpret_doc_images(&state.client, job, &plans, &rows, &mut progress).await;
+        if !outcome.updates.is_empty() {
+            let write_error = {
+                let conn = state.db.lock();
+                kb::persist_doc_image_interpretations(&conn, &job.doc_id, &outcome.updates).err()
+            };
+            if let Some(error) = write_error {
+                send("running", Some(format!("图片解读结果写入失败：{error}")));
+            }
+        }
+        if skip_reason.is_none()
+            && outcome.interpreted + outcome.failed + outcome.cached > 0
+        {
+            let mut summary = format!(
+                "图片解读 · 成功 {} 张，失败 {} 张，继承缓存 {} 张",
+                outcome.interpreted, outcome.failed, outcome.cached
+            );
+            if outcome.budget_skipped > 0 {
+                summary.push_str(&format!(
+                    "（预算耗尽 {} 张未写入正文）",
+                    outcome.budget_skipped
+                ));
+            }
+            send("running", Some(summary));
+        }
+        outcome
+    };
+    let values = kb::build_image_token_values(
+        &job.doc_id,
+        &outcome,
+        &rows,
+        &interpretation.annotations,
+    );
+    let final_text = match format {
+        Some(kb::MediaFormat::Md) | Some(kb::MediaFormat::Html) => {
+            let converted =
+                ingest::image_token::convert_md_image_spans(&text, &|src| values.contains_key(src));
+            ingest::image_token::replace_image_tokens(&converted, &|key| values.get(key).cloned())
+        }
+        _ => ingest::image_token::replace_image_tokens(&text, &|key| values.get(key).cloned()),
+    };
+    Ok(final_text)
+}
+
+/// 扫描 PDF / 独立图片：页图 / 原图落盘 + 占位符（图片处理阶段 1）。
+/// 转写已完成（不因落盘失败阻断）；占位符页末 / 正文开头。
+async fn persist_visual_images(
+    state: &AppState,
+    job: &kb::DocJob,
+    transcription: kb::VisualTranscription,
+    sink: &StepSink<'_>,
+) -> Result<String, String> {
+    let send = |status: &str, detail: Option<String>| {
+        sink.send(kb::STEP_EXTRACT, status, detail);
+    };
+    // 落盘上限沿用图片配置（转写本身已按 30 页 / 8MB 上限收口）
+    let max_per_doc = {
+        let conn = state.db.lock();
+        kb::DocImageConfig::load(&conn)
+            .map(|config| config.image_max_per_doc.max(1) as usize)
+            .unwrap_or(40)
+    };
+    let kb::VisualTranscription { text, mut pages } = transcription;
+    pages.truncate(max_per_doc);
+    let blocking_job = job.clone();
+    let stored = match tokio::task::spawn_blocking(move || {
+        kb::persist_visual_images(&blocking_job, &pages)
+    })
+    .await
+    {
+        Ok(stored) => stored,
+        Err(error) => {
+            send("running", Some(format!("页图落盘失败：{error}")));
+            return Ok(text);
+        }
+    };
+    let stored_count = stored.len();
+    let rows: Vec<kb::ImageRow> = stored.iter().map(|(row, _)| row.clone()).collect();
+    // 短锁：写行 + 写逐图解读 + stale 清理 + 合成占位符块
+    let (blocks_per_page, write_error) = {
+        let conn = state.db.lock();
+        kb::persist_doc_images(&conn, &job.doc_id, &rows).map_err(|e| e.to_string())?;
+        let updates: Vec<(String, kb::ImageInterpretation)> = stored
+            .iter()
+            .map(|(row, reading)| {
+                (row.image_id.clone(), reading.clone().into_interpretation())
+            })
+            .collect();
+        let write_error = kb::persist_doc_image_interpretations(&conn, &job.doc_id, &updates)
+            .err()
+            .map(|error| error.to_string());
+        let keep: HashSet<String> = rows.iter().map(|row| row.image_id.clone()).collect();
+        kb::cleanup_stale_doc_images(&conn, &job.doc_id, &keep).map_err(|e| e.to_string())?;
+        let mut blocks_per_page: Vec<(Option<usize>, Vec<String>)> = Vec::new();
+        for row in &rows {
+            let alt = ingest::kb_image::kb_image_alt(row.seq, row.page_no, "");
+            if let Some(block) =
+                ingest::image_token::build_image_block(&job.doc_id, &row.image_id, &alt)
+            {
+                match blocks_per_page.iter_mut().find(|(page, _)| *page == row.page_no) {
+                    Some((_, blocks)) => blocks.push(block),
+                    None => blocks_per_page.push((row.page_no, vec![block])),
+                }
+            }
+        }
+        (blocks_per_page, write_error)
+    };
+    if let Some(error) = write_error {
+        send("running", Some(format!("页图解读写入失败：{error}")));
+    }
+    if stored_count > 0 {
+        send("running", Some(format!("页图落盘 · {stored_count} 张")));
+    }
+    Ok(kb::insert_visual_placeholders(&text, &blocks_per_page))
 }
 
 /// 单文档步骤管线：从 `from_step` 起依次执行后续全部步骤，每步状态经 Channel 推送，
@@ -629,6 +893,7 @@ async fn run_doc_steps(
         doc_id: job.doc_id.clone(),
         channel: on_event,
         recorder: kb::RunRecorder::start(&state.db, &job.doc_id, kind, from_step),
+        last_extract_detail: parking_lot::Mutex::new(None),
     };
     let result = run_doc_steps_inner(state, job, from_step, prepare_node, &sink).await;
     if let Err(error) = &result {
@@ -675,7 +940,12 @@ async fn run_doc_steps_inner(
         match extract_with_visual(state, job, sink).await {
             Ok(extracted) => {
                 text = Some(extracted);
-                send(kb::STEP_EXTRACT, "done", Some("正文提取完成".to_string()));
+                // 收口 detail 并入图片抽取 / 解读结果（历史处理记录可回看）
+                let detail = sink
+                    .extract_detail()
+                    .map(|detail| format!("正文提取完成 · {detail}"))
+                    .unwrap_or_else(|| "正文提取完成".to_string());
+                send(kb::STEP_EXTRACT, "done", Some(detail));
             }
             Err(message) => {
                 send(kb::STEP_EXTRACT, "failed", Some(message.clone()));
@@ -2117,6 +2387,149 @@ pub async fn doc_preview_raw(doc_id: String) -> AppResult<tauri::ipc::Response> 
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+/// 文档图片允许的落盘 MIME（与 ingest::KB_IMAGE_EXTS 一一对应；转换后的
+/// emf/wmf/tiff 已是 png，不会出现白名单外的 MIME）
+const DOC_IMAGE_MIMES: [&str; 5] = [
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/bmp",
+];
+
+/// `doc_image_raw` 的查询与解析核心（可单测）：按 (image_id, doc_id) 主键精确
+/// 查行（image_id 自带扩展名；doc_id 必须与行一致，拒绝跨文档取图）→ 校验行内
+/// mime → 越界校验解析到绝对路径。路径解析只接受 `docs/<doc_id>/images/` 下的
+/// 文件，`..` / 绝对路径 / 符号链接逃逸 / doc_id 穿越一律拒绝。
+fn doc_image_path_under(
+    docs_root: &std::path::Path,
+    conn: &rusqlite::Connection,
+    doc_id: &str,
+    image_id: &str,
+) -> AppResult<std::path::PathBuf> {
+    let (rel_path, mime): (String, String) = conn
+        .query_row(
+            "SELECT path, mime FROM doc_images WHERE id = ?1 AND doc_id = ?2",
+            rusqlite::params![image_id, doc_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(AppError::from)?
+        .ok_or_else(|| AppError::msg("图片记录不存在或已删除，请重新处理文档"))?;
+    if !DOC_IMAGE_MIMES.contains(&mime.as_str()) {
+        return Err(AppError::msg(format!("图片记录的 MIME 异常（{mime}），请重新处理文档")));
+    }
+    let base = docs_root.join(doc_id);
+    crate::paths::resolve_under_base(docs_root, &base, &rel_path).map_err(AppError::from)
+}
+
+/// 命令壳用的路径解析（全局 docs 根）
+fn doc_image_path(
+    conn: &rusqlite::Connection,
+    doc_id: &str,
+    image_id: &str,
+) -> AppResult<std::path::PathBuf> {
+    doc_image_path_under(&crate::paths::docs_dir()?, conn, doc_id, image_id)
+}
+
+/// 知识库文档图片原始字节（会话 / 预览渲染 `kbimg:` 占位符；前端转 blob URL）。
+/// 返回原始字节（tauri IPC raw → 前端 ArrayBuffer），上限与 `doc_preview_raw`
+/// 一致（20MB）。读取用 tokio::fs，不阻塞 Tauri 主线程 / 运行时 worker。
+#[tauri::command]
+pub async fn doc_image_raw(
+    state: State<'_, AppState>,
+    doc_id: String,
+    image_id: String,
+) -> AppResult<tauri::ipc::Response> {
+    // 锁内只做行查询 + 路径解析（同步短操作），文件 IO 在锁外
+    let path = {
+        let conn = state.db.lock();
+        doc_image_path(&conn, &doc_id, &image_id)?
+    };
+    let meta = tokio::fs::metadata(&path).await?;
+    if meta.len() > RAW_PREVIEW_MAX_BYTES {
+        return Err(AppError::msg(format!(
+            "图片过大（{} MB），超出内嵌预览上限 {} MB",
+            (meta.len() as f64 / 1024.0 / 1024.0 * 10.0).round() / 10.0,
+            RAW_PREVIEW_MAX_BYTES / 1024 / 1024
+        )));
+    }
+    let bytes = tokio::fs::read(&path).await?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// 文档内嵌图片状态一行（设置 → 知识文档 → 文档详情「图片」页签，图片处理
+/// 阶段 5）：只读展示，不携带字节与解读全文；渲染原图仍走 `doc_image_raw`。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocImageSummary {
+    /// doc_images.id（落盘文件名，自带扩展名）
+    pub id: String,
+    /// 图片说明（抽取时记录的原始 alt）
+    pub alt: String,
+    pub mime: String,
+    pub byte_size: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<i64>,
+    /// 文档内首次出现顺序（1 起）
+    pub seq: i64,
+    /// PDF 页码 / PPTX 页序 / XLSX sheet 序（DOCX / MD / HTML 为 None）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_no: Option<i64>,
+    /// 0 未解读 / 1 成功 / 2 失败（见《技术方案》§3.2）
+    pub status: i64,
+    /// 解读采用的模型：`vlm=<model>;ocr=<model>`（未解读为空串）
+    pub engine: String,
+    /// 最近一次失败 / 跳过原因（成功或未解读时为 None）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// 解读估算 token（成本观测）
+    pub tokens: i64,
+}
+
+/// `doc_images_list` 的查询核心（可单测）：按 seq 升序读取文档的图片行。
+/// 只读短查询，不触碰文件系统；文件缺失在渲染阶段按占位降级。
+fn load_doc_image_summaries(
+    conn: &rusqlite::Connection,
+    doc_id: &str,
+) -> AppResult<Vec<DocImageSummary>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, alt, mime, byte_size, width, height, seq, page_no, status, engine, error, tokens
+         FROM doc_images WHERE doc_id = ?1 ORDER BY seq, id",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![doc_id], |row| {
+        Ok(DocImageSummary {
+            id: row.get(0)?,
+            alt: row.get(1)?,
+            mime: row.get(2)?,
+            byte_size: row.get(3)?,
+            width: row.get(4)?,
+            height: row.get(5)?,
+            seq: row.get(6)?,
+            page_no: row.get(7)?,
+            status: row.get(8)?,
+            engine: row.get(9)?,
+            error: row.get(10)?,
+            tokens: row.get(11)?,
+        })
+    })?;
+    Ok(rows.filter_map(Result::ok).collect())
+}
+
+/// 知识文档内嵌图片状态清单（文档详情抽屉「图片」页签）：图片数量 / 解读
+/// 状态 / 失败原因。独立于 `doc_preview_doc`（预览不做图片状态查询，避免
+/// 每次打开抽屉都多一轮全量行读取）。
+#[tauri::command]
+pub fn doc_images_list(
+    state: State<'_, AppState>,
+    doc_id: String,
+) -> AppResult<Vec<DocImageSummary>> {
+    let conn = state.db.lock();
+    load_doc_image_summaries(&conn, &doc_id)
+}
+
 // ============ 智能体轮次循环（tool-calling loop） ============
 
 /// 运行一轮智能体对话：事件帧经 Channel 逐帧推送，命令在轮次结束时结束，
@@ -2375,6 +2788,123 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM providers", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    /// 图片处理阶段 0：`doc_image_raw` 的查询与解析核心。验收口径：有效行
+    /// 解析出文件；未知 id / 跨文档 / 越界 / 文件缺失给出明确错误。
+    #[test]
+    fn doc_image_path_under_resolves_and_rejects() {
+        let dir = std::env::temp_dir().join(format!(
+            "sanctum-docimg-cmd-test-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let docs = dir.join("docs");
+        let images = docs.join("doc-1").join("images");
+        std::fs::create_dir_all(&images).unwrap();
+        std::fs::write(images.join("img-abc.png"), b"png-bytes").unwrap();
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO doc_images (id, doc_id, path, mime, byte_size, sha256, seq)
+             VALUES ('img-abc.png', 'doc-1', 'images/img-abc.png', 'image/png', 9, 'h1', 1)",
+            [],
+        )
+        .unwrap();
+
+        // 有效行：解析到落盘文件
+        let path = doc_image_path_under(&docs, &conn, "doc-1", "img-abc.png").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"png-bytes");
+
+        // 未知 id / 跨文档：同一错误文案（查询按 (id, doc_id) 联合匹配）
+        for (doc, image) in [
+            ("doc-1", "img-missing.png"),   // 不存在的图片 id
+            ("doc-2", "img-abc.png"),       // 跨文档取图
+        ] {
+            let error = doc_image_path_under(&docs, &conn, doc, image).unwrap_err();
+            assert!(error.to_string().contains("图片记录不存在"), "{doc}/{image}: {error}");
+        }
+
+        // 行内 MIME 异常（数据库被篡改的防御）：拒绝
+        conn.execute(
+            "INSERT INTO doc_images (id, doc_id, path, mime, byte_size, sha256, seq)
+             VALUES ('img-bad.png', 'doc-1', 'images/img-bad.png', 'application/octet-stream', 9, 'h2', 2)",
+            [],
+        )
+        .unwrap();
+        let error = doc_image_path_under(&docs, &conn, "doc-1", "img-bad.png").unwrap_err();
+        assert!(error.to_string().contains("MIME 异常"), "{error}");
+
+        // 越界：path 指向 images/ 之外（DB 被篡改场景的防线）
+        conn.execute(
+            "INSERT INTO doc_images (id, doc_id, path, mime, byte_size, sha256, seq)
+             VALUES ('img-out.png', 'doc-1', 'secret.txt', 'image/png', 9, 'h3', 3)",
+            [],
+        )
+        .unwrap();
+        let error = doc_image_path_under(&docs, &conn, "doc-1", "img-out.png").unwrap_err();
+        assert!(error.to_string().contains("非法的图片路径"), "{error}");
+
+        // 文件缺失：行存在但落盘文件被清（仅数据库恢复场景）
+        conn.execute(
+            "INSERT INTO doc_images (id, doc_id, path, mime, byte_size, sha256, seq)
+             VALUES ('img-gone.png', 'doc-1', 'images/img-gone.png', 'image/png', 9, 'h4', 4)",
+            [],
+        )
+        .unwrap();
+        let error = doc_image_path_under(&docs, &conn, "doc-1", "img-gone.png").unwrap_err();
+        assert!(error.to_string().contains("图片文件缺失"), "{error}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 图片处理阶段 5：文档抽屉的图片状态清单（seq 升序、按文档隔离、
+    /// camelCase 形状、可选字段缺省不输出）。
+    #[test]
+    fn doc_image_summaries_list_and_wire_shape() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO doc_images (id, doc_id, path, mime, byte_size, width, height, sha256,
+                                     seq, page_no, alt, status, engine, error, tokens)
+             VALUES ('img-b.png', 'doc-1', 'images/img-b.png', 'image/png', 20, 160, 120,
+                     'h2', 2, NULL, '图二', 2, '', '视觉模型不可用', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO doc_images (id, doc_id, path, mime, byte_size, width, height, sha256,
+                                     seq, page_no, alt, status, engine, error, tokens)
+             VALUES ('img-a.png', 'doc-1', 'images/img-a.png', 'image/jpeg', 10, 320, 240,
+                     'h1', 1, 3, '图一', 1, 'vlm=m;ocr=o', NULL, 300)",
+            [],
+        )
+        .unwrap();
+        // 其他文档的行不进入清单
+        conn.execute(
+            "INSERT INTO doc_images (id, doc_id, path, mime, byte_size, sha256, seq)
+             VALUES ('img-x.png', 'doc-2', 'images/img-x.png', 'image/png', 1, 'hx', 1)",
+            [],
+        )
+        .unwrap();
+
+        let list = load_doc_image_summaries(&conn, "doc-1").unwrap();
+        assert_eq!(list.len(), 2, "{list:?}");
+        assert_eq!(list[0].id, "img-a.png");
+        assert_eq!(list[1].id, "img-b.png");
+        assert_eq!(list[0].page_no, Some(3));
+        assert_eq!(list[0].status, 1);
+        assert_eq!(list[0].engine, "vlm=m;ocr=o");
+        assert_eq!(list[1].error.as_deref(), Some("视觉模型不可用"));
+
+        let value = serde_json::to_value(&list).unwrap();
+        assert_eq!(value[0]["byteSize"], 10);
+        assert_eq!(value[0]["pageNo"], 3);
+        assert_eq!(value[0]["alt"], "图一");
+        assert!(value[0].get("error").is_none(), "成功行不输出 error");
+        assert!(value[1].get("pageNo").is_none(), "缺省 pageNo 不输出");
     }
 
     #[test]

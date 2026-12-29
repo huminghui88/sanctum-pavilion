@@ -183,6 +183,8 @@ fn bootstrap_backend(
     // 「没有引用」的数据），与前端新写入并行会误删刚导入的附件 / 新建的检查点。
     // 启动收口：上个进程遗留的 running 处理运行记录都是退出 / 崩溃断尾（A-19）
     kb::sweep_stale_runs(&conn)?;
+    // 图片孤儿清扫（图片处理阶段 5）：doc_nodes 已不存在的 doc_images 行与文件
+    let _ = kb::sweep_orphan_doc_images(&conn);
     // 附件库清扫（A-05）：无消息引用的附件目录（删轮遗留 / 崩溃断尾）启动时回收
     let _ = attach::sweep_stale(&conn);
     // 检查点清扫（B-05）：会话行已不存在的孤儿检查点（崩溃 / fork 半成品）
@@ -370,6 +372,8 @@ pub fn run() {
             commands::session_fork,
             commands::doc_preview_doc,
             commands::doc_preview_raw,
+            commands::doc_image_raw,
+            commands::doc_images_list,
             commands::mcp_sync_tools,
             commands::skill_delete,
             shell::close_behavior_state,
