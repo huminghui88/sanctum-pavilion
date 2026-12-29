@@ -1,6 +1,6 @@
 [package]
 name = "sanctum-desktop"
-version = "0.1.0"
+version = "1.0.0"
 description = "方寸阁 · 个人 AI 工作台（桌面端）"
 edition = "2021"
 rust-version = "1.82"
