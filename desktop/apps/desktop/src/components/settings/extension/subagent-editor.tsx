@@ -9,9 +9,9 @@
  * 页面外壳见 `settings/detail-page.tsx`：面包屑 / 标题 / 卡片 / 底栏与其他
  * 设置二级页一致。
  */
+import { RadioGroup, RadioGroupItem } from "@workspace/ui/components/radio-group"
+import { Checkbox } from "@workspace/ui/components/checkbox"
 import * as React from "react"
-import { Check } from "lucide-react"
-import { cn } from "cn"
 
 import { Input } from "@workspace/ui/components/input"
 import { Textarea } from "@workspace/ui/components/textarea"
@@ -53,24 +53,13 @@ function ToolCheckbox({
   onToggle: () => void
 }) {
   return (
-    <button
-      type="button"
-      role="checkbox"
-      aria-checked={checked}
-      onClick={onToggle}
-      className="flex min-w-0 cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-left outline-none transition-colors hover:bg-accent focus-visible:bg-accent"
-    >
-      <span
-        aria-hidden="true"
-        className={cn(
-          "grid size-4 shrink-0 place-items-center rounded-[4px] border transition-colors",
-          checked
-            ? "border-primary bg-primary text-primary-foreground"
-            : "border-input text-transparent"
-        )}
-      >
-        <Check className="size-3" strokeWidth={3} />
-      </span>
+    <label className="flex min-w-0 cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent focus-within:ring-2 focus-within:ring-ring">
+      <Checkbox
+        checked={checked}
+        onCheckedChange={() => onToggle()}
+        aria-label={tool.label}
+        className="shrink-0"
+      />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-body-sm font-medium text-foreground">
           {tool.label}
@@ -86,7 +75,7 @@ function ToolCheckbox({
           aria-label="中高风险工具"
         />
       ) : null}
-    </button>
+    </label>
   )
 }
 
@@ -241,37 +230,31 @@ export function SubagentEditor({
 
         <div className="flex flex-col gap-1.5">
           <DetailFieldLabel>颜色标记</DetailFieldLabel>
-          <div
-            role="radiogroup"
+          <RadioGroup
+            value={color}
+            onValueChange={(next) => {
+              if (isSubagentColor(next)) {
+                setColor(next)
+              }
+            }}
             aria-label="颜色标记"
             className="flex items-center gap-1 rounded-lg border border-border bg-muted p-1"
           >
-            {SUBAGENT_COLORS.map((option) => {
-              const active = color === option.id
-              return (
-                <button
-                  key={option.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  aria-label={option.label}
-                  title={option.label}
-                  onClick={() => setColor(option.id)}
-                  className={cn(
-                    "grid size-6 cursor-pointer place-items-center rounded-md outline-none transition-shadow focus-visible:ring-2 focus-visible:ring-ring",
-                    active
-                      ? "ring-2 ring-primary ring-offset-1 ring-offset-sidebar"
-                      : "hover:bg-accent"
-                  )}
-                >
-                  <span
-                    className="size-3.5 rounded-full"
-                    style={{ backgroundColor: option.hex }}
-                  />
-                </button>
-              )
-            })}
-          </div>
+            {SUBAGENT_COLORS.map((option) => (
+              <RadioGroupItem
+                key={option.id}
+                value={option.id}
+                aria-label={option.label}
+                title={option.label}
+                className="size-6 rounded-md border-0 bg-transparent shadow-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring data-[state=checked]:ring-2 data-[state=checked]:ring-primary data-[state=checked]:ring-offset-1 data-[state=checked]:ring-offset-sidebar [&_[data-slot=radio-group-indicator]]:hidden"
+              >
+                <span
+                  className="size-3.5 rounded-full"
+                  style={{ backgroundColor: `var(${option.varName})` }}
+                />
+              </RadioGroupItem>
+            ))}
+          </RadioGroup>
           <div className="flex items-center gap-1.5 text-caption text-subtle-foreground">
             <SubagentAvatar name={name || "agent"} color={color} size="xs" />
             预览

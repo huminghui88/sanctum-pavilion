@@ -61,7 +61,7 @@ function DialogContent({
         className={cn(
           // 6rem = 上下各 3rem：避开 2.25rem 自绘标题栏（h-9，z-70 在弹窗之上）
           // 并留出边距；内容超出时由 DialogBody 内滚，标题 / 底栏始终可见
-          "surface-overlay fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-6rem)] w-[min(480px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-3xl p-5 outline-none",
+          "surface-overlay fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-6rem)] w-[min(480px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-3xl p-5 outline-hidden",
           "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 duration-(--duration-enter) ease-glass",
           className
         )}

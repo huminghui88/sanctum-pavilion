@@ -150,7 +150,7 @@ function FileTypeIcon({ type, compact = false }: { type: DocFileType; compact?: 
   return (
     <span
       className={cn(
-        "grid shrink-0 place-items-center rounded-lg font-bold tracking-wide text-on-solid",
+        "grid shrink-0 place-items-center rounded-lg font-semibold tracking-wide text-on-solid",
         compact ? "size-5 text-[0.4375rem]" : "size-11 text-label"
       )}
       style={{ background: meta.color }}
@@ -454,11 +454,11 @@ export function KnowledgeDocsPanel() {
 
   /* ---------- 渲染辅助 ---------- */
   const treeRowClass =
-    "flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-body-sm text-muted-foreground outline-none transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-  const dropHighlight = "bg-brand/22"
+    "flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-body-sm text-muted-foreground outline-hidden transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+  const dropHighlight = "bg-brand/20"
   const tileClass = (active: boolean) =>
     cn(
-      "flex w-full cursor-pointer flex-col items-center gap-1.5 rounded-lg px-1 pt-2.5 pb-2 text-center outline-none transition-colors select-none focus-visible:ring-2 focus-visible:ring-ring",
+      "flex w-full cursor-pointer flex-col items-center gap-1.5 rounded-lg px-1 pt-2.5 pb-2 text-center outline-hidden transition-colors select-none focus-visible:ring-2 focus-visible:ring-ring",
       "hover:bg-accent focus-visible:bg-accent",
       active && "bg-accent-strong"
     )
@@ -477,21 +477,22 @@ export function KnowledgeDocsPanel() {
           <div key={folder.id}>
             <div className="flex items-center" style={{ paddingLeft: `${depth * 0.75}rem` }}>
               {hasFolders ? (
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  size="icon-3xs"
                   aria-label={`${isOpen ? "折叠" : "展开"}文件夹 ${folder.name}`}
                   onClick={() => toggleExpanded(folder.id)}
-                  className="grid size-5 shrink-0 cursor-pointer place-items-center rounded text-subtle-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                  className="shrink-0 rounded text-subtle-foreground"
                 >
                   <ChevronRight
                     className={cn("size-3 transition-transform", isOpen && "rotate-90")}
                   />
-                </button>
+                </Button>
               ) : (
                 <span className="size-5 shrink-0" />
               )}
-              <button
-                type="button"
+              <Button
+                variant="bare"
                 onClick={() => openFolder(folder.id)}
                 {...dropTargetProps(folder.id)}
                 className={cn(
@@ -509,7 +510,7 @@ export function KnowledgeDocsPanel() {
                   aria-hidden="true"
                 />
                 <span className="min-w-0 flex-1 truncate text-left">{folder.name}</span>
-              </button>
+              </Button>
             </div>
             {isOpen ? renderTree(folder.id, depth + 1) : null}
           </div>
@@ -535,13 +536,13 @@ export function KnowledgeDocsPanel() {
         <div className="mb-3 flex items-center gap-2 rounded-lg border border-status-warning/40 bg-status-warning/10 px-3 py-2 text-body-sm text-muted-foreground">
           <Info className="size-4 shrink-0 text-status-warning" />
           未找到要定位的文档（可能已被删除或尚未同步）。
-          <button
-            type="button"
+          <Button
+            variant="bare"
             onClick={clearDocLocate}
-            className="ml-auto shrink-0 cursor-pointer rounded-md px-1.5 py-0.5 text-label text-subtle-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            className="ml-auto h-auto shrink-0 rounded-md px-1.5 py-0.5 text-label text-subtle-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             忽略
-          </button>
+          </Button>
         </div>
       ) : null}
 
@@ -588,8 +589,8 @@ export function KnowledgeDocsPanel() {
         >
           <div className="flex items-center">
             <span className="size-5 shrink-0" />
-            <button
-              type="button"
+            <Button
+              variant="bare"
               onClick={goRoot}
               {...dropTargetProps(DOC_ROOT)}
               className={cn(
@@ -602,7 +603,7 @@ export function KnowledgeDocsPanel() {
             >
               <FolderOpen className="size-3.5 shrink-0 text-doc-folder" />
               <span className="min-w-0 flex-1 truncate text-left">{ROOT_LABEL}</span>
-            </button>
+            </Button>
           </div>
           {renderTree(DOC_ROOT, 1)}
         </nav>
@@ -618,18 +619,18 @@ export function KnowledgeDocsPanel() {
                     {index > 0 ? (
                       <ChevronRight className="size-3 shrink-0 text-subtle-foreground" />
                     ) : null}
-                    <button
-                      type="button"
+                    <Button
+                      variant="bare"
                       onClick={() => (crumb.id === DOC_ROOT ? goRoot() : openFolder(crumb.id))}
                       {...(isCurrentCrumb ? {} : dropTargetProps(crumb.id))}
                       className={cn(
-                        "cursor-pointer truncate rounded px-1 py-0.5 text-body-sm outline-none transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
+                        "truncate rounded px-1 py-0.5 text-body-sm transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
                         isCurrentCrumb ? "text-foreground" : "text-muted-foreground",
                         !isCurrentCrumb && dropTargetId === crumb.id && dropHighlight
                       )}
                     >
                       {crumb.name}
-                    </button>
+                    </Button>
                   </span>
                 )
               })}
@@ -742,15 +743,15 @@ export function KnowledgeDocsPanel() {
                       )}
                       {/* 处理进度入口：文字按钮打开弹窗（本轮实时 + 持久化历史） */}
                       {!folder ? (
-                        <button
-                          type="button"
+                        <Button
+                          variant="bare"
                           onClick={(event) => {
                             event.stopPropagation()
                             setSelectedId(node.id)
                             setProcessDocId(node.id)
                           }}
                           className={cn(
-                            "-mt-0.5 flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded text-caption font-semibold outline-none transition-colors hover:underline focus-visible:ring-2 focus-visible:ring-ring",
+                            "-mt-0.5 flex h-5 shrink-0 items-center gap-1 rounded text-caption font-semibold transition-colors hover:underline focus-visible:ring-2 focus-visible:ring-ring",
                             process?.running ? "text-brand" : "text-subtle-foreground hover:text-muted-foreground"
                           )}
                         >
@@ -758,7 +759,7 @@ export function KnowledgeDocsPanel() {
                             <Loader2 className="size-3 animate-spin" aria-hidden="true" />
                           ) : null}
                           {process?.running ? "处理进度" : "处理记录"}
-                        </button>
+                        </Button>
                       ) : null}
                     </div>
                   )
@@ -1049,12 +1050,12 @@ function MoveDialog({
           <p className="text-body-sm text-subtle-foreground">选择目标位置：</p>
           <div className="flex max-h-[min(50dvh,24rem)] flex-col gap-0.5 overflow-y-auto">
             {targets.map((target) => (
-              <button
+              <Button
                 key={target.id}
-                type="button"
+                variant="bare"
                 onClick={() => setTargetId(target.id)}
                 className={cn(
-                  "flex h-8 w-full cursor-pointer items-center gap-1.5 rounded-md pr-2 text-left outline-none transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                  "flex h-8 w-full items-center gap-1.5 rounded-md pr-2 text-left transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                   targetId === target.id && "bg-accent-strong"
                 )}
                 style={{ paddingLeft: `${0.5 + target.depth * 0.875}rem` }}
@@ -1073,7 +1074,7 @@ function MoveDialog({
                 <span className="min-w-0 flex-1 truncate text-body-sm text-foreground">
                   {target.name}
                 </span>
-              </button>
+              </Button>
             ))}
           </div>
         </DialogBody>
@@ -1151,15 +1152,15 @@ function ImportDialog({
 
           <div className="lite flex min-h-24 flex-col gap-1 overflow-hidden rounded-lg p-1.5">
             {files.length === 0 ? (
-              <button
-                type="button"
+              <Button
+                variant="outline"
                 onClick={() => void chooseFiles()}
                 disabled={picking}
-                className="flex flex-1 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-border px-3 py-4 text-subtle-foreground outline-none transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-70"
+                className="flex-1 flex-col items-center justify-center gap-1.5 rounded-lg border-dashed px-3 py-4 text-subtle-foreground focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-70"
               >
                 <FileUp className="size-4" />
                 {picking ? "等待文件选择…" : "选择要导入的文档（可多选）"}
-              </button>
+              </Button>
             ) : (
               <>
                 {files.map((file, index) => (
@@ -1672,17 +1673,17 @@ function DocDetailDrawer({
       aria-label={`文档详情：${file.name}`}
     >
       {/* 遮罩 */}
-      <button
-        type="button"
+      <Button
+        variant="bare"
         aria-label="关闭文档详情"
         onClick={onClose}
-        className="absolute inset-0 cursor-default animate-in fade-in duration-200 bg-scrim outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="absolute inset-0 cursor-default animate-in fade-in duration-(--duration-enter) bg-scrim focus-visible:ring-2 focus-visible:ring-ring"
       />
 
       {/* 抽屉面板 */}
       <div
         className={cn(
-          "relative flex animate-in slide-in-from-right-8 fade-in flex-col surface-overlay duration-300 outline-none",
+          "relative flex animate-in slide-in-from-right-8 fade-in flex-col surface-overlay duration-(--duration-shift) outline-hidden",
           full ? "h-full w-full" : "h-full w-[min(52rem,94vw)] border-l border-border @min-[80rem]:w-[min(60rem,90vw)]"
         )}
       >
@@ -1721,11 +1722,11 @@ function DocDetailDrawer({
         <div className="flex flex-wrap items-center gap-1.5 border-b border-border px-4 py-2 text-caption font-semibold">
           {infoChips}
           <span className="ml-auto flex items-center gap-2.5">
-            <button
-              type="button"
+            <Button
+              variant="bare"
               onClick={onShowProcess}
               className={cn(
-                "flex h-6 cursor-pointer items-center gap-1 rounded text-caption font-semibold outline-none transition-colors hover:underline focus-visible:ring-2 focus-visible:ring-ring",
+                "flex h-6 items-center gap-1 rounded text-caption font-semibold transition-colors hover:underline focus-visible:ring-2 focus-visible:ring-ring",
                 process?.running ? "text-brand" : "text-subtle-foreground hover:text-muted-foreground"
               )}
             >
@@ -1733,7 +1734,7 @@ function DocDetailDrawer({
                 <Loader2 className="size-3 animate-spin" aria-hidden="true" />
               ) : null}
               {process?.running ? "处理进度" : "处理记录"}
-            </button>
+            </Button>
             <Button
               variant="secondary"
               size="xs"
@@ -1779,20 +1780,20 @@ function DocDetailDrawer({
                   ["parsed", "解析结果"],
                 ] as const
               ).map(([mode, label]) => (
-                <button
+                <Button
                   key={mode}
-                  type="button"
+                  variant="bare"
                   aria-pressed={viewMode === mode}
                   onClick={() => setViewMode(mode)}
                   className={cn(
-                    "h-6 cursor-pointer rounded px-2 text-caption font-semibold transition-colors duration-(--duration-instant) ease-glass outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "h-6 rounded px-2 text-caption font-semibold transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
                     viewMode === mode
-                      ? "bg-accent-strong text-foreground shadow-sm"
+                      ? "bg-accent-strong text-foreground shadow-xs"
                       : "text-subtle-foreground hover:text-foreground"
                   )}
                 >
                   {label}
-                </button>
+                </Button>
               ))}
             </div>
           ) : null}
@@ -2038,19 +2039,19 @@ function DrawerTabButton({
   label: string
 }) {
   return (
-    <button
-      type="button"
+    <Button
+      variant="bare"
       aria-pressed={active}
       onClick={onClick}
       className={cn(
-        "flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-body-sm font-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-body-sm font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-ring",
         active
           ? "border-border bg-muted text-foreground"
           : "border-transparent text-subtle-foreground hover:bg-accent hover:text-muted-foreground"
       )}
     >
       {label}
-    </button>
+    </Button>
   )
 }
 
@@ -2081,10 +2082,10 @@ function SegmentCard({
       )}
     >
       <div className="flex items-center gap-1.5">
-        <button
-          type="button"
+        <Button
+          variant="bare"
           onClick={onSelect}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md text-left focus-visible:ring-2 focus-visible:ring-ring"
         >
           <span
             className="grid size-5 shrink-0 place-items-center rounded-md bg-accent-strong text-caption font-semibold text-muted-foreground"
@@ -2101,7 +2102,7 @@ function SegmentCard({
           >
             {group.title}
           </span>
-        </button>
+        </Button>
         {isLegacy ? (
           <span className="shrink-0 text-caption text-subtle-foreground" title="旧版导入：无分段信息">
             旧
@@ -2120,17 +2121,17 @@ function SegmentCard({
         </span>
       </div>
       {/* 限高摘要预览：滚动可看更多（旧数据组显示重导提示） */}
-      <button
-        type="button"
+      <Button
+        variant="bare"
         onClick={onSelect}
-        className="mt-1 block w-full cursor-pointer rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="mt-1 block w-full rounded-md text-left focus-visible:ring-2 focus-visible:ring-ring"
       >
         <div className="max-h-16 overflow-y-auto rounded-md border border-border bg-field px-2 py-1 text-caption leading-relaxed text-subtle-foreground">
           {isLegacy
             ? "旧版导入的切片没有分段信息；重新导入该文档可获得分段级上下文注入。"
             : group.content.trim().slice(0, 120) || "（该分段没有正文）"}
         </div>
-      </button>
+      </Button>
     </div>
   )
 }
@@ -2214,14 +2215,14 @@ function ChunkRow({
             <span className="text-caption font-semibold text-subtle-foreground">
               切片预览
             </span>
-            <button
-              type="button"
+            <Button
+              variant="bare"
               onClick={copy}
-              className="flex cursor-pointer items-center gap-1 text-caption text-subtle-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex items-center gap-1 text-caption text-subtle-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             >
               {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
               {copied ? "已复制" : "复制内容"}
-            </button>
+            </Button>
           </div>
           <div className="max-h-[min(50dvh,28rem)] overflow-y-auto">
             <MdLite text={chunk.content} />

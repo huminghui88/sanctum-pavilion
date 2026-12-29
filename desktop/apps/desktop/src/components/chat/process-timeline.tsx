@@ -1,5 +1,7 @@
 import * as React from "react"
 import { cn } from "cn"
+
+import { Button } from "@workspace/ui/components/button"
 import {
   Activity,
   Ban,
@@ -96,10 +98,10 @@ export function WritePatchView({ patch }: { patch: DiffHunk[] }) {
   )
   return (
     <div className="overflow-hidden rounded-md border border-border bg-field">
-      <button
-        type="button"
+      <Button
+        variant="bare"
         onClick={() => setOpen((current) => !current)}
-        className="flex w-full cursor-pointer items-center gap-1.5 px-2.5 py-1.5 text-caption text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-caption text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
         aria-expanded={open}
       >
         <ChevronDown
@@ -113,7 +115,7 @@ export function WritePatchView({ patch }: { patch: DiffHunk[] }) {
         {removed > 0 ? (
           <span className="shrink-0 font-medium text-status-danger">-{removed}</span>
         ) : null}
-      </button>
+      </Button>
       {open ? (
         <div className="max-h-[220px] overflow-auto border-t border-border p-2">
           {patch.map((hunk, index) => (
@@ -396,14 +398,14 @@ function StepBody({
         <div className="mt-2 flex flex-col gap-1.5">
           <div className="flex flex-wrap items-center gap-2">
             {onOpenFile && step.payload.path ? (
-              <button
-                type="button"
+              <Button
+                variant="bare"
                 title="在侧边栏预览该文件"
                 onClick={() => onOpenFile(step.payload.path as string)}
-                className="min-w-0 max-w-full cursor-pointer truncate rounded-md border border-border bg-muted px-2 py-1 font-mono text-caption text-muted-foreground transition-colors duration-(--duration-instant) ease-glass outline-none hover:border-input hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                className="min-w-0 max-w-full truncate rounded-md border border-border bg-muted px-2 py-1 font-mono text-caption text-muted-foreground transition-colors duration-(--duration-instant) ease-glass hover:border-input hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {step.payload.path}
-              </button>
+              </Button>
             ) : (
               <span className="min-w-0 truncate rounded-md border border-border bg-muted px-2 py-1 font-mono text-caption text-muted-foreground">
                 {step.payload.path ?? "—"}
@@ -657,7 +659,7 @@ function SteerNote({ step, last }: { step: ProcessStep; last: boolean }) {
           <span className="mt-1 w-px flex-1 bg-border" aria-hidden="true" />
         ) : null}
       </div>
-      <div className="min-w-0 flex-1 rounded-lg border border-dashed border-brand/38 bg-muted px-3 py-2">
+      <div className="min-w-0 flex-1 rounded-lg border border-dashed border-brand/40 bg-muted px-3 py-2">
         <div className="flex items-center gap-1.5 text-caption font-medium text-brand">
           <CornerDownRight className="size-3" />
           用户追加要求
@@ -816,12 +818,12 @@ function InlineStepCard({
         ) : null}
       </div>
       <div className="min-w-0 flex-1">
-        <button
-          type="button"
+        <Button
+          variant="bare"
           onClick={() => setOpen((current) => !current)}
           aria-expanded={open}
           aria-label={`${open ? "收起" : "展开"}${inlineAriaLabel(step)}`}
-          className="flex w-full cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1 py-0.5 text-left transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1 py-0.5 text-left transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
         >
           <span
             className={cn(
@@ -845,7 +847,7 @@ function InlineStepCard({
               !open && "-rotate-90"
             )}
           />
-        </button>
+        </Button>
         {open ? (
           <InlineStepBody step={step} streaming={running} onOpenFile={onOpenFile} />
         ) : null}
@@ -1055,11 +1057,11 @@ function GroupRow({
             <span className="mt-1 w-px flex-1 bg-border" aria-hidden="true" />
           ) : null}
         </div>
-        <button
-          type="button"
+        <Button
+          variant="bare"
           onClick={() => setUserOpen(!open)}
           aria-expanded={open}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-1.5 py-0.5 text-left transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-0.5 text-left transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
         >
           <span className="text-body-sm font-medium text-muted-foreground">
             {meta.label(entry.steps.length)}
@@ -1115,7 +1117,7 @@ function GroupRow({
               !open && "-rotate-90"
             )}
           />
-        </button>
+        </Button>
       </div>
       {open ? (
         <div className="ml-1.5 flex flex-col gap-2 border-l border-border pl-3.5">
@@ -1151,12 +1153,12 @@ function BlockHeader({
   label?: string
 }) {
   return (
-    <button
-      type="button"
+    <Button
+      variant="bare"
       onClick={onToggle}
       aria-expanded={expanded}
       aria-label={expanded ? `收起${label}过程` : `展开${label}过程`}
-      className="flex w-fit cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left text-body-sm transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+      className="flex w-fit items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left text-body-sm transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
     >
       {running ? (
         <Loader2 className="size-3.5 shrink-0 animate-spin text-status-info" />
@@ -1175,7 +1177,7 @@ function BlockHeader({
           !expanded && "-rotate-90"
         )}
       />
-    </button>
+    </Button>
   )
 }
 

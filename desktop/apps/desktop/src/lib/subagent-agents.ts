@@ -35,20 +35,20 @@ export type SubagentColorMeta = {
   id: SubagentColor
   /** 中文色名（设置页 aria-label / 提示） */
   label: string
-  /** 身份色（明暗主题通用的中间调；头像用 12% 透明度底） */
-  hex: string
+  /** 身份色 CSS 变量名（对应 globals.css 的 --subagent-*，明暗主题通用） */
+  varName: string
 }
 
 /** 8 个身份色（顺序即设置页色板顺序；对标 ZCode SUBAGENT_COLORS） */
 export const SUBAGENT_COLORS: readonly SubagentColorMeta[] = [
-  { id: "yellow", label: "琥珀", hex: "#eab308" },
-  { id: "red", label: "朱红", hex: "#ef4444" },
-  { id: "orange", label: "橘", hex: "#f97316" },
-  { id: "green", label: "翠绿", hex: "#22c55e" },
-  { id: "cyan", label: "青", hex: "#06b6d4" },
-  { id: "blue", label: "靛蓝", hex: "#3b82f6" },
-  { id: "purple", label: "紫", hex: "#8b5cf6" },
-  { id: "pink", label: "品红", hex: "#ec4899" },
+  { id: "yellow", label: "琥珀", varName: "--subagent-yellow" },
+  { id: "red", label: "朱红", varName: "--subagent-red" },
+  { id: "orange", label: "橘", varName: "--subagent-orange" },
+  { id: "green", label: "翠绿", varName: "--subagent-green" },
+  { id: "cyan", label: "青", varName: "--subagent-cyan" },
+  { id: "blue", label: "靛蓝", varName: "--subagent-blue" },
+  { id: "purple", label: "紫", varName: "--subagent-purple" },
+  { id: "pink", label: "品红", varName: "--subagent-pink" },
 ]
 
 const COLOR_IDS = new Set<string>(SUBAGENT_COLORS.map((color) => color.id))

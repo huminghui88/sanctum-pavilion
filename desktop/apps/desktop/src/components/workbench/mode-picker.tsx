@@ -80,9 +80,9 @@ export function ModePicker() {
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
           className={cn(
-            "group/chip flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-label font-medium outline-none transition-colors duration-(--duration-instant) ease-glass aria-expanded:bg-accent-strong",
+            "group/chip flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-label font-medium outline-hidden transition-colors duration-(--duration-instant) ease-glass aria-expanded:bg-accent-strong",
             risky
-              ? "border-status-warning/45 bg-status-warning/8 text-status-warning"
+              ? "border-status-warning/40 bg-status-warning/8 text-status-warning"
               : "border-border text-muted-foreground hover:border-input hover:bg-accent hover:text-foreground aria-expanded:border-input aria-expanded:text-foreground"
           )}
           aria-label="会话权限模式"
@@ -136,16 +136,16 @@ export function ModePicker() {
 
       {/* 计划开启后的独立 chip（点击关闭） */}
       {composer.plan ? (
-        <button
-          type="button"
+        <Button
+          variant="bare"
           onClick={() => setComposer({ plan: false })}
           title="点击关闭计划模式"
           aria-label="关闭计划模式"
-          className="flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-input bg-accent-strong px-2 text-label font-medium text-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent-strong-hover"
+          className="flex h-7 items-center gap-1.5 rounded-md border border-input bg-accent-strong px-2 text-label font-medium text-foreground transition-colors duration-(--duration-instant) ease-glass hover:bg-accent-strong-hover focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Lightbulb className="size-4" />
           <span className="@max-[36rem]:hidden">计划</span>
-        </button>
+        </Button>
       ) : null}
 
       <FullAccessDialog

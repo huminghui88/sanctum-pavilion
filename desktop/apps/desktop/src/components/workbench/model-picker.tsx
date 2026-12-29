@@ -61,7 +61,7 @@ export function ModelPicker() {
       }}
     >
       <PopoverTrigger
-        className="group/chip flex h-7 min-w-0 max-w-[min(15rem,100%)] cursor-pointer items-center gap-1.5 rounded-md px-2 text-label font-medium text-muted-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground aria-expanded:bg-accent aria-expanded:text-foreground"
+        className="group/chip flex h-7 min-w-0 max-w-[min(15rem,100%)] cursor-pointer items-center gap-1.5 rounded-md px-2 text-label font-medium text-muted-foreground outline-hidden transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground aria-expanded:bg-accent aria-expanded:text-foreground"
         aria-label="选择模型"
         title={
           model

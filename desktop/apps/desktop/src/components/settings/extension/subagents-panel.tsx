@@ -93,7 +93,7 @@ function SectionHeader({
 }) {
   return (
     <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-      <h2 className="text-title-sm font-bold text-foreground">
+      <h2 className="text-title-sm font-semibold text-foreground">
         {title}
         <span className="ml-1.5 text-caption font-medium text-subtle-foreground">{count} 项</span>
       </h2>
@@ -151,10 +151,10 @@ function InstalledRow({
 }) {
   return (
     <div className="group flex items-center gap-2 px-3 py-2 transition-colors hover:bg-accent">
-      <button
-        type="button"
+      <Button
+        variant="bare"
         onClick={onEdit}
-        className="flex min-w-0 flex-1 cursor-pointer items-start gap-3 rounded-md px-1 py-1 text-left outline-none focus-visible:bg-accent"
+        className="flex min-w-0 flex-1 items-start gap-3 rounded-md px-1 py-1 text-left focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
       >
         <SubagentAvatar name={agent.name} color={agent.color} size="md" className="mt-0.5" />
         <span className="min-w-0 flex-1">
@@ -171,7 +171,7 @@ function InstalledRow({
             {agent.description}
           </span>
         </span>
-      </button>
+      </Button>
       <Button
         type="button"
         variant="ghost"
@@ -486,7 +486,7 @@ export function SubagentsPanel() {
           )}
 
           <div className="mb-2 mt-8">
-            <h2 className="flex items-center gap-1.5 text-title-sm font-bold text-foreground">
+            <h2 className="flex items-center gap-1.5 text-title-sm font-semibold text-foreground">
               <Workflow className="size-4 text-muted-foreground" />
               运行约定
             </h2>

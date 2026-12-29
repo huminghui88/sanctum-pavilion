@@ -59,6 +59,7 @@ import {
   type RewindOutcome,
 } from "@/lib/tauri"
 import { Button } from "@workspace/ui/components/button"
+import { Checkbox } from "@workspace/ui/components/checkbox"
 import { Input } from "@workspace/ui/components/input"
 import {
   Popover,
@@ -234,18 +235,18 @@ function UsageChip({ message }: { message: ChatMessage }) {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <button
-          type="button"
+        <Button
+          variant="ghost"
           aria-label={`查看消息用量明细：本轮输入 ${input} tokens、输出 ${output} tokens，合计 ${total}`}
           title={`本轮输入 ${formatTokensCompact(input)} · 输出 ${formatTokensCompact(output)}（合计 ${formatTokensCompact(total)}；上下文环形只计输入侧）`}
-          className="mt-0.5 flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-transparent px-2 py-1 text-label font-medium text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:border-border aria-expanded:bg-accent-strong aria-expanded:text-foreground"
+          className="mt-0.5 h-auto shrink-0 gap-1.5 px-2 py-1 text-label font-medium text-subtle-foreground aria-expanded:border-border aria-expanded:bg-accent-strong aria-expanded:text-foreground"
         >
           <Database className="size-3" />
           <span className="tabular-nums">
             ↑{formatTokensCompact(input)} ↓{formatTokensCompact(output)}
           </span>
           {stats.interrupted ? <span className="text-subtle-foreground">· 已中断</span> : null}
-        </button>
+        </Button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-64">
         <div className="flex items-center justify-between gap-4 px-1 pb-1.5">
@@ -456,11 +457,11 @@ function ReasoningBlock({ message }: { message: ChatMessage }) {
   }
   return (
     <div className="lite rounded-lg">
-      <button
-        type="button"
+      <Button
+        variant="bare"
         onClick={() => setOpen((current) => !current)}
         aria-expanded={open}
-        className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-label font-medium text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-label font-medium text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
       >
         <Brain className="size-3.5 text-subtle-foreground" />
         {streaming && !message.content ? "思考中…" : "思考过程"}
@@ -473,7 +474,7 @@ function ReasoningBlock({ message }: { message: ChatMessage }) {
             open && "rotate-180"
           )}
         />
-      </button>
+      </Button>
       {open ? (
         <div className="max-h-48 overflow-y-auto border-t border-border px-3 py-2 text-body-sm leading-relaxed whitespace-pre-wrap text-subtle-foreground">
           {message.reasoning || "…"}
@@ -540,15 +541,15 @@ function RoundNavigator({
       {Array.from({ length: total }, (_, index) => {
         const active = index === activeIndex
         return (
-          <button
+          <Button
             key={index}
-            type="button"
+            variant="bare"
             title={labels[index] || `第 ${index + 1} 轮`}
             aria-label={`跳转到第 ${index + 1} 轮`}
             aria-current={active ? "step" : undefined}
             onClick={() => onSelect(index)}
             className={cn(
-              "pointer-events-auto h-[3px] cursor-pointer rounded-full outline-none transition-all duration-(--duration-fast) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
+              "pointer-events-auto h-[3px] rounded-full transition-all duration-(--duration-fast) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
               active
                 ? "w-4 bg-foreground"
                 : "w-2 bg-subtle-foreground/45 hover:w-3 hover:bg-muted-foreground"
@@ -596,11 +597,11 @@ function RetrievalSources({
   }
   return (
     <div className="mt-1 rounded-lg border border-border bg-muted px-3 py-2">
-      <button
-        type="button"
+      <Button
+        variant="bare"
         onClick={() => setOpen((current) => !current)}
         aria-expanded={open}
-        className="group flex w-full cursor-pointer flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-md text-left text-label outline-none transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring"
+        className="group flex w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-md text-left text-label transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring"
       >
         <BookMarked className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="font-semibold text-muted-foreground group-hover:text-foreground">证据来源</span>
@@ -613,7 +614,7 @@ function RetrievalSources({
             open && "rotate-180"
           )}
         />
-      </button>
+      </Button>
       {open ? (
         <div className="mt-1 flex flex-col">
           {chunks.map((hit, index) => {
@@ -624,11 +625,11 @@ function RetrievalSources({
                 key={retrievalHitKey(hit) || index}
                 className="group flex min-w-0 items-center gap-1 rounded-md pr-1 transition-colors duration-(--duration-instant) ease-glass hover:bg-accent"
               >
-                <button
-                  type="button"
+                <Button
+                  variant="bare"
                   onClick={() => onOpenChunk?.(hit)}
                   title="点击预览该分段原文"
-                  className="flex min-w-0 flex-1 cursor-pointer items-baseline gap-1.5 rounded-md px-1.5 py-1 text-left text-body-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex min-w-0 flex-1 items-baseline gap-1.5 rounded-md px-1.5 py-1 text-left text-body-sm focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <span className="shrink-0 font-medium text-muted-foreground group-hover:text-foreground">
                     {hit.docName}
@@ -647,17 +648,18 @@ function RetrievalSources({
                   <span className="ml-auto shrink-0 text-label text-subtle-foreground tabular-nums">
                     相关度 {Math.round(hit.score * 100)}%
                   </span>
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-2xs"
                   onClick={() => onLocateChunk?.(hit)}
                   disabled={!onLocateChunk}
                   title="在文档切片中定位该命中"
                   aria-label={`在文档切片中定位「${hit.docName}」的命中分片`}
-                  className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-40"
+                  className="shrink-0 text-subtle-foreground hover:bg-muted disabled:cursor-default"
                 >
                   <LocateFixed className="size-3.5" />
-                </button>
+                </Button>
               </div>
             )
           })}
@@ -1024,7 +1026,7 @@ function PlanApprovalCard({ req }: { req: ActiveConfirm }) {
 /** 变更前确认卡片（confirm / auto 高风险）：写文件 / 执行命令前的审批入口 */
 function ChangeConfirmCard({ req }: { req: ActiveConfirm }) {
   return (
-    <div className="rounded-xl border border-status-warning/45 bg-status-warning/8 p-3 animate-in fade-in slide-in-from-bottom-1 duration-(--duration-fast) ease-glass">
+    <div className="rounded-xl border border-status-warning/40 bg-status-warning/8 p-3 animate-in fade-in slide-in-from-bottom-1 duration-(--duration-fast) ease-glass">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <ShieldAlert className="size-4 shrink-0 text-status-warning" />
         <span className="font-heading text-body-sm font-semibold text-foreground">变更前确认</span>
@@ -1179,13 +1181,13 @@ function QuestionConfirmCard({ req }: { req: ActiveConfirm }) {
           {question.options.map((option) => {
             const active = selected.includes(option.label)
             return (
-              <button
+              <Button
                 key={option.label}
-                type="button"
+                variant="bare"
                 onClick={() => choose(option.label)}
                 aria-pressed={active}
                 className={cn(
-                  "flex cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors duration-(--duration-instant) ease-glass",
+                  "flex items-start gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
                   active
                     ? "border-brand/60 bg-accent-strong"
                     : "border-border bg-field hover:bg-accent"
@@ -1205,7 +1207,7 @@ function QuestionConfirmCard({ req }: { req: ActiveConfirm }) {
                     <span className="text-label leading-relaxed text-subtle-foreground">{option.description}</span>
                   ) : null}
                 </span>
-              </button>
+              </Button>
             )
           })}
           <Input
@@ -1649,12 +1651,12 @@ function ArtifactsView({
             const expanded = isRoundOpen(round, index)
             return (
               <div key={round.key} className="flex flex-col gap-2">
-                <button
-                  type="button"
+                <Button
+                  variant="bare"
                   onClick={() => toggleRound(round.key)}
                   aria-expanded={expanded}
                   aria-label={expanded ? "收起该轮产出" : "展开该轮产出"}
-                  className="group/round flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                  className="group/round flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <ChevronDown
                     className={cn(
@@ -1671,19 +1673,19 @@ function ArtifactsView({
                   <span className="shrink-0 text-label text-subtle-foreground tabular-nums">
                     {round.artifacts.length} 个文件 · {formatMessageTime(round.createdAt)}
                   </span>
-                </button>
+                </Button>
                 {expanded ? (
                   <div className="grid grid-cols-1 gap-2.5 *:min-w-0 sm:grid-cols-2">
                     {round.artifacts.map((artifact) => {
                       const kind = detectFileViewer(artifact.name, artifact.language)
                       const { Icon, color } = FILE_KIND_META[kind]
                       return (
-                <button
+                <Button
                   key={artifact.id}
-                  type="button"
+                  variant="bare"
                   aria-label={`预览文件 ${artifact.name}`}
                   onClick={() => onPreviewFile(artifact)}
-                  className="lite group flex cursor-pointer flex-col gap-2 rounded-xl p-3 text-left outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                  className="lite group flex flex-col items-stretch gap-2 rounded-xl p-3 text-left transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <span className="flex items-center gap-2">
                     <Icon className={cn("size-4 shrink-0", color)} />
@@ -1708,7 +1710,7 @@ function ArtifactsView({
                         }
                       }}
                       className={cn(
-                        "grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+                        "grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-hidden transition-colors duration-(--duration-instant) ease-glass hover:bg-accent-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
                         copiedId === artifact.id && "text-status-success"
                       )}
                     >
@@ -1733,7 +1735,7 @@ function ArtifactsView({
                       <PanelRight className="size-3" />
                     </span>
                   </span>
-                </button>
+                </Button>
                       )
                     })}
                   </div>
@@ -4708,18 +4710,12 @@ export function ChatView({
         }}
         className="flex items-start gap-2.5"
       >
-        <button
-          type="button"
+        <Checkbox
           aria-label={`选择轮次 ${round.key}`}
-          aria-pressed={selected}
-          onClick={() => toggleRound(round.key)}
-          className={cn(
-            "mt-1 grid size-4 shrink-0 place-items-center rounded-sm border transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            selected ? "border-transparent bg-foreground text-background" : "border-input"
-          )}
-        >
-          {selected ? <Check className="size-3" /> : null}
-        </button>
+          checked={selected}
+          onCheckedChange={() => toggleRound(round.key)}
+          className="mt-1 shrink-0 cursor-pointer"
+        />
         {block}
       </div>
     )
@@ -4745,13 +4741,13 @@ export function ChatView({
             {VIEW_TABS.map((tab) => {
               const active = activeView === tab.id
               return (
-                <button
+                <Button
                   key={tab.id}
-                  type="button"
+                  variant="bare"
                   aria-pressed={active}
                   onClick={() => handleViewChange(tab.id)}
                   className={cn(
-                    "relative flex h-full cursor-pointer items-center gap-1.5 px-2.5 text-body-sm font-medium transition-colors duration-(--duration-instant) ease-glass outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                    "relative flex h-full items-center gap-1.5 px-2.5 text-body-sm font-medium transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                     active
                       ? "text-foreground after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-t-full after:bg-brand"
                       : "text-subtle-foreground hover:bg-accent hover:text-foreground"
@@ -4759,7 +4755,7 @@ export function ChatView({
                 >
                   <tab.icon className="size-4" />
                   {tab.label}
-                </button>
+                </Button>
               )
             })}
           </nav>
@@ -4874,15 +4870,16 @@ export function ChatView({
               </div>
               {/* 回到底部：离开底部时悬浮显示，点击平滑回底后隐藏 */}
               {showScrollToBottom ? (
-                <button
-                  type="button"
+                <Button
+                  variant="outline"
+                  size="icon"
                   aria-label="回到底部"
                   title="回到底部"
                   onClick={scrollToBottom}
-                  className="absolute right-6 bottom-4 grid size-9 cursor-pointer place-items-center rounded-full border border-input bg-card text-muted-foreground shadow-lg outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                  className="absolute right-6 bottom-4 rounded-full border-input bg-card text-muted-foreground shadow-lg"
                 >
                   <ArrowDown className="size-4" />
-                </button>
+                </Button>
               ) : null}
               {/* B-07 浮动胶囊：底居中汇总运行中 / parked 子代理（点开列表，可打开右侧会话） */}
               <SubagentCapsule
@@ -5051,7 +5048,7 @@ export function ChatView({
               onDoubleClick={resetDrawerWidth}
               className="group/grip absolute inset-y-0 -left-1.5 z-10 flex w-3 cursor-col-resize items-center justify-center"
             >
-              <span className="h-12 w-1 rounded-full bg-subtle-foreground opacity-0 transition-opacity duration-200 group-hover/grip:opacity-60" />
+              <span className="h-12 w-1 rounded-full bg-subtle-foreground opacity-0 transition-opacity duration-(--duration-enter) group-hover/grip:opacity-60" />
             </div>
           )}
         </div>

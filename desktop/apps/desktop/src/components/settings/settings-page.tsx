@@ -209,16 +209,16 @@ export function SettingsPage({
       {/* 左侧导航（窗口较窄时收窄为紧凑栏，把宽度让给内容） */}
       <aside className="relative flex w-[8.75rem] shrink-0 flex-col overflow-hidden border-r border-border bg-sidebar min-[900px]:w-[14.75rem]">
         <div className="px-2 pt-3 pb-1">
-          <button
-            type="button"
+          <Button
+            variant="row"
             onClick={onBack}
-            className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2 text-left transition-colors outline-none hover:bg-accent focus-visible:bg-accent"
+            className="h-9 gap-2.5 py-0 focus-visible:bg-accent"
           >
             <ArrowLeft className="size-4 shrink-0 text-muted-foreground" />
             <span className="text-body-sm font-semibold text-foreground">
               返回工作区
             </span>
-          </button>
+          </Button>
         </div>
 
         <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
@@ -232,12 +232,12 @@ export function SettingsPage({
                   const Icon = item.icon
                   const isActive = active === item.id
                   return (
-                    <button
+                    <Button
                       key={item.id}
-                      type="button"
+                      variant="row"
                       onClick={() => setActive(item.id)}
                       className={cn(
-                        "flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2 text-left transition-colors outline-none hover:bg-accent focus-visible:bg-accent",
+                        "h-9 gap-2.5 py-0 focus-visible:bg-accent",
                         isActive && "bg-accent-strong hover:bg-accent-strong-hover"
                       )}
                     >
@@ -259,7 +259,7 @@ export function SettingsPage({
                       >
                         {item.name}
                       </span>
-                    </button>
+                    </Button>
                   )
                 })}
               </div>
@@ -325,7 +325,7 @@ export function PanelTitle({ title, desc }: { title: string; desc?: string }) {
 export function GroupTitle({ title, desc }: { title: string; desc?: string }) {
   return (
     <div className="mb-2 mt-7 first:mt-0">
-      <h2 className="text-title-sm font-bold text-foreground">{title}</h2>
+      <h2 className="text-title-sm font-semibold text-foreground">{title}</h2>
       {desc ? (
         <p className="mt-1 text-body-sm text-subtle-foreground">{desc}</p>
       ) : null}
@@ -528,7 +528,7 @@ function GeneralPanel() {
       <GroupCard>
         <div className="@container flex flex-wrap items-start justify-between gap-x-6 gap-y-3 px-5 py-4">
           <div className="min-w-[11rem] max-w-[18.75rem] flex-1">
-            <p className="text-body-sm font-bold text-foreground">
+            <p className="text-body-sm font-semibold text-foreground">
               数据存储路径
             </p>
             <p className="mt-1 text-body-sm leading-relaxed text-subtle-foreground">
@@ -538,13 +538,13 @@ function GeneralPanel() {
               在新位置重建缓存并清理旧数据，<span className="text-muted-foreground">需重启应用生效</span>。
             </p>
             {info?.isCustom && !migrating && (
-              <button
-                type="button"
+              <Button
+                variant="link"
                 onClick={restoreDefault}
-                className="mt-1.5 text-body-xs font-medium text-brand underline-offset-2 hover:underline"
+                className="mt-1.5 h-auto p-0 text-body-xs font-medium underline-offset-2"
               >
                 恢复默认路径（程序目录）
-              </button>
+              </Button>
             )}
           </div>
           {/* 与说明并排时靠右对齐；换到下一行时改为靠左 */}
@@ -597,7 +597,7 @@ function GeneralPanel() {
           className="w-[min(22rem,calc(100vw-2rem))] items-center gap-3 rounded-xl px-8 py-6 text-center"
         >
           <Loader2 className="size-6 animate-spin text-brand" />
-          <DialogTitle className="font-sans text-body-sm font-bold">
+          <DialogTitle className="font-sans text-body-sm font-semibold">
             正在迁移数据…
           </DialogTitle>
           <p className="max-w-[18rem] text-body-xs leading-relaxed text-subtle-foreground">
@@ -620,7 +620,7 @@ function GeneralPanel() {
                 <AlertTriangle className="mt-0.5 size-4 shrink-0 text-status-warning" />
                 <p className="text-body-sm leading-relaxed text-muted-foreground">
                   将把稳定数据复制到新位置、在新位置重建缓存并清理旧数据，随后
-                  <span className="font-bold text-foreground">重启应用</span>。迁移期间请勿关闭窗口。
+                  <span className="font-semibold text-foreground">重启应用</span>。迁移期间请勿关闭窗口。
                 </p>
               </div>
               <div className="space-y-1 text-body-sm">
@@ -706,21 +706,22 @@ function ThemePreviewCard({
   onSelect: () => void
 }) {
   return (
-    <button
-      type="button"
+    <Button
+      variant="bare"
       onClick={onSelect}
       aria-pressed={active}
       className={cn(
-        "lite flex min-w-0 cursor-pointer flex-col gap-3 rounded-xl p-3 text-left transition-all outline-none",
+        // items-stretch：Button 基类带 items-center，会把这列内容收缩成固有宽度
+        "lite flex min-w-0 cursor-pointer flex-col items-stretch gap-3 rounded-xl p-3 text-left transition-all focus-visible:ring-2 focus-visible:ring-ring",
         active
-          ? "border-brand/55 ring-1 ring-brand/35"
+          ? "border-brand/50 ring-1 ring-brand/35"
           : "hover:bg-accent"
       )}
     >
       {/* 卡头：名称 + 角标 */}
       <div className="flex items-center justify-between gap-2 px-1">
         <div className="min-w-0 leading-tight">
-          <p className="truncate text-body-sm font-bold text-foreground">
+          <p className="truncate text-body-sm font-semibold text-foreground">
             {palette.name}
           </p>
           <p className="mt-0.5 truncate text-label text-subtle-foreground">
@@ -790,7 +791,7 @@ function ThemePreviewCard({
           </span>
         </div>
       </div>
-    </button>
+    </Button>
   )
 }
 
@@ -844,13 +845,14 @@ function AppearancePanel() {
           const active = palette === option.value
           const sample = PALETTE_PREVIEWS[option.value]
           return (
-            <button
+            <Button
               key={option.value}
-              type="button"
+              variant="bare"
               aria-pressed={active}
               onClick={() => setPalette(option.value)}
               className={cn(
-                "lite flex min-w-0 cursor-pointer flex-col gap-2 rounded-lg p-2.5 text-left transition-all outline-none",
+                // items-stretch：Button 基类带 items-center，会把色板收缩成窄条
+                "lite flex min-w-0 cursor-pointer flex-col items-stretch gap-2 rounded-lg p-2.5 text-left transition-all focus-visible:ring-2 focus-visible:ring-ring",
                 active
                   ? "border-primary ring-1 ring-primary"
                   : "hover:bg-accent"
@@ -869,10 +871,10 @@ function AppearancePanel() {
                 ))}
               </div>
               <div className="min-w-0 leading-tight">
-                <p className="truncate text-body-sm font-bold text-foreground">{option.label}</p>
+                <p className="truncate text-body-sm font-semibold text-foreground">{option.label}</p>
                 <p className="mt-0.5 truncate text-label text-subtle-foreground">{option.desc}</p>
               </div>
-            </button>
+            </Button>
           )
         })}
       </div>
@@ -984,7 +986,7 @@ function AboutPanel() {
           <span className="flex items-center gap-3">
             <LiquidBrandLogo />
             <span className="leading-tight">
-              <span className="block text-body-sm font-bold text-foreground">
+              <span className="block text-body-sm font-semibold text-foreground">
                 方寸阁
               </span>
               <span className="block text-label tracking-[0.08em] text-subtle-foreground">
@@ -1128,7 +1130,7 @@ function CategoryBadge({ category }: { category: ModelCategory }) {
   const meta = CATEGORY_META[category]
   return (
     <span
-      className="shrink-0 rounded-md px-1.5 py-0.5 text-caption font-bold tracking-wide"
+      className="shrink-0 rounded-md px-1.5 py-0.5 text-caption font-semibold tracking-wide"
       style={{
         background: `color-mix(in srgb, ${meta.color} 16%, transparent)`,
         color: `color-mix(in srgb, ${meta.color} 70%, var(--foreground))`,
@@ -1211,12 +1213,12 @@ function ModelsPanel() {
             {providers.map((provider) => {
               const active = selected?.id === provider.id
               return (
-                <button
+                <Button
                   key={provider.id}
-                  type="button"
+                  variant="row"
                   onClick={() => setSelectedId(provider.id)}
                   className={cn(
-                    "flex h-9 cursor-pointer items-center gap-2 rounded-md px-2 text-left transition-colors outline-none hover:bg-accent focus-visible:bg-accent @xl:w-full",
+                    "h-9 gap-2 py-0 focus-visible:bg-accent @xl:w-full",
                     active && "bg-accent-strong"
                   )}
                 >
@@ -1232,7 +1234,7 @@ function ModelsPanel() {
                     style={{ background: provider.enabled ? "var(--status-success)" : "var(--status-warning)" }}
                     title={provider.enabled ? "已启用" : "已停用"}
                   />
-                </button>
+                </Button>
               )
             })}
           </div>
@@ -1335,7 +1337,7 @@ function ProviderDetail({
           className="size-4 shrink-0 rounded-full ring-1 ring-input"
           style={{ background: provider.color }}
         />
-        <h2 className="min-w-0 flex-1 truncate text-body-sm font-bold text-foreground">
+        <h2 className="min-w-0 flex-1 truncate text-body-sm font-semibold text-foreground">
           {provider.name}
         </h2>
         <Switch
@@ -1409,14 +1411,15 @@ function ProviderDetail({
               placeholder="输入 API Key"
               className="h-9 rounded-lg pr-10 text-body-sm"
             />
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="icon-3xs"
               aria-label={showKey ? "隐藏 API Key" : "显示 API Key"}
               onClick={() => setShowKey((current) => !current)}
-              className="absolute top-1/2 right-3 -translate-y-1/2 cursor-pointer text-subtle-foreground transition-colors hover:text-foreground"
+              className="absolute top-1/2 right-2.5 -translate-y-1/2 text-subtle-foreground"
             >
               {showKey ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-            </button>
+            </Button>
           </div>
         </div>
       </div>
@@ -1424,7 +1427,7 @@ function ProviderDetail({
       {/* 模型列表 */}
       <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between">
-          <span className="text-body-sm font-bold text-foreground">模型列表</span>
+          <span className="text-body-sm font-semibold text-foreground">模型列表</span>
           <div className="flex items-center gap-0.5">
             <Button variant="ghost" size="xs" onClick={() => setSyncOpen(true)}>
               <RefreshCw className="size-3.5" />
@@ -1793,8 +1796,8 @@ function SyncModelsDialog({
               正在获取模型列表…
             </div>
           ) : error ? (
-            <div className="flex flex-col items-start gap-2 rounded-lg border border-status-danger/35 bg-status-danger/8 px-3.5 py-3">
-              <span className="flex items-center gap-1.5 text-body-sm font-bold text-status-danger">
+            <div className="flex flex-col items-start gap-2 rounded-lg border border-status-danger/40 bg-status-danger/8 px-3.5 py-3">
+              <span className="flex items-center gap-1.5 text-body-sm font-semibold text-status-danger">
                 <AlertTriangle className="size-3.5 shrink-0" />
                 获取失败
               </span>
@@ -1816,16 +1819,16 @@ function SyncModelsDialog({
                 const exists = existing.has(model.modelId)
                 const checked = selected.has(model.modelId)
                 return (
-                  <button
+                  <Button
                     key={model.modelId}
-                    type="button"
+                    variant="row"
                     disabled={exists}
                     onClick={() => toggle(model.modelId)}
                     className={cn(
-                      "flex items-center gap-2.5 rounded-lg border border-transparent px-2.5 py-2 text-left transition-colors outline-none",
+                      "items-start gap-2.5 rounded-lg border border-transparent py-2 focus-visible:bg-accent",
                       exists
                         ? "cursor-default opacity-55"
-                        : "cursor-pointer hover:bg-accent focus-visible:bg-accent",
+                        : "cursor-pointer",
                       checked && "border-input bg-accent-strong"
                     )}
                   >
@@ -1852,7 +1855,7 @@ function SyncModelsDialog({
                       </span>
                     </span>
                     {exists ? <Badge>已在列表</Badge> : null}
-                  </button>
+                  </Button>
                 )
               })}
             </div>
@@ -2144,13 +2147,13 @@ function ModelEditor({
       onSubmit={save}
       saveDisabled={!modelId.trim()}
       footerStart={
-        <button
-          type="button"
+        <Button
+          variant="link-subtle"
           onClick={resetForm}
-          className="cursor-pointer text-body-sm text-subtle-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline"
+          className="h-auto p-0 text-body-sm underline-offset-2"
         >
           重写表单
-        </button>
+        </Button>
       }
     >
           {/* 模型类别（决定下方参数组） */}
@@ -2158,19 +2161,19 @@ function ModelEditor({
             <span className="text-body-sm font-semibold text-muted-foreground">模型类别</span>
             <div className="flex flex-wrap gap-1.5">
               {(Object.keys(CATEGORY_META) as ModelCategory[]).map((key) => (
-                <button
+                <Button
                   key={key}
-                  type="button"
+                  variant="chip"
                   onClick={() => switchCategory(key)}
                   className={cn(
-                    "cursor-pointer rounded-lg border px-2.5 py-1.5 text-body-sm font-bold transition-all outline-none",
+                    "h-auto rounded-lg px-2.5 py-1.5 text-body-sm font-semibold",
                     category === key
                       ? "border-input bg-accent-strong text-foreground"
                       : "border-border bg-muted text-muted-foreground hover:bg-accent"
                   )}
                 >
                   {CATEGORY_META[key].label}
-                </button>
+                </Button>
               ))}
             </div>
             <p className="text-label leading-relaxed text-subtle-foreground">
@@ -2182,7 +2185,7 @@ function ModelEditor({
           {isGenerative ? (
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center gap-2.5">
-                <span className="text-body-sm font-bold text-foreground">智能配置</span>
+                <span className="text-body-sm font-semibold text-foreground">智能配置</span>
                 <span
                   className="grid size-4 place-items-center rounded-full border border-border text-caption text-subtle-foreground"
                   title="端点 /models 返回能力字段时自动补全；未返回时按默认口径生效"
@@ -2271,20 +2274,20 @@ function ModelEditor({
           {isGenerative ? (
             <>
               {/* 高级配置（折叠） */}
-              <button
-                type="button"
+              <Button
+                variant="bare"
                 onClick={() => setAdvancedOpen((current) => !current)}
                 aria-expanded={advancedOpen}
-                className="group/adv flex w-full cursor-pointer items-center gap-1.5 text-left text-body-sm font-bold text-foreground outline-none"
+                className="group/adv w-full items-center gap-1.5 text-left text-body-sm font-semibold text-foreground focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <ChevronDown
                   className={cn(
-                    "size-4 text-subtle-foreground transition-transform duration-300 ease-spring",
+                    "size-4 text-subtle-foreground transition-transform duration-(--duration-shift) ease-spring",
                     advancedOpen && "rotate-180"
                   )}
                 />
                 高级配置
-              </button>
+              </Button>
 
           {advancedOpen ? (
             <div className="flex flex-col gap-4 rounded-lg border border-border p-3.5">
@@ -2348,13 +2351,14 @@ function ModelEditor({
                   </span>
                   <Popover>
                     <PopoverTrigger asChild>
-                      <button
-                        type="button"
+                      <Button
+                        variant="ghost"
+                        size="icon-3xs"
                         aria-label="推理等级说明"
-                        className="grid size-5 cursor-pointer place-items-center rounded-full border border-border text-subtle-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                        className="rounded-full border border-border text-subtle-foreground"
                       >
                         <Info className="size-3" aria-hidden="true" />
-                      </button>
+                      </Button>
                     </PopoverTrigger>
                     <PopoverContent
                       align="start"
@@ -2372,16 +2376,16 @@ function ModelEditor({
                     </PopoverContent>
                   </Popover>
                   {reasoningLevels.length > 0 || reasoningMap ? (
-                    <button
-                      type="button"
+                    <Button
+                      variant="link-subtle"
                       onClick={() => {
                         setReasoningLevels([])
                         setReasoningMap("")
                       }}
-                      className="ml-auto cursor-pointer text-caption text-subtle-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline"
+                      className="ml-auto h-auto p-0 text-caption underline-offset-2"
                     >
                       清除思考配置
-                    </button>
+                    </Button>
                   ) : null}
                 </div>
                 <ReasoningLevelEditor
@@ -2400,13 +2404,14 @@ function ModelEditor({
                   </span>
                   <Popover>
                     <PopoverTrigger asChild>
-                      <button
-                        type="button"
+                      <Button
+                        variant="ghost"
+                        size="icon-3xs"
                         aria-label="推理参数映射说明"
-                        className="grid size-5 cursor-pointer place-items-center rounded-full border border-border text-subtle-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                        className="rounded-full border border-border text-subtle-foreground"
                       >
                         <Info className="size-3" aria-hidden="true" />
-                      </button>
+                      </Button>
                     </PopoverTrigger>
                     <PopoverContent
                       align="start"
@@ -2548,19 +2553,19 @@ function ModelEditor({
                 <span className="text-body-sm font-semibold text-muted-foreground">向量化模态</span>
                 <div className="flex gap-1.5">
                   {(Object.keys(EMBEDDING_MODALITY_LABELS) as EmbeddingModality[]).map((key) => (
-                    <button
+                    <Button
                       key={key}
-                      type="button"
+                      variant="chip"
                       onClick={() => setEmbeddingModality(key)}
                       className={cn(
-                        "flex-1 cursor-pointer rounded-lg border px-2.5 py-2 text-body-sm font-medium transition-all outline-none",
+                        "h-auto flex-1 rounded-lg px-2.5 py-2 text-body-sm font-medium",
                         embeddingModality === key
                           ? "border-input bg-accent-strong text-foreground"
                           : "border-border bg-muted text-muted-foreground hover:bg-accent"
                       )}
                     >
                       {EMBEDDING_MODALITY_LABELS[key]}
-                    </button>
+                    </Button>
                   ))}
                 </div>
                 <p className="text-label leading-relaxed text-subtle-foreground">
@@ -2640,12 +2645,12 @@ function ToggleBlock({
   onClick: () => void
 }) {
   return (
-    <button
-      type="button"
+    <Button
+      variant="chip"
       disabled={locked}
       onClick={onClick}
       className={cn(
-        "flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-body-sm font-medium transition-all outline-none",
+        "h-auto items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-body-sm font-medium",
         selected
           ? "border-input bg-accent-strong text-foreground"
           : "border-border bg-muted text-muted-foreground hover:bg-accent",
@@ -2667,6 +2672,6 @@ function ToggleBlock({
         </span>
       )}
       {label}
-    </button>
+    </Button>
   )
 }

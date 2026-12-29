@@ -4,7 +4,7 @@ import { cn } from "cn"
 import { Slot } from "radix-ui"
 
 const buttonVariants = cva(
-  "group/button relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-md border border-transparent font-semibold whitespace-nowrap transition-[background-color,border-color,color,box-shadow,scale] duration-(--duration-instant) ease-glass outline-none select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-[.97] disabled:pointer-events-none disabled:opacity-40 disabled:shadow-none aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "group/button relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-md border border-transparent font-semibold whitespace-nowrap transition-[background-color,border-color,color,box-shadow,scale] duration-(--duration-instant) ease-glass outline-hidden select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-[.97] disabled:pointer-events-none disabled:opacity-40 disabled:shadow-none aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
@@ -40,7 +40,10 @@ const buttonVariants = cva(
           "h-9 w-11 rounded-none text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-inset",
         /** 关闭钮：悬停露出胭脂底 */
         "window-control-close":
-          "h-9 w-11 rounded-none text-muted-foreground hover:bg-status-danger/18 hover:text-status-danger focus-visible:ring-inset",
+          "h-9 w-11 rounded-none text-muted-foreground hover:bg-status-danger/20 hover:text-status-danger focus-visible:ring-inset",
+        /** chip / pill 二态切换：选中态经 aria-pressed 表达，形状由调用方覆盖 */
+        chip:
+          "border-transparent bg-transparent font-medium text-muted-foreground hover:bg-accent hover:text-foreground aria-pressed:border-input aria-pressed:bg-accent-strong aria-pressed:text-foreground",
       },
       size: {
         default: "h-9 gap-2 px-4 text-sm",
@@ -54,6 +57,7 @@ const buttonVariants = cva(
         "icon-sm": "size-8 rounded-lg [&_svg:not([class*='size-'])]:size-4",
         "icon-xs": "size-7 rounded-md [&_svg:not([class*='size-'])]:size-3.5",
         "icon-2xs": "size-6 rounded-md [&_svg:not([class*='size-'])]:size-4",
+        "icon-3xs": "size-5 rounded-md [&_svg:not([class*='size-'])]:size-3",
       },
     },
     compoundVariants: [
@@ -63,6 +67,7 @@ const buttonVariants = cva(
       { variant: "menu-item", class: "h-auto px-2.5 py-1.5 text-body-sm" },
       { variant: "window-control", class: "h-9 px-0" },
       { variant: "window-control-close", class: "h-9 px-0" },
+      { variant: "chip", class: "h-7 gap-1.5 px-2.5 text-caption" },
     ],
     defaultVariants: {
       variant: "default",

@@ -240,7 +240,7 @@ export function DataBackupSection() {
                       <AlertTriangle className="mt-0.5 size-4 shrink-0 text-status-warning" />
                       <p className="text-body-sm leading-relaxed text-muted-foreground">
                         将用该快照覆盖当前数据库，并
-                        <span className="font-bold text-foreground">自动重启应用</span>。
+                        <span className="font-semibold text-foreground">自动重启应用</span>。
                         恢复前会先自动创建一份「恢复前留档」，可再次恢复以撤回。
                       </p>
                     </div>
@@ -597,7 +597,7 @@ export function DataBackupSection() {
           className="z-60 w-[min(22rem,calc(100vw-2rem))] items-center gap-3 rounded-xl px-8 py-6 text-center"
         >
           <Loader2 className="size-6 animate-spin text-brand" />
-          <DialogTitle className="font-sans text-body-sm font-bold">
+          <DialogTitle className="font-sans text-body-sm font-semibold">
             正在恢复数据库…
           </DialogTitle>
           <p className="max-w-[18rem] text-body-xs leading-relaxed text-subtle-foreground">

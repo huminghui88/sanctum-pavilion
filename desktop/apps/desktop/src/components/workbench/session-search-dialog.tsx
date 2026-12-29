@@ -2,6 +2,8 @@ import * as React from "react"
 import { Search, X } from "lucide-react"
 import { cn } from "cn"
 
+import { Button } from "@workspace/ui/components/button"
+
 import {
   Dialog,
   DialogBody,
@@ -177,8 +179,9 @@ export function SessionSearchDialog({
             className="h-9 pr-9 pl-8"
           />
           {query ? (
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="icon-2xs"
               aria-label="清空搜索"
               // 不抢输入框焦点：清空后可直接继续输入
               onMouseDown={(event) => event.preventDefault()}
@@ -186,10 +189,10 @@ export function SessionSearchDialog({
                 updateQuery("")
                 inputRef.current?.focus()
               }}
-              className="absolute top-1/2 right-2 grid size-6 -translate-y-1/2 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground"
+              className="absolute top-1/2 right-2 -translate-y-1/2 text-subtle-foreground"
             >
               <X className="size-3.5" />
-            </button>
+            </Button>
           ) : null}
         </div>
 
@@ -212,14 +215,14 @@ export function SessionSearchDialog({
             results.map((hit, index) => {
               const selected = index === active
               return (
-                <button
+                <Button
                   key={hit.sessionId}
-                  type="button"
+                  variant="bare"
                   ref={selected ? activeRowRef : undefined}
                   onMouseEnter={() => setActiveIndex(index)}
                   onClick={() => select(hit)}
                   className={cn(
-                    "flex w-full cursor-pointer flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left outline-none transition-colors duration-(--duration-instant) ease-glass",
+                    "flex w-full flex-col items-stretch gap-0.5 rounded-lg px-2.5 py-2 text-left transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
                     selected ? "bg-accent-strong" : "hover:bg-accent"
                   )}
                 >
@@ -242,7 +245,7 @@ export function SessionSearchDialog({
                   ) : trimmed ? (
                     <span className="text-label text-subtle-foreground">标题命中</span>
                   ) : null}
-                </button>
+                </Button>
               )
             })
           )}

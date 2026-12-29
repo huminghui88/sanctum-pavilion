@@ -169,14 +169,14 @@ export function MemorySaveDialog({
                 const meta = MEMORY_KIND_META[item]
                 const active = kind === item
                 return (
-                  <button
+                  <Button
                     key={item}
-                    type="button"
+                    variant="bare"
                     aria-pressed={active}
                     title={meta.desc}
                     onClick={() => setKind(item)}
                     className={cn(
-                      "min-w-0 cursor-pointer rounded-lg border px-2 py-1.5 text-left transition-colors outline-none",
+                      "min-w-0 rounded-lg border px-2 py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring",
                       active
                         ? "border-primary bg-accent-strong"
                         : "border-border hover:bg-accent"
@@ -188,7 +188,7 @@ export function MemorySaveDialog({
                     <span className="mt-0.5 block truncate text-caption text-subtle-foreground">
                       {meta.desc}
                     </span>
-                  </button>
+                  </Button>
                 )
               })}
             </div>

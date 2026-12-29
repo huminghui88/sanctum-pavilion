@@ -46,7 +46,7 @@ export function PopoverSelect<T extends string>({
         disabled={disabled}
         aria-label={ariaLabel}
         className={cn(
-          "field-surface focus-glow flex h-9 min-w-[9.375rem] cursor-pointer items-center justify-between gap-2.5 rounded-lg px-3 text-body-sm text-foreground outline-none",
+          "field-surface focus-glow flex h-9 min-w-[9.375rem] cursor-pointer items-center justify-between gap-2.5 rounded-lg px-3 text-body-sm text-foreground outline-hidden",
           disabled && "cursor-not-allowed opacity-50",
           triggerClassName
         )}

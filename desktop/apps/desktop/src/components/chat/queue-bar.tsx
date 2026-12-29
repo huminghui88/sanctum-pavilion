@@ -35,7 +35,7 @@ export function QueueBar({
   const visible = items.slice(0, VISIBLE_COUNT)
   const hidden = items.length - visible.length
   return (
-    <div className="rounded-xl border border-border bg-sidebar/85 px-2.5 py-2 backdrop-blur">
+    <div className="rounded-xl border border-border bg-sidebar px-2.5 py-2 backdrop-blur">
       <div className="flex items-center gap-2 px-0.5 text-label">
         <ListOrdered className="size-3.5 shrink-0 text-subtle-foreground" />
         <span className="font-heading font-semibold text-muted-foreground">

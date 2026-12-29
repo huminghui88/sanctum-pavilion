@@ -25,6 +25,7 @@ export function SubagentAvatar({
   className?: string
 }) {
   const meta = resolveSubagentColor(color, name)
+  const colorVar = meta.varName
   const box =
     size === "xs"
       ? "size-4 rounded-[4px]"
@@ -44,7 +45,10 @@ export function SubagentAvatar({
         shape === "circle" && "rounded-full",
         className
       )}
-      style={{ backgroundColor: `${meta.hex}1f`, color: meta.hex }}
+      style={{
+        backgroundColor: `color-mix(in srgb, var(${colorVar}) 12%, transparent)`,
+        color: `var(${colorVar})`,
+      }}
     >
       <Bot className={icon} />
     </span>

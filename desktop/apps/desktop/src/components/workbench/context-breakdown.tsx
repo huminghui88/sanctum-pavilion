@@ -26,7 +26,7 @@ export function ContextBreakdownBar({
       aria-label="上下文构成占比"
     >
       <div
-        className="flex h-full rounded-full overflow-hidden transition-[width] duration-500"
+        className="flex h-full rounded-full overflow-hidden transition-[width] duration-(--duration-slow)"
         style={{ width: `${clamped * 100}%` }}
       >
         {filled.map((row) => (

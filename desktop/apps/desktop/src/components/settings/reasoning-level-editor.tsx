@@ -14,7 +14,9 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { GripVertical, Plus, X } from "lucide-react";
-import { cn } from "cn";
+import { cn } from "cn"
+
+import { Button } from "@workspace/ui/components/button";
 
 import { moveReasoningLevel } from "@/lib/model-reasoning";
 import { Input } from "@workspace/ui/components/input";
@@ -160,16 +162,16 @@ export function ReasoningLevelEditor({
             className="h-8 w-24 border-input bg-field px-2"
           />
         ) : (
-          <button
-            type="button"
+          <Button
+            variant="outline"
             onClick={() => beginEdit(values.length, "")}
             disabled={editingIndex !== null}
             aria-label="添加推理等级"
-            className="flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-dashed border-border px-2 text-body-sm text-muted-foreground transition-colors outline-none hover:border-input hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-40"
+            className="h-auto gap-1 rounded-lg border-dashed px-2 text-body-sm text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
           >
             <Plus className="size-3.5" aria-hidden="true" />
             {values.length === 0 ? "添加推理等级" : null}
-          </button>
+          </Button>
         )}
         <span className="sr-only" role="status" aria-live="polite">
           {announcement}
@@ -244,16 +246,16 @@ function SortableLevelChip({
         }
       }}
     >
-      <button
-        type="button"
+      <Button
+        variant="bare"
         {...attributes}
         {...listeners}
         aria-label={`拖拽排序：${value}`}
         title="拖拽调整顺序"
-        className="ml-0.5 flex h-7 w-5 shrink-0 cursor-grab touch-none items-center justify-center rounded text-subtle-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
+        className="ml-0.5 flex h-7 w-5 shrink-0 cursor-grab touch-none items-center justify-center rounded text-subtle-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
       >
         <GripVertical className="size-3" aria-hidden="true" />
-      </button>
+      </Button>
 
       {editing ? (
         <Input
@@ -276,28 +278,28 @@ function SortableLevelChip({
           className="h-6 w-20 rounded-sm border-input bg-field px-1"
         />
       ) : (
-        <button
-          type="button"
+        <Button
+          variant="bare"
           onClick={onBeginEdit}
-          className="min-w-6 cursor-text rounded px-1 text-body-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="min-w-6 cursor-text rounded px-1 text-body-sm focus-visible:ring-2 focus-visible:ring-ring"
           title="点击修改参数值"
         >
           {value}
-        </button>
+        </Button>
       )}
 
-      <button
-        type="button"
+      <Button
+        variant="bare"
         disabled={!canDelete}
         onClick={onDelete}
         aria-label={`移除推理等级 ${value}`}
         className={cn(
-          "mr-0.5 flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-subtle-foreground opacity-0 transition-opacity outline-none hover:text-status-danger focus-visible:opacity-100 group-hover:opacity-100",
+          "mr-0.5 flex size-5 shrink-0 items-center justify-center rounded text-subtle-foreground opacity-0 transition-opacity hover:text-status-danger focus-visible:opacity-100 group-hover:opacity-100",
           !canDelete && "hidden",
         )}
       >
         <X className="size-3" aria-hidden="true" />
-      </button>
+      </Button>
     </div>
   );
 }

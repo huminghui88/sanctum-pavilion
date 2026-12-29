@@ -161,13 +161,13 @@ export function SettingsDetailPage({
       }}
     >
       <div className="flex flex-wrap items-center gap-1.5 text-caption text-subtle-foreground">
-        <button
-          type="button"
+        <Button
+          variant="bare"
           onClick={onBack}
-          className="cursor-pointer rounded outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          className="rounded transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           {parent}
-        </button>
+        </Button>
         <ChevronRight className="size-3" />
         <span className="text-muted-foreground">{current}</span>
       </div>

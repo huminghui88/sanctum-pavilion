@@ -2,8 +2,8 @@ import * as React from "react"
 import { BookOpen, Folder, FolderPlus, X } from "lucide-react"
 
 import { brandIconIds, BrandIcon } from "@/components/brand"
-import { CheckSquare } from "@/components/check-box"
 import { Button } from "@workspace/ui/components/button"
+import { Checkbox } from "@workspace/ui/components/checkbox"
 import {
   Dialog,
   DialogBody,
@@ -149,21 +149,21 @@ function CreateForm({ onClose }: { onClose: () => void }) {
         <Field label="标识图标">
           <div className="flex flex-wrap gap-1.5">
             {brandIconIds.map((id) => (
-              <button
+              <Button
                 key={id}
-                type="button"
+                variant="bare"
                 aria-label={`图标 ${id}`}
                 aria-pressed={icon === id}
                 onClick={() => setIcon(id)}
                 className={cn(
-                  "grid size-9 cursor-pointer place-items-center rounded-lg border outline-none transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover",
+                  "grid size-9 place-items-center rounded-lg border transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover",
                   icon === id
                     ? "border-input bg-accent-strong"
                     : "border-transparent hover:bg-accent"
                 )}
               >
                 <BrandIcon id={id} className="size-6" />
-              </button>
+              </Button>
             ))}
           </div>
         </Field>
@@ -184,28 +184,29 @@ function CreateForm({ onClose }: { onClose: () => void }) {
                   <span className="min-w-0 flex-1 truncate text-body-sm text-foreground">
                     {path}
                   </span>
-                  <button
-                    type="button"
+                  <Button
+                    variant="ghost"
+                    size="icon-2xs"
                     aria-label="移除文件夹"
                     onClick={() =>
                       setFolders((current) =>
                         current.filter((_, i) => i !== index)
                       )
                     }
-                    className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground"
+                    className="shrink-0 text-subtle-foreground"
                   >
                     <X className="size-3.5" />
-                  </button>
+                  </Button>
                 </div>
               ))}
             </div>
           ) : null}
-          <button
+          <Button
             ref={pickFolderRef}
-            type="button"
+            variant="bare"
             onClick={() => void addFolder()}
             className={cn(
-              "field-surface focus-glow flex h-[4.75rem] w-full shrink-0 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border-dashed text-muted-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:text-foreground",
+              "field-surface focus-glow flex h-[4.75rem] w-full shrink-0 flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed text-muted-foreground transition-colors duration-(--duration-instant) ease-glass hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
               foldersError && "border-status-danger"
             )}
           >
@@ -214,7 +215,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
             <span className="text-label text-subtle-foreground">
               方寸阁可读取和编辑这些文件夹
             </span>
-          </button>
+          </Button>
         </Field>
 
         <KnowledgeBaseField selected={knowledgeBaseIds} onChange={setKnowledgeBaseIds} />
@@ -321,21 +322,21 @@ function EditForm({
         <Field label="标识图标">
           <div className="flex flex-wrap gap-1.5">
             {brandIconIds.map((id) => (
-              <button
+              <Button
                 key={id}
-                type="button"
+                variant="bare"
                 aria-label={`图标 ${id}`}
                 aria-pressed={icon === id}
                 onClick={() => setIcon(id)}
                 className={cn(
-                  "grid size-9 cursor-pointer place-items-center rounded-lg border outline-none transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover",
+                  "grid size-9 place-items-center rounded-lg border transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover",
                   icon === id
                     ? "border-input bg-accent-strong"
                     : "border-transparent hover:bg-accent"
                 )}
               >
                 <BrandIcon id={id} className="size-6" />
-              </button>
+              </Button>
             ))}
           </div>
         </Field>
@@ -361,8 +362,8 @@ function EditForm({
                       主要
                     </span>
                   ) : (
-                    <button
-                      type="button"
+                    <Button
+                      variant="bare"
                       onClick={() =>
                         setFolders((current) =>
                           current.map((item, i) => ({
@@ -371,13 +372,14 @@ function EditForm({
                           }))
                         )
                       }
-                      className="shrink-0 cursor-pointer rounded-md px-1.5 py-0.5 text-label font-medium text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground"
+                      className="shrink-0 rounded-md px-1.5 py-0.5 text-label font-medium text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       设为主要
-                    </button>
+                    </Button>
                   )}
-                  <button
-                    type="button"
+                  <Button
+                    variant="ghost"
+                    size="icon-2xs"
                     aria-label="移除文件夹"
                     onClick={() =>
                       setFolders((current) => {
@@ -391,22 +393,22 @@ function EditForm({
                         return next
                       })
                     }
-                    className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground"
+                    className="shrink-0 text-subtle-foreground"
                   >
                     <X className="size-3.5" />
-                  </button>
+                  </Button>
                 </div>
               ))}
             </div>
           ) : null}
-          <button
-            type="button"
+          <Button
+            variant="bare"
             onClick={() => void addFolder()}
-            className="lite flex h-10 w-full shrink-0 cursor-pointer items-center gap-2.5 rounded-lg px-3 text-body-sm text-muted-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground"
+            className="lite flex h-10 w-full items-center gap-2.5 rounded-lg px-3 text-body-sm text-muted-foreground transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             <FolderPlus className="size-4" />
             添加文件夹
-          </button>
+          </Button>
         </Field>
 
         <KnowledgeBaseField selected={knowledgeBaseIds} onChange={setKnowledgeBaseIds} />
@@ -473,21 +475,21 @@ function KnowledgeBaseField({
           {bases.map((base) => {
             const checked = selected.includes(base.id)
             return (
-              <button
+              <label
                 key={base.id}
-                type="button"
-                role="checkbox"
-                aria-checked={checked}
                 aria-label={`关联知识库 ${base.name}`}
-                onClick={() => toggle(base.id)}
-                className="lite flex h-11 w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 text-left outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:bg-accent"
+                className="lite flex h-11 w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 text-left transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-within:ring-2 focus-within:ring-ring"
               >
-                <CheckSquare state={checked ? "all" : "none"} />
+                <Checkbox
+                  checked={checked}
+                  onCheckedChange={() => toggle(base.id)}
+                  className="shrink-0"
+                />
                 <BookOpen className="size-4 shrink-0 text-status-success" />
                 <span className="min-w-0 flex-1 truncate text-body-sm text-foreground">
                   {base.name}
                 </span>
-              </button>
+              </label>
             )
           })}
         </div>

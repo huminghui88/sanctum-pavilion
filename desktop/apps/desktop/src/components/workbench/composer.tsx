@@ -102,7 +102,7 @@ function ContextRing({ ratio, threshold }: { ratio: number; threshold: number })
         strokeWidth="2.5"
         strokeDasharray={`${circumference * clamped} ${circumference}`}
         strokeLinecap="round"
-        className="transition-[stroke-dasharray] duration-500"
+        className="transition-[stroke-dasharray] duration-(--duration-slow)"
       />
     </svg>
   )
@@ -136,18 +136,18 @@ function ContextUsageChip({
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <button
-          type="button"
+        <Button
+          variant="ghost"
           aria-label={`上下文已用 ${percent}%，查看明细`}
           title={`上下文已用 ${approxMark}${percent}%`}
-          className="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-label font-medium text-muted-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground aria-expanded:bg-accent"
+          className="h-7 shrink-0 gap-1.5 whitespace-nowrap px-2 text-label font-medium text-muted-foreground"
         >
           <ContextRing ratio={ratio} threshold={thresholdRatio} />
           <span className="@max-[36rem]:hidden">
             {approxMark}
             {percent}%
           </span>
-        </button>
+        </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-72">
         <div className="flex items-center justify-between gap-4 px-1">
@@ -168,7 +168,7 @@ function ContextUsageChip({
             <div className="h-1.5 overflow-hidden rounded-full bg-muted">
               <div
                 className={cn(
-                  "h-full rounded-full transition-[width] duration-500",
+                  "h-full rounded-full transition-[width] duration-(--duration-slow)",
                   ratio > thresholdRatio
                     ? "bg-status-danger"
                     : ratio > 0.7
@@ -362,14 +362,15 @@ function AddMenu({
   return (
     <>
       <div className="flex items-center gap-1 px-0.5 py-1">
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="icon-2xs"
           aria-label="返回附加菜单"
           onClick={() => setView("root")}
-          className="grid size-6 cursor-pointer place-items-center rounded-md text-muted-foreground transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground"
+          className="text-muted-foreground"
         >
           <ChevronLeft className="size-4" />
-        </button>
+        </Button>
         <span className="text-body-sm font-semibold text-foreground">
           {viewTitle}
         </span>
@@ -390,7 +391,7 @@ function AddMenu({
               return (
                 <PopoverItem
                   key={item.id}
-                  role="checkbox"
+                  role="menuitemcheckbox"
                   aria-checked={checked}
                   aria-label={`引用${viewTitle} ${item.name}`}
                   onClick={() => onToggleRef(item.ref)}
@@ -973,7 +974,7 @@ export const Composer = React.forwardRef<ComposerHandle, {
       ref={cardRef}
       className={cn(
         `surface-card @container rounded-2xl transition-[border-color,box-shadow] duration-(--duration-fast) ease-glass focus-within:border-input ${CONVERSATION_COLUMN_CLASS}`,
-        dragActive && "border-input ring-2 ring-brand/28"
+        dragActive && "border-input ring-2 ring-brand/30"
       )}
     >
       {/* 顶行（题签行）：项目关联（会话模式下隐藏 —— 发起对话后项目不可再变更） */}
@@ -1178,7 +1179,7 @@ export const Composer = React.forwardRef<ComposerHandle, {
                   size="icon-sm"
                   aria-label="停止生成"
                   onClick={onStop}
-                  className="shrink-0 rounded-lg border border-status-danger/45 bg-status-danger/12 text-status-danger hover:bg-status-danger/20 hover:text-status-danger"
+                  className="shrink-0 rounded-lg border border-status-danger/40 bg-status-danger/12 text-status-danger hover:bg-status-danger/20 hover:text-status-danger"
                 >
                   <Square className="size-3" fill="currentColor" />
                 </Button>

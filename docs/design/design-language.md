@@ -88,7 +88,7 @@ shadcn 没有对应层级的保留为扩展令牌：`--subtle-foreground`（第�
 | 层 | 类名 | 构成 | 用途 |
 | --- | --- | --- | --- |
 | 底 | 无 | `--background` | 主区 |
-| 面板 | `.surface-panel` | `--sidebar` + 1px `--border` | 侧栏、设置页面板 |
+| 面板 | `bg-sidebar` + `border-border` 组合类（`.surface-panel` 已删） | `--sidebar` + 1px `--border` | 侧栏、设置页面板 |
 | 卡片 | `.surface-card` | `--card` + 1px `--border` + `--shadow-card` | 输入框、独立卡片 |
 | 浮层 | `.surface-overlay` | `--popover` + 1px `--input` + `--shadow-overlay` + `blur(20px)` | 弹层、弹窗、tooltip、toast |
 | 输入域 | `field-surface` | `--field` + 内凹阴影 | 输入框、textarea |
@@ -96,7 +96,7 @@ shadcn 没有对应层级的保留为扩展令牌：`--subtle-foreground`（第�
 
 交互底色：悬停 `--accent`（文字色 6%），选中 `--accent-strong`（文字色 9%）。**选中一律用中性底 + 朱砂标记**（对勾、左缘线、图标）；不用朱砂色铺底——淡红底既与危险态混淆，也会让朱砂失去稀缺性。
 
-**勾选与开关**：复选框选中态为「实心深色块 + 反白对勾」（`bg-text-1` / `text-background`），开关开启态为深色轨道；徽章、图标选择器、分段页签的选中态同样用中性底，不用朱砂。
+**勾选与开关**：复选框选中态为「实心深色块 + 反白对勾」（`bg-foreground` / `text-background`），开关开启态为深色轨道；徽章、图标选择器、分段页签的选中态同样用中性底，不用朱砂。
 
 **背景场景**：全屏极淡颗粒（纸纹）；主页空白区另有一层方格点阵（「方寸」的格，间距 1.5rem，透明度约 5%），只出现在主页，不出现在阅读区。
 
@@ -216,10 +216,10 @@ shadcn 没有对应层级的保留为扩展令牌：`--subtle-foreground`（第�
 | `--field-bg` / `--field-border` / `--field-border-strong` | `--surface-sunken` / `--border` / `--border-strong` |
 | `--hover-bg` / `--tabs-bg` / `--tab-on-bg` | `--surface-hover` / `--surface-tint` / `--surface-selected` |
 | `--btn-shadow` / `--strong-shadow` / `--inset-field` | `--shadow-card` / `--shadow-overlay` / `--inset-shadow` |
-| `.glass` / `.glass-strong` | `.surface-panel` / `.surface-overlay` |
+| `.glass` / `.glass-strong` | `.surface-overlay`（面板层的 `.surface-panel` 后因无引用于第四批删除） |
 | `.text-brand-gradient` / `.scene-weave` / `.focus-glow` | `.text-accent` / `.scene-grid` / `focus-visible:ring-ring` |
 
-**附加修复**：`cn`（tailwind-merge）会把语义字号类（`text-body-sm` 等）误判为颜色类、被同串 `text-text-N` 冲突消解（实测 `"text-body-sm text-text-1"` → `"text-text-1"`，全站 149 处受影响）。`vite.config.ts` 通过正则别名 `/^cn$/` 指向 `apps/web/src/lib/cn-shim.ts` 包装层：合并前暂存字号占位、合并后还原。
+**附加修复**：`cn`（tailwind-merge）会把语义字号类（`text-body-sm` 等）误判为颜色类、被同串 `text-text-N` 冲突消解（实测 `"text-body-sm text-text-1"` → `"text-text-1"`，全站 149 处受影响）。`vite.config.ts` 通过正则别名 `/^cn$/` 指向 `apps/desktop/src/lib/cn-shim.ts` 包装层：合并前暂存字号占位、合并后还原。
 
 **新增界面只使用语义令牌与新类名**，不要再引用带 `glass` 字样的旧名。
 
@@ -248,3 +248,32 @@ shadcn 没有对应层级的保留为扩展令牌：`--subtle-foreground`（第�
 | `--danger-fill` / `bg-danger-fill` | `--destructive` / `bg-destructive` |
 
 注意：shadcn 的 `--accent` 是**悬停底色**，与本项目旧名 `--accent`（朱砂强调色）同名不同义，故强调色改名 `--brand`。透明度一律用修饰符（`bg-status-success/12`），不再写 `color-mix` 任意值。
+### 2026-12-28：第四批收口（原生元素清零 + 令牌清理）
+
+原生 `<button>` 全量迁入 `Button`（130 处 / 28 文件，含新增 `chip` 变体与 `icon-3xs` 尺寸）；GFM / 文档 / 诊断共 7 张 `<table>` 迁入 shadcn `Table`（默认行 hover 与强制 nowrap 移除，需要时调用方加回）；md-lite 的 `<details>` 错误详情迁入 `Collapsible`（error-boundary 2 处保留原生，崩溃兜底路径不引 Radix）；自绘 `role=checkbox/radio` 收口为 `Checkbox`（含三态 `checked="indeterminate"`）/ 新装 `RadioGroup`；composer 弹层行 role 规范为 `menuitemcheckbox`。
+
+| 项 | 处理 |
+| --- | --- |
+| `--sheen`（双主题） | 删除（0 引用） |
+| `@utility surface-panel` | 删除（0 引用；面板层用 `bg-sidebar` + `border-border` 组合类） |
+| `@source "../../../apps|components/**"` | 删除（路径不存在；类扫描由 @tailwindcss/vite 自动探测） |
+| `outline-none` → `outline-hidden` | 150 处全量替换；交互元素必须自带 `focus-visible:ring-2 ring-ring`，本轮补齐约 31 处缺失焦点环 |
+| 透明度档位白名单 | `/8 /10 /12 /20 /30 /40 /50 /60`；孤档归并 `/15→12 /18→20 /22→20 /28→30 /38→40 /55→50`，`/95 /85` 近实底改实底 |
+| duration 硬编码 | `200→(--duration-enter)`、`300→(--duration-shift)`、`500→(--duration-slow)`（新增令牌） |
+| `shadow-sm` | v3 尺寸残留改 `shadow-xs`（6 处） |
+| 子代理身份 8 色 | 新增主题无关 `--subagent-{yellow..pink}`（hex 精确换算 OKLCH），头像/色板改 var + `color-mix`，不再拼 hex 透明后缀 |
+| composer 附件图标 3 处 raw hex 类 | 改 `text-doc-md` / `text-doc-zip` |
+| 供应商默认色 `#7c92ff` | 改 `var(--brand)` |
+| `--secondary*` / `--destructive-foreground` / `--sidebar-*`（除 bg-sidebar） | 保留待用（shadcn 标准位，未来组件可能消费） |
+
+canvas / 第三方渲染（mermaid、xterm、WebGL 方印）的「CSS var + hex 兜底」为解析值兜底，不属类名硬编码，保留；主题预览卡、图表分类色徽章（`CategoryBadge` 的动态混合文字色）与 splash 的双源镜像维持现状。
+
+**收尾补充（同日）**：
+
+| 项 | 处理 |
+| --- | --- |
+| UI 层 `font-bold` / `font-extrabold`（27 处） | 全量改 `font-semibold`，字重三档（400/500/600）全项目达成；md-lite 的 `<strong>` 早已是 semibold，对勾字符同步收口 |
+| 透明度孤档 `/45` ×3、`/35` ×2 | 补归并到 `/40`（上一轮白名单归并的漏项） |
+| composer pill 底色 `bg-[color-mix(...)]` | 改 `bg-current/12`（Tailwind v4 支持 currentColor 透明度修饰符，产物为 `color-mix(in oklab, …)`） |
+| shadcn 组件 `"use client"`（6 处） | 删除：纯 CSR 的 Tauri 应用无 RSC，shadcn 最新模板已不带；其余 21 个组件本就没有 |
+| `radio-group.tsx` | 补设计注释（选中圆点朱砂、中性描边，全圆形态为状态点豁免） |

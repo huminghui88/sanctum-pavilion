@@ -1,5 +1,7 @@
 import * as React from "react"
 import { cn } from "cn"
+
+import { Button } from "@workspace/ui/components/button"
 import {
   ChevronRight,
   Folder,
@@ -166,8 +168,8 @@ function TreeRow({
     : entryIcon(node.path, false)
   return (
     <>
-      <button
-        type="button"
+      <Button
+        variant="bare"
         title={isFolder ? undefined : "预览该文件"}
         data-fs-path={isFolder ? undefined : node.path}
         aria-current={active ? "true" : undefined}
@@ -175,7 +177,7 @@ function TreeRow({
           isFolder ? onToggle(node.path) : onOpenFile?.(node.path)
         }
         className={cn(
-          "flex w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left outline-none transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
+          "flex w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
           !isFolder && onOpenFile && "cursor-pointer hover:bg-accent",
           active && "bg-accent-strong hover:bg-accent-strong"
         )}
@@ -200,7 +202,7 @@ function TreeRow({
         >
           {node.name}
         </span>
-      </button>
+      </Button>
       {isFolder && open
         ? node.children.map((child) => (
             <TreeRow
@@ -352,17 +354,17 @@ export function WorkspaceFileBrowser({
         <ul className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
           {roots.map((root) => (
             <li key={root}>
-              <button
-                type="button"
+              <Button
+                variant="bare"
                 onClick={() => setPickedRoot(root)}
-                className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-left outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <Folder className="size-4 shrink-0 text-doc-folder" />
                 <span className="min-w-0 flex-1 truncate text-body-sm text-foreground">
                   查看文件 · {root}
                 </span>
                 <ChevronRight className="size-3.5 shrink-0 text-subtle-foreground" />
-              </button>
+              </Button>
             </li>
           ))}
         </ul>
@@ -401,17 +403,17 @@ export function WorkspaceFileBrowser({
         ) : (
           <>
             {multi ? (
-              <button
-                type="button"
+              <Button
+                variant="bare"
                 onClick={() => setPickedRoot(null)}
                 title="返回选择其他源文件夹"
-                className="flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-1 py-0.5 text-body-sm text-muted-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-1 py-0.5 text-body-sm text-muted-foreground transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <ChevronRight className="size-3 shrink-0 rotate-180 text-subtle-foreground" />
                 <span className="min-w-0 truncate">
                   {folderName(activeRoot ?? "")}
                 </span>
-              </button>
+              </Button>
             ) : (
               <span
                 className="min-w-0 flex-1 truncate text-body-sm text-muted-foreground"
@@ -420,26 +422,28 @@ export function WorkspaceFileBrowser({
                 {folderName(activeRoot ?? "")}
               </span>
             )}
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="icon-2xs"
               aria-label="搜索文件"
               title="搜索文件"
               onClick={() => patchTreeUi(() => ({ searchOpen: true }))}
-              className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              className="shrink-0 text-subtle-foreground"
             >
               <Search className="size-3.5" />
-            </button>
+            </Button>
           </>
         )}
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="icon-2xs"
           aria-label="刷新文件列表"
           title="重新扫描工作区"
           onClick={refresh}
-          className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          className="shrink-0 text-subtle-foreground"
         >
           <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
-        </button>
+        </Button>
       </div>
       <div ref={treeScrollRef} className="min-h-0 flex-1 overflow-y-auto px-1 py-1.5">
         {loading && entries.length === 0 ? (
@@ -459,8 +463,8 @@ export function WorkspaceFileBrowser({
                 const slash = entry.path.lastIndexOf("/")
                 return (
                   <li key={entry.path}>
-                    <button
-                      type="button"
+                    <Button
+                      variant="bare"
                       title={isFolder ? undefined : "预览该文件"}
                       onClick={() =>
                         isFolder
@@ -468,7 +472,7 @@ export function WorkspaceFileBrowser({
                           : onOpenFile?.(entry.path)
                       }
                       className={cn(
-                        "flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left outline-none transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
+                        "flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
                         !isFolder && onOpenFile &&
                           "cursor-pointer hover:bg-accent"
                       )}
@@ -480,7 +484,7 @@ export function WorkspaceFileBrowser({
                       <span className="min-w-0 flex-1 truncate text-label text-subtle-foreground">
                         {slash === -1 ? "" : entry.path.slice(0, slash)}
                       </span>
-                    </button>
+                    </Button>
                   </li>
                 )
               })}

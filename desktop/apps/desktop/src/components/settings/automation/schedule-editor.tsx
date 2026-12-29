@@ -6,6 +6,7 @@
  * 方寸阁额外支持「仅一次」与按锚点起算的「每 N 分钟 / 小时 / 天」。
  */
 
+import { Button } from "@workspace/ui/components/button"
 import {
   useEffect,
   useMemo,
@@ -603,7 +604,7 @@ function TimeOfDayPicker({
       <PopoverTrigger
         type="button"
         className={cn(
-          "field-surface focus-glow flex h-9 cursor-pointer items-center justify-between gap-2 rounded-lg px-3 text-body-sm text-foreground outline-none",
+          "field-surface focus-glow flex h-9 cursor-pointer items-center justify-between gap-2 rounded-lg px-3 text-body-sm text-foreground outline-hidden",
           triggerClassName
         )}
         aria-label={`选择时间，当前 ${formatClock(hour, minute)}`}
@@ -658,7 +659,7 @@ function MinutePicker({
       <PopoverTrigger
         type="button"
         className={cn(
-          "field-surface focus-glow flex h-9 cursor-pointer items-center justify-between gap-2 rounded-lg px-3 text-body-sm text-foreground outline-none",
+          "field-surface focus-glow flex h-9 cursor-pointer items-center justify-between gap-2 rounded-lg px-3 text-body-sm text-foreground outline-hidden",
           triggerClassName
         )}
         aria-label={`选择分钟，当前第 ${minute} 分`}
@@ -730,22 +731,22 @@ function ScrollColumn({
       {values.map((value) => {
         const active = value === selected
         return (
-          <button
+          <Button
             key={value}
-            type="button"
+            variant="bare"
             role="option"
             aria-selected={active}
             data-value={value}
             onClick={() => onSelect(value)}
             className={cn(
-              "flex h-8 w-full cursor-pointer items-center justify-center rounded-md text-body-sm tabular-nums outline-none transition-colors duration-(--duration-instant) ease-glass",
+              "flex h-8 w-full items-center justify-center rounded-md text-body-sm tabular-nums transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
               active
                 ? "bg-accent-strong font-semibold text-foreground"
                 : "text-muted-foreground hover:bg-accent"
             )}
           >
             {String(value).padStart(2, "0")}
-          </button>
+          </Button>
         )
       })}
     </div>
@@ -781,7 +782,7 @@ function WeekdayPicker({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         type="button"
-        className="field-surface focus-glow flex h-9 w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg px-3 text-body-sm text-foreground outline-none"
+        className="field-surface focus-glow flex h-9 w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg px-3 text-body-sm text-foreground outline-hidden"
         aria-label={`选择星期，当前 ${summary}`}
       >
         <span className="truncate">{summary}</span>
@@ -797,13 +798,13 @@ function WeekdayPicker({
           {WEEKDAY_ORDER.map((day) => {
             const active = weekdays.includes(day)
             return (
-              <button
+              <Button
                 key={day}
-                type="button"
+                variant="bare"
                 aria-pressed={active}
                 onClick={() => toggle(day)}
                 className={cn(
-                  "flex h-8 cursor-pointer items-center justify-center gap-1 rounded-md border text-label outline-none transition-colors duration-(--duration-instant) ease-glass",
+                  "flex h-8 items-center justify-center gap-1 rounded-md border text-label transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
                   active
                     ? "border-input bg-accent-strong font-semibold text-foreground"
                     : "border-border text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -811,7 +812,7 @@ function WeekdayPicker({
               >
                 {active ? <Check className="size-3" /> : null}
                 {WEEKDAY_LABELS[day].replace("周", "")}
-              </button>
+              </Button>
             )
           })}
         </div>

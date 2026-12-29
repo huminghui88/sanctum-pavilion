@@ -15,6 +15,7 @@ import { useToast } from "@/components/toast"
 import { PopoverSelect, type PopoverSelectOption } from "@/components/popover-select"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@workspace/ui/components/table"
 import { Input } from "@workspace/ui/components/input"
 import { Textarea } from "@workspace/ui/components/textarea"
 import { PanelTitle } from "../settings-page"
@@ -625,42 +626,42 @@ function BatchResultSection({
         />
       </div>
       <div className="lite mt-2 overflow-x-auto rounded-xl px-3.5 py-3">
-        <table className="w-full border-collapse text-body-sm">
-          <thead>
-            <tr className="border-b border-border text-left text-caption text-subtle-foreground">
-              <th className="py-1.5 pr-2 font-medium">状态</th>
-              <th className="px-2 py-1.5 font-medium">标签</th>
-              <th className="px-2 py-1.5 font-medium">查询</th>
-              <th className="px-2 py-1.5 text-right font-medium">最终注入</th>
-              <th className="px-2 py-1.5 text-right font-medium">候选</th>
-              <th className="py-1.5 pl-2 font-medium">说明</th>
-            </tr>
-          </thead>
-          <tbody>
+        <Table>
+          <TableHeader>
+            <TableRow className="border-border hover:bg-transparent">
+              <TableHead className="py-1.5 pr-2 font-medium">状态</TableHead>
+              <TableHead className="px-2 py-1.5 font-medium">标签</TableHead>
+              <TableHead className="px-2 py-1.5 font-medium">查询</TableHead>
+              <TableHead className="px-2 py-1.5 text-right font-medium">最终注入</TableHead>
+              <TableHead className="px-2 py-1.5 text-right font-medium">候选</TableHead>
+              <TableHead className="py-1.5 pl-2 font-medium">说明</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {results.map((result, index) => {
               const candidates =
                 result.outcome?.diagnosis?.bases.flatMap((base) => base.candidates) ?? []
               const counts = countCandidates(candidates)
               const injected = result.outcome?.hits.length ?? 0
               return (
-                <tr key={`${result.label}-${index}`} className="border-b border-border last:border-b-0">
-                  <td className="py-1.5 pr-2">
+                <TableRow key={`${result.label}-${index}`}>
+                  <TableCell className="py-1.5 pr-2">
                     <BatchStatus result={result} injected={injected} />
-                  </td>
-                  <td className="max-w-[12rem] truncate px-2 py-1.5 text-muted-foreground">{result.label}</td>
-                  <td className="max-w-[18rem] truncate px-2 py-1.5 text-foreground">{result.query}</td>
-                  <td className="px-2 py-1.5 text-right tabular-nums text-muted-foreground">{injected}</td>
-                  <td className="px-2 py-1.5 text-right tabular-nums text-subtle-foreground">
+                  </TableCell>
+                  <TableCell className="max-w-[12rem] truncate px-2 py-1.5 text-muted-foreground">{result.label}</TableCell>
+                  <TableCell className="max-w-[18rem] truncate px-2 py-1.5 text-foreground">{result.query}</TableCell>
+                  <TableCell className="px-2 py-1.5 text-right tabular-nums text-muted-foreground">{injected}</TableCell>
+                  <TableCell className="px-2 py-1.5 text-right tabular-nums text-subtle-foreground">
                     {counts.total === 0 ? "—" : `${counts.kept}/${counts.total}`}
-                  </td>
-                  <td className="max-w-[20rem] truncate py-1.5 pl-2 text-subtle-foreground">
+                  </TableCell>
+                  <TableCell className="max-w-[20rem] truncate py-1.5 pl-2 text-subtle-foreground">
                     {result.error ?? (result.negative ? "期望零命中" : "期望至少命中一段")}
-                  </td>
-                </tr>
+                  </TableCell>
+                </TableRow>
               )
             })}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
       </div>
     </section>
   )
@@ -736,43 +737,43 @@ function CandidateTable({
     <div className="mt-2">
       <p className="text-caption font-semibold text-subtle-foreground">{title}</p>
       <div className="mt-1 overflow-x-auto">
-        <table className="w-full border-collapse text-body-sm">
-          <thead>
-            <tr className="border-b border-border text-left text-caption text-subtle-foreground">
-              <th className="py-1.5 pr-2 font-medium">文档</th>
-              <th className="px-2 py-1.5 font-medium">标题</th>
-              <th className="px-2 py-1.5 font-medium">分片</th>
-              <th className="px-2 py-1.5 text-right font-medium">覆盖率</th>
-              <th className="px-2 py-1.5 text-right font-medium">余弦</th>
-              <th className="px-2 py-1.5 font-medium">短语</th>
-              <th className="px-2 py-1.5 text-right font-medium">融合分</th>
-              <th className="py-1.5 pl-2 font-medium">{showReason ? "原因" : "状态"}</th>
-            </tr>
-          </thead>
-          <tbody>
+        <Table>
+          <TableHeader>
+            <TableRow className="border-border hover:bg-transparent">
+              <TableHead className="py-1.5 pr-2 font-medium">文档</TableHead>
+              <TableHead className="px-2 py-1.5 font-medium">标题</TableHead>
+              <TableHead className="px-2 py-1.5 font-medium">分片</TableHead>
+              <TableHead className="px-2 py-1.5 text-right font-medium">覆盖率</TableHead>
+              <TableHead className="px-2 py-1.5 text-right font-medium">余弦</TableHead>
+              <TableHead className="px-2 py-1.5 font-medium">短语</TableHead>
+              <TableHead className="px-2 py-1.5 text-right font-medium">融合分</TableHead>
+              <TableHead className="py-1.5 pl-2 font-medium">{showReason ? "原因" : "状态"}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {candidates.map((candidate) => (
-              <tr key={candidate.chunkId} className="border-b border-border last:border-b-0">
-                <td className="max-w-[11rem] truncate py-1.5 pr-2 text-muted-foreground">
+              <TableRow key={candidate.chunkId}>
+                <TableCell className="max-w-[11rem] truncate py-1.5 pr-2 text-muted-foreground">
                   {candidate.docName || candidate.docId}
-                </td>
-                <td className="max-w-[14rem] truncate px-2 py-1.5 text-foreground">
+                </TableCell>
+                <TableCell className="max-w-[14rem] truncate px-2 py-1.5 text-foreground">
                   {candidate.title || "（无标题）"}
-                </td>
-                <td className="whitespace-nowrap px-2 py-1.5 tabular-nums text-subtle-foreground">
+                </TableCell>
+                <TableCell className="whitespace-nowrap px-2 py-1.5 tabular-nums text-subtle-foreground">
                   {chunkPositionLabel(candidate)}
-                </td>
-                <td className="px-2 py-1.5 text-right tabular-nums text-muted-foreground">
+                </TableCell>
+                <TableCell className="px-2 py-1.5 text-right tabular-nums text-muted-foreground">
                   {formatRatio(candidate.coverage)}
-                </td>
-                <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums text-muted-foreground">
+                </TableCell>
+                <TableCell className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums text-muted-foreground">
                   <span title={VECTOR_CALIBER_HINTS[candidate.vectorCaliber]}>
                     {formatScore(candidate.vectorScore)}
                     <span className="ml-1 text-caption text-subtle-foreground">
                       {VECTOR_CALIBER_LABELS[candidate.vectorCaliber]}
                     </span>
                   </span>
-                </td>
-                <td className="whitespace-nowrap px-2 py-1.5">
+                </TableCell>
+                <TableCell className="whitespace-nowrap px-2 py-1.5">
                   <div className="flex items-center gap-1">
                     {candidate.titlePhraseHit ? <Badge variant="brand">标题</Badge> : null}
                     {candidate.docNamePhraseHit ? <Badge variant="info">文档名</Badge> : null}
@@ -794,11 +795,11 @@ function CandidateTable({
                       <span className="text-subtle-foreground">—</span>
                     ) : null}
                   </div>
-                </td>
-                <td className="px-2 py-1.5 text-right tabular-nums text-muted-foreground">
+                </TableCell>
+                <TableCell className="px-2 py-1.5 text-right tabular-nums text-muted-foreground">
                   {formatScore(candidate.fusedScore)}
-                </td>
-                <td className="py-1.5 pl-2">
+                </TableCell>
+                <TableCell className="py-1.5 pl-2">
                   <div className="flex items-center gap-1.5">
                     {showReason && candidate.dropReason ? (
                       <span title={DROP_REASON_HINTS[candidate.dropReason]}>
@@ -809,23 +810,24 @@ function CandidateTable({
                     ) : (
                       <Badge variant="success">保留</Badge>
                     )}
-                    <button
-                      type="button"
+                    <Button
+                      variant="ghost"
+                      size="icon-2xs"
                       onClick={() =>
                         locate(candidate)
                       }
                       title="在文档切片中定位该候选"
                       aria-label={`在文档切片中定位「${candidate.docName || candidate.docId}」的命中分片`}
-                      className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                      className="shrink-0 text-subtle-foreground hover:bg-accent-strong"
                     >
                       <LocateFixed className="size-3.5" />
-                    </button>
+                    </Button>
                   </div>
-                </td>
-              </tr>
+                </TableCell>
+              </TableRow>
             ))}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
       </div>
     </div>
   )

@@ -271,11 +271,11 @@ function DrawerHome({ onOpenTool }: { onOpenTool: (tool: DrawerTool) => void }) 
         {TOOL_ORDER.map((tool) => {
           const meta = TOOL_META[tool]
           return (
-            <button
+            <Button
               key={tool}
-              type="button"
+              variant="bare"
               onClick={() => onOpenTool(tool)}
-              className="lite flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3.5 text-left transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+              className="lite flex items-center gap-3 rounded-xl px-4 py-3.5 text-left transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
             >
               <ToolIcon tool={tool} className="size-[1.15rem] shrink-0" />
               <span className="min-w-0 flex-1">
@@ -289,7 +289,7 @@ function DrawerHome({ onOpenTool }: { onOpenTool: (tool: DrawerTool) => void }) 
               <span className="shrink-0 text-label text-subtle-foreground">
                 {meta.shortcut}
               </span>
-            </button>
+            </Button>
           )
         })}
       </div>
@@ -331,19 +331,20 @@ function FilesPanel({
   const [navVisible, setNavVisible] = React.useState(true)
   if (roots && roots.length > 0) {
     const navToggle = (
-      <button
-        type="button"
+      <Button
+        variant="ghost"
+        size="icon-2xs"
         aria-label={navVisible ? "收起文件导航" : "显示文件导航"}
         title={navVisible ? "收起文件导航" : "显示文件导航"}
         onClick={() => setNavVisible((current) => !current)}
-        className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        className="shrink-0 text-subtle-foreground"
       >
         {navVisible ? (
           <PanelLeftClose className="size-3.5" />
         ) : (
           <PanelLeft className="size-3.5" />
         )}
-      </button>
+      </Button>
     )
     return (
       <div className="flex min-h-0 flex-1">
@@ -457,8 +458,8 @@ function FilesPanel({
           <ul className="flex flex-col">
             {entries.map((entry) => (
               <li key={entry.name}>
-                <button
-                  type="button"
+                <Button
+                  variant="bare"
                   title={entry.kind === "folder" ? entry.name : "在侧边栏预览该文件"}
                   onClick={
                     entry.kind === "folder" || !onOpenFile
@@ -466,7 +467,7 @@ function FilesPanel({
                       : () => onOpenFile(entry.name)
                   }
                   className={cn(
-                    "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors duration-(--duration-instant) ease-glass outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
                     entry.kind !== "folder" && onOpenFile && "cursor-pointer hover:bg-accent"
                   )}
                 >
@@ -474,7 +475,7 @@ function FilesPanel({
                   <span className="min-w-0 flex-1 truncate text-body-sm text-foreground">
                     {entry.name}
                   </span>
-                </button>
+                </Button>
               </li>
             ))}
           </ul>
@@ -817,7 +818,7 @@ function BrowserPanel({
             target="_blank"
             rel="noreferrer"
             aria-label="在外部浏览器打开"
-            className="grid size-6 shrink-0 place-items-center rounded-md text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            className="grid size-6 shrink-0 place-items-center rounded-md text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass outline-hidden hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             <ExternalLink className="size-3.5" />
           </a>
@@ -1048,22 +1049,22 @@ function PreviewToggle({
       {(["preview", "source"] as const).map((mode) => {
         const label = mode === "preview" ? previewLabel : "源码"
         return (
-          <button
+          <Button
             key={mode}
-            type="button"
+            variant="bare"
             aria-pressed={view === mode}
             aria-label={label}
             title={label}
             onClick={() => onChange(mode)}
             className={cn(
-              "flex size-[1.375rem] cursor-pointer items-center justify-center rounded text-caption font-semibold transition-colors duration-(--duration-instant) ease-glass outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              "size-[1.375rem] items-center justify-center rounded text-caption font-semibold transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
               view === mode
-                ? "bg-accent-strong text-foreground shadow-sm"
+                ? "bg-accent-strong text-foreground shadow-xs"
                 : "text-subtle-foreground hover:text-foreground"
             )}
           >
             {mode === "preview" ? <Eye className="size-3" /> : <FileCode className="size-3" />}
-          </button>
+          </Button>
         )
       })}
     </div>
@@ -1091,15 +1092,16 @@ function useRevealHandler(roots: string[] | undefined, path: string | undefined)
 function RevealAction({ roots, path }: { roots: string[]; path: string }) {
   const reveal = useRevealHandler(roots, path)
   return (
-    <button
-      type="button"
+    <Button
+      variant="ghost"
+      size="icon-2xs"
       aria-label="在资源管理器查看"
       title="在资源管理器查看"
       onClick={reveal}
-      className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      className="shrink-0 text-subtle-foreground"
     >
       <FolderSearch className="size-3.5" />
-    </button>
+    </Button>
   )
 }
 
@@ -1221,7 +1223,7 @@ function FilePanel({
             download={file.name}
             aria-label="保存图片"
             title="保存图片"
-            className="grid size-6 shrink-0 place-items-center rounded-md text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            className="grid size-6 shrink-0 place-items-center rounded-md text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass outline-hidden hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             <Download className="size-3.5" />
           </a>
@@ -1349,11 +1351,11 @@ export function SessionDrawer({
         {barMode === "grouped" ? (
           <Popover>
             <PopoverTrigger asChild>
-              <button
-                type="button"
+              <Button
+                variant="bare"
                 aria-label="页签列表"
                 title={activeTab ? tabLabel(activeTab) : "页签列表"}
-                className="flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-input bg-accent-strong px-2 text-body-sm font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex h-7 shrink-0 items-center gap-1 rounded-md border border-input bg-accent-strong px-2 text-body-sm font-medium text-foreground focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {activeTab ? (
                   <ToolIcon tool={activeTab.tool} className="size-3.5" />
@@ -1361,7 +1363,7 @@ export function SessionDrawer({
                   <Compass className="size-3.5" />
                 )}
                 <ChevronDown className="size-3 text-subtle-foreground" />
-              </button>
+              </Button>
             </PopoverTrigger>
             <PopoverContent align="start" className="w-56">
               {tabs.length === 0 ? (
@@ -1380,10 +1382,10 @@ export function SessionDrawer({
                           active ? "bg-accent-strong" : "hover:bg-accent"
                         )}
                       >
-                        <button
-                          type="button"
+                        <Button
+                          variant="bare"
                           onClick={() => onSelectTab(tab.id)}
-                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                         >
                           <ToolIcon tool={tab.tool} className="size-3.5 shrink-0" />
                           <span className="min-w-0 flex-1 truncate">
@@ -1392,15 +1394,16 @@ export function SessionDrawer({
                           {active ? (
                             <Check className="size-3.5 shrink-0 text-status-success" />
                           ) : null}
-                        </button>
-                        <button
-                          type="button"
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-3xs"
                           aria-label={`关闭 ${TOOL_META[tab.tool].label} 页签`}
                           onClick={() => onCloseTab(tab.id)}
-                          className="grid size-5 shrink-0 cursor-pointer place-items-center rounded text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                          className="shrink-0 rounded text-subtle-foreground"
                         >
                           <X className="size-3" />
-                        </button>
+                        </Button>
                       </div>
                     )
                   })}
@@ -1431,24 +1434,24 @@ export function SessionDrawer({
                           : "border-transparent text-muted-foreground hover:bg-accent"
                       )}
                     >
-                      <button
-                        type="button"
+                      <Button
+                        variant="bare"
                         onClick={() => onSelectTab(tab.id)}
                         aria-label={tabLabel(tab)}
                         aria-pressed={active}
-                        className="grid size-[1.125rem] cursor-pointer place-items-center rounded outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="size-[1.125rem] items-center justify-center rounded focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <ToolIcon tool={tab.tool} className="size-3.5" />
-                      </button>
+                      </Button>
                       {active ? (
-                        <button
-                          type="button"
+                        <Button
+                          variant="bare"
                           aria-label={`关闭 ${TOOL_META[tab.tool].label} 页签`}
                           onClick={() => onCloseTab(tab.id)}
-                          className="grid size-4 cursor-pointer place-items-center rounded text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                          className="size-4 items-center justify-center rounded text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                         >
                           <X className="size-3" />
-                        </button>
+                        </Button>
                       ) : null}
                     </span>
                   )
@@ -1463,24 +1466,24 @@ export function SessionDrawer({
                         : "border-transparent text-muted-foreground hover:bg-accent"
                     )}
                   >
-                    <button
-                      type="button"
+                    <Button
+                      variant="bare"
                       onClick={() => onSelectTab(tab.id)}
                       aria-pressed={active}
                       title={tabLabel(tab)}
-                      className="flex cursor-pointer items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="flex items-center gap-1.5 rounded focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <ToolIcon tool={tab.tool} className="size-3.5" />
                       <span className="max-w-[7rem] truncate">{tabLabel(tab)}</span>
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button
+                      variant="bare"
                       aria-label={`关闭 ${TOOL_META[tab.tool].label} 页签`}
                       onClick={() => onCloseTab(tab.id)}
-                      className="grid size-4 cursor-pointer place-items-center rounded text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                      className="size-4 items-center justify-center rounded text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <X className="size-3" />
-                    </button>
+                    </Button>
                   </span>
                 )
               })
@@ -1508,15 +1511,15 @@ export function SessionDrawer({
             <PopoverContent align="end" className="w-44">
               <div className="flex flex-col gap-0.5">
                 {TOOL_ORDER.map((tool) => (
-                  <button
+                  <Button
                     key={tool}
-                    type="button"
+                    variant="menu-item"
                     onClick={() => onOpenTool(tool)}
-                    className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm text-foreground transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                    className="gap-2 text-foreground"
                   >
                     <ToolIcon tool={tool} className="size-3.5" />
                     {TOOL_META[tool].label}
-                  </button>
+                  </Button>
                 ))}
               </div>
             </PopoverContent>
@@ -1536,10 +1539,10 @@ export function SessionDrawer({
               <PopoverContent align="end" className="w-44">
                 <div className="flex flex-col gap-0.5">
                   {onToggleFull ? (
-                    <button
-                      type="button"
+                    <Button
+                      variant="menu-item"
                       onClick={onToggleFull}
-                      className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm text-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                      className="gap-2 text-foreground"
                     >
                       {full ? (
                         <Minimize2 className="size-3.5" />
@@ -1547,16 +1550,16 @@ export function SessionDrawer({
                         <Maximize2 className="size-3.5" />
                       )}
                       {full ? "退出侧边栏全屏" : "侧边栏全屏"}
-                    </button>
+                    </Button>
                   ) : null}
-                  <button
-                    type="button"
+                  <Button
+                    variant="menu-item"
                     onClick={onClose}
-                    className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm text-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                    className="gap-2 text-foreground"
                   >
                     <PanelRightClose className="size-3.5" />
                     收起侧边栏
-                  </button>
+                  </Button>
                 </div>
               </PopoverContent>
             </Popover>

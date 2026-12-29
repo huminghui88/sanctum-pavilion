@@ -1,3 +1,4 @@
+import { Button } from "@workspace/ui/components/button"
 import { useSyncExternalStore } from "react"
 import { AlertTriangle, X } from "lucide-react"
 
@@ -39,24 +40,24 @@ export function CrashNotice() {
         上次运行异常退出（{formatMoment(report.startedAtMs)}）
         {panic ? `：${panic.message}` : "，未捕获到崩溃原因"}
       </p>
-      <button
-        type="button"
-        className="shrink-0 rounded-md px-2 py-0.5 font-medium text-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring"
+      <Button
+        variant="bare"
+        className="shrink-0 rounded-md px-2 py-0.5 font-medium text-foreground transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring"
         onClick={() => {
           dismissCrashNotice()
           openSettings("about")
         }}
       >
         查看诊断日志
-      </button>
-      <button
-        type="button"
+      </Button>
+      <Button
+        variant="bare"
         aria-label="关闭异常退出提示"
-        className="shrink-0 rounded-md p-1 text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground"
+        className="shrink-0 rounded-md p-1 text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         onClick={() => dismissCrashNotice()}
       >
         <X className="size-3.5" aria-hidden="true" />
-      </button>
+      </Button>
     </div>
   )
 }

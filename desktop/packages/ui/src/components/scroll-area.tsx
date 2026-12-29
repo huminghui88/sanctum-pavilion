@@ -1,5 +1,3 @@
-"use client"
-
 import * as React from "react"
 import { cn } from "cn"
 import { ScrollArea as ScrollAreaPrimitive } from "radix-ui"
@@ -19,7 +17,7 @@ function ScrollArea({
         data-slot="scroll-area-viewport"
         // Radix 默认把内容包进 display:table 的 div（为横向滚动测宽），
         // 那会让 truncate 失效并撑出横向溢出；强制成 block 保持常规文档流。
-        className="size-full rounded-[inherit] transition-[color,box-shadow] outline-none [&>div]:block! focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-1"
+        className="size-full rounded-[inherit] transition-[color,box-shadow] outline-hidden [&>div]:block! focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-1"
       >
         {children}
       </ScrollAreaPrimitive.Viewport>

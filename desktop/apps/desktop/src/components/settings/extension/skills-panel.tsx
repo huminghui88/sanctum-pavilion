@@ -183,20 +183,20 @@ export function SkillsPanel() {
         ).map((item) => {
           const active = subTab === item.id
           return (
-            <button
+            <Button
               key={item.id}
-              type="button"
+              variant="bare"
               aria-pressed={active}
               onClick={() => setSubTab(item.id)}
               className={cn(
-                "flex h-7 cursor-pointer items-center rounded-full px-3 text-label font-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "flex h-7 items-center rounded-full px-3 text-label font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-ring",
                 active
                   ? "bg-accent-strong text-foreground"
                   : "text-subtle-foreground hover:text-muted-foreground"
               )}
             >
               {item.label}
-            </button>
+            </Button>
           )
         })}
       </div>
@@ -890,7 +890,7 @@ function McpImportDialog({
           </div>
 
           {importError ? (
-            <div className="flex items-start gap-2 rounded-lg border border-status-danger/35 bg-status-danger/8 px-3.5 py-3">
+            <div className="flex items-start gap-2 rounded-lg border border-status-danger/40 bg-status-danger/8 px-3.5 py-3">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-status-danger" />
               <span className="text-body-sm leading-relaxed text-muted-foreground">
                 配置不是合法的 JSON：{importError}

@@ -285,20 +285,20 @@ export function UsagePanel() {
           {RANGES.map((range) => {
             const active = days === range
             return (
-              <button
+              <Button
                 key={range}
-                type="button"
+                variant="bare"
                 aria-pressed={active}
                 onClick={() => setDays(range)}
                 className={cn(
-                  "flex h-7 cursor-pointer items-center rounded-full px-3 text-label font-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "flex h-7 items-center rounded-full px-3 text-label font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-ring",
                   active
                     ? "bg-accent-strong text-foreground"
                     : "text-subtle-foreground hover:text-muted-foreground"
                 )}
               >
                 近 {range} 天
-              </button>
+              </Button>
             )
           })}
         </div>

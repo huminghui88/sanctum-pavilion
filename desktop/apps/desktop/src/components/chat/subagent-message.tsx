@@ -19,6 +19,8 @@ import { Bot, Check, ChevronDown, ChevronRight, Loader2, Octagon, Timer } from "
 import { cn } from "cn"
 import { SubagentAvatar } from "@/components/subagent-avatar"
 
+import { Button } from "@workspace/ui/components/button"
+
 import { formatDuration } from "@/lib/format"
 import {
   latestSubagentReport,
@@ -121,12 +123,12 @@ export function SubagentResultBlock({
   const reportCount = meta.reports?.length ?? 0
   return (
     <div className="lite rounded-lg">
-      <button
-        type="button"
+      <Button
+        variant="bare"
         onClick={() => setOpen((current) => !current)}
         aria-expanded={open}
         aria-label={`${open ? "收起" : "展开"}子代理${parked ? "阶段报告" : "结果"}`}
-        className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-label font-medium text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-label font-medium text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
       >
         <Bot className="size-3.5 shrink-0 text-status-success" />
         {parked ? "子代理阶段报告" : "子代理结果"}
@@ -139,21 +141,21 @@ export function SubagentResultBlock({
             open && "rotate-180"
           )}
         />
-      </button>
+      </Button>
       {open ? (
         <div className="border-t border-border">
           <div className="max-h-64 overflow-y-auto px-3 py-2">
             <MdLite text={report} final onOpenFile={onOpenFile} linkHost={linkHost} />
           </div>
           <div className="flex justify-end border-t border-border px-3 py-1">
-            <button
-              type="button"
+            <Button
+              variant="bare"
               onClick={onOpenDetail}
-              className="inline-flex cursor-pointer items-center gap-0.5 rounded-md px-1.5 py-0.5 text-caption text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-caption text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             >
               查看完整会话
               <ChevronRight className="size-3" />
-            </button>
+            </Button>
           </div>
         </div>
       ) : null}
@@ -190,12 +192,12 @@ export function SubagentMessageBlock({
   const open = () => onOpenDetail(meta.agentId, meta.description)
   return (
     <div className="flex flex-col gap-1.5" data-message-id={message.id}>
-      <button
-        type="button"
+      <Button
+        variant="bare"
         onClick={open}
         aria-label={`查看子代理「${meta.description}」会话`}
         title="在右侧查看子代理会话"
-        className="group flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:bg-accent"
+        className="group flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
       >
         <SubagentAvatar name={meta.agentType} color={meta.color} size="sm" />
         <span className="shrink-0 text-caption font-semibold text-muted-foreground">
@@ -220,7 +222,7 @@ export function SubagentMessageBlock({
           会话
           <ChevronRight className="size-3" />
         </span>
-      </button>
+      </Button>
       <SubagentResultBlock
         message={message}
         onOpenDetail={open}

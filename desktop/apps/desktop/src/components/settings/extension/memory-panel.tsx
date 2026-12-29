@@ -303,7 +303,7 @@ export function MemoryPanel() {
           {groups.map((group) => (
             <div key={group.projectId ?? "global"} className="lite min-w-0 overflow-hidden rounded-xl">
               <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-                <p className="min-w-0 truncate text-body-sm font-bold text-foreground">
+                <p className="min-w-0 truncate text-body-sm font-semibold text-foreground">
                   {group.label}
                 </p>
                 <span className="shrink-0 text-caption text-subtle-foreground">

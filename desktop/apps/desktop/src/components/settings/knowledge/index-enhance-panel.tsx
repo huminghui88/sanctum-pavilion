@@ -15,6 +15,7 @@ import { useToast } from "@/components/toast"
 import { PopoverSelect, type PopoverSelectOption } from "@/components/popover-select"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@workspace/ui/components/table"
 import { Switch } from "@workspace/ui/components/switch"
 import { GroupCard, PanelTitle, SettingRow } from "../settings-page"
 import { ConfirmDialog } from "./shared"
@@ -363,7 +364,7 @@ export function IndexEnhancePanel() {
       {/* 进度与成本 */}
       <div className="mb-2 mt-7 flex flex-wrap items-end justify-between gap-2">
         <div>
-          <h2 className="text-title-sm font-bold text-foreground">回填进度与成本</h2>
+          <h2 className="text-title-sm font-semibold text-foreground">回填进度与成本</h2>
           <p className="mt-1 text-body-sm text-subtle-foreground">
             补偿任务每轮按新文档优先逐段生成，卡片就绪的文档一次性补齐索引。
           </p>
@@ -436,101 +437,101 @@ export function IndexEnhancePanel() {
 
       {/* 按库生效模式 */}
       <div className="mb-2 mt-7">
-        <h2 className="text-title-sm font-bold text-foreground">按库生效模式</h2>
+        <h2 className="text-title-sm font-semibold text-foreground">按库生效模式</h2>
         <p className="mt-1 text-body-sm text-subtle-foreground">
           知识库可单独覆盖全局模式（在「知识库」页设置），同一文档属于多个库时取最宽松者；
           未关联库的文档跟随全局。
         </p>
       </div>
       <div className="lite overflow-hidden rounded-xl">
-        <table className="w-full border-collapse text-body-sm">
-          <thead>
-            <tr className="border-b border-border text-left text-caption text-subtle-foreground">
-              <th className="px-3.5 py-2 font-medium">知识库</th>
-              <th className="px-2 py-2 font-medium">覆盖</th>
-              <th className="px-2 py-2 font-medium">生效</th>
-              <th className="px-2 py-2 text-right font-medium">文档</th>
-              <th className="px-2 py-2 text-right font-medium">生成</th>
-              <th className="px-2 py-2 text-right font-medium">待生成</th>
-              <th className="px-2 py-2 text-right font-medium">失败</th>
-              <th className="px-3.5 py-2 text-right font-medium">待补齐</th>
-            </tr>
-          </thead>
-          <tbody>
+        <Table>
+          <TableHeader>
+            <TableRow className="border-border bg-muted/60 hover:bg-muted/60">
+              <TableHead className="px-3.5 py-2 font-medium">知识库</TableHead>
+              <TableHead className="px-2 py-2 font-medium">覆盖</TableHead>
+              <TableHead className="px-2 py-2 font-medium">生效</TableHead>
+              <TableHead className="px-2 py-2 text-right font-medium">文档</TableHead>
+              <TableHead className="px-2 py-2 text-right font-medium">生成</TableHead>
+              <TableHead className="px-2 py-2 text-right font-medium">待生成</TableHead>
+              <TableHead className="px-2 py-2 text-right font-medium">失败</TableHead>
+              <TableHead className="px-3.5 py-2 text-right font-medium">待补齐</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {stats.bases.map((base) => (
-              <tr key={base.id} className="border-b border-border last:border-b-0">
-                <td className="max-w-[14rem] truncate px-3.5 py-2 text-foreground">{base.name}</td>
-                <td className="px-2 py-2 text-subtle-foreground">
+              <TableRow key={base.id}>
+                <TableCell className="max-w-[14rem] truncate px-3.5 py-2 text-foreground">{base.name}</TableCell>
+                <TableCell className="px-2 py-2 text-subtle-foreground">
                   {base.override ? CONTEXT_MODE_LABELS[base.override] : "跟随全局"}
-                </td>
-                <td className="px-2 py-2">
+                </TableCell>
+                <TableCell className="px-2 py-2">
                   <ModeBadge mode={base.effective} />
-                </td>
-                <td className="px-2 py-2 text-right tabular-nums text-muted-foreground">{base.docs}</td>
-                <td className="px-2 py-2 text-right tabular-nums text-muted-foreground">
+                </TableCell>
+                <TableCell className="px-2 py-2 text-right tabular-nums text-muted-foreground">{base.docs}</TableCell>
+                <TableCell className="px-2 py-2 text-right tabular-nums text-muted-foreground">
                   {base.generated}
-                </td>
-                <td className="px-2 py-2 text-right tabular-nums text-muted-foreground">{base.pending}</td>
-                <td
+                </TableCell>
+                <TableCell className="px-2 py-2 text-right tabular-nums text-muted-foreground">{base.pending}</TableCell>
+                <TableCell
                   className={cn(
                     "px-2 py-2 text-right tabular-nums",
                     base.failed > 0 ? "text-status-warning" : "text-muted-foreground"
                   )}
                 >
                   {base.failed}
-                </td>
-                <td className="px-3.5 py-2 text-right tabular-nums text-muted-foreground">
+                </TableCell>
+                <TableCell className="px-3.5 py-2 text-right tabular-nums text-muted-foreground">
                   {base.indexDirty}
-                </td>
-              </tr>
+                </TableCell>
+              </TableRow>
             ))}
             {stats.unassigned.docs > 0 ? (
-              <tr>
-                <td className="px-3.5 py-2 text-subtle-foreground">未关联知识库</td>
-                <td className="px-2 py-2 text-subtle-foreground">跟随全局</td>
-                <td className="px-2 py-2">
+              <TableRow>
+                <TableCell className="px-3.5 py-2 text-subtle-foreground">未关联知识库</TableCell>
+                <TableCell className="px-2 py-2 text-subtle-foreground">跟随全局</TableCell>
+                <TableCell className="px-2 py-2">
                   <ModeBadge mode={config.mode} />
-                </td>
-                <td className="px-2 py-2 text-right tabular-nums text-muted-foreground">
+                </TableCell>
+                <TableCell className="px-2 py-2 text-right tabular-nums text-muted-foreground">
                   {stats.unassigned.docs}
-                </td>
-                <td className="px-2 py-2 text-right tabular-nums text-muted-foreground">
+                </TableCell>
+                <TableCell className="px-2 py-2 text-right tabular-nums text-muted-foreground">
                   {stats.unassigned.generated}
-                </td>
-                <td className="px-2 py-2 text-right tabular-nums text-muted-foreground">
+                </TableCell>
+                <TableCell className="px-2 py-2 text-right tabular-nums text-muted-foreground">
                   {stats.unassigned.pending}
-                </td>
-                <td
+                </TableCell>
+                <TableCell
                   className={cn(
                     "px-2 py-2 text-right tabular-nums",
                     stats.unassigned.failed > 0 ? "text-status-warning" : "text-muted-foreground"
                   )}
                 >
                   {stats.unassigned.failed}
-                </td>
-                <td className="px-3.5 py-2 text-right tabular-nums text-muted-foreground">
+                </TableCell>
+                <TableCell className="px-3.5 py-2 text-right tabular-nums text-muted-foreground">
                   {stats.unassigned.indexDirty}
-                </td>
-              </tr>
+                </TableCell>
+              </TableRow>
             ) : null}
             {stats.bases.length === 0 && stats.unassigned.docs === 0 ? (
-              <tr>
-                <td colSpan={8} className="px-4 py-6 text-center text-subtle-foreground">
+              <TableRow>
+                <TableCell colSpan={8} className="px-4 py-6 text-center text-subtle-foreground">
                   还没有可统计的文档。导入文档并完成处理后，这里会显示各知识库的生成进度。
-                </td>
-              </tr>
+                </TableCell>
+              </TableRow>
             ) : null}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
       </div>
 
       {/* 高级参数 */}
       <div className="mt-7">
-        <button
-          type="button"
+        <Button
+          variant="bare"
           aria-expanded={advancedOpen}
           onClick={() => setAdvancedOpen((open) => !open)}
-          className="flex cursor-pointer items-center gap-1.5 rounded-md text-body-sm font-semibold text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:text-foreground"
+          className="flex items-center gap-1.5 rounded-md text-body-sm font-semibold text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           <ChevronDown
             className={cn(
@@ -539,7 +540,7 @@ export function IndexEnhancePanel() {
             )}
           />
           高级参数
-        </button>
+        </Button>
         {advancedOpen ? (
           <div className="lite mt-2 rounded-lg px-4 py-3.5">
             <p className="mb-2 text-caption leading-relaxed text-subtle-foreground">

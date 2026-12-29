@@ -472,7 +472,7 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
           onDrop={handleDrop}
           onBlur={onBlur}
           className={cn(
-            "relative w-full min-h-[5.75rem] overflow-y-auto py-2.5 text-body break-words whitespace-pre-wrap text-foreground outline-none",
+            "relative w-full min-h-[5.75rem] overflow-y-auto py-2.5 text-body break-words whitespace-pre-wrap text-foreground outline-hidden",
             "overscroll-contain [&::-webkit-scrollbar]:w-1.5"
           )}
           style={{ maxHeight }}

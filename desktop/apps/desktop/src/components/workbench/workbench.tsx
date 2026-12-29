@@ -557,9 +557,9 @@ export function Workbench() {
               <div
                 aria-hidden
                 onClick={toggleSidebar}
-                className="fixed inset-0 z-30 bg-scrim animate-in fade-in duration-300"
+                className="fixed inset-0 z-30 bg-scrim animate-in fade-in duration-(--duration-shift)"
               />
-              <div className="fixed inset-y-0 left-0 z-40 flex animate-in fade-in slide-in-from-left-4 duration-300 ease-glass">
+              <div className="fixed inset-y-0 left-0 z-40 flex animate-in fade-in slide-in-from-left-4 duration-(--duration-shift) ease-glass">
                 <Sidebar
                   {...sidebarProps}
                   className="border border-input shadow-(--shadow-overlay)"
@@ -569,7 +569,7 @@ export function Workbench() {
           ) : (
             <Sidebar
               {...sidebarProps}
-              className="animate-in fade-in slide-in-from-left-2 duration-200 ease-glass"
+              className="animate-in fade-in slide-in-from-left-2 duration-(--duration-enter) ease-glass"
             />
           )
         ) : null}
@@ -648,7 +648,7 @@ export function Workbench() {
               />
             </div>
           ) : (
-            <div className="flex w-[26rem] max-w-[60vw] flex-none animate-in fade-in slide-in-from-right-2 duration-200 ease-glass">
+            <div className="flex w-[26rem] max-w-[60vw] flex-none animate-in fade-in slide-in-from-right-2 duration-(--duration-enter) ease-glass">
               <SessionDrawer
                 project={filesProject}
                 tabs={filesTabs}

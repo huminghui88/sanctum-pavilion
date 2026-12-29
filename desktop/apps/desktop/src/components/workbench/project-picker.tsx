@@ -1,3 +1,4 @@
+import { Button } from "@workspace/ui/components/button"
 import { useMemo, useState } from "react"
 import { cn } from "cn"
 import { CircleSlash, FolderPlus, Folder, Search, X } from "lucide-react"
@@ -25,7 +26,7 @@ export function ProjectPickerTrigger({ onCreateProject }: { onCreateProject: () 
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
           className={cn(
-            "flex h-7 min-w-0 max-w-full cursor-pointer items-center gap-2 rounded-md px-2 text-body-sm font-medium outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent aria-expanded:bg-accent",
+            "flex h-7 min-w-0 max-w-full cursor-pointer items-center gap-2 rounded-md px-2 text-body-sm font-medium outline-hidden transition-colors duration-(--duration-instant) ease-glass hover:bg-accent aria-expanded:bg-accent",
             project ? "text-foreground" : "text-muted-foreground hover:text-foreground aria-expanded:text-foreground"
           )}
         >
@@ -47,15 +48,16 @@ export function ProjectPickerTrigger({ onCreateProject }: { onCreateProject: () 
         </PopoverContent>
       </Popover>
       {project ? (
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="icon-2xs"
           aria-label="取消关联项目"
           title="取消关联项目"
           onClick={() => setComposer({ projectId: null })}
-          className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground"
+          className="shrink-0 text-subtle-foreground"
         >
           <X className="size-3.5" />
-        </button>
+        </Button>
       ) : null}
     </div>
   )

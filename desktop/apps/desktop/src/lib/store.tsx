@@ -122,7 +122,7 @@ function normalizeProvider(raw: Provider): Provider {
   return {
     id: legacy.id,
     name: legacy.name ?? "供应商",
-    color: legacy.color ?? "#7c92ff",
+    color: legacy.color ?? "var(--brand)",
     enabled: legacy.enabled ?? true,
     baseUrl: legacy.baseUrl,
     apiFormat: legacy.apiFormat,
@@ -1224,7 +1224,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       {
         id,
         name: "新供应商",
-        color: "#7c92ff",
+        color: "var(--brand)",
         enabled: true,
         baseUrl: "",
         apiFormat: "chat-completions",

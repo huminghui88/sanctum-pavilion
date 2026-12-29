@@ -139,7 +139,7 @@ export const CONTEXT_REF_META: Record<
   { label: string; icon: LucideIcon; color: string }
 > = {
   attach: { label: "附件", icon: FileText, color: "text-muted-foreground" },
-  file: { label: "文件", icon: FileCode, color: "text-[#4c8bf5]" },
+  file: { label: "文件", icon: FileCode, color: "text-doc-md" },
   skill: { label: "技能", icon: Zap, color: "text-doc-code" },
   kb: { label: "知识库", icon: FileText, color: "text-status-success" },
   command: { label: "指令", icon: Terminal, color: "text-brand" },
@@ -152,10 +152,10 @@ export function entryIcon(path: string, isFolder: boolean): { Icon: LucideIcon; 
   }
   const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase()
   if (ext === "zip") {
-    return { Icon: FileArchive, color: "text-[#c98a2d]" }
+    return { Icon: FileArchive, color: "text-doc-zip" }
   }
   if (["md", "txt", "csv", "json", "yaml", "yml"].includes(ext)) {
-    return { Icon: FileText, color: "text-[#4c8bf5]" }
+    return { Icon: FileText, color: "text-doc-md" }
   }
   return { Icon: FileCode, color: "text-doc-code" }
 }

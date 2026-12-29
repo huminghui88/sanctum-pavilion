@@ -27,7 +27,7 @@ function Input({
       data-slot="input"
       data-variant={variant}
       className={cn(
-        "w-full min-w-0 text-body-sm text-foreground outline-none placeholder:text-subtle-foreground disabled:cursor-not-allowed disabled:opacity-40 aria-invalid:border-destructive",
+        "w-full min-w-0 text-body-sm text-foreground outline-hidden placeholder:text-subtle-foreground disabled:cursor-not-allowed disabled:opacity-40 aria-invalid:border-destructive",
         // 圆角与 Input / Textarea 对齐，随 --radius 缩放
         variant === "default" &&
           "field-surface focus-glow h-9 rounded-lg px-3 transition-colors",
