@@ -93,9 +93,9 @@ function SectionHeader({
 }) {
   return (
     <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-      <h2 className="text-title-sm font-bold text-text-1">
+      <h2 className="text-title-sm font-semibold text-foreground">
         {title}
-        <span className="ml-1.5 text-caption font-medium text-text-3">{count} 项</span>
+        <span className="ml-1.5 text-caption font-medium text-subtle-foreground">{count} 项</span>
       </h2>
       <div className="flex items-center gap-2">{children}</div>
     </div>
@@ -117,13 +117,13 @@ function BuiltinRow({
       <SubagentAvatar name={info.name} color={info.color} size="md" className="mt-0.5" />
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="truncate text-body-sm font-semibold text-text-1">
+          <span className="truncate text-body-sm font-semibold text-foreground">
             {builtinDisplayName(info.name)}
           </span>
           <Badge>{subagentToolsLabel(info.tools)}</Badge>
           {info.readOnly ? <Badge variant="info">只读</Badge> : null}
         </div>
-        <p className="mt-0.5 text-caption leading-relaxed text-text-3">{info.description}</p>
+        <p className="mt-0.5 text-caption leading-relaxed text-subtle-foreground">{info.description}</p>
       </div>
       <div className="w-full shrink-0 @min-[52rem]:w-[27rem]">
         <SubagentModelFields
@@ -150,16 +150,16 @@ function InstalledRow({
   onDelete: () => void
 }) {
   return (
-    <div className="group flex items-center gap-2 px-3 py-2 transition-colors hover:bg-surface-hover">
-      <button
-        type="button"
+    <div className="group flex items-center gap-2 px-3 py-2 transition-colors hover:bg-accent">
+      <Button
+        variant="bare"
         onClick={onEdit}
-        className="flex min-w-0 flex-1 cursor-pointer items-start gap-3 rounded-md px-1 py-1 text-left outline-none focus-visible:bg-surface-hover"
+        className="flex min-w-0 flex-1 items-start gap-3 rounded-md px-1 py-1 text-left focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
       >
         <SubagentAvatar name={agent.name} color={agent.color} size="md" className="mt-0.5" />
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-center gap-2">
-            <span className="truncate text-body-sm font-semibold text-text-1">
+            <span className="truncate text-body-sm font-semibold text-foreground">
               {agent.name}
             </span>
             <Badge>{subagentToolsLabel(agent.tools)}</Badge>
@@ -167,11 +167,11 @@ function InstalledRow({
               {modelLabel}
             </Badge>
           </span>
-          <span className="mt-0.5 block text-caption leading-relaxed text-text-3">
+          <span className="mt-0.5 block text-caption leading-relaxed text-subtle-foreground">
             {agent.description}
           </span>
         </span>
-      </button>
+      </Button>
       <Button
         type="button"
         variant="ghost"
@@ -179,7 +179,7 @@ function InstalledRow({
         aria-label={`删除子代理 ${agent.name}`}
         title="删除"
         onClick={onDelete}
-        className="shrink-0 text-text-3 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+        className="shrink-0 text-subtle-foreground opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
       >
         <Trash2 className="size-3.5" />
       </Button>
@@ -266,7 +266,6 @@ export function SubagentsPanel() {
         agents: settings.agents.filter((item) => item.id !== deleteTarget.id),
         models,
       })
-      toast("success", "已删除子代理", deleteTarget.name)
       closeEditor()
     } catch (error) {
       toast(
@@ -331,11 +330,11 @@ export function SubagentsPanel() {
       <div className="lite overflow-hidden rounded-xl">
         <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-5 py-4">
           <div className="min-w-[10rem] flex-1">
-            <p className="flex items-center gap-1.5 text-body-sm font-semibold text-text-1">
-              <Bot className="size-4 text-text-2" />
+            <p className="flex items-center gap-1.5 text-body-sm font-semibold text-foreground">
+              <Bot className="size-4 text-muted-foreground" />
               启用子代理
             </p>
-            <p className="mt-1 text-body-sm leading-relaxed text-text-3">
+            <p className="mt-1 text-body-sm leading-relaxed text-subtle-foreground">
               开启后模型可使用 agent（启动后台子代理）与 send_to_subagent（续接）；
               关闭后两个工具与所有自定义类型都从工具面移除，运行中的子代理不受影响。
             </p>
@@ -368,12 +367,12 @@ export function SubagentsPanel() {
       <div className="mt-6 flex flex-wrap items-center gap-3">
         <ScopeChip />
         <div className="h-4 w-px bg-border" aria-hidden="true" />
-        <span className="inline-flex items-baseline gap-1.5 text-body-sm font-semibold text-text-1">
+        <span className="inline-flex items-baseline gap-1.5 text-body-sm font-semibold text-foreground">
           子代理
-          <span className="text-caption font-medium text-text-3">{total}</span>
+          <span className="text-caption font-medium text-subtle-foreground">{total}</span>
         </span>
         <div className="relative ml-auto w-full max-w-64">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-text-3" />
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-subtle-foreground" />
           <Input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
@@ -395,15 +394,15 @@ export function SubagentsPanel() {
           </Button>
         </div>
       ) : !catalog ? (
-        <div className="mt-4 rounded-xl border border-border bg-surface-tint px-4 py-6 text-center text-caption text-text-3">
+        <div className="mt-4 rounded-xl border border-border bg-muted px-4 py-6 text-center text-caption text-subtle-foreground">
           正在读取子代理目录…
         </div>
       ) : searching && total === 0 ? (
         <div className="mt-4 rounded-xl border border-dashed border-border px-4 py-10 text-center">
-          <p className="text-body-sm font-semibold text-text-1">
+          <p className="text-body-sm font-semibold text-foreground">
             没有匹配的子代理
           </p>
-          <p className="mt-1 text-caption text-text-3">
+          <p className="mt-1 text-caption text-subtle-foreground">
             换个关键词，或清空搜索查看全部。
           </p>
         </div>
@@ -444,10 +443,10 @@ export function SubagentsPanel() {
                     size="lg"
                     className="mb-1 opacity-80"
                   />
-                  <p className="text-body-sm font-semibold text-text-1">
+                  <p className="text-body-sm font-semibold text-foreground">
                     还没有自定义子代理
                   </p>
-                  <p className="max-w-[26rem] text-caption leading-relaxed text-text-3">
+                  <p className="max-w-[26rem] text-caption leading-relaxed text-subtle-foreground">
                     填写子代理名称、工具和系统提示词，保存后返回列表。
                   </p>
                   <Button
@@ -479,7 +478,7 @@ export function SubagentsPanel() {
                   </div>
                 ))}
               </div>
-              <p className="mt-2 text-caption leading-relaxed text-text-3">
+              <p className="mt-2 text-caption leading-relaxed text-subtle-foreground">
                 内置类型决定工具面与纪律段；模型 / 思考档位缺省跟随会话。配置的模型被删除或
                 停用时，对应类型的委派会明确报错，而不是悄悄换模型。
               </p>
@@ -487,37 +486,37 @@ export function SubagentsPanel() {
           )}
 
           <div className="mb-2 mt-8">
-            <h2 className="flex items-center gap-1.5 text-title-sm font-bold text-text-1">
-              <Workflow className="size-4 text-text-2" />
+            <h2 className="flex items-center gap-1.5 text-title-sm font-semibold text-foreground">
+              <Workflow className="size-4 text-muted-foreground" />
               运行约定
             </h2>
           </div>
           <ul className="grid grid-cols-1 items-start gap-2 @min-[64rem]:grid-cols-3">
             <li className="lite flex min-w-0 gap-3 rounded-xl px-4 py-3">
-              <Clock className="mt-0.5 size-4 shrink-0 text-text-3" />
-              <div className="min-w-0 text-body-sm leading-relaxed text-text-2">
-                <p className="font-semibold text-text-1">总在后台，完成即通知</p>
-                <p className="mt-0.5 text-text-3">
+              <Clock className="mt-0.5 size-4 shrink-0 text-subtle-foreground" />
+              <div className="min-w-0 text-body-sm leading-relaxed text-muted-foreground">
+                <p className="font-semibold text-foreground">总在后台，完成即通知</p>
+                <p className="mt-0.5 text-subtle-foreground">
                   子代理启动后主智能体立即拿到回执继续手头工作；子代理结束后报告以完成通知
                   注入主智能体的下一轮，由它汇总。同一会话最多 4 个、全局最多 8 个并行。
                 </p>
               </div>
             </li>
             <li className="lite flex min-w-0 gap-3 rounded-xl px-4 py-3">
-              <ShieldCheck className="mt-0.5 size-4 shrink-0 text-text-3" />
-              <div className="min-w-0 text-body-sm leading-relaxed text-text-2">
-                <p className="font-semibold text-text-1">审批透传到本会话</p>
-                <p className="mt-0.5 text-text-3">
+              <ShieldCheck className="mt-0.5 size-4 shrink-0 text-subtle-foreground" />
+              <div className="min-w-0 text-body-sm leading-relaxed text-muted-foreground">
+                <p className="font-semibold text-foreground">审批透传到本会话</p>
+                <p className="mt-0.5 text-subtle-foreground">
                   子代理继承会话的权限模式；写文件 / 命令等需要确认的操作会出现在主会话里并
                   标注来源子代理。自定义工具白名单只收窄工具面，不放宽审批。
                 </p>
               </div>
             </li>
             <li className="lite flex min-w-0 gap-3 rounded-xl px-4 py-3">
-              <Cpu className="mt-0.5 size-4 shrink-0 text-text-3" />
-              <div className="min-w-0 text-body-sm leading-relaxed text-text-2">
-                <p className="font-semibold text-text-1">类型与边界</p>
-                <p className="mt-0.5 text-text-3">
+              <Cpu className="mt-0.5 size-4 shrink-0 text-subtle-foreground" />
+              <div className="min-w-0 text-body-sm leading-relaxed text-muted-foreground">
+                <p className="font-semibold text-foreground">类型与边界</p>
+                <p className="mt-0.5 text-subtle-foreground">
                   内置 general-purpose / explore，加上你创建的自定义子代理。子代理不能再启动
                   子代理，也不进入计划模式；系统提示词只补充角色与规则，不覆盖权限与安全约束。
                 </p>

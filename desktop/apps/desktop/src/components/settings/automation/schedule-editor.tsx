@@ -6,6 +6,7 @@
  * 方寸阁额外支持「仅一次」与按锚点起算的「每 N 分钟 / 小时 / 天」。
  */
 
+import { Button } from "@workspace/ui/components/button"
 import {
   useEffect,
   useMemo,
@@ -442,7 +443,7 @@ export function ScheduleEditor({
             desc="从保存时刻起算；修改间隔数量或单位会重新起算。"
           >
             <div className="flex items-center gap-2">
-              <span className="shrink-0 text-body-sm text-text-2">每</span>
+              <span className="shrink-0 text-body-sm text-muted-foreground">每</span>
               <IntervalCountInput
                 key={intervalRule.unit}
                 value={intervalRule.every}
@@ -501,18 +502,18 @@ export function ScheduleEditor({
         </Field>
       ) : null}
 
-      <div className="rounded-lg border border-border bg-surface-tint px-3 py-2.5">
-        <p className="text-body-sm font-medium text-text-1">
+      <div className="rounded-lg border border-border bg-muted px-3 py-2.5">
+        <p className="text-body-sm font-medium text-foreground">
           {describeSchedule(value)}
         </p>
         {error ? (
           <p className="mt-1 text-caption text-status-danger">{error}</p>
         ) : next !== null ? (
-          <p className="mt-1 text-caption text-text-3">
+          <p className="mt-1 text-caption text-subtle-foreground">
             下次运行：{formatScheduleAt(next)}（{formatWeekday(next)}）
           </p>
         ) : (
-          <p className="mt-1 text-caption text-text-3">
+          <p className="mt-1 text-caption text-subtle-foreground">
             当前没有可触发的下一次运行；启用后仍按计划重新计算。
           </p>
         )}
@@ -533,10 +534,10 @@ function FieldRow({
 }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <span className="text-body-sm font-semibold text-text-2">{label}</span>
+      <span className="text-body-sm font-semibold text-muted-foreground">{label}</span>
       {children}
       {desc ? (
-        <p className="text-caption leading-relaxed text-text-3">{desc}</p>
+        <p className="text-caption leading-relaxed text-subtle-foreground">{desc}</p>
       ) : null}
     </div>
   )
@@ -603,24 +604,24 @@ function TimeOfDayPicker({
       <PopoverTrigger
         type="button"
         className={cn(
-          "field-surface focus-glow flex h-9 cursor-pointer items-center justify-between gap-2 rounded-lg px-3 text-body-sm text-text-1 outline-none",
+          "field-surface focus-glow flex h-9 cursor-pointer items-center justify-between gap-2 rounded-lg px-3 text-body-sm text-foreground outline-hidden",
           triggerClassName
         )}
         aria-label={`选择时间，当前 ${formatClock(hour, minute)}`}
       >
         <span className="flex items-center gap-1.5 tabular-nums">
-          <Clock className="size-3.5 text-text-3" />
+          <Clock className="size-3.5 text-subtle-foreground" />
           {formatClock(hour, minute)}
         </span>
         <ChevronDown
           className={cn(
-            "size-3.5 shrink-0 text-text-3 transition-transform duration-(--duration-fast) ease-spring",
+            "size-3.5 shrink-0 text-subtle-foreground transition-transform duration-(--duration-fast) ease-spring",
             open && "rotate-180"
           )}
         />
       </PopoverTrigger>
       <PopoverContent align="end" className="w-[11rem] p-2">
-        <div className="mb-1 flex gap-1 px-1 text-center text-caption text-text-3">
+        <div className="mb-1 flex gap-1 px-1 text-center text-caption text-subtle-foreground">
           <span className="flex-1">小时</span>
           <span className="flex-1">分钟</span>
         </div>
@@ -658,7 +659,7 @@ function MinutePicker({
       <PopoverTrigger
         type="button"
         className={cn(
-          "field-surface focus-glow flex h-9 cursor-pointer items-center justify-between gap-2 rounded-lg px-3 text-body-sm text-text-1 outline-none",
+          "field-surface focus-glow flex h-9 cursor-pointer items-center justify-between gap-2 rounded-lg px-3 text-body-sm text-foreground outline-hidden",
           triggerClassName
         )}
         aria-label={`选择分钟，当前第 ${minute} 分`}
@@ -666,13 +667,13 @@ function MinutePicker({
         <span className="tabular-nums">第 {minute} 分</span>
         <ChevronDown
           className={cn(
-            "size-3.5 shrink-0 text-text-3 transition-transform duration-(--duration-fast) ease-spring",
+            "size-3.5 shrink-0 text-subtle-foreground transition-transform duration-(--duration-fast) ease-spring",
             open && "rotate-180"
           )}
         />
       </PopoverTrigger>
       <PopoverContent align="end" className="w-[6.5rem] p-2">
-        <div className="mb-1 px-1 text-center text-caption text-text-3">
+        <div className="mb-1 px-1 text-center text-caption text-subtle-foreground">
           分钟
         </div>
         <ScrollColumn
@@ -730,22 +731,22 @@ function ScrollColumn({
       {values.map((value) => {
         const active = value === selected
         return (
-          <button
+          <Button
             key={value}
-            type="button"
+            variant="bare"
             role="option"
             aria-selected={active}
             data-value={value}
             onClick={() => onSelect(value)}
             className={cn(
-              "flex h-8 w-full cursor-pointer items-center justify-center rounded-md text-body-sm tabular-nums outline-none transition-colors duration-(--duration-instant) ease-glass",
+              "flex h-8 w-full items-center justify-center rounded-md text-body-sm tabular-nums transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
               active
-                ? "bg-surface-selected font-semibold text-text-1"
-                : "text-text-2 hover:bg-surface-hover"
+                ? "bg-accent-strong font-semibold text-foreground"
+                : "text-muted-foreground hover:bg-accent"
             )}
           >
             {String(value).padStart(2, "0")}
-          </button>
+          </Button>
         )
       })}
     </div>
@@ -781,13 +782,13 @@ function WeekdayPicker({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         type="button"
-        className="field-surface focus-glow flex h-9 w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg px-3 text-body-sm text-text-1 outline-none"
+        className="field-surface focus-glow flex h-9 w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg px-3 text-body-sm text-foreground outline-hidden"
         aria-label={`选择星期，当前 ${summary}`}
       >
         <span className="truncate">{summary}</span>
         <ChevronDown
           className={cn(
-            "size-3.5 shrink-0 text-text-3 transition-transform duration-(--duration-fast) ease-spring",
+            "size-3.5 shrink-0 text-subtle-foreground transition-transform duration-(--duration-fast) ease-spring",
             open && "rotate-180"
           )}
         />
@@ -797,25 +798,25 @@ function WeekdayPicker({
           {WEEKDAY_ORDER.map((day) => {
             const active = weekdays.includes(day)
             return (
-              <button
+              <Button
                 key={day}
-                type="button"
+                variant="bare"
                 aria-pressed={active}
                 onClick={() => toggle(day)}
                 className={cn(
-                  "flex h-8 cursor-pointer items-center justify-center gap-1 rounded-md border text-label outline-none transition-colors duration-(--duration-instant) ease-glass",
+                  "flex h-8 items-center justify-center gap-1 rounded-md border text-label transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
                   active
-                    ? "border-border-strong bg-surface-selected font-semibold text-text-1"
-                    : "border-border text-text-2 hover:bg-surface-hover hover:text-text-1"
+                    ? "border-input bg-accent-strong font-semibold text-foreground"
+                    : "border-border text-muted-foreground hover:bg-accent hover:text-foreground"
                 )}
               >
                 {active ? <Check className="size-3" /> : null}
                 {WEEKDAY_LABELS[day].replace("周", "")}
-              </button>
+              </Button>
             )
           })}
         </div>
-        <p className="mt-2 px-0.5 text-caption text-text-3">
+        <p className="mt-2 px-0.5 text-caption text-subtle-foreground">
           至少保留一天；点击外部关闭。
         </p>
       </PopoverContent>

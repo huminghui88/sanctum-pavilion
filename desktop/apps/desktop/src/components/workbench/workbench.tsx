@@ -18,7 +18,6 @@ import { ProjectDialog, type ProjectDialogState } from "./project-dialog"
 import { SessionSearchDialog } from "./session-search-dialog"
 import { Sidebar } from "./sidebar"
 import { SettingsPage } from "@/components/settings/settings-page"
-import { useToast } from "@/components/toast"
 import { loadComposerPrefs, NARROW_QUERY, useWorkbench } from "@/lib/store"
 import {
   CLOSE_REQUESTED_EVENT,
@@ -33,7 +32,6 @@ import type { Project } from "@/lib/types"
 /** 工作台：主页（问候语 + Composer）/ 会话详情页（真实收发）/ 设置页（覆盖层） */
 export function Workbench() {
   const {
-    projects,
     sessions,
     providers,
     composer,
@@ -41,6 +39,7 @@ export function Workbench() {
     selectSession,
     setComposer,
     settingsSection,
+    settingsRequest,
     openSettings,
     closeSettings,
     sidebarCollapsed,
@@ -50,7 +49,6 @@ export function Workbench() {
     requestNewTask,
     requestFilesDrawer,
   } = useWorkbench()
-  const { toast } = useToast()
   /** 设置页开关直接取 store 的分区请求：侧栏入口与弹层直达共用一条路径 */
   const settingsOpen = settingsSection !== null
   /** 视口是否处于窄窗口（折叠态本身收敛到 store：顶栏折叠钮 / Ctrl+B / 窄窗自动折叠共用） */
@@ -173,13 +171,10 @@ export function Workbench() {
   }, [narrow, sidebarCollapsed, setSidebarCollapsed])
 
   /** 开启草稿会话：不落库，项目带入 composer，发送时才创建任务 */
-  const startDraft = (projectId: string | null, projectName?: string) => {
+  const startDraft = (projectId: string | null) => {
     setComposer({ projectId })
     selectSession(null)
     composerRef.current?.startDraft()
-    if (projectName) {
-      toast("info", `已带入项目「${projectName}」`, "发送第一条消息后任务才会创建")
-    }
   }
 
   /** 消费顶栏「新建任务」请求：复用 startDraft 链路（初始渲染跳过，避免启动即抢焦点） */
@@ -538,11 +533,7 @@ export function Workbench() {
 
   const sidebarProps = {
     onNewTask: () => startDraft(null),
-    onNewSession: (projectId: string) =>
-      startDraft(
-        projectId,
-        projects.find((project) => project.id === projectId)?.name
-      ),
+    onNewSession: (projectId: string) => startDraft(projectId),
     onEditProject: (projectId: string) =>
       setProjectDialog({ type: "edit", projectId }),
     onCreateProject: () => setProjectDialog({ type: "create" }),
@@ -566,19 +557,19 @@ export function Workbench() {
               <div
                 aria-hidden
                 onClick={toggleSidebar}
-                className="fixed inset-0 z-30 bg-(--scrim) animate-in fade-in duration-300"
+                className="fixed inset-0 z-30 bg-scrim animate-in fade-in duration-(--duration-shift)"
               />
-              <div className="fixed inset-y-0 left-0 z-40 flex animate-in fade-in slide-in-from-left-4 duration-300 ease-glass">
+              <div className="fixed inset-y-0 left-0 z-40 flex animate-in fade-in slide-in-from-left-4 duration-(--duration-shift) ease-glass">
                 <Sidebar
                   {...sidebarProps}
-                  className="border border-border-strong shadow-(--shadow-overlay)"
+                  className="border border-input shadow-(--shadow-overlay)"
                 />
               </div>
             </>
           ) : (
             <Sidebar
               {...sidebarProps}
-              className="animate-in fade-in slide-in-from-left-2 duration-200 ease-glass"
+              className="animate-in fade-in slide-in-from-left-2 duration-(--duration-enter) ease-glass"
             />
           )
         ) : null}
@@ -616,7 +607,7 @@ export function Workbench() {
                   ref={composerRef}
                   onCreateProject={() => setProjectDialog({ type: "create" })}
                 />
-                <p className="flex items-center gap-1.5 text-label text-text-3">
+                <p className="flex items-center gap-1.5 text-label text-subtle-foreground">
                   <kbd className="kbd">Enter</kbd>
                   发送
                   <span aria-hidden="true">·</span>
@@ -657,7 +648,7 @@ export function Workbench() {
               />
             </div>
           ) : (
-            <div className="flex w-[26rem] max-w-[60vw] flex-none animate-in fade-in slide-in-from-right-2 duration-200 ease-glass">
+            <div className="flex w-[26rem] max-w-[60vw] flex-none animate-in fade-in slide-in-from-right-2 duration-(--duration-enter) ease-glass">
               <SessionDrawer
                 project={filesProject}
                 tabs={filesTabs}
@@ -707,8 +698,9 @@ export function Workbench() {
         >
           <div className="page-in h-full w-full">
             <SettingsPage
-              // 分区变化时重挂载：设置页已打开时从面板内跳转（如索引增强 → 模型设置）
-              key={settingsSection ?? "general"}
+              // 每次直达请求都重挂载：只按分区值做 key 时，「页内切到别的分区后
+              // 再点回原分区」的值与上次相同，React 会跳过更新（按钮看起来没反应）
+              key={`${settingsSection ?? "general"}:${settingsRequest}`}
               onBack={backToHome}
               initialSection={settingsSection ?? undefined}
             />

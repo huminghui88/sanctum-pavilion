@@ -48,7 +48,7 @@ import {
   MAX_PARALLEL_GENERATIONS,
   resolveContinuationTarget,
 } from "@/lib/subagent-continuation"
-import { invoke, type SendDelivery } from "@/lib/tauri"
+import { invoke } from "@/lib/tauri"
 import { loadComposerPrefs, useWorkbench } from "@/lib/store"
 import { useKnowledgeBases } from "@/lib/use-knowledge"
 import type { SubagentRunMeta } from "@/lib/types"
@@ -97,8 +97,6 @@ const freshThinking = (): ThinkingSlot => ({
 type SubagentFlowContextValue = {
   /** 运行中子代理的过程流（按 agentId；与父会话 process store 隔离） */
   flows: Record<string, ProcessState>
-  /** 续接入口（消息卡 / 抽屉面板输入）：Running → 追加到当前轮；其它 → 开新轮 */
-  sendToSubagent: (sessionId: string, agentId: string, message: string) => Promise<SendDelivery>
   /** 停止子代理：活动循环在检查点收敛；parked 直接终态化 */
   stopSubagent: (sessionId: string, agentId: string) => Promise<void>
 }
@@ -122,11 +120,7 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-const steerKey = (sessionId: string, agentId: string, text: string) =>
-  `${sessionId}\u0000${agentId}\u0000${text}`
-
-export function SubagentRunner({ children }: { children: React.ReactNode }) {
-  const workbench = useWorkbench()
+export function SubagentRunner({ children }: { children: React.ReactNode }) {  const workbench = useWorkbench()
   const flow = useProcessFlow()
   const [knowledgeBases] = useKnowledgeBases()
 
@@ -144,10 +138,6 @@ export function SubagentRunner({ children }: { children: React.ReactNode }) {
   const ownConfirmRef = React.useRef<Map<string, string>>(new Map())
   /** 续轮防抖定时器（按会话） */
   const continuationTimers = React.useRef<Map<string, number>>(new Map())
-  /** 面板续接时乐观追加的指令（后端 steer.drained 到达时去重） */
-  const optimisticSteersRef = React.useRef<Set<string>>(new Set())
-  /** 开新轮的续接指令（agentId → {text, index}）：started(resumed) 重置过程流后插入条目 */
-  const pendingTurnRef = React.useRef<Map<string, { text: string; index: number }>>(new Map())
   const disposedRef = React.useRef(false)
 
   const writeFlow = React.useCallback((agentId: string, state: ProcessState) => {
@@ -289,9 +279,8 @@ export function SubagentRunner({ children }: { children: React.ReactNode }) {
     [mutateFlow]
   )
 
-  /** 续接对话追加一条（父模型 / 用户面板发给子代理的指令）。
-   *  `intoFlow` = 同时在当前轮过程流里插入「追加指令」条目（steer 进运行中的轮）；
-   *  开新轮的续接由 started(resumed) 重置过程流后再插入（pendingTurnRef 接力） */
+  /** 续接对话追加一条（父模型经 send_to_subagent 发给子代理的指令）。
+   *  `intoFlow` = 同时在当前轮过程流里插入「追加指令」条目（steer 进运行中的轮）。 */
   const appendSubagentTurn = React.useCallback(
     (live: SubagentLive, text: string, intoFlow: boolean) => {
       const meta = readMeta(live)
@@ -312,6 +301,8 @@ export function SubagentRunner({ children }: { children: React.ReactNode }) {
   /* ---------- 续轮（model-only 汇总） ---------- */
 
   const executeContinuation = React.useCallback(async (sessionId: string) => {
+    // 兜底续轮：主路径已由后端父轮 join barrier 等待本轮子代理并在同一轮汇总；
+    // 这里只处理父轮被中止 / messageId 缺失 / 迟到 settle 的情况。
     // 等父轮结束 + 并发槽位（父轮在跑 = 它自己会消费通知；超时放弃，通知留下轮注入）
     const since = Date.now()
     for (;;) {
@@ -735,12 +726,6 @@ export function SubagentRunner({ children }: { children: React.ReactNode }) {
           })
         }
         writeFlow(agentId, createProcessState(agentId, event.seqBase))
-        // 开新轮的续接指令：新过程流的首条即「追加指令」
-        const pendingTurn = pendingTurnRef.current.get(agentId)
-        if (event.resumed && pendingTurn) {
-          pendingTurnRef.current.delete(agentId)
-          insertSteerStep(agentId, pendingTurn.text, pendingTurn.index)
-        }
         return
       }
 
@@ -877,15 +862,10 @@ export function SubagentRunner({ children }: { children: React.ReactNode }) {
           return
         }
         case "steer.drained": {
-          // Running 续接（send_to_subagent → steer 进当前轮）已注入：记入续接对话
+          // 父模型经 send_to_subagent 追加进当前轮的指令已注入：记入续接对话
           getDispatcher(agentId).push(envelope)
           const data = envelope.data as { items?: SteerDrainedItem[] }
           for (const item of data.items ?? []) {
-            const key = steerKey(live.sessionId, agentId, item.text)
-            if (optimisticSteersRef.current.has(key)) {
-              optimisticSteersRef.current.delete(key)
-              continue
-            }
             appendSubagentTurn(live, item.text, true)
           }
           return
@@ -917,7 +897,6 @@ export function SubagentRunner({ children }: { children: React.ReactNode }) {
       foldNarration,
       getDispatcher,
       handleConfirm,
-      insertSteerStep,
       mutateFlow,
       readMeta,
       writeFlow,
@@ -925,34 +904,6 @@ export function SubagentRunner({ children }: { children: React.ReactNode }) {
   )
 
   /* ---------- 面板动作 ---------- */
-
-  const sendToSubagent = React.useCallback(
-    async (sessionId: string, agentId: string, message: string): Promise<SendDelivery> => {
-      const delivery = await invoke<SendDelivery>("agent_send_to_subagent", {
-        sessionId,
-        agentId,
-        message,
-      })
-      const live = livesRef.current.get(agentId)
-      if (live && delivery === "steered") {
-        // steer 进当前轮：后端随后回发 steer.drained，记乐观项避免重复追加
-        optimisticSteersRef.current.add(steerKey(sessionId, agentId, message))
-      }
-      // 三种投递都记入续接对话；开新轮的（new_turn / resumed）等 started 后再进过程流
-      if (live) {
-        appendSubagentTurn(live, message, delivery === "steered")
-        if (delivery !== "steered") {
-          const meta = readMeta(live)
-          pendingTurnRef.current.set(agentId, {
-            text: message,
-            index: (meta?.subagentTurns?.length ?? 0) + 1,
-          })
-        }
-      }
-      return delivery
-    },
-    [appendSubagentTurn, readMeta]
-  )
 
   const stopSubagent = React.useCallback(async (sessionId: string, agentId: string) => {
     await invoke("agent_stop_subagent", { sessionId, agentId })
@@ -1000,8 +951,8 @@ export function SubagentRunner({ children }: { children: React.ReactNode }) {
   }, [])
 
   const value = React.useMemo(
-    () => ({ flows, sendToSubagent, stopSubagent }),
-    [flows, sendToSubagent, stopSubagent]
+    () => ({ flows, stopSubagent }),
+    [flows, stopSubagent]
   )
 
   return (

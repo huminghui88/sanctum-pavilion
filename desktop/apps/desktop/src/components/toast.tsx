@@ -8,6 +8,8 @@ import {
   X,
 } from "lucide-react"
 
+import { Button } from "@workspace/ui/components/button"
+
 type ToastKind = "success" | "warning" | "danger" | "info"
 
 type ToastItem = {
@@ -153,23 +155,24 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                 )}
               />
               <div className="min-w-0 flex-1">
-                <p className="text-body-sm leading-snug font-semibold text-text-1">
+                <p className="text-body-sm leading-snug font-semibold text-foreground">
                   {item.title}
                 </p>
                 {item.desc ? (
-                  <p className="mt-1 text-label leading-relaxed whitespace-pre-line text-text-2">
+                  <p className="mt-1 text-label leading-relaxed whitespace-pre-line text-muted-foreground">
                     {item.desc}
                   </p>
                 ) : null}
               </div>
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="icon-2xs"
                 aria-label="关闭通知"
                 onClick={() => dismiss(item.id)}
-                className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 [&_svg]:size-3.5"
+                className="shrink-0"
               >
-                <X />
-              </button>
+                <X className="size-3.5" />
+              </Button>
             </div>
           )
         })}

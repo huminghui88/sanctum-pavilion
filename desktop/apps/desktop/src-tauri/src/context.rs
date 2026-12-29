@@ -1067,35 +1067,100 @@ async fn reconcile_dirty(
 }
 
 /// 已解析的卡片生成模型（复用 VisionPlan 形态：provider + model 原文 Value）
+#[derive(Debug)]
 pub struct CardModelPlan {
     pub provider: Value,
     pub model: Value,
 }
 
-/// 从「文档模型」配置解析上下文卡生成用的 LLM（llmModelId，category=llm）。
-/// 未配置 / 已停用返回 None（本轮跳过，不标记失败——配置问题不该烧重试次数）。
-pub fn resolve_card_model(conn: &Connection) -> Option<CardModelPlan> {
+/// 「内容整理模型」解析结果：失败时区分原因，避免把「配了但不可用」也显示成
+/// 「未配置」（用户看到的是模型已选，却没有任何可操作提示）
+#[derive(Debug)]
+pub enum CardModelStatus {
+    Ready(CardModelPlan),
+    /// 文档模型里未选择内容整理模型
+    Unset,
+    /// 选择的模型 id 已不在供应商模型列表里（模型被删除 / 供应商被移除）
+    Missing,
+    /// 模型或所属供应商已停用
+    Disabled,
+    /// 类别不是 LLM / VLM（例如误选了 Embedding / OCR）
+    Unsupported,
+}
+
+impl CardModelStatus {
+    /// 统计回显用的原因键（Ready 为 None）
+    pub fn issue(&self) -> Option<&'static str> {
+        match self {
+            CardModelStatus::Ready(_) => None,
+            CardModelStatus::Unset => Some("unset"),
+            CardModelStatus::Missing => Some("missing"),
+            CardModelStatus::Disabled => Some("disabled"),
+            CardModelStatus::Unsupported => Some("unsupported"),
+        }
+    }
+}
+
+/// 在供应商模型列表里按配置 id 查找（不过滤启用状态与类别，供原因诊断用）
+fn locate_doc_model<'a>(providers: &'a [Value], model_id: &str) -> Option<(&'a Value, &'a Value)> {
+    for provider in providers {
+        if let Some(models) = provider.get("models").and_then(Value::as_array) {
+            for model in models {
+                if model.get("id").and_then(Value::as_str) == Some(model_id) {
+                    return Some((provider, model));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 从「文档模型」配置解析卡片生成用的内容整理模型。与「知识文档 → 模型设置」
+/// 的「内容整理模型（LLM / VLM）」口径一致：LLM 优先，VLM 亦可。
+pub fn card_model_status(conn: &Connection) -> CardModelStatus {
     let models = crate::db::kv_get(conn, "fangcun-doc-models")
         .ok()
         .flatten()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .unwrap_or_else(|| serde_json::json!({}));
-    let model_id = models.get("llmModelId").and_then(Value::as_str)?;
-    if model_id.trim().is_empty() {
-        return None;
+    let Some(model_id) = models
+        .get("llmModelId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    else {
+        return CardModelStatus::Unset;
+    };
+    let Ok(providers) =
+        crate::db::read_json_list(conn, "SELECT data FROM providers ORDER BY position", params![])
+    else {
+        return CardModelStatus::Missing;
+    };
+    let Some((provider, model)) = locate_doc_model(&providers, model_id) else {
+        return CardModelStatus::Missing;
+    };
+    let provider_enabled = provider.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+    let model_enabled = model.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+    if !provider_enabled || !model_enabled {
+        return CardModelStatus::Disabled;
     }
-    let providers: Vec<Value> = crate::db::read_json_list(
-        conn,
-        "SELECT data FROM providers ORDER BY position",
-        params![],
-    )
-    .ok()?;
-    let (provider, model) =
-        crate::kb::find_model(&providers, model_id, true, Some("llm"))?;
-    Some(CardModelPlan {
+    let category = model.get("category").and_then(Value::as_str).unwrap_or("");
+    if category != "llm" && category != "vlm" {
+        return CardModelStatus::Unsupported;
+    }
+    CardModelStatus::Ready(CardModelPlan {
         provider: provider.clone(),
         model: model.clone(),
     })
+}
+
+/// 生成用的模型计划：不可用（未选 / 已删除 / 已停用 / 类别不符）返回 None——
+/// 补偿任务跳过本轮且不标记失败，配置问题不该烧重试次数
+pub fn resolve_card_model(conn: &Connection) -> Option<CardModelPlan> {
+    match card_model_status(conn) {
+        CardModelStatus::Ready(plan) => Some(plan),
+        _ => None,
+    }
 }
 
 /// 扫描待生成卡片分段：启用 ∧ 所属文档 ready ∧ 生效模式非 off ∧ 无当前有效
@@ -1479,7 +1544,9 @@ pub fn context_stats(conn: &Connection) -> AppResult<Value> {
         totals.add(counts);
     }
     let (pending_embed, pending_fts) = preview_reembed(conn, &modes).unwrap_or((0, 0));
-    let model_ready = resolve_card_model(conn).is_some();
+    let model_status = card_model_status(conn);
+    let model_ready = matches!(model_status, CardModelStatus::Ready(_));
+    let model_issue = model_status.issue();
 
     // 按库聚合：文档归属来自知识库镜像（忽略文档状态，与生效模式判定一致）
     let snapshot = ContextSnapshot::capture(conn)?;
@@ -1545,10 +1612,12 @@ pub fn context_stats(conn: &Connection) -> AppResult<Value> {
             "maxChars": config.max_chars(),
             "maxInputTokens": config.max_input_tokens(),
             "batchSize": config.batch_size(),
+            "useBatchGeneration": config.use_batch_generation,
             "paused": config.paused,
         },
         "promptVersion": CONTEXT_PROMPT_VERSION,
         "modelReady": model_ready,
+        "modelIssue": model_issue,
         "paused": config.paused,
         "total": totals.total,
         "generated": totals.generated,
@@ -2392,5 +2461,63 @@ mod tests {
             serde_json::from_str("{\"mode\":\"on\",\"enabled\":true}").unwrap();
         assert!(old.use_batch_generation, "旧配置缺字段 → 默认开启合批");
         assert!(ContextualConfig::default().use_batch_generation);
+    }
+
+    /// 生成模型解析：LLM / VLM 都算可用；未选 / 已删除 / 已停用 / 类别不符
+    /// 分别给出原因（统计面板据此显示可操作提示，而不是一律「未配置」）
+    #[test]
+    fn card_model_status_accepts_llm_and_vlm_and_explains_failures() {
+        let conn = test_db();
+        let save_models = |id: &str| {
+            crate::db::kv_set(
+                &conn,
+                "fangcun-doc-models",
+                Some(&format!("{{\"llmModelId\":\"{id}\"}}")),
+            )
+            .unwrap();
+        };
+        let insert_provider = |enabled: bool| {
+            conn.execute(
+                "INSERT OR REPLACE INTO providers (id, name, position, data) VALUES ('p1', 'P', 0, ?1)",
+                params![serde_json::json!({
+                    "id": "p1", "name": "P", "enabled": enabled,
+                    "models": [
+                        { "id": "m-llm", "modelId": "chat", "category": "llm", "enabled": true },
+                        { "id": "m-vlm", "modelId": "vl", "category": "vlm", "enabled": true },
+                        { "id": "m-emb", "modelId": "emb", "category": "embedding", "enabled": true },
+                        { "id": "m-off", "modelId": "off", "category": "llm", "enabled": false },
+                    ],
+                })
+                .to_string()],
+            )
+            .unwrap();
+        };
+
+        assert!(matches!(card_model_status(&conn), CardModelStatus::Unset), "未选择");
+        insert_provider(true);
+
+        save_models("m-llm");
+        assert!(matches!(card_model_status(&conn), CardModelStatus::Ready(_)));
+        save_models("m-vlm");
+        assert!(
+            matches!(card_model_status(&conn), CardModelStatus::Ready(_)),
+            "VLM 也可作「内容整理模型」（与模型设置弹窗口径一致）"
+        );
+        save_models("m-emb");
+        assert!(matches!(card_model_status(&conn), CardModelStatus::Unsupported));
+        save_models("m-off");
+        assert!(matches!(card_model_status(&conn), CardModelStatus::Disabled));
+        save_models("deleted");
+        assert!(matches!(card_model_status(&conn), CardModelStatus::Missing));
+
+        // 供应商停用：模型本身可用也视为不可用
+        insert_provider(false);
+        save_models("m-llm");
+        assert!(matches!(card_model_status(&conn), CardModelStatus::Disabled));
+
+        assert_eq!(CardModelStatus::Unset.issue(), Some("unset"));
+        assert_eq!(CardModelStatus::Missing.issue(), Some("missing"));
+        assert_eq!(CardModelStatus::Disabled.issue(), Some("disabled"));
+        assert_eq!(CardModelStatus::Unsupported.issue(), Some("unsupported"));
     }
 }

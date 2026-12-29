@@ -15,8 +15,8 @@ export function CheckSquare({ state, className }: { state: CheckState; className
       className={cn(
         "grid size-4 shrink-0 place-items-center rounded-sm border transition-colors duration-(--duration-fast) ease-glass",
         state === "none"
-          ? "border-border-strong bg-surface-sunken"
-          : "border-transparent bg-text-1 text-background",
+          ? "border-input bg-field"
+          : "border-transparent bg-foreground text-background",
         className
       )}
     >

@@ -26,15 +26,15 @@ export function HtmlPreviewView({
   if (error) {
     return (
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-        <Info className="size-5 text-text-3" />
-        <p className="text-body-sm text-text-2">预览准备失败：{error}</p>
-        <p className="text-caption text-text-3">可改用「下载」后在浏览器中打开。</p>
+        <Info className="size-5 text-subtle-foreground" />
+        <p className="text-body-sm text-muted-foreground">预览准备失败：{error}</p>
+        <p className="text-caption text-subtle-foreground">可改用「下载」后在浏览器中打开。</p>
       </div>
     )
   }
   if (!url) {
     return (
-      <div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-text-3">
+      <div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-subtle-foreground">
         <Loader2 className="size-4 animate-spin" />
         <span className="text-caption">正在准备预览…</span>
       </div>
@@ -46,7 +46,7 @@ export function HtmlPreviewView({
       title={title}
       sandbox="allow-scripts"
       src={url}
-      className={cn("min-h-0 w-full flex-1 border-none bg-white", className)}
+      className={cn("min-h-0 w-full flex-1 border-none bg-preview-paper", className)}
     />
   )
 }

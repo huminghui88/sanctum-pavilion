@@ -35,15 +35,15 @@ import {
 function StepStatusIcon({ status }: { status: DocProcessStepState["status"] }) {
   switch (status) {
     case "running":
-      return <Loader2 className="size-3.5 shrink-0 animate-spin text-accent" />
+      return <Loader2 className="size-3.5 shrink-0 animate-spin text-brand" />
     case "done":
       return <Check className="size-3.5 shrink-0 text-status-success" />
     case "failed":
       return <X className="size-3.5 shrink-0 text-status-danger" />
     case "skipped":
-      return <Minus className="size-3.5 shrink-0 text-text-3" />
+      return <Minus className="size-3.5 shrink-0 text-subtle-foreground" />
     default:
-      return <Circle className="size-3.5 shrink-0 text-text-3" />
+      return <Circle className="size-3.5 shrink-0 text-subtle-foreground" />
   }
 }
 
@@ -65,7 +65,7 @@ function runBadge(status: DocProcessRun["status"]): { text: string; className: s
     case "failed":
       return { text: "失败", className: "text-status-danger" }
     default:
-      return { text: "进行中", className: "text-accent" }
+      return { text: "进行中", className: "text-brand" }
   }
 }
 
@@ -129,8 +129,8 @@ export function DocProcessDialog({
         </DialogHeader>
         <DialogBody className="gap-3 overflow-y-auto">
           {running && process ? (
-            <section className="rounded-lg border border-accent/40 bg-surface-tint px-3 py-2">
-              <p className="flex items-center gap-1.5 text-body-sm font-semibold text-accent">
+            <section className="rounded-lg border border-brand/40 bg-muted px-3 py-2">
+              <p className="flex items-center gap-1.5 text-body-sm font-semibold text-brand">
                 <Loader2 className="size-3.5 animate-spin" />
                 本轮处理进行中
                 {process.fromStep ? `（从「${stepLabel(process.fromStep)}」起）` : ""}
@@ -146,16 +146,16 @@ export function DocProcessDialog({
                   />
                 ))}
               </ol>
-              <p className="mt-1.5 text-caption text-text-3">
+              <p className="mt-1.5 text-caption text-subtle-foreground">
                 完成前不可手动重新执行节点；结束后自动计入下方历史。
               </p>
             </section>
           ) : null}
 
           <section className="flex flex-col gap-2">
-            <p className="text-body-sm font-semibold text-text-2">
+            <p className="text-body-sm font-semibold text-muted-foreground">
               处理历史
-              <span className="ml-1.5 font-normal text-text-3">
+              <span className="ml-1.5 font-normal text-subtle-foreground">
                 （每文档保留最近 20 轮）
               </span>
             </p>
@@ -164,12 +164,12 @@ export function DocProcessDialog({
                 {error}
               </p>
             ) : runs === null ? (
-              <p className="flex items-center gap-1.5 px-1 py-3 text-body-sm text-text-3">
+              <p className="flex items-center gap-1.5 px-1 py-3 text-body-sm text-subtle-foreground">
                 <Loader2 className="size-3.5 animate-spin" />
                 正在读取处理记录…
               </p>
             ) : history.length === 0 ? (
-              <p className="rounded-lg border border-dashed border-border px-3 py-4 text-center text-body-sm text-text-3">
+              <p className="rounded-lg border border-dashed border-border px-3 py-4 text-center text-body-sm text-subtle-foreground">
                 暂无处理记录。旧版本导入的文档不回填历史，自下一次导入 /
                 重新处理起记录。
               </p>
@@ -200,14 +200,14 @@ function RunCard({
       ? run.endedAt - run.startedAt
       : null
   return (
-    <div className="rounded-lg border border-border bg-surface-tint px-3 py-2">
+    <div className="rounded-lg border border-border bg-muted px-3 py-2">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-body-sm">
         <span className={cn("font-semibold", badge.className)}>{badge.text}</span>
-        <span className="text-text-1">
+        <span className="text-foreground">
           {run.kind === "import" ? "导入" : `重新处理 · 从「${stepLabel(run.fromStep)}」`}
         </span>
-        <span className="text-text-3">{formatMessageTime(run.startedAt)}</span>
-        <span className="ml-auto text-caption text-text-3">
+        <span className="text-subtle-foreground">{formatMessageTime(run.startedAt)}</span>
+        <span className="ml-auto text-caption text-subtle-foreground">
           总耗时 {totalMs !== null ? formatDuration(totalMs) : "—"}
         </span>
       </div>
@@ -254,25 +254,25 @@ function StepRow({
     (status === "done" || status === "failed" || status === "skipped")
   return (
     <li className="flex items-center gap-1.5 rounded-md px-1 py-0.5 text-left">
-      <span className="grid size-5 shrink-0 place-items-center rounded bg-surface-selected text-caption font-semibold text-text-2">
+      <span className="grid size-5 shrink-0 place-items-center rounded bg-accent-strong text-caption font-semibold text-muted-foreground">
         {index + 1}
       </span>
       <StepStatusIcon status={status} />
       <span
         className={cn(
           "w-14 shrink-0 text-body-sm font-semibold",
-          status === "pending" ? "text-text-3" : "text-text-1"
+          status === "pending" ? "text-subtle-foreground" : "text-foreground"
         )}
       >
         {stepLabel(step)}
       </span>
-      <span className="w-16 shrink-0 text-caption tabular-nums text-text-3">
+      <span className="w-16 shrink-0 text-caption tabular-nums text-subtle-foreground">
         {record?.startedAt !== undefined ? clockOf(record.startedAt) : ""}
       </span>
-      <span className="w-14 shrink-0 text-caption tabular-nums text-text-3">
+      <span className="w-14 shrink-0 text-caption tabular-nums text-subtle-foreground">
         {record?.durationMs !== undefined ? formatDuration(record.durationMs) : ""}
       </span>
-      <span className="min-w-0 flex-1 truncate text-caption text-text-3" title={detail}>
+      <span className="min-w-0 flex-1 truncate text-caption text-subtle-foreground" title={detail}>
         {detail ?? ""}
       </span>
       {onReprocess ? (
@@ -289,7 +289,7 @@ function StepRow({
           }
           disabled={!clickable}
           onClick={() => onReprocess(step)}
-          className="shrink-0 text-text-3"
+          className="shrink-0 text-subtle-foreground"
         >
           <RefreshCw className="size-3" />
         </Button>

@@ -206,7 +206,7 @@ export function McpEditor({
       )}
 
       <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2.5">
-        <span className="text-body-sm font-semibold text-text-1">
+        <span className="text-body-sm font-semibold text-foreground">
           接入后启用
         </span>
         <Switch

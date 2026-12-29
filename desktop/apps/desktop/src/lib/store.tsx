@@ -122,7 +122,7 @@ function normalizeProvider(raw: Provider): Provider {
   return {
     id: legacy.id,
     name: legacy.name ?? "供应商",
-    color: legacy.color ?? "#7c92ff",
+    color: legacy.color ?? "var(--brand)",
     enabled: legacy.enabled ?? true,
     baseUrl: legacy.baseUrl,
     apiFormat: legacy.apiFormat,
@@ -305,6 +305,9 @@ type WorkbenchState = {
   selectedSessionId: string | null
   /** 请求直达的设置分区（非空时工作台切入设置页；进入后可清除） */
   settingsSection: SettingsSectionId | null
+  /** 设置页直达请求计数：每次 openSettings 自增（同分区重复请求也要触发
+   *  设置页重挂载——页内导航只改局部 active，不比对该计数就会「点了没反应」） */
+  settingsRequest: number
   /** 侧栏折叠态：顶栏 logo 折叠钮 / Ctrl+B / 窄窗自动折叠共用入口（持久化于 fangcun-sidebar） */
   sidebarCollapsed: boolean
   /** 新建任务请求信号（顶栏入口触发自增计数，工作台消费后进入草稿态） */
@@ -315,6 +318,9 @@ type WorkbenchState = {
   /** 「在切片中定位」请求信号（证据卡 / 检索调试面板发出；知识文档面板消费后
    *  打开文档抽屉的切片页签并定位到目标分片） */
   docLocateRequest: (DocLocateTarget & { seq: number }) | null
+  /** 「去配置模型」请求计数：索引发启面板的模型未配置指引发出，知识文档面板
+   *  消费后打开「模型设置」弹窗（计数而非布尔，便于重复请求） */
+  docsModelsRequest: number
 }
 
 type WorkbenchActions = {
@@ -428,6 +434,10 @@ type WorkbenchActions = {
   requestDocLocate: (target: DocLocateTarget) => void
   /** 消费方处理完定位请求后清除（避免切回分组时重复打开抽屉） */
   clearDocLocate: () => void
+  /** 请求打开知识文档的「模型设置」弹窗（索引增强的模型未配置指引） */
+  requestDocsModels: () => void
+  /** 模型设置弹窗关闭后清除请求 */
+  clearDocsModels: () => void
 }
 
 const WorkbenchContext = React.createContext<
@@ -524,21 +534,28 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   })
   const [settingsSection, setSettingsSection] =
     React.useState<SettingsSectionId | null>(null)
+  // 每次直达请求自增：设置页以「分区 + 请求计数」为 key 重挂载，避免
+  // 「已经打开过该分区 → 页内切到别的分区 → 再点回去」时状态值相同被 React 跳过
+  const [settingsRequest, setSettingsRequest] = React.useState(0)
 
   // 「在切片中定位」请求信号：证据卡 / 检索调试面板发出，知识文档面板派生消费。
   // 状态先于 closeSettings 声明（离开设置页时清掉未消费的目标）
   const [docLocateRequest, setDocLocateRequest] = React.useState<
     (DocLocateTarget & { seq: number }) | null
   >(null)
+  // 「去配置模型」请求：与定位信号同款消费式信号，避免把弹窗状态跨页传递
+  const [docsModelsRequest, setDocsModelsRequest] = React.useState(0)
 
   const openSettings = React.useCallback((section: SettingsSectionId) => {
     setSettingsSection(section)
+    setSettingsRequest((current) => current + 1)
   }, [])
 
   const closeSettings = React.useCallback(() => {
     setSettingsSection(null)
-    // 离开设置页时清掉未消费的定位请求，避免下次进入复用旧目标
+    // 离开设置页时清掉未消费的请求，避免下次进入复用旧目标
     setDocLocateRequest(null)
+    setDocsModelsRequest(0)
   }, [])
 
   // 侧栏折叠态：偏好优先（fangcun-sidebar），无记录时窄窗口进入自动折叠；
@@ -588,6 +605,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     setDocLocateRequest((current) => ({ ...target, seq: (current?.seq ?? 0) + 1 }))
   }, [])
   const clearDocLocate = React.useCallback(() => setDocLocateRequest(null), [])
+  const requestDocsModels = React.useCallback(() => {
+    setDocsModelsRequest((current) => current + 1)
+  }, [])
+  const clearDocsModels = React.useCallback(() => setDocsModelsRequest(0), [])
 
   const createProject = React.useCallback((input: Omit<Project, "id">) => {
     const project: Project = { ...input, id: nextId("proj") }
@@ -1203,7 +1224,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       {
         id,
         name: "新供应商",
-        color: "#7c92ff",
+        color: "var(--brand)",
         enabled: true,
         baseUrl: "",
         apiFormat: "chat-completions",
@@ -1332,10 +1353,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       composer,
       selectedSessionId,
       settingsSection,
+      settingsRequest,
       sidebarCollapsed,
       newTaskRequest,
       filesRequest,
       docLocateRequest,
+      docsModelsRequest,
       createProject,
       updateProject,
       deleteProject,
@@ -1379,6 +1402,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       requestFilesDrawer,
       requestDocLocate,
       clearDocLocate,
+      requestDocsModels,
+      clearDocsModels,
     }),
     [
       projects,
@@ -1387,10 +1412,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       composer,
       selectedSessionId,
       settingsSection,
+      settingsRequest,
       sidebarCollapsed,
       newTaskRequest,
       filesRequest,
       docLocateRequest,
+      docsModelsRequest,
       createProject,
       updateProject,
       deleteProject,
@@ -1434,6 +1461,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       requestFilesDrawer,
       requestDocLocate,
       clearDocLocate,
+      requestDocsModels,
+      clearDocsModels,
     ]
   )
 

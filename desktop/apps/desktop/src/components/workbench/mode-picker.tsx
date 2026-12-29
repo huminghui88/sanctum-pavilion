@@ -14,6 +14,7 @@ import {
 } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
+import { Checkbox } from "@workspace/ui/components/checkbox"
 import { CheckIcon } from "@workspace/ui/components/check-icon"
 import {
   Dialog,
@@ -79,10 +80,10 @@ export function ModePicker() {
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
           className={cn(
-            "group/chip flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-label font-medium outline-none transition-colors duration-(--duration-instant) ease-glass aria-expanded:bg-surface-selected",
+            "group/chip flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-label font-medium outline-hidden transition-colors duration-(--duration-instant) ease-glass aria-expanded:bg-accent-strong",
             risky
-              ? "border-status-warning/45 bg-status-warning/8 text-status-warning"
-              : "border-border text-text-2 hover:border-border-strong hover:bg-surface-hover hover:text-text-1 aria-expanded:border-border-strong aria-expanded:text-text-1"
+              ? "border-status-warning/40 bg-status-warning/8 text-status-warning"
+              : "border-border text-muted-foreground hover:border-input hover:bg-accent hover:text-foreground aria-expanded:border-input aria-expanded:text-foreground"
           )}
           aria-label="会话权限模式"
           title={`权限模式：${current.name}`}
@@ -92,7 +93,7 @@ export function ModePicker() {
           <ChevronDown
             className={cn(
               "size-3.5 opacity-70 transition-transform duration-(--duration-fast) ease-spring group-data-[state=open]/chip:rotate-180 @max-[36rem]:hidden",
-              !risky && "text-text-3"
+              !risky && "text-subtle-foreground"
             )}
           />
         </PopoverTrigger>
@@ -101,8 +102,8 @@ export function ModePicker() {
           <PopoverItem active={composer.plan} onClick={togglePlan}>
             <Lightbulb className="size-4 shrink-0" />
             <span className="min-w-0 flex-1">
-              <span className="block text-text-1">计划模式</span>
-              <span className="block text-label text-text-3">
+              <span className="block text-foreground">计划模式</span>
+              <span className="block text-label text-subtle-foreground">
                 编辑前先出计划，可与任何权限模式同时开启
               </span>
             </span>
@@ -123,8 +124,8 @@ export function ModePicker() {
               >
                 <Icon className="size-4 shrink-0" />
                 <span className="min-w-0 flex-1">
-                  <span className="block text-text-1">{mode.name}</span>
-                  <span className="block text-label text-text-3">{mode.desc}</span>
+                  <span className="block text-foreground">{mode.name}</span>
+                  <span className="block text-label text-subtle-foreground">{mode.desc}</span>
                 </span>
                 {active ? <CheckIcon /> : null}
               </PopoverItem>
@@ -135,16 +136,16 @@ export function ModePicker() {
 
       {/* 计划开启后的独立 chip（点击关闭） */}
       {composer.plan ? (
-        <button
-          type="button"
+        <Button
+          variant="bare"
           onClick={() => setComposer({ plan: false })}
           title="点击关闭计划模式"
           aria-label="关闭计划模式"
-          className="flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-border-strong bg-surface-selected px-2 text-label font-medium text-text-1 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-selected-hover"
+          className="flex h-7 items-center gap-1.5 rounded-md border border-input bg-accent-strong px-2 text-label font-medium text-foreground transition-colors duration-(--duration-instant) ease-glass hover:bg-accent-strong-hover focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Lightbulb className="size-4" />
           <span className="@max-[36rem]:hidden">计划</span>
-        </button>
+        </Button>
       ) : null}
 
       <FullAccessDialog
@@ -218,7 +219,7 @@ function FullAccessDialog({
         </DialogHeader>
 
         <DialogBody className="-mt-1">
-          <p className="text-body-sm leading-relaxed text-text-2">
+          <p className="text-body-sm leading-relaxed text-muted-foreground">
             启用后，任务可以直接执行以下操作，无需逐次请求你确认。
           </p>
 
@@ -227,12 +228,12 @@ function FullAccessDialog({
               const Icon = risk.icon
               return (
                 <div key={risk.title} className="flex items-start gap-3 px-4 py-3">
-                  <Icon className="mt-0.5 size-[1.125rem] shrink-0 text-text-2" />
+                  <Icon className="mt-0.5 size-[1.125rem] shrink-0 text-muted-foreground" />
                   <div className="min-w-0">
-                    <p className="text-body-sm font-semibold text-text-1">
+                    <p className="text-body-sm font-semibold text-foreground">
                       {risk.title}
                     </p>
-                    <p className="mt-0.5 text-label leading-relaxed text-text-2">
+                    <p className="mt-0.5 text-label leading-relaxed text-muted-foreground">
                       {risk.desc}
                     </p>
                   </div>
@@ -241,17 +242,17 @@ function FullAccessDialog({
             })}
           </div>
 
-          <p className="text-label leading-relaxed text-text-2">
+          <p className="text-label leading-relaxed text-muted-foreground">
             这些操作可能造成数据丢失或泄露。请仅在信任任务内容时启用。你可以随时切回其他权限模式。
           </p>
 
-          <label className="flex cursor-pointer items-center gap-2.5 text-body-sm text-text-1 select-none">
-            {/* 原生复选框 + 强调色：勾选态沿用系统控件，键盘与读屏天然可用 */}
-            <input
-              type="checkbox"
+          <label className="flex cursor-pointer items-center gap-2.5 text-body-sm text-foreground select-none">
+            {/* 勾选框用中性实底（Checkbox 默认），朱砂只留给「确认启用」主操作 */}
+            <Checkbox
               checked={acknowledged}
-              onChange={(event) => setAcknowledged(event.target.checked)}
-              className="size-4 shrink-0 cursor-pointer accent-text-1"
+              // Radix 的 CheckedState 还包含 indeterminate，这里只认「已勾选」
+              onCheckedChange={(checked) => setAcknowledged(checked === true)}
+              className="shrink-0 cursor-pointer"
             />
             我已了解风险，并对自己的数据安全负责。
           </label>

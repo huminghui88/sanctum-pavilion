@@ -342,7 +342,6 @@ pub fn run() {
             commands::agent_steer,
             commands::agent_aux_request,
             commands::agent_stop_subagent,
-            commands::agent_send_to_subagent,
             commands::subagent_list,
             terminal::terminal_open,
             terminal::terminal_write,

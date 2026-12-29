@@ -103,17 +103,17 @@ function BootGate({ onBooted }: { onBooted: () => void }) {
 
   if (error) {
     return (
-      <div className="flex h-dvh flex-col items-center justify-center gap-2 bg-surface-1 text-center">
+      <div className="flex h-dvh flex-col items-center justify-center gap-2 bg-sidebar text-center">
         <p className="text-body text-status-danger">启动失败</p>
-        <p className="max-w-[24rem] text-body-sm text-text-3">{error}</p>
+        <p className="max-w-[24rem] text-body-sm text-subtle-foreground">{error}</p>
       </div>
     )
   }
 
   return (
-    <div className="flex h-dvh flex-col items-center justify-center gap-3 bg-surface-1">
-      <div className="size-8 animate-pulse rounded-lg bg-accent-fill" />
-      <p className="text-body-sm text-text-3">正在装载工作台…</p>
+    <div className="flex h-dvh flex-col items-center justify-center gap-3 bg-sidebar">
+      <div className="size-8 animate-pulse rounded-lg bg-primary" />
+      <p className="text-body-sm text-subtle-foreground">正在装载工作台…</p>
     </div>
   )
 }

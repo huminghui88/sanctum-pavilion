@@ -8,7 +8,7 @@ export function CheckIcon({ className }: { className?: string }) {
     <Check
       aria-hidden="true"
       strokeWidth={2.5}
-      className={cn("size-4 shrink-0 text-accent", className)}
+      className={cn("size-4 shrink-0 text-brand", className)}
     />
   )
 }

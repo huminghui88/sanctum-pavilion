@@ -138,26 +138,26 @@ export const CONTEXT_REF_META: Record<
   ContextRefKind,
   { label: string; icon: LucideIcon; color: string }
 > = {
-  attach: { label: "附件", icon: FileText, color: "text-[var(--text-2)]" },
-  file: { label: "文件", icon: FileCode, color: "text-[#4c8bf5]" },
-  skill: { label: "技能", icon: Zap, color: "text-[#b07df6]" },
-  kb: { label: "知识库", icon: FileText, color: "text-[var(--status-success)]" },
-  command: { label: "指令", icon: Terminal, color: "text-[var(--accent)]" },
+  attach: { label: "附件", icon: FileText, color: "text-muted-foreground" },
+  file: { label: "文件", icon: FileCode, color: "text-doc-md" },
+  skill: { label: "技能", icon: Zap, color: "text-doc-code" },
+  kb: { label: "知识库", icon: FileText, color: "text-status-success" },
+  command: { label: "指令", icon: Terminal, color: "text-brand" },
 }
 
 /** 文件 / 文件夹条目图标（按扩展名着色，与工作区文件面板同一口径） */
 export function entryIcon(path: string, isFolder: boolean): { Icon: LucideIcon; color: string } {
   if (isFolder) {
-    return { Icon: Folder, color: "text-[#d9a343]" }
+    return { Icon: Folder, color: "text-doc-folder" }
   }
   const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase()
   if (ext === "zip") {
-    return { Icon: FileArchive, color: "text-[#c98a2d]" }
+    return { Icon: FileArchive, color: "text-doc-zip" }
   }
   if (["md", "txt", "csv", "json", "yaml", "yml"].includes(ext)) {
-    return { Icon: FileText, color: "text-[#4c8bf5]" }
+    return { Icon: FileText, color: "text-doc-md" }
   }
-  return { Icon: FileCode, color: "text-[#b07df6]" }
+  return { Icon: FileCode, color: "text-doc-code" }
 }
 
 /* ============ 输入触发解析（@ /） ============ */

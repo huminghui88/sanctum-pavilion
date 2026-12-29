@@ -10,7 +10,7 @@
 - **名称**：方寸阁（Sanctum Pavilion）——「方寸之间，掌控一切」。
 - **Logo**：`resource/svgs/logo.svg`（方火：圆角方框 + 四角星芒），单色 `currentColor`。
 - **方印**：朱砂实底的方火徽标（`BrandLogo`），圆角 8px，是品牌位与 favicon 的形态。工作区只有标题栏这一处常驻品牌色块；关于页的品牌块只在设置页可见。
-- **液态方印**：同一「方火」几何的距离场着色器版本（WebGL2，实现见 `src/lib/liquid-logo/`，移植自 Inspira UI 的 Liquid Logo，MIT）。用于启动层与关于页：启动层的液态动画是唯一允许的装饰性循环；关于页默认静止，首次出现播放 1.6s，之后仅在指针悬停时流动。颜色从 `--splash-accent*` / `--accent-fill` / `--on-accent` 读取，跟随三套配色；WebGL2 不可用时回落到静态 SVG。
+- **液态方印**：同一「方火」几何的距离场着色器版本（WebGL2，实现见 `src/lib/liquid-logo/`，移植自 Inspira UI 的 Liquid Logo，MIT）。用于启动层与关于页：启动层的液态动画是启动期唯一的装饰性循环；关于页常驻缓慢流动（`IDLE_SPEED`），指针悬停时加速（`HOVER_SPEED`），离开后回落。窗口切到后台时引擎自行暂停。颜色从 `--splash-accent*` / `--primary` / `--primary-foreground` 读取，跟随三套配色；WebGL2 不可用时回落到静态 SVG。
 - **强调色**：朱砂，取印泥色。只出现在三类位置——**选中标记、主操作、键盘焦点环**。每屏可见的朱砂不超过两处。
 - **与危险色的区分**：朱砂偏橙（色相约 15°）且只做图标钮与标记；危险色「胭脂」偏粉（约 350°）且只出现在带文字和图标的按钮上。
 
@@ -19,7 +19,7 @@
 ### 主题与配色
 
 - **主题**（明暗）：`dark`（玄墨，默认）/ `light`（宣纸）/ `system`（跟随系统）。通过 `html` 元素 class 切换，`ThemeProvider` 持久化于 `localStorage`（`fangcun-theme`）。
-- **个性化配色**：`caramel`（焦糖，默认）/ `mono`（纯色）/ `forest`（森林）。通过 `html` 的 `data-palette` 属性切换，持久化于 `localStorage`（`fangcun-palette`）。**配色只覆盖强调色令牌**（`--accent` / `--accent-fill` / `--accent-hover` / `--on-accent` / `--shadow-accent`），只作用于主按钮、选中标记、键盘焦点环、链接与图标等强调色组件；背景、表面、文字、边框、状态色、图表分类色板（`--chart-*`）与投影始终由明暗主题决定（背景、表面与文字使用原「纯色」配色的中性基座：纯白 / 纯黑 + 灰阶），切换配色不换纸面。与主题维度正交 —— 任意「主题 × 配色」组合均可使用。
+- **个性化配色**：`caramel`（焦糖，默认）/ `mono`（纯色）/ `forest`（森林）。通过 `html` 的 `data-palette` 属性切换，持久化于 `localStorage`（`fangcun-palette`）。**配色只覆盖强调色令牌**（`--brand` / `--primary` / `--brand-hover` / `--primary-foreground` / `--shadow-accent`），只作用于主按钮、选中标记、键盘焦点环、链接与图标等强调色组件；背景、表面、文字、边框、状态色、图表分类色板（`--chart-*`）与投影始终由明暗主题决定（背景、表面与文字使用原「纯色」配色的中性基座：纯白 / 纯黑 + 灰阶），切换配色不换纸面。与主题维度正交 —— 任意「主题 × 配色」组合均可使用。
 
 | 配色 | 基调 | 强调色（暗 / 亮） | 说明 |
 | --- | --- | --- | --- |
@@ -27,47 +27,49 @@
 | 纯色 `mono` | 黑白灰 | `#d8d8d8` / `#1f1f1f` | 极简，强调色去色相 |
 | 森林 `forest` | 苔绿 | `#5cb98a` / `#1f6b46` | 自然，强调色为苔绿 |
 
-配色的背景、表面与文字统一使用原「纯色」配色的中性基座：明亮主题为纯白 `#ffffff`、灰阶分层与中性文字 `#111111`，暗黑主题为纯黑 `#0a0a0a`、灰阶分层与中性文字 `#f2f2f2`；不带暖色偏，也不随配色切换。边框与状态色同样取该中性主题的取值，图表分类色板保留分类所需的色相。因此明暗主题的对比度基线不随配色变化；强调色需在对应主题的各级表面上单独验算：强调色文字（链接、图标）≥4.5:1，实底文字（`--on-accent` 叠 `--accent-fill`）≥4.5:1。改色值后必须重新验算。
+配色的背景、表面与文字统一使用原「纯色」配色的中性基座：明亮主题为纯白 `#ffffff`、灰阶分层与中性文字 `#111111`，暗黑主题为纯黑 `#0a0a0a`、灰阶分层与中性文字 `#f2f2f2`；不带暖色偏，也不随配色切换。边框与状态色同样取该中性主题的取值，图表分类色板保留分类所需的色相。因此明暗主题的对比度基线不随配色变化；强调色需在对应主题的各级表面上单独验算：强调色文字（链接、图标）≥4.5:1，实底文字（`--primary-foreground` 叠 `--primary`）≥4.5:1。改色值后必须重新验算。
 
 默认焦糖配色即为「墨与朱」的朱砂强调色；纯色把强调色降为黑白灰，森林把强调色换成苔绿。三套配色的差别只在组件着色，不影响纸面与版面。
 
 ### 暗黑 · 玄墨（默认）
 
+颜色一律 OKLCH，由原 hex / rgba 精确换算（观感与换算前一致）。
+
 | 令牌 | 值 | 用途 |
 | --- | --- | --- |
-| `--bg` | `#0a0a0a` | 主区底色 |
-| `--surface-1` | `#141414` | 侧栏、设置页面板 |
-| `--surface-2` | `#1c1c1c` | 输入框、独立卡片 |
-| `--surface-3` | `#242424` | 弹层、弹窗、toast |
-| `--surface-sunken` | `#101010` | 输入域（比所在面板暗一档） |
-| `--text-1` | `#f2f2f2` | 主文本 |
-| `--text-2` | `#b8b8b8` | 次文本 |
-| `--text-3` | `#949494` | 辅助文本（时间、快捷键、空态） |
-| `--text-placeholder` | `#7a7a7a` | 占位、禁用（仅此用途，不低于 3:1） |
-| `--accent` | `#ec6238` | 朱砂：选中标记、链接、图标 |
-| `--accent-fill` | `#b8401f` | 朱砂实底：发送钮、主按钮 |
-| `--on-accent` | `#fff6ee` | 朱砂实底上的文字与图标 |
+| `--background` | `oklch(0.1448 0 0)` | 主区底色 |
+| `--sidebar` | `oklch(0.1913 0 0)` | 侧栏、标题栏、设置页面板 |
+| `--card` | `oklch(0.2264 0 0)` | 输入框、独立卡片 |
+| `--popover` | `oklch(0.2603 0 0)` | 弹层、弹窗、toast |
+| `--field` | `oklch(0.173 0 0)` | 输入域（比所在面板暗一档） |
+| `--foreground` | `oklch(0.9612 0 0)` | 主文本 |
+| `--muted-foreground` | `oklch(0.7826 0 0)` | 次文本 |
+| `--subtle-foreground` | `oklch(0.6665 0 0)` | 辅助文本（时间、快捷键、空态） |
+| `--placeholder` | `oklch(0.5795 0 0)` | 占位、禁用（仅此用途，不低于 3:1） |
+| `--brand` | `oklch(0.6645 0.1801 37.22)` | 朱砂：选中标记、链接、图标 |
+| `--primary` | `oklch(0.5366 0.1616 35.74)` | 朱砂实底：发送钮、主按钮 |
+| `--primary-foreground` | `oklch(0.978 0.0144 64.35)` | 朱砂实底上的文字与图标 |
 
 ### 明亮 · 宣纸
 
 | 令牌 | 值 |
 | --- | --- |
-| `--bg` | `#ffffff` |
-| `--surface-1` | `#f7f7f7` |
-| `--surface-2` | `#ffffff` |
-| `--surface-3` | `#ffffff` |
-| `--surface-sunken` | `#f2f2f2` |
-| `--text-1` | `#111111` |
-| `--text-2` | `#565656` |
-| `--text-3` | `#6b6b6b` |
-| `--text-placeholder` | `#8b8b8b` |
-| `--accent` | `#b5371a` |
-| `--accent-fill` | `#c2401f` |
-| `--on-accent` | `#fff6ee` |
+| `--background` | `oklch(1 0 0)` |
+| `--sidebar` | `oklch(0.9761 0 0)` |
+| `--card` | `oklch(1 0 0)` |
+| `--popover` | `oklch(1 0 0)` |
+| `--field` | `oklch(0.9612 0 0)` |
+| `--foreground` | `oklch(0.1776 0 0)` |
+| `--muted-foreground` | `oklch(0.4532 0 0)` |
+| `--subtle-foreground` | `oklch(0.5278 0 0)` |
+| `--placeholder` | `oklch(0.6368 0 0)` |
+| `--brand` | `oklch(0.5207 0.1673 34.06)` |
+| `--primary` | `oklch(0.5533 0.172 34.93)` |
+| `--primary-foreground` | `oklch(0.978 0.0144 64.35)` |
 
 ### 状态色与品类色（双主题各自的值见 globals.css）
 
-状态色取矿物颜料的色感，饱和度克制：成功「石绿」、警告「赭黄」、危险「胭脂」、信息「黛青」。均以「彩色文字 / 图标 + 约 12% 透明底」出现，不整块铺色（危险按钮的实底除外）。
+状态色取矿物颜料的色感，饱和度克制：成功「石绿」、警告「赭黄」、危险「胭脂」、信息「黛青」。均以「彩色文字 / 图标 + 约 12% 透明底」出现，不整块铺色（危险按钮的实底除外）。透明底一律用透明度修饰符（`bg-status-success/12`、`border-status-success/40`），不写 `color-mix` 任意值。
 
 品类色用于给图标分类着色，不作强调：技能「紫藤」、文件夹「赭石」、Markdown「黛蓝」、压缩包「褐」。
 
@@ -75,7 +77,9 @@
 
 ### shadcn 语义变量映射
 
-shadcn 的 `--background/--foreground/--primary/...` 全部映射到上述令牌（见 globals.css），`bg-background`、`text-muted-foreground` 等语义类照常可用。`--primary` 即 `--accent-fill`。
+`--background` / `--foreground` / `--card` / `--popover` / `--primary` / `--muted` / `--accent` / `--border` / `--input` / `--ring` / `--sidebar-*` / `--chart-*` 为 shadcn 标准令牌，直接用 `bg-background`、`text-muted-foreground` 等语义类。
+
+shadcn 没有对应层级的保留为扩展令牌：`--subtle-foreground`（第三级文字）、`--placeholder`、`--brand`（朱砂强调色；shadcn 的 `--accent` 是悬停底色，不可混用）、`--accent-strong` / `--accent-strong-hover`（选中态）、`--field`（内凹输入域）、`--status-*`、`--chart-*`、`--file-*`、`--on-solid`、`--preview-paper`。
 
 ## 3. 表面层次
 
@@ -83,16 +87,16 @@ shadcn 的 `--background/--foreground/--primary/...` 全部映射到上述令牌
 
 | 层 | 类名 | 构成 | 用途 |
 | --- | --- | --- | --- |
-| 底 | 无 | `--bg` | 主区 |
-| 面板 | `.surface-panel` | `--surface-1` + 1px `--border` | 侧栏、设置页面板 |
-| 卡片 | `.surface-card` | `--surface-2` + 1px `--border` + `--shadow-card` | 输入框、独立卡片 |
-| 浮层 | `.surface-overlay` | `--surface-3` + 1px `--border-strong` + `--shadow-overlay` + `blur(20px)` | 弹层、弹窗、tooltip、toast |
-| 输入域 | `field-surface` | `--surface-sunken` + 内凹阴影 | 输入框、textarea |
-| 轻底 | `lite` | `--surface-tint` + 1px `--border` | 行内块、徽章 |
+| 底 | 无 | `--background` | 主区 |
+| 面板 | `bg-sidebar` + `border-border` 组合类（`.surface-panel` 已删） | `--sidebar` + 1px `--border` | 侧栏、设置页面板 |
+| 卡片 | `.surface-card` | `--card` + 1px `--border` + `--shadow-card` | 输入框、独立卡片 |
+| 浮层 | `.surface-overlay` | `--popover` + 1px `--input` + `--shadow-overlay` + `blur(20px)` | 弹层、弹窗、tooltip、toast |
+| 输入域 | `field-surface` | `--field` + 内凹阴影 | 输入框、textarea |
+| 轻底 | `lite` | `--muted` + 1px `--border` | 行内块、徽章 |
 
-交互底色：悬停 `--surface-hover`（文字色 6%），选中 `--surface-selected`（文字色 9%）。**选中一律用中性底 + 朱砂标记**（对勾、左缘线、图标）；不用朱砂色铺底——淡红底既与危险态混淆，也会让朱砂失去稀缺性。
+交互底色：悬停 `--accent`（文字色 6%），选中 `--accent-strong`（文字色 9%）。**选中一律用中性底 + 朱砂标记**（对勾、左缘线、图标）；不用朱砂色铺底——淡红底既与危险态混淆，也会让朱砂失去稀缺性。
 
-**勾选与开关**：复选框选中态为「实心深色块 + 反白对勾」（`bg-text-1` / `text-background`），开关开启态为深色轨道；徽章、图标选择器、分段页签的选中态同样用中性底，不用朱砂。
+**勾选与开关**：复选框选中态为「实心深色块 + 反白对勾」（`bg-foreground` / `text-background`），开关开启态为深色轨道；徽章、图标选择器、分段页签的选中态同样用中性底，不用朱砂。
 
 **背景场景**：全屏极淡颗粒（纸纹）；主页空白区另有一层方格点阵（「方寸」的格，间距 1.5rem，透明度约 5%），只出现在主页，不出现在阅读区。
 
@@ -181,14 +185,14 @@ shadcn 的 `--background/--foreground/--primary/...` 全部映射到上述令牌
 ## 8. 组件规范要点
 
 - **按钮**：`primary`（朱砂实底）/ `secondary`（中性描边）/ `ghost` / `danger`（胭脂实底）；尺寸 `xs|sm|default|icon-*`。实底按钮带 1px 内高光与短投影。
-- **输入域**：凹陷表面；聚焦时边框转 `--border-strong` 并提亮，不用彩色辉光；键盘进入才有朱砂焦点环。
-- **弹层**：一律 `.surface-overlay`，6px 内边距，选项行 6px 圆角、悬停 `--surface-hover`；选中行 `--surface-selected` + 文字提亮 + 右侧朱砂对勾（`CheckIcon`）。
+- **输入域**：凹陷表面；聚焦时边框转 `--input` 并提亮，不用彩色辉光；键盘进入才有朱砂焦点环。
+- **弹层**：一律 `.surface-overlay`，6px 内边距，选项行 6px 圆角、悬停 `--accent`；选中行 `--accent-strong` + 文字提亮 + 右侧朱砂对勾（`CheckIcon`）。
 - **芯片 / 触发器**：小圆角标签，图标 + 文本 + chevron。权限模式芯片带 1px 边框，处于「完全访问」时文字与边框转警告色。
 - **快捷键提示**：`<kbd>` + `.kbd`，11px、1px 边框、4px 圆角。
 - **任务项**：标题单行截断 + 行尾时间；悬停时时间让位给删除钮（共用固定槽位，不跳动）。选中态为左侧 2px 朱砂线，不加整块彩色底。
 - **空状态**：一句话说明 + 可执行的下一步（快捷键提示或操作按钮），不使用孤零零的一行灰字。
 - **弹窗**：居中 `.surface-overlay`，宽 480px；标题行用宋体 + 关闭钮；底部右侧取消 / 主操作，危险操作放左下。
-- **通知（toast）**：右上角、头部之下（`top: 4.25rem`，宽 340px），从上方滑入。放右上而非右下，是为了不遮挡输入框与发送钮。悬停或聚焦时暂停计时。
+- **通知（toast）**：右上角、头部之下（`top: 4.25rem`，宽 340px），从上方滑入。放右上而非右下，是为了不遮挡输入框与发送钮。悬停或聚焦时暂停计时。**结果已在界面上可见的操作（列表增删改、表单保存、会话/项目创建删除等）不弹成功 toast**——界面变化即反馈；toast 只用于错误、警告、后台进度与不可见结果（如导出路径）。
 - **关于页品牌块**：48px 朱砂方底 + 32px 液态方火（首帧静止，首次出现播放 1.6s，之后悬停流动）；右侧应用名与英文名保持两行。
 - **用量指标卡**：数值用 `AnimatedNumber` 从旧值缓动到新值（700ms），`tabular-nums` 保持宽度稳定；提示行高度固定，数字滚动不引起卡片跳动。
 
@@ -212,9 +216,64 @@ shadcn 的 `--background/--foreground/--primary/...` 全部映射到上述令牌
 | `--field-bg` / `--field-border` / `--field-border-strong` | `--surface-sunken` / `--border` / `--border-strong` |
 | `--hover-bg` / `--tabs-bg` / `--tab-on-bg` | `--surface-hover` / `--surface-tint` / `--surface-selected` |
 | `--btn-shadow` / `--strong-shadow` / `--inset-field` | `--shadow-card` / `--shadow-overlay` / `--inset-shadow` |
-| `.glass` / `.glass-strong` | `.surface-panel` / `.surface-overlay` |
+| `.glass` / `.glass-strong` | `.surface-overlay`（面板层的 `.surface-panel` 后因无引用于第四批删除） |
 | `.text-brand-gradient` / `.scene-weave` / `.focus-glow` | `.text-accent` / `.scene-grid` / `focus-visible:ring-ring` |
 
-**附加修复**：`cn`（tailwind-merge）会把语义字号类（`text-body-sm` 等）误判为颜色类、被同串 `text-text-N` 冲突消解（实测 `"text-body-sm text-text-1"` → `"text-text-1"`，全站 149 处受影响）。`vite.config.ts` 通过正则别名 `/^cn$/` 指向 `apps/web/src/lib/cn-shim.ts` 包装层：合并前暂存字号占位、合并后还原。
+**附加修复**：`cn`（tailwind-merge）会把语义字号类（`text-body-sm` 等）误判为颜色类、被同串 `text-text-N` 冲突消解（实测 `"text-body-sm text-text-1"` → `"text-text-1"`，全站 149 处受影响）。`vite.config.ts` 通过正则别名 `/^cn$/` 指向 `apps/desktop/src/lib/cn-shim.ts` 包装层：合并前暂存字号占位、合并后还原。
 
 **新增界面只使用语义令牌与新类名**，不要再引用带 `glass` 字样的旧名。
+
+### 2026-12-28：迁移到 shadcn/ui 语义命名与 OKLCH
+
+颜色值全部由 hex / rgba 精确换算为 OKLCH（观感不变），类名改用 shadcn 语义令牌；shadcn 无对应层级的保留为扩展令牌（见 §2「shadcn 语义变量映射」）。
+
+| 旧名（已删除） | 新名 |
+| --- | --- |
+| `--bg` / `bg-surface-1` | `--background` / `bg-sidebar` |
+| `--surface-2` / `bg-surface-2` | `--card` / `bg-card` |
+| `--surface-3` / `bg-surface-3` | `--popover` / `bg-popover` |
+| `--surface-sunken` / `bg-surface-sunken` | `--field` / `bg-field` |
+| `--surface-hover` / `bg-surface-hover` | `--accent` / `bg-accent` |
+| `--surface-selected` / `bg-surface-selected` | `--accent-strong` / `bg-accent-strong` |
+| `--surface-selected-hover` | `--accent-strong-hover` |
+| `--surface-tint` / `bg-surface-tint` | `--muted` / `bg-muted` |
+| `--text-1` / `text-text-1` | `--foreground` / `text-foreground` |
+| `--text-2` / `text-text-2` | `--muted-foreground` / `text-muted-foreground` |
+| `--text-3` / `text-text-3` | `--subtle-foreground` / `text-subtle-foreground` |
+| `--text-placeholder` | `--placeholder` |
+| `--accent`（朱砂）/ `text-accent` | `--brand` / `text-brand` |
+| `--accent-fill` / `bg-accent-fill` | `--primary` / `bg-primary` |
+| `--on-accent` / `text-on-accent` | `--primary-foreground` / `text-primary-foreground` |
+| `--border-strong` / `border-border-strong` | `--input` / `border-input` |
+| `--danger-fill` / `bg-danger-fill` | `--destructive` / `bg-destructive` |
+
+注意：shadcn 的 `--accent` 是**悬停底色**，与本项目旧名 `--accent`（朱砂强调色）同名不同义，故强调色改名 `--brand`。透明度一律用修饰符（`bg-status-success/12`），不再写 `color-mix` 任意值。
+### 2026-12-28：第四批收口（原生元素清零 + 令牌清理）
+
+原生 `<button>` 全量迁入 `Button`（130 处 / 28 文件，含新增 `chip` 变体与 `icon-3xs` 尺寸）；GFM / 文档 / 诊断共 7 张 `<table>` 迁入 shadcn `Table`（默认行 hover 与强制 nowrap 移除，需要时调用方加回）；md-lite 的 `<details>` 错误详情迁入 `Collapsible`（error-boundary 2 处保留原生，崩溃兜底路径不引 Radix）；自绘 `role=checkbox/radio` 收口为 `Checkbox`（含三态 `checked="indeterminate"`）/ 新装 `RadioGroup`；composer 弹层行 role 规范为 `menuitemcheckbox`。
+
+| 项 | 处理 |
+| --- | --- |
+| `--sheen`（双主题） | 删除（0 引用） |
+| `@utility surface-panel` | 删除（0 引用；面板层用 `bg-sidebar` + `border-border` 组合类） |
+| `@source "../../../apps|components/**"` | 删除（路径不存在；类扫描由 @tailwindcss/vite 自动探测） |
+| `outline-none` → `outline-hidden` | 150 处全量替换；交互元素必须自带 `focus-visible:ring-2 ring-ring`，本轮补齐约 31 处缺失焦点环 |
+| 透明度档位白名单 | `/8 /10 /12 /20 /30 /40 /50 /60`；孤档归并 `/15→12 /18→20 /22→20 /28→30 /38→40 /55→50`，`/95 /85` 近实底改实底 |
+| duration 硬编码 | `200→(--duration-enter)`、`300→(--duration-shift)`、`500→(--duration-slow)`（新增令牌） |
+| `shadow-sm` | v3 尺寸残留改 `shadow-xs`（6 处） |
+| 子代理身份 8 色 | 新增主题无关 `--subagent-{yellow..pink}`（hex 精确换算 OKLCH），头像/色板改 var + `color-mix`，不再拼 hex 透明后缀 |
+| composer 附件图标 3 处 raw hex 类 | 改 `text-doc-md` / `text-doc-zip` |
+| 供应商默认色 `#7c92ff` | 改 `var(--brand)` |
+| `--secondary*` / `--destructive-foreground` / `--sidebar-*`（除 bg-sidebar） | 保留待用（shadcn 标准位，未来组件可能消费） |
+
+canvas / 第三方渲染（mermaid、xterm、WebGL 方印）的「CSS var + hex 兜底」为解析值兜底，不属类名硬编码，保留；主题预览卡、图表分类色徽章（`CategoryBadge` 的动态混合文字色）与 splash 的双源镜像维持现状。
+
+**收尾补充（同日）**：
+
+| 项 | 处理 |
+| --- | --- |
+| UI 层 `font-bold` / `font-extrabold`（27 处） | 全量改 `font-semibold`，字重三档（400/500/600）全项目达成；md-lite 的 `<strong>` 早已是 semibold，对勾字符同步收口 |
+| 透明度孤档 `/45` ×3、`/35` ×2 | 补归并到 `/40`（上一轮白名单归并的漏项） |
+| composer pill 底色 `bg-[color-mix(...)]` | 改 `bg-current/12`（Tailwind v4 支持 currentColor 透明度修饰符，产物为 `color-mix(in oklab, …)`） |
+| shadcn 组件 `"use client"`（6 处） | 删除：纯 CSR 的 Tauri 应用无 RSC，shadcn 最新模板已不带；其余 21 个组件本就没有 |
+| `radio-group.tsx` | 补设计注释（选中圆点朱砂、中性描边，全圆形态为状态点豁免） |

@@ -218,11 +218,6 @@ export function AutomationsPanel() {
       return
     }
     if (!enabled) {
-      toast(
-        "info",
-        `已停用「${automation.name}」`,
-        "后续触发立即停止；正在执行的运行不受影响"
-      )
       return
     }
     if (!updated.enabled) {
@@ -235,13 +230,6 @@ export function AutomationsPanel() {
       )
       return
     }
-    toast(
-      "info",
-      `已启用「${automation.name}」`,
-      updated.nextRunAt
-        ? `下次运行：${formatNextRun(updated.nextRunAt)}`
-        : "已启用，但当前没有可触发的下一次运行"
-    )
   }
 
   const run = (automation: Automation) => {
@@ -309,15 +297,6 @@ export function AutomationsPanel() {
       }
       return
     }
-    toast(
-      "success",
-      current ? "定时任务已更新" : "定时任务已创建",
-      saved.enabled && saved.nextRunAt
-        ? `下次运行：${formatNextRun(saved.nextRunAt)}`
-        : saved.enabled
-          ? "已启用，等待下一次计划"
-          : "已停用，不会自动触发"
-    )
     closeEditor()
   }
 
@@ -333,7 +312,7 @@ export function AutomationsPanel() {
       message={
         <>
           确认删除「{deleteTarget.name}」？其运行记录会一并删除，
-          <span className="font-semibold text-text-1">
+          <span className="font-semibold text-foreground">
             已创建的历史会话不会被删除
           </span>
           。
@@ -341,7 +320,6 @@ export function AutomationsPanel() {
       }
       onConfirm={() => {
         deleteAutomation(deleteTarget.id)
-        toast("info", "定时任务已删除", `「${deleteTarget.name}」不再触发`)
         if (historyId === deleteTarget.id) {
           setHistoryId(null)
         }
@@ -381,14 +359,14 @@ export function AutomationsPanel() {
 
       <div className="mb-2 mt-7 flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
         <div>
-          <h2 className="flex items-center gap-1.5 text-title-sm font-bold text-text-1">
-            <CalendarClock className="size-4 text-text-2" />
+          <h2 className="flex items-center gap-1.5 text-title-sm font-semibold text-foreground">
+            <CalendarClock className="size-4 text-muted-foreground" />
             任务列表
-            <span className="text-label font-normal text-text-3">
+            <span className="text-label font-normal text-subtle-foreground">
               {automations.length} / {AUTOMATION_MAX}
             </span>
           </h2>
-          <p className="mt-1 text-body-sm text-text-3">
+          <p className="mt-1 text-body-sm text-subtle-foreground">
             到点自动开新会话执行；3 个任务并行时其余任务排队等待。
           </p>
         </div>
@@ -408,17 +386,17 @@ export function AutomationsPanel() {
           定时任务读取失败：为保护已有配置，本次不会写回任何改动。请重启应用后重试。
         </div>
       ) : !hydrated ? (
-        <div className="lite flex items-center gap-2 rounded-xl px-4 py-6 text-body-sm text-text-3">
+        <div className="lite flex items-center gap-2 rounded-xl px-4 py-6 text-body-sm text-subtle-foreground">
           <Loader2 className="size-3.5 animate-spin" />
           正在读取定时任务…
         </div>
       ) : automations.length === 0 ? (
         <div className="lite flex flex-col items-center gap-1.5 rounded-xl px-4 py-10 text-center">
-          <CalendarClock className="size-5 text-text-3" />
-          <p className="text-body-sm font-medium text-text-2">
+          <CalendarClock className="size-5 text-subtle-foreground" />
+          <p className="text-body-sm font-medium text-muted-foreground">
             还没有定时任务
           </p>
-          <p className="max-w-[24rem] text-label leading-relaxed text-text-3">
+          <p className="max-w-[24rem] text-label leading-relaxed text-subtle-foreground">
             点击「新建任务」选择频率、时间、项目与模型。例如每天 09:00
             自动整理昨日工作，或明天 09:00 只执行一次周报生成。
           </p>
@@ -462,7 +440,7 @@ export function AutomationsPanel() {
               >
                 <div className="min-w-[15rem] flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <p className="truncate text-body-sm font-semibold text-text-1">
+                    <p className="truncate text-body-sm font-semibold text-foreground">
                       {automation.name}
                     </p>
                     <Badge variant="brand">{scheduleLabel}</Badge>
@@ -478,9 +456,9 @@ export function AutomationsPanel() {
                       </Badge>
                     ) : null}
                   </div>
-                  <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-label text-text-3">
+                  <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-label text-subtle-foreground">
                     {scheduleCode ? (
-                      <code className="rounded bg-surface-tint px-1 py-0.5 font-mono text-caption text-text-2">
+                      <code className="rounded bg-muted px-1 py-0.5 font-mono text-caption text-muted-foreground">
                         {scheduleCode}
                       </code>
                     ) : null}
@@ -498,18 +476,18 @@ export function AutomationsPanel() {
                       <span>已停用，不会自动触发</span>
                     )}
                   </p>
-                  <p className="mt-0.5 truncate text-label text-text-3">
+                  <p className="mt-0.5 truncate text-label text-subtle-foreground">
                     {automation.projectId
                       ? projectNames.get(automation.projectId) ?? "项目已删除"
                       : "无项目（临时工作区）"}
                     {" · "}
                     {modelLabel}
                   </p>
-                  <p className="mt-1 line-clamp-2 text-caption leading-relaxed text-text-3">
+                  <p className="mt-1 line-clamp-2 text-caption leading-relaxed text-subtle-foreground">
                     {automation.prompt}
                   </p>
                   {lastRun ? (
-                    <p className="mt-1.5 flex flex-wrap items-center gap-1.5 text-caption text-text-3">
+                    <p className="mt-1.5 flex flex-wrap items-center gap-1.5 text-caption text-subtle-foreground">
                       <span>最近运行</span>
                       <Badge variant={RUN_STATUS_META[lastRun.status].variant}>
                         {RUN_STATUS_META[lastRun.status].label}
@@ -525,7 +503,7 @@ export function AutomationsPanel() {
                       ) : null}
                     </p>
                   ) : (
-                    <p className="mt-1.5 text-caption text-text-3">
+                    <p className="mt-1.5 text-caption text-subtle-foreground">
                       还没有运行记录
                     </p>
                   )}
@@ -577,7 +555,7 @@ export function AutomationsPanel() {
                     variant="ghost"
                     size="icon-xs"
                     aria-label={`删除任务 ${automation.name}`}
-                    className="text-text-3 transition-colors hover:text-status-danger"
+                    className="text-subtle-foreground transition-colors hover:text-status-danger"
                     onClick={() => setDeleteTarget(automation)}
                   >
                     <Trash2 className="size-3.5" />
@@ -589,7 +567,7 @@ export function AutomationsPanel() {
         </div>
       )}
 
-      <p className="mt-4 text-body-xs leading-relaxed text-text-3">
+      <p className="mt-4 text-body-xs leading-relaxed text-subtle-foreground">
         定时任务在后台新建会话执行，不会切换当前视图；会话出现在侧栏，点开可查看
         流式正文与工作过程。无人值守运行不弹审批：低风险操作与项目「始终允许」
         规则正常放行，其余需审批操作会被跳过并告知模型。模型或项目被删除后，
@@ -603,7 +581,7 @@ export function AutomationsPanel() {
           message={
             <>
               确认立即执行「{runConfirmTarget.name}」？
-              <span className="font-semibold text-text-1">
+              <span className="font-semibold text-foreground">
                 执行后将消耗这次一次性机会并标记为已结束，原定时间不再触发。
               </span>
             </>
@@ -631,7 +609,7 @@ export function AutomationsPanel() {
             <DialogHeader>
               <div className="min-w-0">
                 <DialogTitle>运行记录</DialogTitle>
-                <p className="mt-1 truncate text-label text-text-3">
+                <p className="mt-1 truncate text-label text-subtle-foreground">
                   {historyAutomation.name} · 最近 {historyRuns.length} 条（最多保留
                   {RUN_HISTORY_MAX} 条）
                 </p>
@@ -643,11 +621,11 @@ export function AutomationsPanel() {
             <DialogBody className="gap-2">
               {historyRuns.length === 0 ? (
                 <div className="flex flex-col items-center gap-1.5 rounded-xl border border-border px-4 py-8 text-center">
-                  <History className="size-5 text-text-3" />
-                  <p className="text-body-sm font-medium text-text-2">
+                  <History className="size-5 text-subtle-foreground" />
+                  <p className="text-body-sm font-medium text-muted-foreground">
                     还没有运行记录
                   </p>
-                  <p className="text-label text-text-3">
+                  <p className="text-label text-subtle-foreground">
                     到点触发或点击「立即运行」后会出现在这里。
                   </p>
                 </div>
@@ -664,19 +642,19 @@ export function AutomationsPanel() {
                       <div className="min-w-[12rem] flex-1">
                         <p className="flex flex-wrap items-center gap-1.5">
                           <Badge variant={meta.variant}>{meta.label}</Badge>
-                          <span className="text-label text-text-3">
+                          <span className="text-label text-subtle-foreground">
                             {run.trigger === "schedule" ? "定时" : "手动"} ·{" "}
                             {formatDateTime(run.scheduledAt)}
                           </span>
                           {run.startedAt ? (
-                            <span className="text-label text-text-3">
+                            <span className="text-label text-subtle-foreground">
                               耗时 {formatDuration(run)}
                             </span>
                           ) : null}
                         </p>
                         {run.error ? (
                           <p
-                            className="mt-1 line-clamp-2 text-caption leading-relaxed text-text-3"
+                            className="mt-1 line-clamp-2 text-caption leading-relaxed text-subtle-foreground"
                             title={run.error}
                           >
                             {run.error}

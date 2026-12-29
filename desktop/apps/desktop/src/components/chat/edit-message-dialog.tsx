@@ -91,10 +91,10 @@ export function EditMessageDialog({
 
         <DialogBody className="gap-3">
           <section className="flex flex-col gap-1.5">
-            <h4 className="font-heading text-label font-semibold text-text-2">
+            <h4 className="font-heading text-label font-semibold text-muted-foreground">
               原提问
             </h4>
-            <div className="max-h-[10rem] overflow-y-auto rounded-lg border border-border bg-surface-2 p-2.5 text-body-sm leading-relaxed break-words whitespace-pre-wrap text-text-1">
+            <div className="max-h-[10rem] overflow-y-auto rounded-lg border border-border bg-card p-2.5 text-body-sm leading-relaxed break-words whitespace-pre-wrap text-foreground">
               <ContextTokensText text={plan.target.content} />
             </div>
           </section>
@@ -102,11 +102,11 @@ export function EditMessageDialog({
           <section className="flex flex-col gap-1.5 rounded-lg border border-status-warning/30 bg-status-warning/8 p-2.5">
             <div className="flex items-start gap-1.5">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-status-warning" />
-              <p className="min-w-0 flex-1 text-label leading-relaxed text-text-2">
+              <p className="min-w-0 flex-1 text-label leading-relaxed text-muted-foreground">
                 截断后不可恢复；更早轮次不受影响。
               </p>
             </div>
-            <ul className="flex flex-col gap-1 pl-5 text-label leading-relaxed text-text-3">
+            <ul className="flex flex-col gap-1 pl-5 text-label leading-relaxed text-subtle-foreground">
               <li>
                 工作区文件改动保留；本轮检查点与产出记录将失效。
               </li>
@@ -123,7 +123,7 @@ export function EditMessageDialog({
           </section>
 
           {error ? (
-            <div className="flex items-start gap-2 rounded-lg border border-status-danger/40 bg-status-danger/8 p-2.5 text-label leading-relaxed text-text-2">
+            <div className="flex items-start gap-2 rounded-lg border border-status-danger/40 bg-status-danger/8 p-2.5 text-label leading-relaxed text-muted-foreground">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-status-danger" />
               <span className="min-w-0 flex-1 break-all">{error}</span>
             </div>

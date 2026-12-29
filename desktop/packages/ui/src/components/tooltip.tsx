@@ -40,7 +40,7 @@ function TooltipContent({
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
         className={cn(
-          "surface-overlay z-60 max-w-[18.75rem] rounded-lg px-2.5 py-1.5 text-label leading-relaxed font-medium text-text-1",
+          "surface-overlay z-60 max-w-[18.75rem] rounded-lg px-2.5 py-1.5 text-label leading-relaxed font-medium text-foreground",
           "data-[state=delayed-open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=delayed-open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=delayed-open]:zoom-in-95 duration-(--duration-fast) ease-glass",
           className
         )}

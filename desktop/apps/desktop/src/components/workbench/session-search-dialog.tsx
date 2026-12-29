@@ -2,6 +2,8 @@ import * as React from "react"
 import { Search, X } from "lucide-react"
 import { cn } from "cn"
 
+import { Button } from "@workspace/ui/components/button"
+
 import {
   Dialog,
   DialogBody,
@@ -42,7 +44,7 @@ function HighlightedText({
     parts.push(
       <mark
         key={`${range.start}-${index}`}
-        className="bg-transparent font-semibold text-text-1 underline decoration-border-strong underline-offset-2"
+        className="bg-transparent font-semibold text-foreground underline decoration-input underline-offset-2"
       >
         {text.slice(range.start, range.end)}
       </mark>
@@ -164,7 +166,7 @@ export function SessionSearchDialog({
         </DialogHeader>
 
         <div className="relative shrink-0">
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-text-3" />
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-subtle-foreground" />
           <Input
             ref={inputRef}
             autoFocus
@@ -177,8 +179,9 @@ export function SessionSearchDialog({
             className="h-9 pr-9 pl-8"
           />
           {query ? (
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="icon-2xs"
               aria-label="清空搜索"
               // 不抢输入框焦点：清空后可直接继续输入
               onMouseDown={(event) => event.preventDefault()}
@@ -186,23 +189,23 @@ export function SessionSearchDialog({
                 updateQuery("")
                 inputRef.current?.focus()
               }}
-              className="absolute top-1/2 right-2 grid size-6 -translate-y-1/2 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1"
+              className="absolute top-1/2 right-2 -translate-y-1/2 text-subtle-foreground"
             >
               <X className="size-3.5" />
-            </button>
+            </Button>
           ) : null}
         </div>
 
         <DialogBody className="min-h-[12rem] gap-0.5">
           {results.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-1.5 py-8 text-center">
-              <span className="grid size-9 place-items-center rounded-lg border border-border bg-surface-2 text-text-3">
+              <span className="grid size-9 place-items-center rounded-lg border border-border bg-card text-subtle-foreground">
                 <Search className="size-4" />
               </span>
-              <p className="text-body-sm font-medium text-text-2">
+              <p className="text-body-sm font-medium text-muted-foreground">
                 {trimmed ? `没有找到「${trimmed}」` : "还没有任务"}
               </p>
-              <p className="text-label text-text-3">
+              <p className="text-label text-subtle-foreground">
                 {trimmed
                   ? "换个关键词，或检查消息内容"
                   : "新建任务后即可在这里搜索"}
@@ -212,43 +215,43 @@ export function SessionSearchDialog({
             results.map((hit, index) => {
               const selected = index === active
               return (
-                <button
+                <Button
                   key={hit.sessionId}
-                  type="button"
+                  variant="bare"
                   ref={selected ? activeRowRef : undefined}
                   onMouseEnter={() => setActiveIndex(index)}
                   onClick={() => select(hit)}
                   className={cn(
-                    "flex w-full cursor-pointer flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left outline-none transition-colors duration-(--duration-instant) ease-glass",
-                    selected ? "bg-surface-selected" : "hover:bg-surface-hover"
+                    "flex w-full flex-col items-stretch gap-0.5 rounded-lg px-2.5 py-2 text-left transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
+                    selected ? "bg-accent-strong" : "hover:bg-accent"
                   )}
                 >
                   <span className="flex min-w-0 items-center gap-2">
-                    <span className="min-w-0 flex-1 truncate text-body-sm font-medium text-text-1">
+                    <span className="min-w-0 flex-1 truncate text-body-sm font-medium text-foreground">
                       <HighlightedText text={hit.title} ranges={hit.titleRanges} />
                     </span>
-                    <span className="max-w-[45%] shrink-0 truncate text-label text-text-3">
+                    <span className="max-w-[45%] shrink-0 truncate text-label text-subtle-foreground">
                       {projectName(hit.projectId)} ·{" "}
                       {formatRelativeTime(hit.updatedAt)}
                     </span>
                   </span>
                   {hit.snippet ? (
-                    <span className="line-clamp-2 text-label leading-relaxed text-text-3">
+                    <span className="line-clamp-2 text-label leading-relaxed text-subtle-foreground">
                       <HighlightedText
                         text={hit.snippet.text}
                         ranges={hit.snippet.ranges}
                       />
                     </span>
                   ) : trimmed ? (
-                    <span className="text-label text-text-3">标题命中</span>
+                    <span className="text-label text-subtle-foreground">标题命中</span>
                   ) : null}
-                </button>
+                </Button>
               )
             })
           )}
         </DialogBody>
 
-        <div className="flex shrink-0 items-center justify-between gap-2 text-caption text-text-3">
+        <div className="flex shrink-0 items-center justify-between gap-2 text-caption text-subtle-foreground">
           <span>{trimmed ? `${results.length} 个结果` : "最近任务"}</span>
           <span className="flex items-center gap-1.5">
             <span>

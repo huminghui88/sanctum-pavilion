@@ -9,9 +9,9 @@
  * 页面外壳见 `settings/detail-page.tsx`：面包屑 / 标题 / 卡片 / 底栏与其他
  * 设置二级页一致。
  */
+import { RadioGroup, RadioGroupItem } from "@workspace/ui/components/radio-group"
+import { Checkbox } from "@workspace/ui/components/checkbox"
 import * as React from "react"
-import { Check } from "lucide-react"
-import { cn } from "cn"
 
 import { Input } from "@workspace/ui/components/input"
 import { Textarea } from "@workspace/ui/components/textarea"
@@ -53,29 +53,18 @@ function ToolCheckbox({
   onToggle: () => void
 }) {
   return (
-    <button
-      type="button"
-      role="checkbox"
-      aria-checked={checked}
-      onClick={onToggle}
-      className="flex min-w-0 cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:bg-surface-hover"
-    >
-      <span
-        aria-hidden="true"
-        className={cn(
-          "grid size-4 shrink-0 place-items-center rounded-[4px] border transition-colors",
-          checked
-            ? "border-accent-fill bg-accent-fill text-on-accent"
-            : "border-border-strong text-transparent"
-        )}
-      >
-        <Check className="size-3" strokeWidth={3} />
-      </span>
+    <label className="flex min-w-0 cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent focus-within:ring-2 focus-within:ring-ring">
+      <Checkbox
+        checked={checked}
+        onCheckedChange={() => onToggle()}
+        aria-label={tool.label}
+        className="shrink-0"
+      />
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-body-sm font-medium text-text-1">
+        <span className="block truncate text-body-sm font-medium text-foreground">
           {tool.label}
         </span>
-        <span className="block truncate font-mono text-label text-text-3">
+        <span className="block truncate font-mono text-label text-subtle-foreground">
           {tool.name}
         </span>
       </span>
@@ -86,7 +75,7 @@ function ToolCheckbox({
           aria-label="中高风险工具"
         />
       ) : null}
-    </button>
+    </label>
   )
 }
 
@@ -234,45 +223,39 @@ export function SubagentEditor({
           <DetailFieldError>
             {showNameError ? errors.name : undefined}
           </DetailFieldError>
-          <p className="text-caption leading-relaxed text-text-3">
+          <p className="text-caption leading-relaxed text-subtle-foreground">
             3–50 个字母、数字或连字符；保存后作为模型可见的类型名。
           </p>
         </label>
 
         <div className="flex flex-col gap-1.5">
           <DetailFieldLabel>颜色标记</DetailFieldLabel>
-          <div
-            role="radiogroup"
+          <RadioGroup
+            value={color}
+            onValueChange={(next) => {
+              if (isSubagentColor(next)) {
+                setColor(next)
+              }
+            }}
             aria-label="颜色标记"
-            className="flex items-center gap-1 rounded-lg border border-border bg-surface-tint p-1"
+            className="flex items-center gap-1 rounded-lg border border-border bg-muted p-1"
           >
-            {SUBAGENT_COLORS.map((option) => {
-              const active = color === option.id
-              return (
-                <button
-                  key={option.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  aria-label={option.label}
-                  title={option.label}
-                  onClick={() => setColor(option.id)}
-                  className={cn(
-                    "grid size-6 cursor-pointer place-items-center rounded-md outline-none transition-shadow focus-visible:ring-2 focus-visible:ring-ring",
-                    active
-                      ? "ring-2 ring-accent-fill ring-offset-1 ring-offset-surface-1"
-                      : "hover:bg-surface-hover"
-                  )}
-                >
-                  <span
-                    className="size-3.5 rounded-full"
-                    style={{ backgroundColor: option.hex }}
-                  />
-                </button>
-              )
-            })}
-          </div>
-          <div className="flex items-center gap-1.5 text-caption text-text-3">
+            {SUBAGENT_COLORS.map((option) => (
+              <RadioGroupItem
+                key={option.id}
+                value={option.id}
+                aria-label={option.label}
+                title={option.label}
+                className="size-6 rounded-md border-0 bg-transparent shadow-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring data-[state=checked]:ring-2 data-[state=checked]:ring-primary data-[state=checked]:ring-offset-1 data-[state=checked]:ring-offset-sidebar [&_[data-slot=radio-group-indicator]]:hidden"
+              >
+                <span
+                  className="size-3.5 rounded-full"
+                  style={{ backgroundColor: `var(${option.varName})` }}
+                />
+              </RadioGroupItem>
+            ))}
+          </RadioGroup>
+          <div className="flex items-center gap-1.5 text-caption text-subtle-foreground">
             <SubagentAvatar name={name || "agent"} color={color} size="xs" />
             预览
           </div>
@@ -288,7 +271,7 @@ export function SubagentEditor({
           <DetailFieldError>
             {submitAttempted ? errors.model : undefined}
           </DetailFieldError>
-          <p className="text-caption leading-relaxed text-text-3">
+          <p className="text-caption leading-relaxed text-subtle-foreground">
             「继承默认」使用发起委派那一轮的会话模型；思考档位空 = 跟随会话。
           </p>
         </div>
@@ -333,12 +316,12 @@ export function SubagentEditor({
             }}
             triggerClassName="w-[14rem]"
           />
-          <span className="min-w-0 text-caption leading-relaxed text-text-3">
+          <span className="min-w-0 text-caption leading-relaxed text-subtle-foreground">
             控制该子代理可以调用的工具范围。
           </span>
         </div>
         {toolsMode === "custom" ? (
-          <div className="rounded-xl border border-border bg-surface-tint p-1">
+          <div className="rounded-xl border border-border bg-muted p-1">
             <div className="grid max-h-72 grid-cols-1 gap-0.5 overflow-y-auto sm:grid-cols-2 @min-[52rem]:grid-cols-3">
               {catalog.tools.map((tool) => (
                 <ToolCheckbox
@@ -355,7 +338,7 @@ export function SubagentEditor({
           {submitAttempted ? errors.tools : undefined}
         </DetailFieldError>
         {preservedTools.length > 0 ? (
-          <p className="text-caption leading-relaxed text-text-3">
+          <p className="text-caption leading-relaxed text-subtle-foreground">
             另有 {preservedTools.length} 个目录外历史工具（
             {preservedTools.join("、")}
             ）会原样保留。
@@ -378,7 +361,7 @@ export function SubagentEditor({
           <DetailFieldError>
             {submitAttempted ? errors.prompt : undefined}
           </DetailFieldError>
-          <span className="ml-auto shrink-0 text-caption tabular-nums text-text-3">
+          <span className="ml-auto shrink-0 text-caption tabular-nums text-subtle-foreground">
             {prompt.length} / {SUBAGENT_PROMPT_MAX}
           </span>
         </div>

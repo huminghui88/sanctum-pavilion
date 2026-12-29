@@ -14,9 +14,12 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { GripVertical, Plus, X } from "lucide-react";
-import { cn } from "cn";
+import { cn } from "cn"
+
+import { Button } from "@workspace/ui/components/button";
 
 import { moveReasoningLevel } from "@/lib/model-reasoning";
+import { Input } from "@workspace/ui/components/input";
 
 /**
  * 推理等级编辑器（对标 ZCode `ProviderModelReasoningLevelEditor`）：
@@ -138,7 +141,8 @@ export function ReasoningLevelEditor({
         </DndContext>
 
         {editingIndex === values.length ? (
-          <input
+          <Input
+            variant="plain"
             autoFocus
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
@@ -155,25 +159,25 @@ export function ReasoningLevelEditor({
             }}
             placeholder="参数值"
             aria-label="新增推理等级"
-            className="h-8 w-24 rounded-lg border border-border-strong bg-surface-sunken px-2 text-body-sm text-text-1 outline-none placeholder:text-text-3"
+            className="h-8 w-24 border-input bg-field px-2"
           />
         ) : (
-          <button
-            type="button"
+          <Button
+            variant="outline"
             onClick={() => beginEdit(values.length, "")}
             disabled={editingIndex !== null}
             aria-label="添加推理等级"
-            className="flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-dashed border-border px-2 text-body-sm text-text-2 transition-colors outline-none hover:border-border-strong hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-40"
+            className="h-auto gap-1 rounded-lg border-dashed px-2 text-body-sm text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
           >
             <Plus className="size-3.5" aria-hidden="true" />
             {values.length === 0 ? "添加推理等级" : null}
-          </button>
+          </Button>
         )}
         <span className="sr-only" role="status" aria-live="polite">
           {announcement}
         </span>
       </div>
-      <p className="text-caption leading-relaxed text-text-3">
+      <p className="text-caption leading-relaxed text-subtle-foreground">
         拖拽手柄排序 · 点击档位改名 · Alt+←/→ 移动
       </p>
     </div>
@@ -224,8 +228,8 @@ function SortableLevelChip({
         transition,
       }}
       className={cn(
-        "group box-border inline-flex h-8 select-none items-center rounded-lg border bg-surface-tint text-body-sm text-text-1",
-        editing ? "border-border-strong" : "border-border",
+        "group box-border inline-flex h-8 select-none items-center rounded-lg border bg-muted text-body-sm text-foreground",
+        editing ? "border-input" : "border-border",
         isDragging && "relative z-10 opacity-60 shadow-md",
       )}
       onKeyDown={(event) => {
@@ -242,19 +246,20 @@ function SortableLevelChip({
         }
       }}
     >
-      <button
-        type="button"
+      <Button
+        variant="bare"
         {...attributes}
         {...listeners}
         aria-label={`拖拽排序：${value}`}
         title="拖拽调整顺序"
-        className="ml-0.5 flex h-7 w-5 shrink-0 cursor-grab touch-none items-center justify-center rounded text-text-3 outline-none hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
+        className="ml-0.5 flex h-7 w-5 shrink-0 cursor-grab touch-none items-center justify-center rounded text-subtle-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
       >
         <GripVertical className="size-3" aria-hidden="true" />
-      </button>
+      </Button>
 
       {editing ? (
-        <input
+        <Input
+          variant="plain"
           autoFocus
           value={editingValue}
           onChange={(event) => onEditingValueChange(event.target.value)}
@@ -270,31 +275,31 @@ function SortableLevelChip({
             }
           }}
           aria-label={`修改档位 ${value} 的参数值`}
-          className="h-6 w-20 rounded-sm border border-border-strong bg-surface-sunken px-1 text-body-sm text-text-1 outline-none"
+          className="h-6 w-20 rounded-sm border-input bg-field px-1"
         />
       ) : (
-        <button
-          type="button"
+        <Button
+          variant="bare"
           onClick={onBeginEdit}
-          className="min-w-6 cursor-text rounded px-1 text-body-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="min-w-6 cursor-text rounded px-1 text-body-sm focus-visible:ring-2 focus-visible:ring-ring"
           title="点击修改参数值"
         >
           {value}
-        </button>
+        </Button>
       )}
 
-      <button
-        type="button"
+      <Button
+        variant="bare"
         disabled={!canDelete}
         onClick={onDelete}
         aria-label={`移除推理等级 ${value}`}
         className={cn(
-          "mr-0.5 flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-text-3 opacity-0 transition-opacity outline-none hover:text-status-danger focus-visible:opacity-100 group-hover:opacity-100",
+          "mr-0.5 flex size-5 shrink-0 items-center justify-center rounded text-subtle-foreground opacity-0 transition-opacity hover:text-status-danger focus-visible:opacity-100 group-hover:opacity-100",
           !canDelete && "hidden",
         )}
       >
         <X className="size-3" aria-hidden="true" />
-      </button>
+      </Button>
     </div>
   );
 }

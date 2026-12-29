@@ -107,7 +107,7 @@ function DailyBars({
   const max = buckets.reduce((peak, bucket) => Math.max(peak, bucket.totalTokens), 0)
   if (max <= 0) {
     return (
-      <div className="lite flex h-40 items-center justify-center rounded-xl px-5 text-body-sm text-text-3">
+      <div className="lite flex h-40 items-center justify-center rounded-xl px-5 text-body-sm text-subtle-foreground">
         该时间范围内还没有用量记录
       </div>
     )
@@ -115,14 +115,14 @@ function DailyBars({
   return (
     <div className="lite rounded-xl p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <p className="text-body-sm font-semibold text-text-1">每日 Tokens</p>
-        <div className="flex items-center gap-3 text-label text-text-3">
+        <p className="text-body-sm font-semibold text-foreground">每日 Tokens</p>
+        <div className="flex items-center gap-3 text-label text-subtle-foreground">
           <span className="flex items-center gap-1.5">
-            <span aria-hidden="true" className="size-2 rounded-full bg-[var(--chart-1)]" />
+            <span aria-hidden="true" className="size-2 rounded-full bg-chart-1" />
             输入
           </span>
           <span className="flex items-center gap-1.5">
-            <span aria-hidden="true" className="size-2 rounded-full bg-[var(--chart-2)]" />
+            <span aria-hidden="true" className="size-2 rounded-full bg-chart-2" />
             输出
           </span>
         </div>
@@ -146,16 +146,16 @@ function DailyBars({
                   style={{ height: `${totalPercent}%` }}
                 >
                   <div
-                    className="bg-[var(--chart-1)]"
+                    className="bg-chart-1"
                     style={{ height: `${inputPercent}%` }}
                   />
                   <div
-                    className="bg-[var(--chart-2)]"
+                    className="bg-chart-2"
                     style={{ height: `${100 - inputPercent}%` }}
                   />
                 </div>
               </div>
-              <span className="h-3 text-[10px] leading-none whitespace-nowrap text-text-3">
+              <span className="h-3 text-[10px] leading-none whitespace-nowrap text-subtle-foreground">
                 {showLabel ? bucket.label : ""}
               </span>
             </div>
@@ -170,7 +170,7 @@ function DailyBars({
 function ModelBars({ models }: { models: UsageModelRow[] }) {
   if (models.length === 0) {
     return (
-      <div className="lite flex h-28 items-center justify-center rounded-xl px-5 text-body-sm text-text-3">
+      <div className="lite flex h-28 items-center justify-center rounded-xl px-5 text-body-sm text-subtle-foreground">
         该时间范围内还没有模型调用
       </div>
     )
@@ -191,16 +191,16 @@ function ModelBars({ models }: { models: UsageModelRow[] }) {
         {top.map((row) => (
           <div key={row.key} className="min-w-0">
             <div className="flex items-baseline justify-between gap-3">
-              <span className="min-w-0 truncate text-body-sm text-text-1" title={formatModelName(row)}>
+              <span className="min-w-0 truncate text-body-sm text-foreground" title={formatModelName(row)}>
                 {formatModelName(row)}
               </span>
-              <span className="shrink-0 text-label tabular-nums text-text-3">
+              <span className="shrink-0 text-label tabular-nums text-subtle-foreground">
                 {formatTokensCompact(row.totalTokens)} · {Math.round(row.share * 100)}%
               </span>
             </div>
-            <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-surface-2">
+            <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-card">
               <div
-                className="h-full rounded-full bg-[var(--chart-3)]"
+                className="h-full rounded-full bg-chart-3"
                 style={{ width: `${Math.max(row.share * 100, row.totalTokens > 0 ? 1 : 0)}%` }}
               />
             </div>
@@ -209,16 +209,16 @@ function ModelBars({ models }: { models: UsageModelRow[] }) {
         {rest.length > 0 ? (
           <div className="min-w-0 border-t border-border pt-3">
             <div className="flex items-baseline justify-between gap-3">
-              <span className="truncate text-body-sm text-text-2">
+              <span className="truncate text-body-sm text-muted-foreground">
                 其他 {rest.length} 个模型
               </span>
-              <span className="shrink-0 text-label tabular-nums text-text-3">
+              <span className="shrink-0 text-label tabular-nums text-subtle-foreground">
                 {formatTokensCompact(other.tokens)} · {Math.round(other.share * 100)}%
               </span>
             </div>
-            <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-surface-2">
+            <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-card">
               <div
-                className="h-full rounded-full bg-[var(--chart-3)] opacity-50"
+                className="h-full rounded-full bg-chart-3 opacity-50"
                 style={{ width: `${other.share * 100}%` }}
               />
             </div>
@@ -265,13 +265,7 @@ export function UsagePanel() {
         setConfirmOpen(false)
         if (outcome.rows === 0) {
           toast("info", "没有可清理的记录", "30 天前没有用量数据")
-          return
         }
-        toast(
-          "info",
-          "已清理旧用量记录",
-          `移除 ${outcome.rows} 条记录（约 ${formatTokensCompact(outcome.tokens)} tokens）`
-        )
       })
       .finally(() => {
         setPruning(false)
@@ -287,28 +281,28 @@ export function UsagePanel() {
       />
 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex w-fit items-center gap-0.5 rounded-full border border-border bg-surface-tint p-0.5">
+        <div className="flex w-fit items-center gap-0.5 rounded-full border border-border bg-muted p-0.5">
           {RANGES.map((range) => {
             const active = days === range
             return (
-              <button
+              <Button
                 key={range}
-                type="button"
+                variant="bare"
                 aria-pressed={active}
                 onClick={() => setDays(range)}
                 className={cn(
-                  "flex h-7 cursor-pointer items-center rounded-full px-3 text-label font-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "flex h-7 items-center rounded-full px-3 text-label font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-ring",
                   active
-                    ? "bg-surface-selected text-text-1"
-                    : "text-text-3 hover:text-text-2"
+                    ? "bg-accent-strong text-foreground"
+                    : "text-subtle-foreground hover:text-muted-foreground"
                 )}
               >
                 近 {range} 天
-              </button>
+              </Button>
             )
           })}
         </div>
-        <div className="flex items-center gap-2 text-label text-text-3">
+        <div className="flex items-center gap-2 text-label text-subtle-foreground">
           {snapshot ? <span>统计截至 {formatMessageTime(snapshot.endAt)}</span> : null}
           <Button variant="ghost" size="sm" onClick={() => load(days)}>
             <RefreshCw className="size-3.5" />
@@ -322,11 +316,11 @@ export function UsagePanel() {
           <div className="grid grid-cols-2 gap-3 @min-[40rem]:grid-cols-3 @min-[52rem]:grid-cols-6">
             {cards.map((card) => (
               <div key={card.label} className="lite rounded-xl px-4 py-3">
-                <p className="text-label text-text-3">{card.label}</p>
-                <p className="mt-1 font-heading text-title-sm font-semibold tabular-nums text-text-1">
+                <p className="text-label text-subtle-foreground">{card.label}</p>
+                <p className="mt-1 font-heading text-title-sm font-semibold tabular-nums text-foreground">
                   <AnimatedNumber value={card.value} format={card.format} />
                 </p>
-                <p className="mt-0.5 h-4 text-caption text-text-3">{card.hint ?? ""}</p>
+                <p className="mt-0.5 h-4 text-caption text-subtle-foreground">{card.hint ?? ""}</p>
               </div>
             ))}
           </div>
@@ -338,7 +332,7 @@ export function UsagePanel() {
           <ModelBars models={snapshot.models} />
         </>
       ) : (
-        <div className="lite flex h-64 items-center justify-center rounded-xl text-body-sm text-text-3">
+        <div className="lite flex h-64 items-center justify-center rounded-xl text-body-sm text-subtle-foreground">
           正在读取用量账本…
         </div>
       )}
@@ -350,11 +344,11 @@ export function UsagePanel() {
       <div className="lite rounded-xl px-5 py-4">
         <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
           <div className="min-w-[12rem] flex-1">
-            <p className="flex items-center gap-1.5 text-body-sm font-semibold text-text-1">
-              <Archive className="size-4 text-text-2" />
+            <p className="flex items-center gap-1.5 text-body-sm font-semibold text-foreground">
+              <Archive className="size-4 text-muted-foreground" />
               清理 30 天前的用量记录
             </p>
-            <p className="mt-1 text-body-sm leading-relaxed text-text-3">
+            <p className="mt-1 text-body-sm leading-relaxed text-subtle-foreground">
               可清理 {prunable.rows} 条记录
               {prunable.tokens > 0
                 ? `（约 ${formatTokensCompact(prunable.tokens)} tokens）`
@@ -374,7 +368,7 @@ export function UsagePanel() {
         </div>
       </div>
 
-      <div className="mt-5 space-y-1.5 text-label leading-relaxed text-text-3">
+      <div className="mt-5 space-y-1.5 text-label leading-relaxed text-subtle-foreground">
         <p>
           输入按各模型步完整请求上下文累加（计费口径，同轮内 token 预算提醒）；
           缓存命中率 = 缓存读取 / 最后一步请求上下文。
@@ -392,12 +386,12 @@ export function UsagePanel() {
             <DialogCloseButton />
           </DialogHeader>
           <DialogBody>
-            <p className="text-body-sm leading-relaxed text-text-2">
+            <p className="text-body-sm leading-relaxed text-muted-foreground">
               将删除 {prunable.rows} 条账本记录（约{" "}
               {formatTokensCompact(prunable.tokens)} tokens）。会话历史、消息与消息用量
               chip 都不受影响；看板只统计最近 30 天，清理不会改变当前范围内的数字。
             </p>
-            <p className="text-label leading-relaxed text-text-3">
+            <p className="text-label leading-relaxed text-subtle-foreground">
               操作不可撤销。
             </p>
           </DialogBody>

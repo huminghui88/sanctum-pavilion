@@ -22,8 +22,8 @@ import {
 const PILL_MAX_WIDTH = "max-w-[11rem]"
 /** 文件名超过该长度时做中间省略（保留扩展名）；取值保证省略后仍落在 PILL_MAX_WIDTH 内 */
 const LABEL_MAX_CHARS = 20
-/** pill 底色：取当前文字色的 12% */
-const PILL_TINT = "bg-[color-mix(in_srgb,currentColor_12%,transparent)]"
+/** pill 底色：取当前文字色的 12%（Tailwind v4 支持对 currentColor 用透明度修饰符） */
+const PILL_TINT = "bg-current/12"
 
 /** pill 的基础样式（输入框与气泡共用，保证两处排版一致） */
 export const PILL_CLASS = cn(
@@ -71,7 +71,7 @@ export function pillMeta(segment: PillSegment): PillMeta {
         Icon: Paperclip,
         label: compactLabel(segment.name),
         title: `附件 · ${segment.name}`,
-        color: "text-[var(--text-2)]",
+        color: "text-muted-foreground",
         tint: PILL_TINT,
       }
     case "skill":
@@ -87,7 +87,7 @@ export function pillMeta(segment: PillSegment): PillMeta {
         Icon: BookOpen,
         label: segment.name,
         title: `知识库 · ${segment.name}`,
-        color: "text-[var(--status-success)]",
+        color: "text-status-success",
         tint: PILL_TINT,
       }
     case "command":
@@ -96,7 +96,7 @@ export function pillMeta(segment: PillSegment): PillMeta {
         label: segment.cmd.name,
         title: segment.cmd.desc,
         color: "text-status-warning",
-        tint: "bg-[color-mix(in_srgb,var(--status-warning)_12%,transparent)]",
+        tint: "bg-status-warning/12",
       }
   }
 }

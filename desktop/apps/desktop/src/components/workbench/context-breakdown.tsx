@@ -21,12 +21,12 @@ export function ContextBreakdownBar({
   const filled = rows.filter((row) => row.percent > 0)
   return (
     <div
-      className={cn("h-1.5 overflow-hidden rounded-full bg-surface-tint", className)}
+      className={cn("h-1.5 overflow-hidden rounded-full bg-muted", className)}
       role="img"
       aria-label="上下文构成占比"
     >
       <div
-        className="flex h-full rounded-full overflow-hidden transition-[width] duration-500"
+        className="flex h-full rounded-full overflow-hidden transition-[width] duration-(--duration-slow)"
         style={{ width: `${clamped * 100}%` }}
       >
         {filled.map((row) => (
@@ -59,17 +59,17 @@ export function ContextBreakdownLegend({ rows }: { rows: ContextBreakdownRow[] }
               empty && "opacity-45"
             )}
           >
-            <span className="flex min-w-0 items-center gap-1.5 text-text-3">
+            <span className="flex min-w-0 items-center gap-1.5 text-subtle-foreground">
               <span
                 aria-hidden="true"
                 className="size-2 shrink-0 rounded-full"
-                style={{ backgroundColor: empty ? "var(--border-strong)" : row.color }}
+                style={{ backgroundColor: empty ? "var(--input)" : row.color }}
               />
               <span className="truncate">{row.label}</span>
             </span>
-            <span className="shrink-0 font-medium text-text-1">
+            <span className="shrink-0 font-medium text-foreground">
               {Math.round(row.percent * 100)}%
-              <span className="ml-1.5 font-normal text-text-3">
+              <span className="ml-1.5 font-normal text-subtle-foreground">
                 {formatTokensCompact(row.tokens)}
               </span>
             </span>

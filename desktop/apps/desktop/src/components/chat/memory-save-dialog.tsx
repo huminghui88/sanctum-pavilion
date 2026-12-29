@@ -123,7 +123,7 @@ export function MemorySaveDialog({
         <DialogHeader>
           <div className="min-w-0">
             <DialogTitle className="flex items-center gap-1.5">
-              <BookmarkPlus className="size-4 text-text-2" />
+              <BookmarkPlus className="size-4 text-muted-foreground" />
               记住这一点
             </DialogTitle>
             <DialogDescription>
@@ -138,14 +138,14 @@ export function MemorySaveDialog({
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor="memory-save-text"
-                className="text-label font-semibold text-text-2"
+                className="text-label font-semibold text-muted-foreground"
               >
                 记忆内容（改写成一条自包含的事实）
               </label>
               <span
                 className={cn(
                   "shrink-0 text-caption",
-                  chars > MEMORY_MAX_ENTRY_CHARS ? "text-status-danger" : "text-text-3"
+                  chars > MEMORY_MAX_ENTRY_CHARS ? "text-status-danger" : "text-subtle-foreground"
                 )}
               >
                 {chars}/{MEMORY_MAX_ENTRY_CHARS}
@@ -163,44 +163,44 @@ export function MemorySaveDialog({
           </section>
 
           <section className="flex flex-col gap-1.5">
-            <span className="text-label font-semibold text-text-2">类型</span>
+            <span className="text-label font-semibold text-muted-foreground">类型</span>
             <div className="grid grid-cols-2 gap-1.5">
               {(Object.keys(MEMORY_KIND_META) as MemoryKind[]).map((item) => {
                 const meta = MEMORY_KIND_META[item]
                 const active = kind === item
                 return (
-                  <button
+                  <Button
                     key={item}
-                    type="button"
+                    variant="bare"
                     aria-pressed={active}
                     title={meta.desc}
                     onClick={() => setKind(item)}
                     className={cn(
-                      "min-w-0 cursor-pointer rounded-lg border px-2 py-1.5 text-left transition-colors outline-none",
+                      "min-w-0 rounded-lg border px-2 py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring",
                       active
-                        ? "border-accent-fill bg-surface-selected"
-                        : "border-border hover:bg-surface-hover"
+                        ? "border-primary bg-accent-strong"
+                        : "border-border hover:bg-accent"
                     )}
                   >
-                    <span className="block text-body-sm font-semibold text-text-1">
+                    <span className="block text-body-sm font-semibold text-foreground">
                       {meta.label}
                     </span>
-                    <span className="mt-0.5 block truncate text-caption text-text-3">
+                    <span className="mt-0.5 block truncate text-caption text-subtle-foreground">
                       {meta.desc}
                     </span>
-                  </button>
+                  </Button>
                 )
               })}
             </div>
           </section>
 
           {projectId ? (
-            <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface-2 px-3 py-2">
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2">
               <div className="min-w-0">
-                <p className="text-body-sm font-medium text-text-1">
+                <p className="text-body-sm font-medium text-foreground">
                   仅本项目生效
                 </p>
-                <p className="mt-0.5 truncate text-caption text-text-3">
+                <p className="mt-0.5 truncate text-caption text-subtle-foreground">
                   {projectName
                     ? `只在「${projectName}」的会话注入；关闭则所有会话可见`
                     : "只在当前项目的会话注入；关闭则所有会话可见"}
@@ -217,14 +217,14 @@ export function MemorySaveDialog({
           {snapshot && !snapshot.enabled ? (
             <div className="flex items-start gap-1.5 rounded-lg border border-status-warning/30 bg-status-warning/8 p-2.5">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-status-warning" />
-              <p className="min-w-0 flex-1 text-label leading-relaxed text-text-2">
+              <p className="min-w-0 flex-1 text-label leading-relaxed text-muted-foreground">
                 记忆注入当前已关闭（设置 → 记忆）：保存成功也不会进入提示词。
               </p>
             </div>
           ) : null}
 
           {error ? (
-            <div className="flex items-start gap-2 rounded-lg border border-status-danger/40 bg-status-danger/8 p-2.5 text-label leading-relaxed text-text-2">
+            <div className="flex items-start gap-2 rounded-lg border border-status-danger/40 bg-status-danger/8 p-2.5 text-label leading-relaxed text-muted-foreground">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-status-danger" />
               <span className="min-w-0 flex-1 break-all">{error}</span>
             </div>

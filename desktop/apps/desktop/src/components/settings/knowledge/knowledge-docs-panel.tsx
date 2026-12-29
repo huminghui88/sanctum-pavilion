@@ -87,7 +87,6 @@ import {
   useKnowledgeBases,
 } from "@/lib/use-knowledge"
 import {
-  DOC_PROCESS_STEPS,
   DOC_ROOT,
   type ChunkPolicy,
   type DocChunk,
@@ -121,14 +120,14 @@ const ROOT_LABEL = "知识文档"
 /** 文档处理状态在图标下方的展示（actualChunkCount 为真实切片数，缺省回退导入估算值） */
 function fileStatus(file: DocFile, actualChunkCount?: number): { text: string; className: string } {
   if (file.status === "processing") {
-    return { text: "处理中…", className: "text-accent" }
+    return { text: "处理中…", className: "text-brand" }
   }
   if (file.status === "failed") {
     return { text: "处理失败", className: "text-status-danger" }
   }
   return {
     text: `${actualChunkCount ?? file.chunkCount ?? 0} 切片`,
-    className: "text-text-3",
+    className: "text-subtle-foreground",
   }
 }
 
@@ -151,7 +150,7 @@ function FileTypeIcon({ type, compact = false }: { type: DocFileType; compact?: 
   return (
     <span
       className={cn(
-        "grid shrink-0 place-items-center rounded-lg font-bold tracking-wide text-white",
+        "grid shrink-0 place-items-center rounded-lg font-semibold tracking-wide text-on-solid",
         compact ? "size-5 text-[0.4375rem]" : "size-11 text-label"
       )}
       style={{ background: meta.color }}
@@ -169,7 +168,8 @@ function FileTypeIcon({ type, compact = false }: { type: DocFileType; compact?: 
  */
 export function KnowledgeDocsPanel() {
   const { toast } = useToast()
-  const { docLocateRequest, clearDocLocate } = useWorkbench()
+  const { docLocateRequest, clearDocLocate, docsModelsRequest, clearDocsModels } =
+    useWorkbench()
   const [nodes, setNodes] = useDocNodes()
   const [bases] = useKnowledgeBases()
   const [chunkPolicies] = useChunkPolicies()
@@ -290,7 +290,6 @@ export function KnowledgeDocsPanel() {
     )
     setSelectedId(null)
     setDialog(null)
-    toast("success", "已移动", `「${node.name}」已移动到「${nameOf(targetId)}」`)
   }
 
   /* ---------- 拖拽移动 ---------- */
@@ -339,7 +338,6 @@ export function KnowledgeDocsPanel() {
     }
     setNodes((current) => [...current, folder])
     setDialog(null)
-    toast("success", "文件夹已创建", `已在「${nameOf(currentId)}」中新建「${name}」`)
   }
 
   const renameSelected = (name: string) => {
@@ -350,7 +348,6 @@ export function KnowledgeDocsPanel() {
       current.map((node) => (node.id === selectedNode.id ? { ...node, name } : node))
     )
     setDialog(null)
-    toast("success", "名称已更新", `已重命名为「${name}」`)
   }
 
   const deleteSelected = () => {
@@ -358,17 +355,9 @@ export function KnowledgeDocsPanel() {
       return
     }
     const ids = [selectedNode.id, ...collectDescendants(nodes, selectedNode.id)]
-    const files = nodes.filter((node) => node.kind === "file" && ids.includes(node.id)).length
     setNodes((current) => current.filter((node) => !ids.includes(node.id)))
     // 被删除文档的切片一并清除（召回候选随文档移除）
     setDocChunks((current) => current.filter((chunk) => !ids.includes(chunk.docId)))
-    toast(
-      "info",
-      "已删除",
-      selectedNode.kind === "folder"
-        ? `文件夹「${selectedNode.name}」及其中 ${files} 个文档已删除，关联它们的知识库将不再包含这些文档`
-        : `文档「${selectedNode.name}」已删除，关联它的知识库将不再包含该文档`
-    )
     setSelectedId(null)
     setDialog(null)
   }
@@ -382,13 +371,7 @@ export function KnowledgeDocsPanel() {
   }
 
   const importFiles = async (paths: string[], chunkPolicyId: string) => {
-    const policy = chunkPolicies.find((item) => item.id === chunkPolicyId)
     setDialog(null)
-    toast(
-      "info",
-      "正在导入文档",
-      `已导入到「${nameOf(currentId)}」，正在按「${policy?.name ?? "切片策略"}」解析并切片…`
-    )
     try {
       // 步骤事件经 Channel 实时推送：prepare 事件携带文档节点 → 卡片在导入开始即出现
       const created = await kbImport(paths, currentId, chunkPolicyId, (event) => {
@@ -411,12 +394,6 @@ export function KnowledgeDocsPanel() {
           "warning",
           `已导入 ${okCount} 个文档，${failed.length} 个处理失败`,
           `失败的文档：${failed.map((doc) => doc.name).join("、")}（不支持的格式或无法提取正文）`
-        )
-      } else {
-        toast(
-          "success",
-          `已导入 ${created.length} 个文档`,
-          `切片策略「${policy?.name ?? "-"}」：已完成切片与索引，可被关联的知识库召回`
         )
       }
     } catch (error) {
@@ -455,12 +432,6 @@ export function KnowledgeDocsPanel() {
       await refreshChunks()
       if (result.status === "failed") {
         toast("danger", "重新处理失败", `「${node?.name ?? docId}」处理失败，可在「处理记录」弹窗查看失败节点`)
-      } else {
-        toast(
-          "success",
-          "重新处理完成",
-          `「${node?.name ?? docId}」已从「${DOC_PROCESS_STEPS.find((s) => s.id === fromStep)?.label ?? fromStep}」重新执行完成`
-        )
       }
     } catch (error) {
       finishDocProcess(docId, error instanceof Error ? error.message : "处理失败")
@@ -483,16 +454,16 @@ export function KnowledgeDocsPanel() {
 
   /* ---------- 渲染辅助 ---------- */
   const treeRowClass =
-    "flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-body-sm text-text-2 outline-none transition-colors hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-  const dropHighlight = "bg-[color-mix(in_srgb,var(--accent)_22%,transparent)]"
+    "flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-body-sm text-muted-foreground outline-hidden transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+  const dropHighlight = "bg-brand/20"
   const tileClass = (active: boolean) =>
     cn(
-      "flex w-full cursor-pointer flex-col items-center gap-1.5 rounded-lg px-1 pt-2.5 pb-2 text-center outline-none transition-colors select-none focus-visible:ring-2 focus-visible:ring-ring",
-      "hover:bg-surface-hover focus-visible:bg-surface-hover",
-      active && "bg-surface-selected"
+      "flex w-full cursor-pointer flex-col items-center gap-1.5 rounded-lg px-1 pt-2.5 pb-2 text-center outline-hidden transition-colors select-none focus-visible:ring-2 focus-visible:ring-ring",
+      "hover:bg-accent focus-visible:bg-accent",
+      active && "bg-accent-strong"
     )
   const tileNameClass =
-    "line-clamp-2 min-h-[2.1em] w-full break-all text-body-sm leading-[1.05rem] text-text-1"
+    "line-clamp-2 min-h-[2.1em] w-full break-all text-body-sm leading-[1.05rem] text-foreground"
 
   /** 左侧文件夹树（某个位置下的子文件夹，逐层缩进） */
   const renderTree = (parentId: string, depth: number): ReactNode =>
@@ -506,27 +477,28 @@ export function KnowledgeDocsPanel() {
           <div key={folder.id}>
             <div className="flex items-center" style={{ paddingLeft: `${depth * 0.75}rem` }}>
               {hasFolders ? (
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  size="icon-3xs"
                   aria-label={`${isOpen ? "折叠" : "展开"}文件夹 ${folder.name}`}
                   onClick={() => toggleExpanded(folder.id)}
-                  className="grid size-5 shrink-0 cursor-pointer place-items-center rounded text-text-3 outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
+                  className="shrink-0 rounded text-subtle-foreground"
                 >
                   <ChevronRight
                     className={cn("size-3 transition-transform", isOpen && "rotate-90")}
                   />
-                </button>
+                </Button>
               ) : (
                 <span className="size-5 shrink-0" />
               )}
-              <button
-                type="button"
+              <Button
+                variant="bare"
                 onClick={() => openFolder(folder.id)}
                 {...dropTargetProps(folder.id)}
                 className={cn(
                   treeRowClass,
                   "flex-1",
-                  isCurrent && "bg-surface-selected text-text-1",
+                  isCurrent && "bg-accent-strong text-foreground",
                   dropTargetId === folder.id && dropHighlight
                 )}
               >
@@ -538,7 +510,7 @@ export function KnowledgeDocsPanel() {
                   aria-hidden="true"
                 />
                 <span className="min-w-0 flex-1 truncate text-left">{folder.name}</span>
-              </button>
+              </Button>
             </div>
             {isOpen ? renderTree(folder.id, depth + 1) : null}
           </div>
@@ -561,16 +533,16 @@ export function KnowledgeDocsPanel() {
 
       {/* 定位请求指向的文档已不存在（被删除 / 镜像未同步）：给出可读提示 */}
       {locateMissing ? (
-        <div className="mb-3 flex items-center gap-2 rounded-lg border border-status-warning/40 bg-status-warning/10 px-3 py-2 text-body-sm text-text-2">
+        <div className="mb-3 flex items-center gap-2 rounded-lg border border-status-warning/40 bg-status-warning/10 px-3 py-2 text-body-sm text-muted-foreground">
           <Info className="size-4 shrink-0 text-status-warning" />
           未找到要定位的文档（可能已被删除或尚未同步）。
-          <button
-            type="button"
+          <Button
+            variant="bare"
             onClick={clearDocLocate}
-            className="ml-auto shrink-0 cursor-pointer rounded-md px-1.5 py-0.5 text-label text-text-3 outline-none hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+            className="ml-auto h-auto shrink-0 rounded-md px-1.5 py-0.5 text-label text-subtle-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             忽略
-          </button>
+          </Button>
         </div>
       ) : null}
 
@@ -593,8 +565,8 @@ export function KnowledgeDocsPanel() {
       </div>
 
       {/* 当前生效的文档处理模型 */}
-      <div className="lite mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg px-3.5 py-2 text-body-sm text-text-3">
-        <span className="flex items-center gap-1 font-semibold text-text-2">
+      <div className="lite mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg px-3.5 py-2 text-body-sm text-subtle-foreground">
+        <span className="flex items-center gap-1 font-semibold text-muted-foreground">
           <SlidersHorizontal className="size-3" />
           处理模型
         </span>
@@ -613,25 +585,25 @@ export function KnowledgeDocsPanel() {
       <div className={cn("@container flex overflow-hidden rounded-xl border border-border", SETTINGS_DOC_PANE_HEIGHT_CLASS)}>
         <nav
           aria-label="文件夹"
-          className="w-[8.5rem] shrink-0 overflow-y-auto border-r border-border bg-surface-tint p-1.5 @xl:w-[12rem] @min-[80rem]:w-[14rem]"
+          className="w-[8.5rem] shrink-0 overflow-y-auto border-r border-border bg-muted p-1.5 @xl:w-[12rem] @min-[80rem]:w-[14rem]"
         >
           <div className="flex items-center">
             <span className="size-5 shrink-0" />
-            <button
-              type="button"
+            <Button
+              variant="bare"
               onClick={goRoot}
               {...dropTargetProps(DOC_ROOT)}
               className={cn(
                 treeRowClass,
                 "flex-1",
                 currentId === DOC_ROOT &&
-                  "bg-surface-selected font-semibold text-text-1",
+                  "bg-accent-strong font-semibold text-foreground",
                 dropTargetId === DOC_ROOT && dropHighlight
               )}
             >
               <FolderOpen className="size-3.5 shrink-0 text-doc-folder" />
               <span className="min-w-0 flex-1 truncate text-left">{ROOT_LABEL}</span>
-            </button>
+            </Button>
           </div>
           {renderTree(DOC_ROOT, 1)}
         </nav>
@@ -645,20 +617,20 @@ export function KnowledgeDocsPanel() {
                 return (
                   <span key={crumb.id} className="flex min-w-0 items-center gap-0.5">
                     {index > 0 ? (
-                      <ChevronRight className="size-3 shrink-0 text-text-3" />
+                      <ChevronRight className="size-3 shrink-0 text-subtle-foreground" />
                     ) : null}
-                    <button
-                      type="button"
+                    <Button
+                      variant="bare"
                       onClick={() => (crumb.id === DOC_ROOT ? goRoot() : openFolder(crumb.id))}
                       {...(isCurrentCrumb ? {} : dropTargetProps(crumb.id))}
                       className={cn(
-                        "cursor-pointer truncate rounded px-1 py-0.5 text-body-sm outline-none transition-colors hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring",
-                        isCurrentCrumb ? "text-text-1" : "text-text-2",
+                        "truncate rounded px-1 py-0.5 text-body-sm transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
+                        isCurrentCrumb ? "text-foreground" : "text-muted-foreground",
                         !isCurrentCrumb && dropTargetId === crumb.id && dropHighlight
                       )}
                     >
                       {crumb.name}
-                    </button>
+                    </Button>
                   </span>
                 )
               })}
@@ -689,7 +661,7 @@ export function KnowledgeDocsPanel() {
                   aria-label="删除"
                   title="删除"
                   onClick={() => setDialog("delete")}
-                  className="text-text-3 transition-colors hover:text-status-danger"
+                  className="text-subtle-foreground transition-colors hover:text-status-danger"
                 >
                   <Trash2 className="size-3.5" />
                 </Button>
@@ -705,8 +677,8 @@ export function KnowledgeDocsPanel() {
             {items.length === 0 ? (
               <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
                 <FolderIcon className="opacity-40" />
-                <p className="text-body-sm text-text-3">此文件夹为空。</p>
-                <p className="text-body-sm text-text-3">可新建子文件夹，或导入文档。</p>
+                <p className="text-body-sm text-subtle-foreground">此文件夹为空。</p>
+                <p className="text-body-sm text-subtle-foreground">可新建子文件夹，或导入文档。</p>
               </div>
             ) : (
               <div className="grid grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))] gap-1 @min-[80rem]:grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))]">
@@ -746,7 +718,7 @@ export function KnowledgeDocsPanel() {
                       }}
                       className={cn(
                         tileClass(active),
-                        folder && dropTargetId === node.id && "ring-2 ring-accent ring-inset"
+                        folder && dropTargetId === node.id && "ring-2 ring-brand ring-inset"
                       )}
                     >
                       {folder ? (
@@ -756,7 +728,7 @@ export function KnowledgeDocsPanel() {
                       )}
                       <span className={tileNameClass}>{node.name}</span>
                       {folder ? (
-                        <span className="text-caption text-text-3">
+                        <span className="text-caption text-subtle-foreground">
                           {childrenOf(nodes, node.id).length} 项
                         </span>
                       ) : (
@@ -771,23 +743,23 @@ export function KnowledgeDocsPanel() {
                       )}
                       {/* 处理进度入口：文字按钮打开弹窗（本轮实时 + 持久化历史） */}
                       {!folder ? (
-                        <button
-                          type="button"
+                        <Button
+                          variant="bare"
                           onClick={(event) => {
                             event.stopPropagation()
                             setSelectedId(node.id)
                             setProcessDocId(node.id)
                           }}
                           className={cn(
-                            "-mt-0.5 flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded text-caption font-semibold outline-none transition-colors hover:underline focus-visible:ring-2 focus-visible:ring-ring",
-                            process?.running ? "text-accent" : "text-text-3 hover:text-text-2"
+                            "-mt-0.5 flex h-5 shrink-0 items-center gap-1 rounded text-caption font-semibold transition-colors hover:underline focus-visible:ring-2 focus-visible:ring-ring",
+                            process?.running ? "text-brand" : "text-subtle-foreground hover:text-muted-foreground"
                           )}
                         >
                           {process?.running ? (
                             <Loader2 className="size-3 animate-spin" aria-hidden="true" />
                           ) : null}
                           {process?.running ? "处理进度" : "处理记录"}
-                        </button>
+                        </Button>
                       ) : null}
                     </div>
                   )
@@ -797,7 +769,7 @@ export function KnowledgeDocsPanel() {
           </div>
 
           {/* 状态栏：条目数 + 所选条目信息 */}
-          <div className="flex h-7 shrink-0 items-center justify-between gap-3 border-t border-border px-3 text-caption text-text-3">
+          <div className="flex h-7 shrink-0 items-center justify-between gap-3 border-t border-border px-3 text-caption text-subtle-foreground">
             <span>
               {items.length} 个项目 · 共 {totalDocCount} 个文档
             </span>
@@ -818,7 +790,7 @@ export function KnowledgeDocsPanel() {
         </div>
       </div>
 
-      <p className="mt-2.5 flex items-center gap-1.5 text-caption text-text-3">
+      <p className="mt-2.5 flex items-center gap-1.5 text-caption text-subtle-foreground">
         <Info className="size-3 shrink-0" />
         双击进入文件夹；选中文件或文件夹后可拖到目标文件夹、左侧的文件夹或地址栏中的上级来移动。
       </p>
@@ -875,16 +847,19 @@ export function KnowledgeDocsPanel() {
         />
       ) : null}
 
-      {/* 模型设置 */}
-      {dialog === "models" ? (
+      {/* 模型设置：本页按钮或索引增强的「去配置模型」请求都会打开 */}
+      {dialog === "models" || docsModelsRequest > 0 ? (
         <DocModelsDialog
           settings={docModels}
           onSave={(next) => {
             setDocModels(next)
             setDialog(null)
-            toast("success", "模型设置已保存", "后续导入的文档将按新的模型配置处理")
+            clearDocsModels()
           }}
-          onClose={() => setDialog(null)}
+          onClose={() => {
+            setDialog(null)
+            clearDocsModels()
+          }}
         />
       ) : null}
 
@@ -960,7 +935,7 @@ export function KnowledgeDocsPanel() {
 /** 处理模型摘要中的模型名（未设置时弱化显示） */
 function ModelName({ label }: { label: string | null }) {
   return label ? (
-    <span className="font-semibold text-text-1">{label}</span>
+    <span className="font-semibold text-foreground">{label}</span>
   ) : (
     <span>未设置</span>
   )
@@ -1072,16 +1047,16 @@ function MoveDialog({
           </DialogClose>
         </DialogHeader>
         <DialogBody className="gap-3">
-          <p className="text-body-sm text-text-3">选择目标位置：</p>
+          <p className="text-body-sm text-subtle-foreground">选择目标位置：</p>
           <div className="flex max-h-[min(50dvh,24rem)] flex-col gap-0.5 overflow-y-auto">
             {targets.map((target) => (
-              <button
+              <Button
                 key={target.id}
-                type="button"
+                variant="bare"
                 onClick={() => setTargetId(target.id)}
                 className={cn(
-                  "flex h-8 w-full cursor-pointer items-center gap-1.5 rounded-md pr-2 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                  targetId === target.id && "bg-surface-selected"
+                  "flex h-8 w-full items-center gap-1.5 rounded-md pr-2 text-left transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                  targetId === target.id && "bg-accent-strong"
                 )}
                 style={{ paddingLeft: `${0.5 + target.depth * 0.875}rem` }}
               >
@@ -1096,10 +1071,10 @@ function MoveDialog({
                     aria-hidden="true"
                   />
                 )}
-                <span className="min-w-0 flex-1 truncate text-body-sm text-text-1">
+                <span className="min-w-0 flex-1 truncate text-body-sm text-foreground">
                   {target.name}
                 </span>
-              </button>
+              </Button>
             ))}
           </div>
         </DialogBody>
@@ -1170,31 +1145,31 @@ function ImportDialog({
           </DialogClose>
         </DialogHeader>
         <DialogBody className="gap-3">
-          <p className="text-body-sm leading-relaxed text-text-3">
+          <p className="text-body-sm leading-relaxed text-subtle-foreground">
             导入到「{locationName}」。桌面端将真实读取文件内容：解析正文 → 父子切片 → 全文索引 →
             向量化（已配置 Embedding 模型的切片策略）。
           </p>
 
           <div className="lite flex min-h-24 flex-col gap-1 overflow-hidden rounded-lg p-1.5">
             {files.length === 0 ? (
-              <button
-                type="button"
+              <Button
+                variant="outline"
                 onClick={() => void chooseFiles()}
                 disabled={picking}
-                className="flex flex-1 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-border px-3 py-4 text-text-3 outline-none transition-colors hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-70"
+                className="flex-1 flex-col items-center justify-center gap-1.5 rounded-lg border-dashed px-3 py-4 text-subtle-foreground focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-70"
               >
                 <FileUp className="size-4" />
                 {picking ? "等待文件选择…" : "选择要导入的文档（可多选）"}
-              </button>
+              </Button>
             ) : (
               <>
                 {files.map((file, index) => (
                   <div
                     key={file.path}
-                    className="flex h-8 items-center gap-2 rounded-lg px-2 hover:bg-surface-hover"
+                    className="flex h-8 items-center gap-2 rounded-lg px-2 hover:bg-accent"
                   >
                     <FileTypeIcon type={detectDocType(file.name)} compact />
-                    <span className="min-w-0 flex-1 truncate text-body-sm text-text-1">
+                    <span className="min-w-0 flex-1 truncate text-body-sm text-foreground">
                       {file.name}
                     </span>
                     <Button
@@ -1278,7 +1253,7 @@ function DocModelsDialog({
           </DialogClose>
         </DialogHeader>
         <DialogBody className="gap-4">
-          <p className="text-body-sm leading-relaxed text-text-2">
+          <p className="text-body-sm leading-relaxed text-muted-foreground">
             选择用于文档处理的模型。导入后的文档依次经过：解析（含图片 / 扫描页视觉转写）→
             内容整理与清洗（可选）→ 父子切片。这里的图片理解模型 / OCR 只服务知识库文档；
             聊天中读取图片 / 浏览器截图识别只使用当前会话模型（需支持视觉，模型列表带「视觉」徽章）。
@@ -1298,8 +1273,8 @@ function DocModelsDialog({
 
           <div className="flex flex-col gap-3 border-t border-border pt-3.5">
             <div>
-              <p className="text-body-sm font-semibold text-text-1">文档中的图片</p>
-              <p className="mt-1 text-body-sm leading-relaxed text-text-3">
+              <p className="text-body-sm font-semibold text-foreground">文档中的图片</p>
+              <p className="mt-1 text-body-sm leading-relaxed text-subtle-foreground">
                 图片可能是实体照片，也可能是文本截图。导入时若文件没有文本层（图片、扫描
                 PDF），将逐页交由视觉模型转写：优先 VLM（输出保留版式的
                 Markdown），未配置时回退 OCR（逐字识别文字）。
@@ -1427,7 +1402,6 @@ function DocDetailDrawer({
   onReprocess: (fromStep: DocProcessStepId) => void
   onClose: () => void
 }) {
-  const { toast } = useToast()
   const [full, setFull] = useState(false)
   const [tab, setTab] = useState<DrawerTabId>(initialTab)
   const [expandedChunkId, setExpandedChunkId] = useState<string | null>(null)
@@ -1661,7 +1635,7 @@ function DocDetailDrawer({
   React.useEffect(() => revokeRawUrl, [])
 
   const infoChipClass =
-    "flex min-w-0 items-center gap-1 rounded-full border border-border bg-surface-tint px-2 py-0.5 text-caption font-semibold text-text-2"
+    "flex min-w-0 items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-caption font-semibold text-muted-foreground"
   const infoChips: ReactNode[] = [
     <span key="type" className={infoChipClass}>
       {file.name.split(".").pop()?.toUpperCase() ?? "-"} 文档
@@ -1699,17 +1673,17 @@ function DocDetailDrawer({
       aria-label={`文档详情：${file.name}`}
     >
       {/* 遮罩 */}
-      <button
-        type="button"
+      <Button
+        variant="bare"
         aria-label="关闭文档详情"
         onClick={onClose}
-        className="absolute inset-0 cursor-default animate-in fade-in duration-200 bg-black/40 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="absolute inset-0 cursor-default animate-in fade-in duration-(--duration-enter) bg-scrim focus-visible:ring-2 focus-visible:ring-ring"
       />
 
       {/* 抽屉面板 */}
       <div
         className={cn(
-          "relative flex animate-in slide-in-from-right-8 fade-in flex-col surface-overlay duration-300 outline-none",
+          "relative flex animate-in slide-in-from-right-8 fade-in flex-col surface-overlay duration-(--duration-shift) outline-hidden",
           full ? "h-full w-full" : "h-full w-[min(52rem,94vw)] border-l border-border @min-[80rem]:w-[min(60rem,90vw)]"
         )}
       >
@@ -1717,8 +1691,8 @@ function DocDetailDrawer({
         <header className="flex h-14 shrink-0 items-center gap-2.5 border-b border-border px-4">
           <FileTypeIcon type={file.type} />
           <div className="min-w-0 flex-1">
-            <p className="truncate text-body-sm font-semibold text-text-1">{file.name}</p>
-            <p className="truncate text-caption text-text-3">
+            <p className="truncate text-body-sm font-semibold text-foreground">{file.name}</p>
+            <p className="truncate text-caption text-subtle-foreground">
               {path.join(" / ")}
             </p>
           </div>
@@ -1729,7 +1703,7 @@ function DocDetailDrawer({
             aria-pressed={full}
             title={full ? "收起全屏" : "全屏"}
             onClick={() => setFull((current) => !current)}
-            className={cn("text-text-2", full && "text-accent")}
+            className={cn("text-muted-foreground", full && "text-brand")}
           >
             {full ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
           </Button>
@@ -1738,7 +1712,7 @@ function DocDetailDrawer({
             size="icon-xs"
             aria-label="关闭"
             onClick={onClose}
-            className="text-text-2"
+            className="text-muted-foreground"
           >
             <X className="size-4" />
           </Button>
@@ -1748,19 +1722,19 @@ function DocDetailDrawer({
         <div className="flex flex-wrap items-center gap-1.5 border-b border-border px-4 py-2 text-caption font-semibold">
           {infoChips}
           <span className="ml-auto flex items-center gap-2.5">
-            <button
-              type="button"
+            <Button
+              variant="bare"
               onClick={onShowProcess}
               className={cn(
-                "flex h-6 cursor-pointer items-center gap-1 rounded text-caption font-semibold outline-none transition-colors hover:underline focus-visible:ring-2 focus-visible:ring-ring",
-                process?.running ? "text-accent" : "text-text-3 hover:text-text-2"
+                "flex h-6 items-center gap-1 rounded text-caption font-semibold transition-colors hover:underline focus-visible:ring-2 focus-visible:ring-ring",
+                process?.running ? "text-brand" : "text-subtle-foreground hover:text-muted-foreground"
               )}
             >
               {process?.running ? (
                 <Loader2 className="size-3 animate-spin" aria-hidden="true" />
               ) : null}
               {process?.running ? "处理进度" : "处理记录"}
-            </button>
+            </Button>
             <Button
               variant="secondary"
               size="xs"
@@ -1798,7 +1772,7 @@ function DocDetailDrawer({
             <div
               role="group"
               aria-label="切换预览视图"
-              className="ml-auto flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-surface-tint p-0.5"
+              className="ml-auto flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-muted p-0.5"
             >
               {(
                 [
@@ -1806,20 +1780,20 @@ function DocDetailDrawer({
                   ["parsed", "解析结果"],
                 ] as const
               ).map(([mode, label]) => (
-                <button
+                <Button
                   key={mode}
-                  type="button"
+                  variant="bare"
                   aria-pressed={viewMode === mode}
                   onClick={() => setViewMode(mode)}
                   className={cn(
-                    "h-6 cursor-pointer rounded px-2 text-caption font-semibold transition-colors duration-(--duration-instant) ease-glass outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "h-6 rounded px-2 text-caption font-semibold transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
                     viewMode === mode
-                      ? "bg-surface-selected text-text-1 shadow-sm"
-                      : "text-text-3 hover:text-text-1"
+                      ? "bg-accent-strong text-foreground shadow-xs"
+                      : "text-subtle-foreground hover:text-foreground"
                   )}
                 >
                   {label}
-                </button>
+                </Button>
               ))}
             </div>
           ) : null}
@@ -1838,8 +1812,8 @@ function DocDetailDrawer({
           >
             {!ready ? (
               <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
-                <Info className="size-5 text-text-3" />
-                <p className="text-body-sm text-text-2">
+                <Info className="size-5 text-subtle-foreground" />
+                <p className="text-body-sm text-muted-foreground">
                   {file.status === "processing"
                     ? "文档解析中，解析完成后可在此预览全文。"
                     : "文档解析失败，请重新导入或调整切片策略。"}
@@ -1854,7 +1828,7 @@ function DocDetailDrawer({
                     className="mx-auto block max-w-full"
                   />
                 ) : (
-                  <div className="flex h-full flex-col items-center justify-center gap-2 text-text-3">
+                  <div className="flex h-full flex-col items-center justify-center gap-2 text-subtle-foreground">
                     <Loader2 className="size-5 animate-spin" />
                     <p className="text-body-sm">正在读取原件…</p>
                   </div>
@@ -1863,7 +1837,7 @@ function DocDetailDrawer({
                 // office 原文 = 结构化版式渲染（A-21）：真实表格边框 / sheet 切换 /
                 // 幻灯片分页卡片；数据源为解析载荷的 DocContent（非原件字节）
                 preview.loading ? (
-                  <div className="flex h-full flex-col items-center justify-center gap-2 text-text-3">
+                  <div className="flex h-full flex-col items-center justify-center gap-2 text-subtle-foreground">
                     <Loader2 className="size-5 animate-spin" />
                     <p className="text-body-sm">正在解析版式数据…</p>
                   </div>
@@ -1875,42 +1849,42 @@ function DocDetailDrawer({
                   <BlocksView blocks={preview.doc?.blocks ?? []} />
                 ) : (
                   <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
-                    <Info className="size-5 text-text-3" />
-                    <p className="max-w-[24rem] text-body-sm text-text-2">
+                    <Info className="size-5 text-subtle-foreground" />
+                    <p className="max-w-[24rem] text-body-sm text-muted-foreground">
                       该文档没有可展示的版式数据，可切到「解析结果」查看。
                     </p>
                   </div>
                 )
               ) : rawState?.id !== file.id ? (
-                <div className="flex h-full flex-col items-center justify-center gap-2 text-text-3">
+                <div className="flex h-full flex-col items-center justify-center gap-2 text-subtle-foreground">
                   <Loader2 className="size-5 animate-spin" />
                   <p className="text-body-sm">正在读取原件…</p>
                 </div>
               ) : rawState.error ? (
                 <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
-                  <Info className="size-5 text-text-3" />
-                  <p className="max-w-[24rem] text-body-sm text-text-2">{rawState.error}</p>
+                  <Info className="size-5 text-subtle-foreground" />
+                  <p className="max-w-[24rem] text-body-sm text-muted-foreground">{rawState.error}</p>
                 </div>
               ) : rawPreviewKind(file.name) === "pdf" ? (
                 <iframe
                   src={rawState.url}
                   title="原件 PDF 预览"
-                  className="min-h-0 w-full flex-1 rounded-md border border-border bg-white"
+                  className="min-h-0 w-full flex-1 rounded-md border border-border bg-preview-paper"
                 />
               ) : rawPreviewKind(file.name) === "html" ? (
                 <HtmlPreviewFrame
                   sourceKey={`doc-${file.id}`}
                   html={rawState.text ?? ""}
                   title="原件 HTML 预览"
-                  className="min-h-[32rem] w-full rounded-md border border-border bg-white"
+                  className="min-h-[32rem] w-full rounded-md border border-border bg-preview-paper"
                 />
               ) : (
-                <pre className="font-mono text-body-sm leading-relaxed whitespace-pre-wrap break-words text-text-1">
+                <pre className="font-mono text-body-sm leading-relaxed whitespace-pre-wrap break-words text-foreground">
                   {rawState.text}
                 </pre>
               )
             ) : preview.loading ? (
-              <div className="flex h-full flex-col items-center justify-center gap-2 text-text-3">
+              <div className="flex h-full flex-col items-center justify-center gap-2 text-subtle-foreground">
                 <Loader2 className="size-5 animate-spin" />
                 <p className="text-body-sm">正在解析预览内容…</p>
               </div>
@@ -1924,8 +1898,8 @@ function DocDetailDrawer({
               />
             ) : (
               <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
-                <Info className="size-5 text-text-3" />
-                <p className="max-w-[24rem] text-body-sm text-text-2">
+                <Info className="size-5 text-subtle-foreground" />
+                <p className="max-w-[24rem] text-body-sm text-muted-foreground">
                   {preview.error ?? "文档没有可提取的文本内容。"}
                 </p>
               </div>
@@ -1935,8 +1909,8 @@ function DocDetailDrawer({
           <div className="flex min-h-0 flex-1 flex-col">
             {/* 切片工具条：总统计 + 批量启用 */}
             {ready ? (
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2 text-body-sm text-text-3">
-                <span className="flex items-center gap-1.5 font-semibold text-text-2">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2 text-body-sm text-subtle-foreground">
+                <span className="flex items-center gap-1.5 font-semibold text-muted-foreground">
                   <Scissors className="size-3" />
                   共 {segments.length} 段 / {chunks.length} 片 · 启用 {enabledCount} / 停用{" "}
                   {disabledCount}
@@ -1948,7 +1922,6 @@ function DocDetailDrawer({
                     className="h-6 px-2 text-caption"
                     onClick={() => {
                       onEnableAll(chunks.map((chunk) => chunk.id))
-                      toast("success", "已全部启用", `${disabledCount} 个停用切片已恢复参与召回`)
                     }}
                   >
                     全部启用
@@ -1964,8 +1937,8 @@ function DocDetailDrawer({
 
             {/* 双栏主从：左 = 分段卡片（注入单元，限高滚动）；右 = 选中分段的分片列表（检索单元，限高滚动） */}
             <div className="flex min-h-0 flex-1 overflow-hidden">
-              <div className="flex w-[15rem] shrink-0 flex-col border-r border-border bg-surface-tint @min-[80rem]:w-[18rem]">
-                <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-border px-3 text-caption font-semibold text-text-3">
+              <div className="flex w-[15rem] shrink-0 flex-col border-r border-border bg-muted @min-[80rem]:w-[18rem]">
+                <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-border px-3 text-caption font-semibold text-subtle-foreground">
                   分段 · 注入上下文的单元
                 </div>
                 <div className="min-h-0 flex-1 overflow-y-auto p-2">
@@ -1983,24 +1956,17 @@ function DocDetailDrawer({
                           return
                         }
                         onToggleSegment(group.key, enabled)
-                        if (!enabled) {
-                          toast(
-                            "info",
-                            "分段已停用",
-                            `「${group.title}」及其 ${group.chunks.length} 个分片将不再参与知识库召回`
-                          )
-                        }
                       }}
                     />
                   ))}
                   {groups.length === 0 ? (
-                    <p className="py-6 text-center text-caption text-text-3">暂无分段数据。</p>
+                    <p className="py-6 text-center text-caption text-subtle-foreground">暂无分段数据。</p>
                   ) : null}
                 </div>
               </div>
 
               <div className="flex min-w-0 flex-1 flex-col">
-                <div className="flex h-8 shrink-0 items-center gap-2 border-b border-border px-3 text-caption font-semibold text-text-3">
+                <div className="flex h-8 shrink-0 items-center gap-2 border-b border-border px-3 text-caption font-semibold text-subtle-foreground">
                   <span className="min-w-0 truncate">
                     {activeGroup
                       ? `「${activeGroup.title}」的分片 · ${activeGroup.chunks.length} 个（检索单元）`
@@ -2010,7 +1976,7 @@ function DocDetailDrawer({
                     <span
                       className={cn(
                         "ml-auto shrink-0 font-normal",
-                        activeGroup.enabled ? "text-text-3" : "text-status-warning"
+                        activeGroup.enabled ? "text-subtle-foreground" : "text-status-warning"
                       )}
                     >
                       {activeGroup.enabled ? "分段启用中" : "分段已停用：其下分片不参与召回"}
@@ -2037,15 +2003,12 @@ function DocDetailDrawer({
                           }
                           onToggleEnabled={(enabled) => {
                             onToggleChunk(chunk.id, enabled)
-                            if (!enabled) {
-                              toast("info", "切片已停用", `「${chunk.title}」将不再参与知识库召回`)
-                            }
                           }}
                         />
                       ))}
                     </div>
                   ) : (
-                    <p className="py-6 text-center text-caption text-text-3">
+                    <p className="py-6 text-center text-caption text-subtle-foreground">
                       {ready
                         ? activeGroup
                           ? "该分段暂无分片。"
@@ -2076,19 +2039,19 @@ function DrawerTabButton({
   label: string
 }) {
   return (
-    <button
-      type="button"
+    <Button
+      variant="bare"
       aria-pressed={active}
       onClick={onClick}
       className={cn(
-        "flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-body-sm font-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-body-sm font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-ring",
         active
-          ? "border-border bg-surface-tint text-text-1"
-          : "border-transparent text-text-3 hover:bg-surface-hover hover:text-text-2"
+          ? "border-border bg-muted text-foreground"
+          : "border-transparent text-subtle-foreground hover:bg-accent hover:text-muted-foreground"
       )}
     >
       {label}
-    </button>
+    </Button>
   )
 }
 
@@ -2112,20 +2075,20 @@ function SegmentCard({
       className={cn(
         "mb-1.5 rounded-lg border p-2 transition-colors",
         selected
-          ? "border-accent/60 bg-surface-selected"
+          ? "border-brand/60 bg-accent-strong"
           : group.enabled
-            ? "border-border bg-surface-tint hover:bg-surface-hover"
+            ? "border-border bg-muted hover:bg-accent"
             : "border-dashed border-border bg-transparent opacity-75"
       )}
     >
       <div className="flex items-center gap-1.5">
-        <button
-          type="button"
+        <Button
+          variant="bare"
           onClick={onSelect}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md text-left focus-visible:ring-2 focus-visible:ring-ring"
         >
           <span
-            className="grid size-5 shrink-0 place-items-center rounded-md bg-surface-selected text-caption font-semibold text-text-2"
+            className="grid size-5 shrink-0 place-items-center rounded-md bg-accent-strong text-caption font-semibold text-muted-foreground"
             aria-hidden="true"
           >
             {group.seq || "·"}
@@ -2133,15 +2096,15 @@ function SegmentCard({
           <span
             className={cn(
               "min-w-0 flex-1 truncate text-body-sm font-semibold",
-              group.enabled ? "text-text-1" : "text-text-3"
+              group.enabled ? "text-foreground" : "text-subtle-foreground"
             )}
             title={group.title}
           >
             {group.title}
           </span>
-        </button>
+        </Button>
         {isLegacy ? (
-          <span className="shrink-0 text-caption text-text-3" title="旧版导入：无分段信息">
+          <span className="shrink-0 text-caption text-subtle-foreground" title="旧版导入：无分段信息">
             旧
           </span>
         ) : (
@@ -2152,23 +2115,23 @@ function SegmentCard({
           />
         )}
       </div>
-      <div className="mt-1 flex items-center gap-1.5 text-caption text-text-3">
+      <div className="mt-1 flex items-center gap-1.5 text-caption text-subtle-foreground">
         <span className="shrink-0">
           {group.chunks.length} 片 · {formatTokensCompact(group.tokens)} tok
         </span>
       </div>
       {/* 限高摘要预览：滚动可看更多（旧数据组显示重导提示） */}
-      <button
-        type="button"
+      <Button
+        variant="bare"
         onClick={onSelect}
-        className="mt-1 block w-full cursor-pointer rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="mt-1 block w-full rounded-md text-left focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <div className="max-h-16 overflow-y-auto rounded-md border border-border bg-surface-sunken px-2 py-1 text-caption leading-relaxed text-text-3">
+        <div className="max-h-16 overflow-y-auto rounded-md border border-border bg-field px-2 py-1 text-caption leading-relaxed text-subtle-foreground">
           {isLegacy
             ? "旧版导入的切片没有分段信息；重新导入该文档可获得分段级上下文注入。"
             : group.content.trim().slice(0, 120) || "（该分段没有正文）"}
         </div>
-      </button>
+      </Button>
     </div>
   )
 }
@@ -2203,14 +2166,14 @@ function ChunkRow({
       className={cn(
         "rounded-lg border transition-colors",
         chunk.enabled
-          ? "border-border bg-surface-tint"
+          ? "border-border bg-muted"
           : "border-dashed border-border bg-transparent opacity-75",
-        highlighted && "border-accent ring-2 ring-accent/40"
+        highlighted && "border-brand ring-2 ring-brand/40"
       )}
     >
       <div className="flex items-center gap-2 px-2.5 py-1.5">
         <span
-          className="grid size-6 shrink-0 place-items-center rounded-md bg-surface-selected text-label font-semibold text-text-2"
+          className="grid size-6 shrink-0 place-items-center rounded-md bg-accent-strong text-label font-semibold text-muted-foreground"
           aria-hidden="true"
         >
           {chunk.seq}
@@ -2218,13 +2181,13 @@ function ChunkRow({
         <span
           className={cn(
             "min-w-0 flex-1 truncate text-body-sm font-semibold",
-            chunk.enabled ? "text-text-1" : "text-text-3"
+            chunk.enabled ? "text-foreground" : "text-subtle-foreground"
           )}
           title={chunk.title}
         >
           {chunk.title || "未命名切片"}
         </span>
-        <span className="shrink-0 text-caption text-text-3">
+        <span className="shrink-0 text-caption text-subtle-foreground">
           {formatTokensCompact(chunk.tokens)} tok
         </span>
         <Button
@@ -2234,8 +2197,8 @@ function ChunkRow({
           aria-pressed={expanded}
           onClick={onToggleExpanded}
           className={cn(
-            "text-text-3",
-            expanded && "bg-surface-hover text-accent"
+            "text-subtle-foreground",
+            expanded && "bg-accent text-brand"
           )}
         >
           {expanded ? <ChevronDown className="size-3.5" /> : <Eye className="size-3.5" />}
@@ -2249,17 +2212,17 @@ function ChunkRow({
       {expanded ? (
         <div className="border-t border-border px-3 pt-2 pb-2.5">
           <div className="mb-1 flex items-center justify-between">
-            <span className="text-caption font-semibold text-text-3">
+            <span className="text-caption font-semibold text-subtle-foreground">
               切片预览
             </span>
-            <button
-              type="button"
+            <Button
+              variant="bare"
               onClick={copy}
-              className="flex cursor-pointer items-center gap-1 text-caption text-text-3 transition-colors outline-none hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex items-center gap-1 text-caption text-subtle-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             >
               {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
               {copied ? "已复制" : "复制内容"}
-            </button>
+            </Button>
           </div>
           <div className="max-h-[min(50dvh,28rem)] overflow-y-auto">
             <MdLite text={chunk.content} />

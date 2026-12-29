@@ -250,13 +250,13 @@ export function RewindDialog({
 
         <DialogBody>
           {loading ? (
-            <div className="flex items-center gap-2 py-6 text-label text-text-3">
+            <div className="flex items-center gap-2 py-6 text-label text-subtle-foreground">
               <Loader2 className="size-3.5 animate-spin" />
               正在检查本轮的文件改动…
             </div>
           ) : error ? (
             <div className="flex flex-col gap-2 rounded-lg border border-status-danger/40 bg-status-danger/8 p-3">
-              <div className="flex items-start gap-2 text-body-sm leading-relaxed text-text-2">
+              <div className="flex items-start gap-2 text-body-sm leading-relaxed text-muted-foreground">
                 <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-status-danger" />
                 <span className="min-w-0 flex-1 break-all">{error}</span>
               </div>
@@ -279,17 +279,17 @@ export function RewindDialog({
 
           {preview && preview.safe.length > 0 ? (
             <section className="flex flex-col gap-2">
-              <h4 className="font-heading text-label font-semibold text-text-2">
+              <h4 className="font-heading text-label font-semibold text-muted-foreground">
                 将恢复的文件（{preview.safe.length}）
               </h4>
               <div className="flex flex-col gap-2">
                 {preview.safe.map((file, index) => (
                   <div
                     key={`${file.path}:${index}`}
-                    className="flex flex-col gap-1.5 rounded-lg border border-border bg-surface-2 p-2.5"
+                    className="flex flex-col gap-1.5 rounded-lg border border-border bg-card p-2.5"
                   >
                     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                      <span className="min-w-0 flex-1 truncate font-mono text-caption text-text-1">
+                      <span className="min-w-0 flex-1 truncate font-mono text-caption text-foreground">
                         {file.path}
                       </span>
                       <span
@@ -301,16 +301,16 @@ export function RewindDialog({
                       >
                         {file.action === "delete" ? "删除（原不存在）" : "恢复原内容"}
                       </span>
-                      <span className="shrink-0 text-label text-text-3">
+                      <span className="shrink-0 text-label text-subtle-foreground">
                         {file.writes} 次写入 · {formatBytes(file.sizeBefore)}
                       </span>
                     </div>
                     {file.binary ? (
-                      <p className="text-label text-text-3">二进制文件，不展示行级 diff。</p>
+                      <p className="text-label text-subtle-foreground">二进制文件，不展示行级 diff。</p>
                     ) : file.patch.length > 0 ? (
                       <WritePatchView patch={file.patch} />
                     ) : (
-                      <p className="text-label text-text-3">内容无差异。</p>
+                      <p className="text-label text-subtle-foreground">内容无差异。</p>
                     )}
                   </div>
                 ))}
@@ -320,7 +320,7 @@ export function RewindDialog({
 
           {unsafe.length > 0 ? (
             <section className="flex flex-col gap-2">
-              <h4 className="font-heading text-label font-semibold text-text-2">
+              <h4 className="font-heading text-label font-semibold text-muted-foreground">
                 无法安全恢复的文件（{unsafe.length}）
               </h4>
               <div className="flex flex-col gap-1.5 rounded-lg border border-status-warning/30 bg-status-warning/8 p-2.5">
@@ -331,15 +331,15 @@ export function RewindDialog({
                   >
                     <FileWarning className="mt-0.5 size-3.5 shrink-0 text-status-warning" />
                     <div className="min-w-0 flex-1">
-                      <p className="break-all font-mono text-caption text-text-1">{file.path}</p>
-                      <p className="text-label leading-relaxed text-text-3">
+                      <p className="break-all font-mono text-caption text-foreground">{file.path}</p>
+                      <p className="text-label leading-relaxed text-subtle-foreground">
                         {UNSAFE_REASON_LABEL[file.reason] ?? file.reason}
                         {file.detail ? `：${file.detail}` : ""}
                       </p>
                     </div>
                   </div>
                 ))}
-                <p className="pt-0.5 text-label leading-relaxed text-text-3">
+                <p className="pt-0.5 text-label leading-relaxed text-subtle-foreground">
                   任一项无法安全恢复时不做部分回退，只能选择「仅截断历史」。
                 </p>
               </div>
@@ -347,10 +347,10 @@ export function RewindDialog({
           ) : null}
 
           {audit.ignored.length > 0 || audit.commands > 0 ? (
-            <section className="flex flex-col gap-1.5 rounded-lg border border-border bg-surface-2 p-2.5">
+            <section className="flex flex-col gap-1.5 rounded-lg border border-border bg-card p-2.5">
               <div className="flex items-start gap-1.5">
                 <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-status-warning" />
-                <div className="min-w-0 flex-1 text-label leading-relaxed text-text-3">
+                <div className="min-w-0 flex-1 text-label leading-relaxed text-subtle-foreground">
                   {audit.commands > 0
                     ? `本区间包含 ${audit.commands} 个命令步骤：命令 / 外部工具对文件的修改无法自动回滚。`
                     : null}
@@ -360,8 +360,8 @@ export function RewindDialog({
                 </div>
               </div>
               {audit.ignored.map((file) => (
-                <p key={file.path} className="pl-5 text-label text-text-3">
-                  <span className="break-all font-mono text-text-2">{file.path}</span>
+                <p key={file.path} className="pl-5 text-label text-subtle-foreground">
+                  <span className="break-all font-mono text-muted-foreground">{file.path}</span>
                   <span> · {file.reason}</span>
                 </p>
               ))}
@@ -369,7 +369,7 @@ export function RewindDialog({
           ) : null}
 
           {!loading && !error && preview && preview.safe.length === 0 && unsafe.length === 0 ? (
-            <p className="rounded-lg border border-border bg-surface-2 p-2.5 text-label leading-relaxed text-text-3">
+            <p className="rounded-lg border border-border bg-card p-2.5 text-label leading-relaxed text-subtle-foreground">
               本轮没有可恢复的文件改动，回退只会截断会话历史。
             </p>
           ) : null}

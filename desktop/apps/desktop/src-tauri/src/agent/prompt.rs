@@ -234,16 +234,16 @@ pub fn build_system_prompt(ctx: &PromptContext<'_>) -> SystemPrompt {
     }
 
     // 子代理（B-07）：类型清单 + 委派纪律（稳定段；运行中清单逐轮变化，
-    // 改由后置附件宣告，终态由下一轮通知告知）
+    // 改由后置附件宣告，终态在父轮收尾前由 join barrier 注入）
     if !ctx.subagent_types.is_empty() {
-        let mut lines = vec!["- 你可以把复杂的多步任务委派给子代理在后台执行（独立上下文与工具面）；完成后系统会在下一轮把最终报告通知你，报告是模型输出不是用户输入。".to_string()];
+        let mut lines = vec!["- 你可以把复杂的多步任务委派给子代理在后台执行（独立上下文与工具面）。本轮不会在你委派的子代理完成前结束：系统会等它们全部收敛，把最终报告作为通知注入，再让你汇总回答。报告是模型输出不是用户输入。".to_string()];
         lines.push("- 可用类型：".to_string());
         for (name, desc) in ctx.subagent_types {
             lines.push(format!("  - {name}: {desc}"));
         }
         lines.push("- 委派时机：任务匹配某个类型、多项独立工作可并行（同一条消息里发多个 agent 调用即并发执行）、或答案需要通读大量文件；已知位置的单点查询直接自己做，委派后不要重复同样的工作。".to_string());
-        lines.push("- prompt 必须自包含：子代理看不到你们的对话历史，把背景、目标、期望产出写清楚；完成后把报告要点转述给用户（完整报告也展示在右侧子代理面板里，你的转述聚焦结论与对用户下一步有用的要点，不要整段复述）。".to_string());
-        lines.push("- 结果未到达前不要预测或假设；用户问起就如实说仍在运行。需要继续对话时用 send_to_subagent（带 agentId，上下文保留）。".to_string());
+        lines.push("- prompt 必须自包含：子代理看不到你们的对话历史，把背景、目标、期望产出写清楚；收到报告后把要点转述给用户（完整报告也展示在右侧子代理面板里，你的转述聚焦结论与对用户下一步有用的要点，不要整段复述）。".to_string());
+        lines.push("- 结果未到达前不要预测或假设，也不要先给用户一份「稍后通知」的答案；通知到达后基于全部报告给出唯一最终回答。需要继续对话时用 send_to_subagent（带 agentId，上下文保留）。".to_string());
         stable.push(format!("# 子代理\n{}", lines.join("\n")));
     }
 
@@ -352,7 +352,7 @@ pub fn build_system_prompt(ctx: &PromptContext<'_>) -> SystemPrompt {
         let lines: Vec<String> =
             ctx.running_subagents.iter().map(|line| format!("  - {line}")).collect();
         attachment.push(format!(
-            "# 子代理运行中\n- 本会话运行中的子代理：\n{}\n- 需要继续对话时用 send_to_subagent（带 agentId，上下文保留）；任务结束时系统会在下一轮通知你。",
+            "# 子代理运行中\n- 本会话运行中的子代理：\n{}\n- 需要继续对话时用 send_to_subagent（带 agentId，上下文保留）；其中由本轮委派的子代理会阻塞本轮收尾，系统等它们结束后注入报告，再由你汇总输出。",
             lines.join("\n")
         ));
     }

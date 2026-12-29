@@ -116,7 +116,7 @@ export function ModelSelect({
         triggerClassName="w-full"
       />
       {available === 0 ? (
-        <p className="text-caption leading-relaxed text-text-3">
+        <p className="text-caption leading-relaxed text-subtle-foreground">
           暂无可用的 {categories.map((item) => CATEGORY_LABELS[item]).join(" / ")}{" "}
           模型，请先在「设置 → 模型」中添加并启用。
         </p>
@@ -166,10 +166,10 @@ export function Field({
 }) {
   return (
     <label className="flex flex-col gap-1.5">
-      <span className="text-body-sm font-semibold text-text-2">{label}</span>
+      <span className="text-body-sm font-semibold text-muted-foreground">{label}</span>
       {children}
       {desc ? (
-        <p className="text-caption leading-relaxed text-text-3">{desc}</p>
+        <p className="text-caption leading-relaxed text-subtle-foreground">{desc}</p>
       ) : null}
     </label>
   )
@@ -234,11 +234,11 @@ export function PolicyRow({
     <div className="lite flex min-h-11 flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3 py-2">
       {/* 名称列保留最小宽度：徽章放不下时整体换行，而不是把名称挤没 */}
       <div className="min-w-[9rem] flex-1">
-        <p className="truncate text-body-sm font-semibold text-text-1">
+        <p className="truncate text-body-sm font-semibold text-foreground">
           {name}
         </p>
         {desc ? (
-          <p className="mt-0.5 truncate text-caption text-text-3">{desc}</p>
+          <p className="mt-0.5 truncate text-caption text-subtle-foreground">{desc}</p>
         ) : null}
       </div>
       {children ? (
@@ -253,7 +253,7 @@ export function PolicyRow({
           size="icon-xs"
           aria-label={deleteLabel}
           onClick={onDelete}
-          className="text-text-3 transition-colors hover:text-status-danger"
+          className="text-subtle-foreground transition-colors hover:text-status-danger"
         >
           <Trash2 className="size-3.5" />
         </Button>
@@ -288,7 +288,7 @@ export function ConfirmDialog({
           </DialogClose>
         </DialogHeader>
         <DialogBody className="gap-3">
-          <p className="text-body-sm leading-relaxed text-text-2">{message}</p>
+          <p className="text-body-sm leading-relaxed text-muted-foreground">{message}</p>
         </DialogBody>
         <DialogFooter>
           <Button variant="ghost" onClick={onClose}>

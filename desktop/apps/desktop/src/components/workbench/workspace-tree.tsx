@@ -1,5 +1,7 @@
 import * as React from "react"
 import { cn } from "cn"
+
+import { Button } from "@workspace/ui/components/button"
 import {
   ChevronRight,
   Folder,
@@ -11,6 +13,7 @@ import {
 import { entryIcon } from "@/lib/composer-context"
 import { folderName } from "@/lib/format"
 import { fsListFiles, type FsEntry } from "@/lib/tauri"
+import { Input } from "@workspace/ui/components/input"
 
 /*
  * 工作区文件树（对标 ZCode 文件树面板）：多根先选根 → 单根文件树
@@ -161,12 +164,12 @@ function TreeRow({
   const open = expanded.has(node.path)
   const active = !isFolder && node.path === activePath
   const { Icon, color } = isFolder
-    ? { Icon: open ? FolderOpen : Folder, color: "text-[#d9a343]" }
+    ? { Icon: open ? FolderOpen : Folder, color: "text-doc-folder" }
     : entryIcon(node.path, false)
   return (
     <>
-      <button
-        type="button"
+      <Button
+        variant="bare"
         title={isFolder ? undefined : "预览该文件"}
         data-fs-path={isFolder ? undefined : node.path}
         aria-current={active ? "true" : undefined}
@@ -174,16 +177,16 @@ function TreeRow({
           isFolder ? onToggle(node.path) : onOpenFile?.(node.path)
         }
         className={cn(
-          "flex w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left outline-none transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
-          !isFolder && onOpenFile && "cursor-pointer hover:bg-surface-hover",
-          active && "bg-surface-selected hover:bg-surface-selected"
+          "flex w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
+          !isFolder && onOpenFile && "cursor-pointer hover:bg-accent",
+          active && "bg-accent-strong hover:bg-accent-strong"
         )}
         style={{ paddingLeft: `${depth * 14 + 6}px` }}
       >
         {isFolder ? (
           <ChevronRight
             className={cn(
-              "size-3 shrink-0 text-text-3 transition-transform duration-(--duration-fast) ease-spring",
+              "size-3 shrink-0 text-subtle-foreground transition-transform duration-(--duration-fast) ease-spring",
               open && "rotate-90"
             )}
           />
@@ -194,12 +197,12 @@ function TreeRow({
         <span
           className={cn(
             "min-w-0 flex-1 truncate text-body-sm",
-            active ? "font-medium text-text-1" : "text-text-1"
+            active ? "font-medium text-foreground" : "text-foreground"
           )}
         >
           {node.name}
         </span>
-      </button>
+      </Button>
       {isFolder && open
         ? node.children.map((child) => (
             <TreeRow
@@ -332,7 +335,7 @@ export function WorkspaceFileBrowser({
   if (roots.length === 0) {
     return (
       <div className={cn("flex min-h-0 flex-1 items-center justify-center p-6", className)}>
-        <p className="text-center text-body-sm text-text-3">
+        <p className="text-center text-body-sm text-subtle-foreground">
           未关联项目工作区
           <br />
           在项目中绑定源文件夹后可浏览文件
@@ -345,23 +348,23 @@ export function WorkspaceFileBrowser({
   if (multi && !activeRoot) {
     return (
       <div className={cn("flex min-h-0 flex-1 flex-col", className)}>
-        <p className="px-3 py-2 text-label text-text-3">
+        <p className="px-3 py-2 text-label text-subtle-foreground">
           该项目绑定了多个源文件夹，先选择要浏览的文件夹
         </p>
         <ul className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
           {roots.map((root) => (
             <li key={root}>
-              <button
-                type="button"
+              <Button
+                variant="bare"
                 onClick={() => setPickedRoot(root)}
-                className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-left outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <Folder className="size-4 shrink-0 text-[#d9a343]" />
-                <span className="min-w-0 flex-1 truncate text-body-sm text-text-1">
+                <Folder className="size-4 shrink-0 text-doc-folder" />
+                <span className="min-w-0 flex-1 truncate text-body-sm text-foreground">
                   查看文件 · {root}
                 </span>
-                <ChevronRight className="size-3.5 shrink-0 text-text-3" />
-              </button>
+                <ChevronRight className="size-3.5 shrink-0 text-subtle-foreground" />
+              </Button>
             </li>
           ))}
         </ul>
@@ -383,7 +386,8 @@ export function WorkspaceFileBrowser({
           常驻输入框会挤没面包屑）+ 刷新 */}
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border px-2">
         {searchOpen ? (
-          <input
+          <Input
+            variant="plain"
             autoFocus
             value={keyword}
             onChange={(event) => patchTreeUi(() => ({ keyword: event.target.value }))}
@@ -394,57 +398,59 @@ export function WorkspaceFileBrowser({
             }}
             placeholder="搜索文件..."
             aria-label="搜索工作区文件"
-            className="h-[1.625rem] min-w-0 flex-1 rounded-md border border-border bg-surface-sunken px-2.5 text-body-sm text-text-1 outline-none placeholder:text-text-3 focus-visible:border-border-strong"
+            className="h-[1.625rem] min-w-0 flex-1 bg-field px-2.5"
           />
         ) : (
           <>
             {multi ? (
-              <button
-                type="button"
+              <Button
+                variant="bare"
                 onClick={() => setPickedRoot(null)}
                 title="返回选择其他源文件夹"
-                className="flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-1 py-0.5 text-body-sm text-text-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-1 py-0.5 text-body-sm text-muted-foreground transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <ChevronRight className="size-3 shrink-0 rotate-180 text-text-3" />
+                <ChevronRight className="size-3 shrink-0 rotate-180 text-subtle-foreground" />
                 <span className="min-w-0 truncate">
                   {folderName(activeRoot ?? "")}
                 </span>
-              </button>
+              </Button>
             ) : (
               <span
-                className="min-w-0 flex-1 truncate text-body-sm text-text-2"
+                className="min-w-0 flex-1 truncate text-body-sm text-muted-foreground"
                 title={activeRoot ?? undefined}
               >
                 {folderName(activeRoot ?? "")}
               </span>
             )}
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="icon-2xs"
               aria-label="搜索文件"
               title="搜索文件"
               onClick={() => patchTreeUi(() => ({ searchOpen: true }))}
-              className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+              className="shrink-0 text-subtle-foreground"
             >
               <Search className="size-3.5" />
-            </button>
+            </Button>
           </>
         )}
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="icon-2xs"
           aria-label="刷新文件列表"
           title="重新扫描工作区"
           onClick={refresh}
-          className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+          className="shrink-0 text-subtle-foreground"
         >
           <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
-        </button>
+        </Button>
       </div>
       <div ref={treeScrollRef} className="min-h-0 flex-1 overflow-y-auto px-1 py-1.5">
         {loading && entries.length === 0 ? (
-          <p className="py-8 text-center text-body-sm text-text-3">扫描中…</p>
+          <p className="py-8 text-center text-body-sm text-subtle-foreground">扫描中…</p>
         ) : kw ? (
           matched.length === 0 ? (
-            <p className="py-8 text-center text-body-sm text-text-3">
+            <p className="py-8 text-center text-body-sm text-subtle-foreground">
               未找到匹配的文件
             </p>
           ) : (
@@ -452,13 +458,13 @@ export function WorkspaceFileBrowser({
               {matched.map((entry) => {
                 const isFolder = entry.kind === "folder"
                 const { Icon, color } = isFolder
-                  ? { Icon: Folder, color: "text-[#d9a343]" }
+                  ? { Icon: Folder, color: "text-doc-folder" }
                   : entryIcon(entry.path, false)
                 const slash = entry.path.lastIndexOf("/")
                 return (
                   <li key={entry.path}>
-                    <button
-                      type="button"
+                    <Button
+                      variant="bare"
                       title={isFolder ? undefined : "预览该文件"}
                       onClick={() =>
                         isFolder
@@ -466,26 +472,26 @@ export function WorkspaceFileBrowser({
                           : onOpenFile?.(entry.path)
                       }
                       className={cn(
-                        "flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left outline-none transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
+                        "flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
                         !isFolder && onOpenFile &&
-                          "cursor-pointer hover:bg-surface-hover"
+                          "cursor-pointer hover:bg-accent"
                       )}
                     >
                       <Icon className={cn("size-3.5 shrink-0", color)} />
-                      <span className="shrink-0 text-body-sm text-text-1">
+                      <span className="shrink-0 text-body-sm text-foreground">
                         {slash === -1 ? entry.path : entry.path.slice(slash + 1)}
                       </span>
-                      <span className="min-w-0 flex-1 truncate text-label text-text-3">
+                      <span className="min-w-0 flex-1 truncate text-label text-subtle-foreground">
                         {slash === -1 ? "" : entry.path.slice(0, slash)}
                       </span>
-                    </button>
+                    </Button>
                   </li>
                 )
               })}
             </ul>
           )
         ) : tree.length === 0 ? (
-          <p className="py-8 text-center text-body-sm text-text-3">
+          <p className="py-8 text-center text-body-sm text-subtle-foreground">
             工作区为空
           </p>
         ) : (

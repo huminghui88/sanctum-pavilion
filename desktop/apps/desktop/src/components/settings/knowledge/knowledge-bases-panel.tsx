@@ -1,7 +1,6 @@
 import { useState } from "react"
 import { AlertTriangle, BookOpen, FolderOpen, Pencil, Plus, Trash2 } from "lucide-react"
 
-import { useToast } from "@/components/toast"
 import { PopoverSelect, type PopoverSelectOption } from "@/components/popover-select"
 import { Badge } from "@workspace/ui/components/badge"
 import {
@@ -50,7 +49,6 @@ const CONTEXT_MODE_OPTIONS: PopoverSelectOption<string>[] = [
  * 文档与知识库是多对多：同一文档可被多个知识库关联；删除知识库不会删除文档。
  */
 export function KnowledgeBasesPanel() {
-  const { toast } = useToast()
   const [bases, setBases] = useKnowledgeBases()
   const [nodes] = useDocNodes()
   const [policies] = useRecallPolicies()
@@ -75,14 +73,6 @@ export function KnowledgeBasesPanel() {
     setBases((current) =>
       current.map((item) => (item.id === base.id ? { ...item, recallPolicyId: policyId } : item))
     )
-    const policy = policies.find((item) => item.id === policyId)
-    toast(
-      "success",
-      policy ? "召回策略已绑定" : "已解除绑定",
-      policy
-        ? `知识库「${base.name}」检索时将使用「${policy.name}」`
-        : `知识库「${base.name}」暂未绑定召回策略`
-    )
   }
 
   const bindContextMode = (base: KnowledgeBase, mode: ContextMode | null) => {
@@ -100,13 +90,6 @@ export function KnowledgeBasesPanel() {
         return next
       })
     )
-    toast(
-      "success",
-      "索引增强模式已保存",
-      mode
-        ? `知识库「${base.name}」的索引增强将使用「${CONTEXT_MODE_LABELS[mode]}」`
-        : `知识库「${base.name}」的索引增强跟随全局设置`
-    )
   }
 
   const saveLinks = (base: KnowledgeBase, selection: TreeSelection) => {
@@ -115,23 +98,10 @@ export function KnowledgeBasesPanel() {
       current.map((item) => (item.id === base.id ? { ...item, ...links } : item))
     )
     setPickerBase(null)
-    toast(
-      "success",
-      "关联文档已保存",
-      `知识库「${base.name}」现包含 ${docsInBase({ ...base, ...links }, nodes).length} 个文档`
-    )
   }
 
   const remove = (base: KnowledgeBase) => {
-    const count = docCountOf(base)
     setBases((current) => current.filter((item) => item.id !== base.id))
-    toast(
-      "info",
-      "知识库已删除",
-      count > 0
-        ? `「${base.name}」已删除，其关联的 ${count} 个文档仍保留在知识文档中`
-        : `「${base.name}」已删除`
-    )
   }
 
   return (
@@ -150,8 +120,8 @@ export function KnowledgeBasesPanel() {
 
       {bases.length === 0 ? (
         <div className="lite flex flex-col items-center justify-center gap-1.5 rounded-xl px-4 py-10 text-center">
-          <BookOpen className="size-5 text-text-3" />
-          <p className="text-body-sm text-text-3">暂无知识库，点击「新建知识库」创建第一个。</p>
+          <BookOpen className="size-5 text-subtle-foreground" />
+          <p className="text-body-sm text-subtle-foreground">暂无知识库，点击「新建知识库」创建第一个。</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-2 @min-[48rem]:grid-cols-2 @min-[80rem]:grid-cols-3">
@@ -162,12 +132,12 @@ export function KnowledgeBasesPanel() {
             return (
               <div key={base.id} className="lite flex min-w-0 flex-col gap-2.5 rounded-xl px-4 py-3.5">
                 <div className="flex items-center gap-2.5">
-                  <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-surface-selected text-text-2">
+                  <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-accent-strong text-muted-foreground">
                     <BookOpen className="size-3.5" />
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                      <p className="truncate text-body-sm font-semibold text-text-1">
+                      <p className="truncate text-body-sm font-semibold text-foreground">
                         {base.name}
                       </p>
                       <Badge>{docCount} 个文档</Badge>
@@ -179,7 +149,7 @@ export function KnowledgeBasesPanel() {
                       )}
                     </div>
                     {base.desc ? (
-                      <p className="mt-0.5 truncate text-body-sm text-text-3">
+                      <p className="mt-0.5 truncate text-body-sm text-subtle-foreground">
                         {base.desc}
                       </p>
                     ) : null}
@@ -198,7 +168,7 @@ export function KnowledgeBasesPanel() {
                       size="icon-xs"
                       aria-label={`删除知识库 ${base.name}`}
                       onClick={() => setDeleteTarget(base)}
-                      className="text-text-3 transition-colors hover:text-status-danger"
+                      className="text-subtle-foreground transition-colors hover:text-status-danger"
                     >
                       <Trash2 className="size-3.5" />
                     </Button>
@@ -208,9 +178,9 @@ export function KnowledgeBasesPanel() {
                 {/* 关联的知识文档 */}
                 <div className="flex items-center justify-between gap-3 border-t border-border pt-2.5">
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-                    <span className="shrink-0 text-body-sm text-text-2">关联文档</span>
+                    <span className="shrink-0 text-body-sm text-muted-foreground">关联文档</span>
                     {linkNames.length === 0 ? (
-                      <span className="text-body-sm text-text-3">
+                      <span className="text-body-sm text-subtle-foreground">
                         {docCount > 0 ? `${docCount} 个文档（来自已关联的文件夹）` : "尚未关联文档"}
                       </span>
                     ) : (
@@ -218,13 +188,13 @@ export function KnowledgeBasesPanel() {
                         {linkNames.slice(0, MAX_LINK_CHIPS).map((name, index) => (
                           <span
                             key={`${name}-${index}`}
-                            className="max-w-[9rem] truncate rounded-md border border-border bg-surface-selected px-1.5 py-0.5 text-caption font-semibold text-text-2"
+                            className="max-w-[9rem] truncate rounded-md border border-border bg-accent-strong px-1.5 py-0.5 text-caption font-semibold text-muted-foreground"
                           >
                             {name}
                           </span>
                         ))}
                         {linkNames.length > MAX_LINK_CHIPS ? (
-                          <span className="text-caption text-text-3">
+                          <span className="text-caption text-subtle-foreground">
                             +{linkNames.length - MAX_LINK_CHIPS}
                           </span>
                         ) : null}
@@ -244,7 +214,7 @@ export function KnowledgeBasesPanel() {
 
                 {/* 召回策略绑定 */}
                 <div className="flex items-center justify-between gap-3 border-t border-border pt-2.5">
-                  <span className="text-body-sm text-text-2">召回策略</span>
+                  <span className="text-body-sm text-muted-foreground">召回策略</span>
                   <PopoverSelect
                     value={base.recallPolicyId ?? NO_MODEL}
                     options={bindOptions(policies, base.recallPolicyId, "未绑定")}
@@ -258,7 +228,7 @@ export function KnowledgeBasesPanel() {
 
                 {/* 索引增强灰度为库级覆盖：多库归属取最宽松者 */}
                 <div className="flex items-center justify-between gap-3 border-t border-border pt-2.5">
-                  <span className="text-body-sm text-text-2">索引增强</span>
+                  <span className="text-body-sm text-muted-foreground">索引增强</span>
                   <PopoverSelect
                     value={base.contextMode ?? INHERIT_MODE}
                     options={CONTEXT_MODE_OPTIONS}
@@ -308,14 +278,12 @@ export function KnowledgeBasesPanel() {
                 createdAt: nowStamp(),
               }
               setBases((current) => [...current, created])
-              toast("success", "知识库已创建", `「${name}」已创建，请关联文档并绑定召回策略`)
             } else {
               setBases((current) =>
                 current.map((item) =>
                   item.id === dialog.base.id ? { ...item, name, desc } : item
                 )
               )
-              toast("success", "知识库已保存", `「${name}」的信息已更新`)
             }
             setDialog(null)
           }}
@@ -369,7 +337,7 @@ function BaseDialog({
             namePlaceholder="如：产品资料库"
             descPlaceholder="一句话说明这个知识库的用途（可选）"
           />
-          <p className="text-caption leading-relaxed text-text-3">
+          <p className="text-caption leading-relaxed text-subtle-foreground">
             创建后可在列表中通过「选择文档」关联知识文档，并绑定召回策略。
           </p>
         </DialogBody>

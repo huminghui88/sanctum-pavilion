@@ -63,7 +63,7 @@ export function SubagentModelFields({
     <div className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2">
       <div className={modelClassName ?? "flex min-w-[12rem] flex-1 flex-col gap-1.5"}>
         {showLabels ? (
-          <span className="text-caption font-medium text-text-2">模型</span>
+          <span className="text-caption font-medium text-muted-foreground">模型</span>
         ) : null}
         <ModelSelect
           categories={["llm", "vlm"]}
@@ -75,7 +75,7 @@ export function SubagentModelFields({
       </div>
       <div className={thinkingClassName ?? "flex w-[11rem] shrink-0 flex-col gap-1.5"}>
         {showLabels ? (
-          <span className="text-caption font-medium text-text-2">思考档位</span>
+          <span className="text-caption font-medium text-muted-foreground">思考档位</span>
         ) : null}
         <PopoverSelect
           value={thinking}

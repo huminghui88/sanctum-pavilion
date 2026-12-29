@@ -9,6 +9,8 @@ import {
   Brain,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Database,
   FileCode2,
@@ -57,6 +59,8 @@ import {
   type RewindOutcome,
 } from "@/lib/tauri"
 import { Button } from "@workspace/ui/components/button"
+import { Checkbox } from "@workspace/ui/components/checkbox"
+import { Input } from "@workspace/ui/components/input"
 import {
   Popover,
   PopoverContent,
@@ -199,9 +203,9 @@ function formatDuration(ms: number): string {
 function UsageRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-center justify-between gap-4 py-0.5">
-      <span className="shrink-0 whitespace-nowrap text-[var(--text-3)]">{label}</span>
+      <span className="shrink-0 whitespace-nowrap text-subtle-foreground">{label}</span>
       <span
-        className="min-w-0 truncate text-right font-semibold text-[var(--text-1)]"
+        className="min-w-0 truncate text-right font-semibold text-foreground"
         title={value}
       >
         {value}
@@ -231,26 +235,26 @@ function UsageChip({ message }: { message: ChatMessage }) {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <button
-          type="button"
+        <Button
+          variant="ghost"
           aria-label={`查看消息用量明细：本轮输入 ${input} tokens、输出 ${output} tokens，合计 ${total}`}
           title={`本轮输入 ${formatTokensCompact(input)} · 输出 ${formatTokensCompact(output)}（合计 ${formatTokensCompact(total)}；上下文环形只计输入侧）`}
-          className="mt-0.5 flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-transparent px-2 py-1 text-label font-medium text-text-3 transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring aria-expanded:border-border aria-expanded:bg-surface-selected aria-expanded:text-text-1"
+          className="mt-0.5 h-auto shrink-0 gap-1.5 px-2 py-1 text-label font-medium text-subtle-foreground aria-expanded:border-border aria-expanded:bg-accent-strong aria-expanded:text-foreground"
         >
           <Database className="size-3" />
           <span className="tabular-nums">
             ↑{formatTokensCompact(input)} ↓{formatTokensCompact(output)}
           </span>
-          {stats.interrupted ? <span className="text-[var(--text-3)]">· 已中断</span> : null}
-        </button>
+          {stats.interrupted ? <span className="text-subtle-foreground">· 已中断</span> : null}
+        </Button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-64">
         <div className="flex items-center justify-between gap-4 px-1 pb-1.5">
-          <span className="flex items-center gap-1.5 font-heading text-body-sm font-semibold text-text-1">
+          <span className="flex items-center gap-1.5 font-heading text-body-sm font-semibold text-foreground">
             <Database className="size-3.5" />
             Token 用量
           </span>
-          <span className="font-heading text-body-sm font-semibold text-text-1">
+          <span className="font-heading text-body-sm font-semibold text-foreground">
             {formatTokensCompact(total)} tok
           </span>
         </div>
@@ -286,12 +290,12 @@ function UsageChip({ message }: { message: ChatMessage }) {
           ) : null}
         </div>
         {stats.approx ? (
-          <p className="px-1 pt-1.5 text-label leading-relaxed text-text-3">
+          <p className="px-1 pt-1.5 text-label leading-relaxed text-subtle-foreground">
             {stats.interrupted ? "生成被中断；" : ""}接口未返回 usage，tokens
             为本地估算值。
           </p>
         ) : stats.roundInputTokens !== undefined ? (
-          <p className="px-1 pt-1.5 text-label leading-relaxed text-text-3">
+          <p className="px-1 pt-1.5 text-label leading-relaxed text-subtle-foreground">
             本轮输入按新增内容（消息 + 注入上下文）估算；请求上下文为接口上报的完整
             prompt（含历史）。输入与输出合计为本轮用量，上下文环形只计输入侧。
           </p>
@@ -343,7 +347,7 @@ function MessageFooter({
         aria-label={`复制消息 ${message.id}`}
         onClick={() => void copy(message.content)}
         className={cn(
-          "text-text-3",
+          "text-subtle-foreground",
           copied && "text-status-success"
         )}
       >
@@ -357,7 +361,7 @@ function MessageFooter({
           title={lockedTitle ?? (busy ? "生成中无法编辑" : "编辑并重新发送")}
           disabled={busy || locked}
           onClick={onEditUserMessage}
-          className="text-text-3"
+          className="text-subtle-foreground"
         >
           <Pencil className="size-3.5" />
         </Button>
@@ -369,7 +373,7 @@ function MessageFooter({
           aria-label="记住这一点（保存为跨会话记忆）"
           title="记住这一点（保存为跨会话记忆）"
           onClick={onRemember}
-          className="text-text-3"
+          className="text-subtle-foreground"
         >
           <BookmarkPlus className="size-3.5" />
         </Button>
@@ -381,7 +385,7 @@ function MessageFooter({
         title={lockedTitle ?? "回退到本轮之前"}
         disabled={busy || locked}
         onClick={onRewindRound}
-        className="text-text-3"
+        className="text-subtle-foreground"
       >
         <Undo2 className="size-3.5" />
       </Button>
@@ -392,7 +396,7 @@ function MessageFooter({
         title={lockedTitle ?? "从本轮创建分支"}
         disabled={busy || locked}
         onClick={onForkRound}
-        className="text-text-3"
+        className="text-subtle-foreground"
       >
         <GitBranch className="size-3.5" />
       </Button>
@@ -404,15 +408,15 @@ function MessageFooter({
             aria-label={`删除消息 ${message.id} 所在轮次`}
             title={lockedTitle}
             disabled={locked}
-            className="text-text-3 transition-colors hover:text-status-danger"
+            className="text-subtle-foreground transition-colors hover:text-status-danger"
           >
             <Trash2 className="size-3.5" />
           </Button>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-52">
           <div className="flex flex-col gap-2.5">
-            <p className="font-heading text-body-sm font-semibold text-text-1">删除该轮对话？</p>
-            <p className="text-label leading-relaxed text-text-3">
+            <p className="font-heading text-body-sm font-semibold text-foreground">删除该轮对话？</p>
+            <p className="text-label leading-relaxed text-subtle-foreground">
               将移除这一轮的全部 {roundSize} 条消息，删除后不可恢复。
             </p>
             <div className="flex justify-end gap-1.5">
@@ -434,7 +438,7 @@ function MessageFooter({
         </PopoverContent>
       </Popover>
       {!isUser && message.stats ? <UsageChip message={message} /> : null}
-      <span className="mx-1.5 shrink-0 whitespace-nowrap text-label text-text-3">
+      <span className="mx-1.5 shrink-0 whitespace-nowrap text-label text-subtle-foreground">
         {formatMessageTime(message.createdAt)}
       </span>
       {copied ? (
@@ -453,26 +457,26 @@ function ReasoningBlock({ message }: { message: ChatMessage }) {
   }
   return (
     <div className="lite rounded-lg">
-      <button
-        type="button"
+      <Button
+        variant="bare"
         onClick={() => setOpen((current) => !current)}
         aria-expanded={open}
-        className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-label font-medium text-text-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-label font-medium text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <Brain className="size-3.5 text-text-3" />
+        <Brain className="size-3.5 text-subtle-foreground" />
         {streaming && !message.content ? "思考中…" : "思考过程"}
         {streaming && message.reasoning ? (
-          <span className="font-normal text-text-3">实时输出中</span>
+          <span className="font-normal text-subtle-foreground">实时输出中</span>
         ) : null}
         <ChevronDown
           className={cn(
-            "ml-auto size-3.5 text-text-3 transition-transform duration-(--duration-shift) ease-spring",
+            "ml-auto size-3.5 text-subtle-foreground transition-transform duration-(--duration-shift) ease-spring",
             open && "rotate-180"
           )}
         />
-      </button>
+      </Button>
       {open ? (
-        <div className="max-h-48 overflow-y-auto border-t border-border px-3 py-2 text-body-sm leading-relaxed whitespace-pre-wrap text-text-3">
+        <div className="max-h-48 overflow-y-auto border-t border-border px-3 py-2 text-body-sm leading-relaxed whitespace-pre-wrap text-subtle-foreground">
           {message.reasoning || "…"}
         </div>
       ) : null}
@@ -537,18 +541,18 @@ function RoundNavigator({
       {Array.from({ length: total }, (_, index) => {
         const active = index === activeIndex
         return (
-          <button
+          <Button
             key={index}
-            type="button"
+            variant="bare"
             title={labels[index] || `第 ${index + 1} 轮`}
             aria-label={`跳转到第 ${index + 1} 轮`}
             aria-current={active ? "step" : undefined}
             onClick={() => onSelect(index)}
             className={cn(
-              "pointer-events-auto h-[3px] cursor-pointer rounded-full outline-none transition-all duration-(--duration-fast) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
+              "pointer-events-auto h-[3px] rounded-full transition-all duration-(--duration-fast) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
               active
-                ? "w-4 bg-text-1"
-                : "w-2 bg-text-3/45 hover:w-3 hover:bg-text-2"
+                ? "w-4 bg-foreground"
+                : "w-2 bg-subtle-foreground/45 hover:w-3 hover:bg-muted-foreground"
             )}
           />
         )
@@ -592,25 +596,25 @@ function RetrievalSources({
     return null
   }
   return (
-    <div className="mt-1 rounded-lg border border-border bg-surface-tint px-3 py-2">
-      <button
-        type="button"
+    <div className="mt-1 rounded-lg border border-border bg-muted px-3 py-2">
+      <Button
+        variant="bare"
         onClick={() => setOpen((current) => !current)}
         aria-expanded={open}
-        className="group flex w-full cursor-pointer flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-md text-left text-label outline-none transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring"
+        className="group flex w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-md text-left text-label transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <BookMarked className="size-3.5 shrink-0 text-text-2" />
-        <span className="font-semibold text-text-2 group-hover:text-text-1">证据来源</span>
-        <span className="text-text-3">
+        <BookMarked className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="font-semibold text-muted-foreground group-hover:text-foreground">证据来源</span>
+        <span className="text-subtle-foreground">
           知识库 {record.bases.join("、") || "—"} · {chunks.length} 个分段
         </span>
         <ChevronDown
           className={cn(
-            "ml-auto size-3 shrink-0 text-text-3 transition-transform duration-(--duration-shift) ease-spring",
+            "ml-auto size-3 shrink-0 text-subtle-foreground transition-transform duration-(--duration-shift) ease-spring",
             open && "rotate-180"
           )}
         />
-      </button>
+      </Button>
       {open ? (
         <div className="mt-1 flex flex-col">
           {chunks.map((hit, index) => {
@@ -619,42 +623,43 @@ function RetrievalSources({
               // 行内两个独立动作（预览 / 定位）：外层用 div，避免 button 嵌套
               <div
                 key={retrievalHitKey(hit) || index}
-                className="group flex min-w-0 items-center gap-1 rounded-md pr-1 transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover"
+                className="group flex min-w-0 items-center gap-1 rounded-md pr-1 transition-colors duration-(--duration-instant) ease-glass hover:bg-accent"
               >
-                <button
-                  type="button"
+                <Button
+                  variant="bare"
                   onClick={() => onOpenChunk?.(hit)}
                   title="点击预览该分段原文"
-                  className="flex min-w-0 flex-1 cursor-pointer items-baseline gap-1.5 rounded-md px-1.5 py-1 text-left text-body-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex min-w-0 flex-1 items-baseline gap-1.5 rounded-md px-1.5 py-1 text-left text-body-sm focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <span className="shrink-0 font-medium text-text-2 group-hover:text-text-1">
+                  <span className="shrink-0 font-medium text-muted-foreground group-hover:text-foreground">
                     {hit.docName}
                   </span>
-                  <span aria-hidden className="shrink-0 text-text-3">
+                  <span aria-hidden className="shrink-0 text-subtle-foreground">
                     ·
                   </span>
-                  <span className="min-w-0 truncate text-text-3 group-hover:text-text-2">
+                  <span className="min-w-0 truncate text-subtle-foreground group-hover:text-muted-foreground">
                     {hit.title?.trim() || "分段正文"}
                   </span>
                   {position ? (
-                    <span className="shrink-0 text-label text-text-3 tabular-nums">
+                    <span className="shrink-0 text-label text-subtle-foreground tabular-nums">
                       分片 {position}
                     </span>
                   ) : null}
-                  <span className="ml-auto shrink-0 text-label text-text-3 tabular-nums">
+                  <span className="ml-auto shrink-0 text-label text-subtle-foreground tabular-nums">
                     相关度 {Math.round(hit.score * 100)}%
                   </span>
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-2xs"
                   onClick={() => onLocateChunk?.(hit)}
                   disabled={!onLocateChunk}
                   title="在文档切片中定位该命中"
                   aria-label={`在文档切片中定位「${hit.docName}」的命中分片`}
-                  className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-tint hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-40"
+                  className="shrink-0 text-subtle-foreground hover:bg-muted disabled:cursor-default"
                 >
                   <LocateFixed className="size-3.5" />
-                </button>
+                </Button>
               </div>
             )
           })}
@@ -774,10 +779,10 @@ function MessageRow({
         className="flex flex-col items-end gap-0.5"
         data-message-id={message.id}
       >
-        <div className="max-w-[82%] rounded-xl rounded-br-md border border-border-strong bg-surface-2 px-4 py-2.5 text-body leading-relaxed break-words whitespace-pre-wrap text-text-1">
+        <div className="max-w-[82%] rounded-xl rounded-br-md border border-input bg-card px-4 py-2.5 text-body leading-relaxed break-words whitespace-pre-wrap text-foreground">
           {/* B-15：会话控制投递的消息标记来源（只影响展示，不改变请求历史） */}
           {message.source ? (
-            <div className="mb-1 flex items-center gap-1 text-label text-text-3">
+            <div className="mb-1 flex items-center gap-1 text-label text-subtle-foreground">
               <MessagesSquare className="size-3" />
               来自会话「{message.source.title}」
             </div>
@@ -819,11 +824,11 @@ function MessageRow({
   return (
     <div className="flex flex-col gap-1" data-message-id={message.id}>
       <div className="flex items-center gap-1.5">
-        <span className="font-heading text-label font-semibold text-text-2">
+        <span className="font-heading text-label font-semibold text-muted-foreground">
           {message.modelLabel ?? "助手"}
         </span>
         {message.status === "streaming" ? (
-          <span className="text-label text-text-3">生成中…</span>
+          <span className="text-label text-subtle-foreground">生成中…</span>
         ) : null}
       </div>
 
@@ -853,7 +858,7 @@ function MessageRow({
           {[0, 1, 2].map((i) => (
             <span
               key={i}
-              className="size-1.5 animate-bounce rounded-full bg-[var(--text-3)]"
+              className="size-1.5 animate-bounce rounded-full bg-subtle-foreground"
               style={{ animationDelay: `${-0.45 + i * 0.15}s` }}
             />
           ))}
@@ -880,12 +885,12 @@ function MessageRow({
       ) : null}
 
       {message.status === "streaming" ? (
-        <span className="mt-0.5 inline-block h-4 w-0.5 animate-pulse rounded-sm bg-text-1" />
+        <span className="mt-0.5 inline-block h-4 w-0.5 animate-pulse rounded-sm bg-foreground" />
       ) : null}
 
       {message.status === "error" ? (
         <div className="mt-1 flex flex-col gap-2 rounded-lg border border-status-danger/40 bg-status-danger/8 p-3">
-          <div className="flex items-start gap-2 text-body-sm leading-relaxed whitespace-pre-line text-text-2">
+          <div className="flex items-start gap-2 text-body-sm leading-relaxed whitespace-pre-line text-muted-foreground">
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-status-danger" />
             <span className="min-w-0 flex-1 break-all">{message.error ?? "请求失败"}</span>
           </div>
@@ -972,7 +977,7 @@ function CompactionCard({ message }: { message: ChatMessage }) {
       open={open}
       onToggle={() => setOpen((current) => !current)}
     >
-      <div className="max-h-56 overflow-y-auto rounded-md border border-border bg-surface-sunken px-2.5 py-2 text-body-sm leading-relaxed whitespace-pre-wrap text-text-3">
+      <div className="max-h-56 overflow-y-auto rounded-md border border-border bg-field px-2.5 py-2 text-body-sm leading-relaxed whitespace-pre-wrap text-subtle-foreground">
         {message.content}
       </div>
     </CompactionDivider>
@@ -998,10 +1003,10 @@ function PlanApprovalCard({ req }: { req: ActiveConfirm }) {
     <div className="rounded-xl border border-status-info/40 bg-status-info/8 p-3 animate-in fade-in slide-in-from-bottom-1 duration-(--duration-fast) ease-glass">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <Lightbulb className="size-4 shrink-0 text-status-info" />
-        <span className="font-heading text-body-sm font-semibold text-text-1">计划审批</span>
-        <span className="text-label text-text-3">{req.title}</span>
+        <span className="font-heading text-body-sm font-semibold text-foreground">计划审批</span>
+        <span className="text-label text-subtle-foreground">{req.title}</span>
       </div>
-      <pre className="mt-2 overflow-x-auto rounded-md border border-border bg-surface-sunken px-2.5 py-2 font-mono text-caption leading-relaxed whitespace-pre-wrap text-text-2">
+      <pre className="mt-2 overflow-x-auto rounded-md border border-border bg-field px-2.5 py-2 font-mono text-caption leading-relaxed whitespace-pre-wrap text-muted-foreground">
         {req.detail}
       </pre>
       <div className="mt-2 flex items-center gap-1.5">
@@ -1021,18 +1026,18 @@ function PlanApprovalCard({ req }: { req: ActiveConfirm }) {
 /** 变更前确认卡片（confirm / auto 高风险）：写文件 / 执行命令前的审批入口 */
 function ChangeConfirmCard({ req }: { req: ActiveConfirm }) {
   return (
-    <div className="rounded-xl border border-status-warning/45 bg-status-warning/8 p-3 animate-in fade-in slide-in-from-bottom-1 duration-(--duration-fast) ease-glass">
+    <div className="rounded-xl border border-status-warning/40 bg-status-warning/8 p-3 animate-in fade-in slide-in-from-bottom-1 duration-(--duration-fast) ease-glass">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <ShieldAlert className="size-4 shrink-0 text-status-warning" />
-        <span className="font-heading text-body-sm font-semibold text-text-1">变更前确认</span>
+        <span className="font-heading text-body-sm font-semibold text-foreground">变更前确认</span>
         {req.risk === "high" ? (
           <span className="rounded-md border border-status-warning/50 bg-status-warning/12 px-1.5 py-0.5 text-caption font-medium text-status-warning">
             高风险
           </span>
         ) : null}
-        <span className="text-label text-text-3">{req.title}</span>
+        <span className="text-label text-subtle-foreground">{req.title}</span>
       </div>
-      <pre className="mt-2 overflow-x-auto rounded-md border border-border bg-surface-sunken px-2.5 py-2 font-mono text-caption leading-relaxed whitespace-pre-wrap text-text-2">
+      <pre className="mt-2 overflow-x-auto rounded-md border border-border bg-field px-2.5 py-2 font-mono text-caption leading-relaxed whitespace-pre-wrap text-muted-foreground">
         {req.detail}
       </pre>
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -1054,7 +1059,7 @@ function ChangeConfirmCard({ req }: { req: ActiveConfirm }) {
         </Button>
       </div>
       {req.rule ? (
-        <p className="mt-1.5 text-caption leading-relaxed text-text-3">
+        <p className="mt-1.5 text-caption leading-relaxed text-subtle-foreground">
           将记住：{req.rule.label}。仅对本项目后续匹配的请求生效；危险命令仍会逐次询问。
         </p>
       ) : null}
@@ -1064,120 +1069,205 @@ function ChangeConfirmCard({ req }: { req: ActiveConfirm }) {
 
 /** 结构化问答卡片（ask_user_question）：1-4 题，每题 2-4 选项（单选/多选），
  *  每题自动附「其他」自由输入（对标 ZCode：自由输入由客户端提供，模型不得手写）；
- *  允许部分跳过，全部未答时提交键禁用、用「全部跳过」显式落定 */
+ *  一题一步展示：单选选中即前进（最后一题只选中，必须显式点「提交」），多选显式
+ *  继续；单题也必须显式提交。答案按题累积，最后一次性回传。允许部分跳过，
+ *  全部未答时提交键禁用、用「全部跳过」显式落定。 */
 function QuestionConfirmCard({ req }: { req: ActiveConfirm }) {
   const questions = req.questions ?? []
   const [picked, setPicked] = React.useState<Record<number, string[]>>({})
   const [other, setOther] = React.useState<Record<number, string>>({})
+  const [step, setStep] = React.useState(0)
 
-  const toggle = (index: number, label: string, multi: boolean) => {
-    setPicked((current) => {
-      const list = current[index] ?? []
-      if (multi) {
-        return {
-          ...current,
-          [index]: list.includes(label) ? list.filter((item) => item !== label) : [...list, label],
-        }
-      }
-      return { ...current, [index]: list.includes(label) ? [] : [label] }
-    })
+  // 题目数量由后端校验归一化（1-4），这里只做空载荷兜底
+  if (questions.length === 0) {
+    return null
   }
-  const otherText = (index: number) => (other[index] ?? "").trim()
-  const answeredCount = questions.filter(
-    (_, index) => (picked[index]?.length ?? 0) > 0 || otherText(index) !== ""
-  ).length
 
-  const submit = () => {
+  const lastStep = questions.length - 1
+  const currentStep = Math.min(step, lastStep)
+  const question = questions[currentStep]
+
+  const otherText = (index: number) => (other[index] ?? "").trim()
+  const answered = (index: number) =>
+    (picked[index]?.length ?? 0) > 0 || otherText(index) !== ""
+  const answeredCount = questions.filter((_, index) => answered(index)).length
+
+  /** 用当前草稿组装答案并回传（题目原文 → 选中项 + 自由输入；未答题不出现在答案里） */
+  const submitWith = (
+    pickedNow: Record<number, string[]>,
+    otherNow: Record<number, string>
+  ) => {
     const answers: ConfirmAnswers = {}
-    questions.forEach((question, index) => {
-      const values = [...(picked[index] ?? [])]
-      const free = otherText(index)
+    questions.forEach((item, index) => {
+      const values = [...(pickedNow[index] ?? [])]
+      const free = (otherNow[index] ?? "").trim()
       if (free) {
         values.push(free)
       }
       if (values.length > 0) {
-        answers[question.question] = values
+        answers[item.question] = values
       }
     })
     req.onAnswer(answers)
   }
 
+  /** 换到下一题；末题不在这里提交——最后一题（含单题）必须显式点「提交」 */
+  const advance = () => {
+    if (currentStep < lastStep) {
+      setStep(currentStep + 1)
+    }
+  }
+
+  const choose = (label: string) => {
+    const list = picked[currentStep] ?? []
+    if (question.multiSelect) {
+      // 多选：只 toggle，不前进；用户点「继续 / 提交」
+      setPicked({
+        ...picked,
+        [currentStep]: list.includes(label)
+          ? list.filter((item) => item !== label)
+          : [...list, label],
+      })
+      return
+    }
+    // 单选：选中即替换（不再点选取消）；非末题自动前进，末题只选中
+    setPicked({ ...picked, [currentStep]: [label] })
+    advance()
+  }
+
+  const selected = picked[currentStep] ?? []
+
   return (
     <div className="rounded-xl border border-status-info/40 bg-status-info/8 p-3 animate-in fade-in slide-in-from-bottom-1 duration-(--duration-fast) ease-glass">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <FileQuestion className="size-4 shrink-0 text-status-info" />
-        <span className="font-heading text-body-sm font-semibold text-text-1">请确认</span>
-        <span className="text-label text-text-3">
-          {answeredCount}/{questions.length} 题已作答，未答题将按跳过处理
+        <span className="font-heading text-body-sm font-semibold text-foreground">请确认</span>
+        {questions.length > 1 ? (
+          <span className="rounded-md border border-input bg-field px-1.5 py-0.5 text-caption font-medium text-muted-foreground">
+            第 {currentStep + 1}/{questions.length} 题
+          </span>
+        ) : null}
+        <span className="ml-auto flex items-center gap-1" aria-hidden="true">
+          {questions.map((item, index) => (
+            <span
+              key={item.question}
+              className={cn(
+                "size-1.5 rounded-full transition-colors",
+                index === currentStep
+                  ? "bg-brand"
+                  : answered(index)
+                    ? "bg-muted-foreground"
+                    : "bg-accent-strong-hover"
+              )}
+            />
+          ))}
+        </span>
+        <span className="text-label text-subtle-foreground">
+          已答 {answeredCount}/{questions.length} 题
         </span>
       </div>
-      <div className="mt-2 flex max-h-[52dvh] flex-col gap-3 overflow-y-auto pr-1">
-        {questions.map((question, index) => {
-          const selected = picked[index] ?? []
-          return (
-            <div key={index} className="flex flex-col gap-1.5">
-              <div className="flex flex-wrap items-center gap-x-2">
-                <span className="rounded-md border border-border-strong bg-surface-sunken px-1.5 py-0.5 text-caption font-medium text-text-2">
-                  {question.header}
+
+      <div className="mt-2 flex max-h-[52dvh] flex-col gap-1.5 overflow-y-auto pr-1">
+        <div className="flex flex-wrap items-center gap-x-2">
+          <span className="rounded-md border border-input bg-field px-1.5 py-0.5 text-caption font-medium text-muted-foreground">
+            {question.header}
+          </span>
+          <span className="text-body-sm font-medium text-foreground">{question.question}</span>
+          {question.multiSelect ? (
+            <span className="text-caption text-subtle-foreground">可多选</span>
+          ) : null}
+        </div>
+        <div className="flex flex-col gap-1">
+          {question.options.map((option) => {
+            const active = selected.includes(option.label)
+            return (
+              <Button
+                key={option.label}
+                variant="bare"
+                onClick={() => choose(option.label)}
+                aria-pressed={active}
+                className={cn(
+                  "flex items-start gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
+                  active
+                    ? "border-brand/60 bg-accent-strong"
+                    : "border-border bg-field hover:bg-accent"
+                )}
+              >
+                <span
+                  className={cn(
+                    "mt-0.5 flex size-3.5 shrink-0 items-center justify-center rounded-full border",
+                    active ? "border-brand bg-primary text-primary-foreground" : "border-input"
+                  )}
+                >
+                  {active ? <Check className="size-2.5" /> : null}
                 </span>
-                <span className="text-body-sm font-medium text-text-1">{question.question}</span>
-                {question.multiSelect ? (
-                  <span className="text-caption text-text-3">可多选</span>
-                ) : null}
-              </div>
-              <div className="flex flex-col gap-1">
-                {question.options.map((option) => {
-                  const active = selected.includes(option.label)
-                  return (
-                    <button
-                      key={option.label}
-                      type="button"
-                      onClick={() => toggle(index, option.label, Boolean(question.multiSelect))}
-                      aria-pressed={active}
-                      className={cn(
-                        "flex cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors duration-(--duration-instant) ease-glass",
-                        active
-                          ? "border-accent/60 bg-surface-selected"
-                          : "border-border bg-surface-sunken hover:bg-surface-hover"
-                      )}
-                    >
-                      <span
-                        className={cn(
-                          "mt-0.5 flex size-3.5 shrink-0 items-center justify-center rounded-full border",
-                          active ? "border-accent bg-accent-fill text-[var(--on-accent)]" : "border-border-strong"
-                        )}
-                      >
-                        {active ? <Check className="size-2.5" /> : null}
-                      </span>
-                      <span className="flex flex-col">
-                        <span className="text-body-sm font-medium text-text-1">{option.label}</span>
-                        {option.description ? (
-                          <span className="text-label leading-relaxed text-text-3">{option.description}</span>
-                        ) : null}
-                      </span>
-                    </button>
-                  )
-                })}
-                <input
-                  value={other[index] ?? ""}
-                  onChange={(event) => setOther((current) => ({ ...current, [index]: event.target.value }))}
-                  placeholder="其他：补充说明（可选）"
-                  className="field-surface h-8 rounded-lg px-2.5 text-body-sm text-text-1 outline-none placeholder:text-text-3"
-                />
-              </div>
-            </div>
-          )
-        })}
+                <span className="flex flex-col">
+                  <span className="text-body-sm font-medium text-foreground">{option.label}</span>
+                  {option.description ? (
+                    <span className="text-label leading-relaxed text-subtle-foreground">{option.description}</span>
+                  ) : null}
+                </span>
+              </Button>
+            )
+          })}
+          <Input
+            value={other[currentStep] ?? ""}
+            onChange={(event) =>
+              setOther((current) => ({ ...current, [currentStep]: event.target.value }))
+            }
+            onKeyDown={(event) => {
+              // 回车 = 继续 / 提交（中文输入法组字中的回车不触发）
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                if (currentStep < lastStep) {
+                  advance()
+                } else if (answeredCount > 0) {
+                  submitWith(picked, other)
+                }
+              }
+            }}
+            placeholder="其他：补充说明（可选）"
+            aria-label="其他补充说明"
+            className="h-8 px-2.5"
+          />
+        </div>
       </div>
-      <div className="mt-2 flex items-center gap-1.5">
-        <Button variant="default" size="xs" onClick={submit} disabled={answeredCount === 0}>
-          <Check className="size-3" />
-          提交回答
-        </Button>
+
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        {currentStep > 0 ? (
+          <Button variant="ghost" size="xs" onClick={() => setStep(currentStep - 1)}>
+            <ChevronLeft className="size-3" />
+            上一步
+          </Button>
+        ) : null}
+        {currentStep < lastStep ? (
+          <Button
+            variant="secondary"
+            size="xs"
+            onClick={() => advance()}
+          >
+            继续
+            <ChevronRight className="size-3" />
+          </Button>
+        ) : (
+          <Button
+            variant="default"
+            size="xs"
+            onClick={() => submitWith(picked, other)}
+            disabled={answeredCount === 0}
+          >
+            <Check className="size-3" />
+            提交
+          </Button>
+        )}
         <Button variant="ghost" size="xs" onClick={req.onSkip}>
           全部跳过
         </Button>
-        <span className="ml-1 text-caption text-text-3">助手会按你的选择继续；跳过不等于拒绝</span>
+        <span className="ml-1 text-caption text-subtle-foreground">
+          {currentStep < lastStep
+            ? "单选题点击即进入下一题；未答题按跳过处理"
+            : "确认后助手会按你的选择继续；跳过不等于拒绝"}
+        </span>
       </div>
     </div>
   )
@@ -1198,8 +1288,8 @@ function ConfirmCard({ req }: { req: ActiveConfirm }) {
   }
   return (
     <div className="flex flex-col gap-1">
-      <div className="flex items-center gap-1.5 text-caption text-text-3">
-        <Bot className="size-3.5 text-accent" />
+      <div className="flex items-center gap-1.5 text-caption text-subtle-foreground">
+        <Bot className="size-3.5 text-brand" />
         <span>
           子代理「{req.origin.description}」（{req.origin.agentType}）请求确认——允许 / 拒绝作用于它的这次操作
         </span>
@@ -1514,11 +1604,11 @@ const FILE_KIND_META: Record<FileViewerKind, { Icon: LucideIcon; color: string }
   svg: { Icon: Image, color: "text-status-success" },
   table: { Icon: FileSpreadsheet, color: "text-status-success" },
   richtext: { Icon: FileText, color: "text-doc-md" },
-  slides: { Icon: Presentation, color: "text-[#e8734a]" },
-  pdf: { Icon: FileText, color: "text-[#b3382a]" },
-  image: { Icon: Image, color: "text-[#6f55a8]" },
-  code: { Icon: FileCode2, color: "text-[#b07df6]" },
-  placeholder: { Icon: FileQuestion, color: "text-text-3" },
+  slides: { Icon: Presentation, color: "text-doc-slides" },
+  pdf: { Icon: FileText, color: "text-file-pdf" },
+  image: { Icon: Image, color: "text-file-image" },
+  code: { Icon: FileCode2, color: "text-doc-code" },
+  placeholder: { Icon: FileQuestion, color: "text-subtle-foreground" },
 }
 
 /** 产出页签：按对话轮次分组的文件卡片（分组名 = 该轮用户输入，一行截断），点击经右侧抽屉预览 */
@@ -1548,11 +1638,11 @@ function ArtifactsView({
       <div className={`mx-auto flex ${CONVERSATION_COLUMN_CLASS} flex-col gap-4`}>
         {rounds.length === 0 ? (
           <div className="flex flex-col items-center gap-2 py-20 text-center">
-            <span className="grid size-10 place-items-center rounded-xl border border-border bg-surface-2 text-text-3">
+            <span className="grid size-10 place-items-center rounded-xl border border-border bg-card text-subtle-foreground">
               <Package className="size-5" />
             </span>
-            <p className="font-heading text-body font-semibold text-text-2">还没有产出文件</p>
-            <p className="text-label text-text-3">
+            <p className="font-heading text-body font-semibold text-muted-foreground">还没有产出文件</p>
+            <p className="text-label text-subtle-foreground">
               回复中的代码块会以文件卡片挂载在这里，点击可在侧边栏预览
             </p>
           </div>
@@ -1561,46 +1651,46 @@ function ArtifactsView({
             const expanded = isRoundOpen(round, index)
             return (
               <div key={round.key} className="flex flex-col gap-2">
-                <button
-                  type="button"
+                <Button
+                  variant="bare"
                   onClick={() => toggleRound(round.key)}
                   aria-expanded={expanded}
                   aria-label={expanded ? "收起该轮产出" : "展开该轮产出"}
-                  className="group/round flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
+                  className="group/round flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <ChevronDown
                     className={cn(
-                      "size-3.5 shrink-0 text-text-3 transition-transform duration-(--duration-shift) ease-spring",
+                      "size-3.5 shrink-0 text-subtle-foreground transition-transform duration-(--duration-shift) ease-spring",
                       !expanded && "-rotate-90"
                     )}
                   />
                   <span
-                    className="min-w-0 flex-1 truncate font-heading text-body-sm font-medium text-text-2"
+                    className="min-w-0 flex-1 truncate font-heading text-body-sm font-medium text-muted-foreground"
                     title={round.title}
                   >
                     {round.title}
                   </span>
-                  <span className="shrink-0 text-label text-text-3 tabular-nums">
+                  <span className="shrink-0 text-label text-subtle-foreground tabular-nums">
                     {round.artifacts.length} 个文件 · {formatMessageTime(round.createdAt)}
                   </span>
-                </button>
+                </Button>
                 {expanded ? (
                   <div className="grid grid-cols-1 gap-2.5 *:min-w-0 sm:grid-cols-2">
                     {round.artifacts.map((artifact) => {
                       const kind = detectFileViewer(artifact.name, artifact.language)
                       const { Icon, color } = FILE_KIND_META[kind]
                       return (
-                <button
+                <Button
                   key={artifact.id}
-                  type="button"
+                  variant="bare"
                   aria-label={`预览文件 ${artifact.name}`}
                   onClick={() => onPreviewFile(artifact)}
-                  className="lite group flex cursor-pointer flex-col gap-2 rounded-xl p-3 text-left outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
+                  className="lite group flex flex-col items-stretch gap-2 rounded-xl p-3 text-left transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <span className="flex items-center gap-2">
                     <Icon className={cn("size-4 shrink-0", color)} />
                     <span
-                      className="min-w-0 flex-1 truncate text-body-sm font-semibold text-text-1"
+                      className="min-w-0 flex-1 truncate text-body-sm font-semibold text-foreground"
                       title={artifact.name}
                     >
                       {artifact.name}
@@ -1620,7 +1710,7 @@ function ArtifactsView({
                         }
                       }}
                       className={cn(
-                        "grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-selected hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring",
+                        "grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle-foreground outline-hidden transition-colors duration-(--duration-instant) ease-glass hover:bg-accent-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
                         copiedId === artifact.id && "text-status-success"
                       )}
                     >
@@ -1631,21 +1721,21 @@ function ArtifactsView({
                       )}
                     </span>
                   </span>
-                  <span className="flex items-center gap-1.5 text-caption text-text-3">
-                    <span className="rounded-md border border-border px-1.5 py-0.5 font-medium text-text-2">
+                  <span className="flex items-center gap-1.5 text-caption text-subtle-foreground">
+                    <span className="rounded-md border border-border px-1.5 py-0.5 font-medium text-muted-foreground">
                       {FILE_KIND_LABEL[kind]}
                     </span>
-                    <span className="rounded-md border border-border px-1.5 py-0.5 font-medium text-text-2">
+                    <span className="rounded-md border border-border px-1.5 py-0.5 font-medium text-muted-foreground">
                       {artifact.language}
                     </span>
                     <span className="tabular-nums">{artifact.lines} 行</span>
                     <span className="min-w-0 flex-1" />
-                    <span className="flex items-center gap-0.5 font-medium text-text-2 opacity-0 transition-opacity duration-(--duration-instant) ease-glass group-hover:opacity-100">
+                    <span className="flex items-center gap-0.5 font-medium text-muted-foreground opacity-0 transition-opacity duration-(--duration-instant) ease-glass group-hover:opacity-100">
                       预览
                       <PanelRight className="size-3" />
                     </span>
                   </span>
-                </button>
+                </Button>
                       )
                     })}
                   </div>
@@ -1947,6 +2037,8 @@ export function ChatView({
   const [showScrollToBottom, setShowScrollToBottom] = React.useState(false)
   /** 离开会话页签前的消息流滚动位置（切回时恢复） */
   const scrollTopRef = React.useRef(0)
+  /** 上一次 scroll 事件的内容高度：区分「用户上滚」与「内容在上方增长导致的锚定位移」 */
+  const scrollHeightRef = React.useRef(0)
   /**
    * 发起新一轮时强制回到吸底态：解除「用户已上滚」标记 + 置吸底 + 立即贴底。
    * 上滚翻历史后再发消息，视图若停在旧位置会看不到本轮问答；即时滚动先定位
@@ -2234,7 +2326,7 @@ export function ChatView({
   }, [rewindTarget, rounds, session])
   React.useEffect(() => {
     const el = scrollRef.current
-    if (el && !userScrolledRef.current) {
+    if (el && stickToBottomRef.current && !userScrolledRef.current) {
       el.scrollTop = el.scrollHeight
     }
   }, [messages.length, tailContent, liveActivity])
@@ -2249,7 +2341,7 @@ export function ChatView({
       return undefined
     }
     const observer = new ResizeObserver(() => {
-      if (!userScrolledRef.current) {
+      if (stickToBottomRef.current && !userScrolledRef.current) {
         scroller.scrollTop = scroller.scrollHeight
       }
     })
@@ -2621,32 +2713,8 @@ export function ChatView({
       // 工具步骤创建即收口当前思考条目（模型步结束、进入工具执行）；
       // 后续 reasoning 再由 ensureAnswerStep 开新条目
       if (type === "step.created") {
-        const created = data as {
-          kind?: string
-          payload?: {
-            trigger?: string
-            tokensBefore?: number
-            tokensAfter?: number
-            cleared?: number
-          }
-        }
+        const created = data as { kind?: string }
         const kind = created.kind
-        if (kind === "compact") {
-          // 轮内压缩（A-04 microcompact / reactive）：用户无预期，即时 toast 提示
-          // （过程流内按压缩实际发生的步骤位置渲染分割线；此处只做即时反馈）
-          const payload = created.payload ?? {}
-          const title =
-            payload.trigger === "reactive" ? "上下文已自动压缩（超窗恢复）" : "上下文已自动压缩"
-          const detail = [
-            ...(payload.tokensBefore !== undefined && payload.tokensAfter !== undefined
-              ? [
-                  `${formatTokensCompact(payload.tokensBefore)} → ${formatTokensCompact(payload.tokensAfter)} tok`,
-                ]
-              : []),
-            ...(payload.cleared ? [`清理 ${payload.cleared} 条工具结果`] : []),
-          ].join(" · ")
-          toast("info", title, detail || undefined)
-        }
         if (kind && kind !== "thinking") {
           toolsRan = true
           closeAnswerStep("done")
@@ -2899,7 +2967,6 @@ export function ChatView({
         if (sessionId === selectedSessionIdRef.current) {
           setComposer({ plan: true })
         }
-        toast("info", "已进入计划模式", "本轮转为只读探索，模型将提交实施计划征求批准")
       }
 
       // —— 计划模式：计划被用户拒绝，本轮结束 ——
@@ -3230,27 +3297,12 @@ export function ChatView({
           summary: plan.summary,
           removedIds: plan.removedIds,
         })
-        // toast 带会话标题：压缩可能在用户切走后迟到完成（全局 toast 需要归属）
-        const ownerTitle = target
-          ? getSession(targetSessionId)?.title
-          : session?.title
-        const owner = ownerTitle ? `「${ownerTitle}」· ` : ""
-        const detail = `${owner}压缩 ${plan.rounds} 轮 · ${formatTokensCompact(plan.tokensBefore)} → ${formatTokensCompact(plan.tokensAfter)} tokens`
         if (trigger === "manual") {
-          toast("success", "上下文已压缩", detail)
           // 手动压缩 = 用户接管：重置该会话的快速回填熔断（对标 ZCode 手动不经过 breaker）
           rapidRefillsRef.current.delete(targetSessionId)
           refillToastShownRef.current.delete(targetSessionId)
-        } else {
-          const thresholdPercent = Math.round(
-            compactThresholdRatio(contextWindow, effectiveMaxOutput(targetModel)) * 100
-          )
-          toast(
-            "info",
-            plan.summary.compaction?.source === "model" ? "已自动压缩上下文" : "已自动压缩上下文（模型摘要不可用，已用回退摘要）",
-            `${detail}（阈值 ${thresholdPercent}%）`
-          )
         }
+        // 压缩结果由消息流内的分割线呈现，不再弹成功/自动压缩 toast
         // 压缩后仍逼近窗口：保留内容以大附件 / 长回复为主，已无法再压——明确告知用户
         // （否则「压缩了为什么还是 100%」无从解释；阈值口径与触发判定同源）
         const threshold = compactThresholdRatio(contextWindow, effectiveMaxOutput(targetModel))
@@ -3272,7 +3324,6 @@ export function ChatView({
       messages,
       model,
       provider,
-      session?.title,
       sessionId,
       toast,
     ]
@@ -3408,9 +3459,18 @@ export function ChatView({
   const handleScroll = () => {
     const el = scrollRef.current
     if (el) {
-      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-      if (nearBottom) {
-        // 滚回底部附近：恢复自动跟随
+      const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+      // 上滚识别：拖动原生滚动条 / 键盘 PageUp / ↑ / Home 不经过 onWheel，
+      // 只看输入事件会漏掉它们；这里比较 scrollTop 的减小量。内容在上方增长时
+      // 浏览器 scroll anchoring 也会让 scrollTop 变小，用内容高度同增排除这种位移。
+      const heightDelta = el.scrollHeight - scrollHeightRef.current
+      if (el.scrollTop < scrollTopRef.current - 4 && heightDelta <= 0) {
+        userScrolledRef.current = true
+        stickToBottomRef.current = false
+      }
+      if (distance <= 4) {
+        // 只有真正贴底才恢复自动跟随。若在距底 80px 内就恢复，上滚几像素后
+        // 下一个流式 token 又会把视图拉回底部，旧内容几乎滑不上去。
         userScrolledRef.current = false
         stickToBottomRef.current = true
       } else if (userScrolledRef.current) {
@@ -3420,11 +3480,12 @@ export function ChatView({
       // userScrolled=false 且不在底部：内容增长（含 scroll anchoring）触发的
       // scroll 事件，不改变吸底状态 —— 生成过程不会被误打断
       scrollTopRef.current = el.scrollTop
-      setShowScrollToBottom(el.scrollHeight - el.scrollTop - el.clientHeight >= 80)
+      scrollHeightRef.current = el.scrollHeight
+      setShowScrollToBottom(distance >= 80)
       // 轮次导航高亮：贴底即末轮；否则取顶部越过视口上沿 96px 的最后一轮
       if (rounds.length > 1) {
         let current: string | null = rounds[0]?.key ?? null
-        if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) {
+        if (distance < 80) {
           current = rounds[rounds.length - 1]?.key ?? current
         } else {
           const top = el.getBoundingClientRect().top
@@ -3842,7 +3903,7 @@ export function ChatView({
   if (!session) {
     return (
       <main className="flex min-w-0 flex-1 items-center justify-center">
-        <p className="text-body-sm text-text-3">该任务已被删除</p>
+        <p className="text-body-sm text-subtle-foreground">该任务已被删除</p>
       </main>
     )
   }
@@ -3878,14 +3939,12 @@ export function ChatView({
         if (!accepted) {
           // 轮次恰好收尾 / 已取消：原地降级为排队（对标 ZCode guide 降级）
           setQueuedInputMode(sessionId, item.id, "queue")
-          toast("info", "追加强调改为排队", "当前轮次已接近结束，将在本轮结束后作为新一轮发送")
           return
         }
         toast("success", "已追加强调", "内容将在下一个模型步之前插入本轮")
         return
       }
       enqueueInput(sessionId, item)
-      toast("info", "已加入队列", "本轮结束后自动发送")
       return
     }
     if (atParallelLimit) {
@@ -4097,23 +4156,29 @@ export function ChatView({
     removeQueuedInput(sessionId, id)
   }
 
-  /** 用户主动滚动（滚轮上滚 / 触摸 / 滚动条拖动）：离开底部后停止自动跟随 */
+  /** 用户主动滚动（滚轮上滚 / 触摸 / 滚动条拖动）：立即离开吸底，不等 scroll 事件，
+   *  避免下一个流式 token 抢先贴底。滚动条拖动 / 键盘上滚由 handleScroll 的
+   *  scrollTop 减小量兜住。 */
   const handleUserScroll = (
     event: React.WheelEvent<HTMLDivElement> | React.TouchEvent<HTMLDivElement> | React.PointerEvent<HTMLDivElement>
   ) => {
     if ("deltaY" in event) {
       if (event.deltaY < 0) {
         userScrolledRef.current = true
+        stickToBottomRef.current = false
       }
     } else if ("touches" in event) {
       userScrolledRef.current = true
+      stickToBottomRef.current = false
     } else if (event.type === "pointerdown") {
       userScrolledRef.current = true
+      stickToBottomRef.current = false
     }
   }
 
   /** 回到底部：恢复吸底并平滑滚动（滚动到位后 handleScroll 自动隐藏按钮） */
   const scrollToBottom = () => {
+    userScrolledRef.current = false
     stickToBottomRef.current = true
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" })
   }
@@ -4153,7 +4218,6 @@ export function ChatView({
       sessionId,
       round.messages.map((message) => message.id)
     )
-    toast("info", "已删除该轮对话", `共删除 ${round.messages.length} 条消息`)
   }
 
   /** 回退完成后：截断内存消息、清队列 / 过程流 / 待审批，并清理被删消息的附件 */
@@ -4170,6 +4234,8 @@ export function ChatView({
     clearSessionConfirm(sessionId)
     exitManage()
     setRewindTargetKey(null)
+    // 回退后消息已截断：恢复吸底并清掉上滚标记（否则新内容不会跟随）
+    userScrolledRef.current = false
     stickToBottomRef.current = true
     if (attachIds.length > 0) {
       // 消息行已在 session_rewind 事务内删除，附件引用计数此时才安全
@@ -4177,14 +4243,17 @@ export function ChatView({
         console.error("[sanctum] 回退后清理附件失败", error)
       })
     }
-    const parts = [`已移除 ${outcome.removedMessages} 条消息`]
-    if (outcome.restored.length > 0) {
-      parts.push(`恢复 ${outcome.restored.length} 个文件`)
+    // 消息截断/回填本身可见；只有文件恢复/删除的结果在界面外，保留这一条提示
+    if (outcome.restored.length > 0 || outcome.deleted.length > 0) {
+      const parts = [`已移除 ${outcome.removedMessages} 条消息`]
+      if (outcome.restored.length > 0) {
+        parts.push(`恢复 ${outcome.restored.length} 个文件`)
+      }
+      if (outcome.deleted.length > 0) {
+        parts.push(`删除 ${outcome.deleted.length} 个文件`)
+      }
+      toast("info", "已回退会话", parts.join("，"))
     }
-    if (outcome.deleted.length > 0) {
-      parts.push(`删除 ${outcome.deleted.length} 个文件`)
-    }
-    toast("success", "已回退会话", parts.join("，"))
   }
 
   /** B-18：打开最后一轮编辑确认（仅最新真实 user 消息；管理模式下入口不渲染） */
@@ -4204,7 +4273,7 @@ export function ChatView({
   }
 
   /** 编辑截断成功后（B-18）：截断内存历史、清理过程流 / 审批 / 队列，回填最后一轮提问 */
-  const handleEditApplied = (outcome: RewindOutcome) => {
+  const handleEditApplied = () => {
     if (!editPlan) {
       return
     }
@@ -4227,11 +4296,6 @@ export function ChatView({
     composerRef.current?.setDraft(
       plan.target.content,
       attachmentMetasFromRefs(plan.target.contextRefs)
-    )
-    toast(
-      "success",
-      "已进入编辑",
-      `已移除本轮回答共 ${outcome.removedMessages} 条消息，可修改后重新发送`
     )
   }
 
@@ -4260,11 +4324,6 @@ export function ChatView({
         messages: prefix,
         title: session.title,
       })
-      toast(
-        "success",
-        "已创建分支会话",
-        "原会话保持不变；分叉前的历史不携带文件检查点，项目工作区仍共享。"
-      )
     } catch (error) {
       toast(
         "danger",
@@ -4566,7 +4625,6 @@ export function ChatView({
       .filter((round) => selectedRounds.has(round.key))
       .flatMap((round) => round.messages.map((message) => message.id))
     deleteMessages(sessionId, ids)
-    toast("success", "已删除所选对话", `共删除 ${selectedRounds.size} 轮 / ${ids.length} 条消息`)
     exitManage()
   }
 
@@ -4652,18 +4710,12 @@ export function ChatView({
         }}
         className="flex items-start gap-2.5"
       >
-        <button
-          type="button"
+        <Checkbox
           aria-label={`选择轮次 ${round.key}`}
-          aria-pressed={selected}
-          onClick={() => toggleRound(round.key)}
-          className={cn(
-            "mt-1 grid size-4 shrink-0 place-items-center rounded-sm border transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            selected ? "border-transparent bg-text-1 text-background" : "border-border-strong"
-          )}
-        >
-          {selected ? <Check className="size-3" /> : null}
-        </button>
+          checked={selected}
+          onCheckedChange={() => toggleRound(round.key)}
+          className="mt-1 shrink-0 cursor-pointer"
+        />
         {block}
       </div>
     )
@@ -4684,35 +4736,35 @@ export function ChatView({
         )}
       >
         {/* 头部：视图页签（会话/轨迹/产出）+ 标题信息 + 批量管理 / 侧边栏开关 */}
-        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-surface-1 px-3">
+        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-sidebar px-3">
           <nav aria-label="会话视图页签" className="flex h-full shrink-0 items-center gap-0.5">
             {VIEW_TABS.map((tab) => {
               const active = activeView === tab.id
               return (
-                <button
+                <Button
                   key={tab.id}
-                  type="button"
+                  variant="bare"
                   aria-pressed={active}
                   onClick={() => handleViewChange(tab.id)}
                   className={cn(
-                    "relative flex h-full cursor-pointer items-center gap-1.5 px-2.5 text-body-sm font-medium transition-colors duration-(--duration-instant) ease-glass outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                    "relative flex h-full items-center gap-1.5 px-2.5 text-body-sm font-medium transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                     active
-                      ? "text-text-1 after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-t-full after:bg-accent"
-                      : "text-text-3 hover:bg-surface-hover hover:text-text-1"
+                      ? "text-foreground after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-t-full after:bg-brand"
+                      : "text-subtle-foreground hover:bg-accent hover:text-foreground"
                   )}
                 >
                   <tab.icon className="size-4" />
                   {tab.label}
-                </button>
+                </Button>
               )
             })}
           </nav>
           <span
-            className="mx-0.5 h-4 w-px shrink-0 bg-border-strong"
+            className="mx-0.5 h-4 w-px shrink-0 bg-input"
             aria-hidden="true"
           />
           <h2
-            className="min-w-0 flex-1 truncate font-heading text-body font-semibold text-text-1"
+            className="min-w-0 flex-1 truncate font-heading text-body font-semibold text-foreground"
             title="双击重命名"
             onDoubleClick={() => setRenameOpen(true)}
           >
@@ -4724,17 +4776,17 @@ export function ChatView({
             aria-label="重命名任务"
             title="重命名任务"
             onClick={() => setRenameOpen(true)}
-            className="shrink-0 text-text-3"
+            className="shrink-0 text-subtle-foreground"
           >
             <Pencil className="size-3.5" />
           </Button>
           {project ? (
-            <span className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-border bg-surface-tint px-2 py-0.5 text-label font-medium text-text-2">
+            <span className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-border bg-muted px-2 py-0.5 text-label font-medium text-muted-foreground">
               <Folder className="size-3 shrink-0" />
               <span className="max-w-[8rem] truncate">{project.name}</span>
             </span>
           ) : null}
-          <span className="shrink-0 whitespace-nowrap rounded-md border border-border bg-surface-tint px-2 py-0.5 text-label font-medium text-text-2">
+          <span className="shrink-0 whitespace-nowrap rounded-md border border-border bg-muted px-2 py-0.5 text-label font-medium text-muted-foreground">
             {rounds.length} 轮对话
           </span>
           <Button
@@ -4744,8 +4796,8 @@ export function ChatView({
             aria-pressed={manageMode}
             onClick={() => (manageMode ? exitManage() : setManageMode(true))}
             className={cn(
-              "text-text-2",
-              manageMode && "bg-surface-selected text-text-1"
+              "text-muted-foreground",
+              manageMode && "bg-accent-strong text-foreground"
             )}
           >
             <ListChecks className="size-4" />
@@ -4757,8 +4809,8 @@ export function ChatView({
             aria-pressed={drawerOpen}
             onClick={toggleDrawer}
             className={cn(
-              "text-text-2",
-              drawerOpen && "bg-surface-selected text-text-1"
+              "text-muted-foreground",
+              drawerOpen && "bg-accent-strong text-foreground"
             )}
           >
             {drawerOpen ? (
@@ -4797,13 +4849,13 @@ export function ChatView({
                 >
                   {messages.length === 0 ? (
                     <div className="flex flex-col items-center gap-2 py-20 text-center">
-                      <span className="grid size-10 place-items-center rounded-xl border border-border bg-surface-2 text-text-3">
+                      <span className="grid size-10 place-items-center rounded-xl border border-border bg-card text-subtle-foreground">
                         <MessagesSquare className="size-5" />
                       </span>
-                      <p className="font-heading text-body font-semibold text-text-2">
+                      <p className="font-heading text-body font-semibold text-muted-foreground">
                         还没有消息
                       </p>
-                      <p className="text-label text-text-3">
+                      <p className="text-label text-subtle-foreground">
                         在下方输入，开始与方寸阁对话
                       </p>
                     </div>
@@ -4818,15 +4870,16 @@ export function ChatView({
               </div>
               {/* 回到底部：离开底部时悬浮显示，点击平滑回底后隐藏 */}
               {showScrollToBottom ? (
-                <button
-                  type="button"
+                <Button
+                  variant="outline"
+                  size="icon"
                   aria-label="回到底部"
                   title="回到底部"
                   onClick={scrollToBottom}
-                  className="absolute right-6 bottom-4 grid size-9 cursor-pointer place-items-center rounded-full border border-border-strong bg-surface-2 text-text-2 shadow-lg outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                  className="absolute right-6 bottom-4 rounded-full border-input bg-card text-muted-foreground shadow-lg"
                 >
                   <ArrowDown className="size-4" />
-                </button>
+                </Button>
               ) : null}
               {/* B-07 浮动胶囊：底居中汇总运行中 / parked 子代理（点开列表，可打开右侧会话） */}
               <SubagentCapsule
@@ -4839,7 +4892,7 @@ export function ChatView({
             {/* 底部：批量删除操作条 / 输入区 */}
             {manageMode ? (
               <div className="flex h-12 shrink-0 items-center gap-1.5 border-t border-border px-4">
-                <span className="flex-1 text-body-sm font-semibold text-text-1">
+                <span className="flex-1 text-body-sm font-semibold text-foreground">
                   已选 {selectedRounds.size} / {rounds.length} 轮
                 </span>
                 <Button
@@ -4870,10 +4923,10 @@ export function ChatView({
                   </PopoverTrigger>
                   <PopoverContent align="end" className="w-56">
                     <div className="flex flex-col gap-2.5">
-                      <p className="font-heading text-body-sm font-semibold text-text-1">
+                      <p className="font-heading text-body-sm font-semibold text-foreground">
                         删除所选的 {selectedRounds.size} 轮对话？
                       </p>
-                      <p className="text-label leading-relaxed text-text-3">
+                      <p className="text-label leading-relaxed text-subtle-foreground">
                         将移除这些轮次的全部消息，删除后不可恢复。
                       </p>
                       <div className="flex justify-end gap-1.5">
@@ -4995,7 +5048,7 @@ export function ChatView({
               onDoubleClick={resetDrawerWidth}
               className="group/grip absolute inset-y-0 -left-1.5 z-10 flex w-3 cursor-col-resize items-center justify-center"
             >
-              <span className="h-12 w-1 rounded-full bg-[var(--text-3)] opacity-0 transition-opacity duration-200 group-hover/grip:opacity-60" />
+              <span className="h-12 w-1 rounded-full bg-subtle-foreground opacity-0 transition-opacity duration-(--duration-enter) group-hover/grip:opacity-60" />
             </div>
           )}
         </div>

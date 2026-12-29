@@ -29,12 +29,12 @@ export function scrollSettingsToTop() {
 /** 「本机 · 用户」作用域 chip：列表工具栏与二级页共用。 */
 export function ScopeChip({ withLabel = false }: { withLabel?: boolean }) {
   return (
-    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border bg-surface-tint px-2 py-1 text-caption text-text-2">
-      <Monitor className="size-3.5 shrink-0 text-text-3" />
+    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border bg-muted px-2 py-1 text-caption text-muted-foreground">
+      <Monitor className="size-3.5 shrink-0 text-subtle-foreground" />
       {withLabel ? (
         <>
           作用域
-          <span className="font-medium text-text-1">本机 · 用户</span>
+          <span className="font-medium text-foreground">本机 · 用户</span>
         </>
       ) : (
         "本机 · 用户"
@@ -52,7 +52,7 @@ export function DetailFieldLabel({
   required?: boolean
 }) {
   return (
-    <span className="text-body-sm font-medium text-text-2">
+    <span className="text-body-sm font-medium text-muted-foreground">
       {children}
       {required ? <span className="ml-0.5 text-status-danger">*</span> : null}
     </span>
@@ -90,7 +90,7 @@ export function DetailField({
       {children}
       <DetailFieldError>{error}</DetailFieldError>
       {hint ? (
-        <p className="text-caption leading-relaxed text-text-3">{hint}</p>
+        <p className="text-caption leading-relaxed text-subtle-foreground">{hint}</p>
       ) : null}
     </label>
   )
@@ -160,22 +160,22 @@ export function SettingsDetailPage({
         }
       }}
     >
-      <div className="flex flex-wrap items-center gap-1.5 text-caption text-text-3">
-        <button
-          type="button"
+      <div className="flex flex-wrap items-center gap-1.5 text-caption text-subtle-foreground">
+        <Button
+          variant="bare"
           onClick={onBack}
-          className="cursor-pointer rounded outline-none transition-colors hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+          className="rounded transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           {parent}
-        </button>
+        </Button>
         <ChevronRight className="size-3" />
-        <span className="text-text-2">{current}</span>
+        <span className="text-muted-foreground">{current}</span>
       </div>
 
       <div>
-        <h1 className="text-title font-semibold text-text-1">{title}</h1>
+        <h1 className="text-title font-semibold text-foreground">{title}</h1>
         {description ? (
-          <p className="mt-1 text-body-sm leading-relaxed text-text-3">
+          <p className="mt-1 text-body-sm leading-relaxed text-subtle-foreground">
             {description}
           </p>
         ) : null}
@@ -183,7 +183,7 @@ export function SettingsDetailPage({
 
       <div className="lite flex flex-col gap-5 rounded-xl px-5 py-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <span className="min-w-0 truncate text-caption text-text-3">
+          <span className="min-w-0 truncate text-caption text-subtle-foreground">
             {meta}
           </span>
           <ScopeChip withLabel />
@@ -197,7 +197,7 @@ export function SettingsDetailPage({
           </p>
         ) : null}
 
-        <div className="sticky bottom-0 z-10 -mx-5 -mb-5 flex flex-wrap items-center justify-between gap-3 rounded-b-xl border-t border-border bg-surface-1 px-5 py-4">
+        <div className="sticky bottom-0 z-10 -mx-5 -mb-5 flex flex-wrap items-center justify-between gap-3 rounded-b-xl border-t border-border bg-sidebar px-5 py-4">
           <div>
             {footerStart ??
               (onDelete ? (

@@ -12,15 +12,12 @@ import {
 
 import { BrandLogo } from "@/components/brand"
 import { useWorkbench } from "@/lib/store"
+import { Button } from "@workspace/ui/components/button"
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@workspace/ui/components/tooltip"
-
-/** 顶栏功能钮通用类：与窗口控制钮同族（h-9 轻底 hover，仅宽度收为 36px） */
-const TOP_BUTTON =
-  "grid h-9 w-9 cursor-pointer place-items-center text-text-2 outline-none transition-colors hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
 
 /**
  * 自绘标题栏（decorations: false 的窗口壳）：侧栏折叠钮（logo 即按钮）+
@@ -62,7 +59,7 @@ export function TitleBar() {
   return (
     <header
       data-tauri-drag-region
-      className="relative z-70 flex h-9 shrink-0 select-none items-center gap-1 border-b border-border bg-surface-1 pl-2"
+      className="relative z-70 flex h-9 shrink-0 select-none items-center gap-1 border-b border-border bg-sidebar pl-2"
       onDoubleClick={(event) => {
         // 控制钮上的双击不触发最大化切换
         if (!(event.target as HTMLElement).closest("button")) {
@@ -73,59 +70,59 @@ export function TitleBar() {
       {/* 侧栏折叠/展开：方印品牌位即按钮，悬浮浮现 PanelLeft 图标（品牌与开关合一） */}
       <Tooltip>
         <TooltipTrigger asChild>
-          <button
-            type="button"
+          <Button
+            variant="bare"
             onClick={toggleSidebar}
             aria-label={sidebarLabel}
-            className="relative grid h-9 w-9 cursor-pointer place-items-center rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="group/logo relative grid h-9 w-9 place-items-center rounded-lg focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <BrandLogo className="size-[1.125rem]" />
+            {/* 悬停时方印淡出、折叠图标淡入：两者不叠在一起 */}
+            <BrandLogo className="size-[1.125rem] transition-opacity duration-(--duration-instant) ease-glass group-hover/logo:opacity-0 group-focus-visible/logo:opacity-0" />
             <span
               aria-hidden="true"
-              className="absolute inset-0 grid place-items-center rounded-lg bg-surface-hover text-text-1 opacity-0 transition-opacity duration-(--duration-instant) ease-glass hover:opacity-100 focus-visible:opacity-100"
+              className="absolute inset-0 grid place-items-center rounded-lg bg-accent text-foreground opacity-0 transition-opacity duration-(--duration-instant) ease-glass group-hover/logo:opacity-100 group-focus-visible/logo:opacity-100"
             >
               <ToggleIcon className="size-4" />
             </span>
-          </button>
+          </Button>
         </TooltipTrigger>
         <TooltipContent side="bottom">{sidebarLabel} Ctrl+B</TooltipContent>
       </Tooltip>
       <span
         aria-hidden="true"
-        className="mx-1 h-4 w-px shrink-0 bg-border-strong"
+        className="mx-1 h-4 w-px shrink-0 bg-input"
       />
       <Tooltip>
         <TooltipTrigger asChild>
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="icon"
             aria-label="新建任务"
             onClick={() => {
               // 设置页打开时先关闭覆盖层，「+」始终回到可用的草稿态
               closeSettings()
               requestNewTask()
             }}
-            className={TOP_BUTTON}
+            className="rounded-none"
           >
             <Plus className="size-4" />
-          </button>
+          </Button>
         </TooltipTrigger>
         <TooltipContent side="bottom">新建任务 Ctrl+N</TooltipContent>
       </Tooltip>
       <div data-tauri-drag-region className="min-w-0 flex-1" />
       <div className="flex items-center">
-        <button
-          type="button"
+        <Button
+          variant="window-control"
           aria-label="最小化"
           onClick={() => void getCurrentWindow().minimize()}
-          className="grid h-9 w-11 cursor-pointer place-items-center text-text-2 outline-none transition-colors hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <Minus className="size-3.5" />
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
+          variant="window-control"
           aria-label={maximized ? "向下还原" : "最大化"}
           onClick={toggleMaximize}
-          className="grid h-9 w-11 cursor-pointer place-items-center text-text-2 outline-none transition-colors hover:bg-surface-hover hover:text-text-1 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           {maximized ? (
             // 还原：两块叠置的圆角矩形
@@ -141,18 +138,17 @@ export function TitleBar() {
               />
               <path d="M2.5 2.5 V1.5 a1 1 0 0 1 1-1 h6 a1 1 0 0 1 1 1 v6 a1 1 0 0 1 -1 1 H9.5" fill="none" stroke="currentColor" />
             </svg>
-        ) : (
-          <Square className="size-2.5" strokeWidth={2.5} />
-        )}
-        </button>
-        <button
-          type="button"
+          ) : (
+            <Square className="size-2.5" strokeWidth={2.5} />
+          )}
+        </Button>
+        <Button
+          variant="window-control-close"
           aria-label="关闭"
           onClick={() => void getCurrentWindow().close()}
-          className="grid h-9 w-11 cursor-pointer place-items-center text-text-2 outline-none transition-colors hover:bg-[color-mix(in_srgb,var(--status-danger)_18%,transparent)] hover:text-status-danger focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <X className="size-4" />
-        </button>
+        </Button>
       </div>
     </header>
   )

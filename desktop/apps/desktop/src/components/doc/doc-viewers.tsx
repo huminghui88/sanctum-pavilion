@@ -4,6 +4,8 @@
  * 后端 doc 解析核心的 DocContent（blocks/sheets/slides/dataUrl）在这里
  * 渲染为「版式忠实」视图（真实表格边框、多 sheet 切换、分页卡片、块流层级）。
  */
+import { Button } from "@workspace/ui/components/button"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@workspace/ui/components/table"
 import * as React from "react"
 import { cn } from "cn"
 import { renderListLevel, type MdListItem } from "@/components/chat/md-lite"
@@ -22,50 +24,50 @@ export function TablePanel({ code, sheets }: { code?: string; sheets?: Sheet[] }
         {sheets.length > 1 ? (
           <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-border px-2 py-1.5">
             {sheets.map((item, index) => (
-              <button
+              <Button
                 key={item.name}
-                type="button"
+                variant="bare"
                 onClick={() => setActive(index)}
                 className={cn(
-                  "shrink-0 cursor-pointer rounded-md px-2 py-0.5 text-caption transition-colors duration-(--duration-instant) ease-glass",
+                  "shrink-0 rounded-md px-2 py-0.5 text-caption transition-colors duration-(--duration-instant) ease-glass focus-visible:ring-2 focus-visible:ring-ring",
                   index === Math.min(active, sheets.length - 1)
-                    ? "bg-surface-selected font-semibold text-text-1"
-                    : "text-text-3 hover:text-text-1"
+                    ? "bg-accent-strong font-semibold text-foreground"
+                    : "text-subtle-foreground hover:text-foreground"
                 )}
               >
                 {item.name}
-              </button>
+              </Button>
             ))}
           </div>
         ) : null}
         <div className="min-h-0 flex-1 overflow-auto p-3">
-          <table className="w-full border-collapse text-body-sm">
-            <thead>
-              <tr>
+          <Table>
+            <TableHeader>
+              <TableRow className="border-border bg-muted hover:bg-muted">
                 {Array.from({ length: columnCount }, (_, i) => (
-                  <th
+                  <TableHead
                     key={i}
-                    className="sticky top-0 border border-border bg-surface-tint px-2.5 py-1.5 text-left font-semibold text-text-1"
+                    className="sticky top-0 border border-border bg-muted px-2.5 py-1.5 text-left font-semibold text-foreground"
                   >
                     {header?.[i] ?? `列 ${i + 1}`}
-                  </th>
+                  </TableHead>
                 ))}
-              </tr>
-            </thead>
-            <tbody>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {body.map((row, r) => (
-                <tr key={r} className="odd:bg-surface-tint/40">
+                <TableRow key={r} className="border-border odd:bg-muted/40">
                   {Array.from({ length: columnCount }, (_, c) => (
-                    <td key={c} className="border border-border px-2.5 py-1.5 text-text-2">
+                    <TableCell key={c} className="border border-border px-2.5 py-1.5 text-muted-foreground">
                       {row[c] ?? ""}
-                    </td>
+                    </TableCell>
                   ))}
-                </tr>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
           {sheet.truncated ? (
-            <p className="mt-2 text-caption text-text-3">超出预览上限，行列已截断</p>
+            <p className="mt-2 text-caption text-subtle-foreground">超出预览上限，行列已截断</p>
           ) : null}
         </div>
       </div>
@@ -80,31 +82,31 @@ export function TablePanel({ code, sheets }: { code?: string; sheets?: Sheet[] }
   const columnCount = Math.max(...rows.map((row) => row.length), 1)
   return (
     <div className="min-h-0 flex-1 overflow-auto p-3">
-      <table className="w-full border-collapse text-body-sm">
-        <thead>
-          <tr>
+      <Table>
+        <TableHeader>
+          <TableRow className="border-border bg-muted hover:bg-muted">
             {Array.from({ length: columnCount }, (_, i) => (
-              <th
+              <TableHead
                 key={i}
-                className="sticky top-0 border border-border bg-surface-tint px-2.5 py-1.5 text-left font-semibold text-text-1"
+                className="sticky top-0 border border-border bg-muted px-2.5 py-1.5 text-left font-semibold text-foreground"
               >
                 {header?.[i] ?? `列 ${i + 1}`}
-              </th>
+              </TableHead>
             ))}
-          </tr>
-        </thead>
-        <tbody>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {body.map((row, r) => (
-            <tr key={r} className="odd:bg-surface-tint/40">
+            <TableRow key={r} className="border-border odd:bg-muted/40">
               {Array.from({ length: columnCount }, (_, c) => (
-                <td key={c} className="border border-border px-2.5 py-1.5 text-text-2">
+                <TableCell key={c} className="border border-border px-2.5 py-1.5 text-muted-foreground">
                   {row[c] ?? ""}
-                </td>
+                </TableCell>
               ))}
-            </tr>
+            </TableRow>
           ))}
-        </tbody>
-      </table>
+        </TableBody>
+      </Table>
     </div>
   )
 }
@@ -118,17 +120,17 @@ export function SlidesPanel({ code, slides }: { code?: string; slides?: Slide[] 
         <div className="flex flex-col gap-3">
           {slides.map((slide, i) => (
             <div key={i} className="lite rounded-xl p-4">
-              <div className="mb-2 flex items-center gap-2 text-caption text-text-3">
-                <span className="rounded-md border border-border bg-surface-tint px-1.5 py-0.5 font-medium">
+              <div className="mb-2 flex items-center gap-2 text-caption text-subtle-foreground">
+                <span className="rounded-md border border-border bg-muted px-1.5 py-0.5 font-medium">
                   第 {i + 1} 页
                 </span>
                 <span>{slide.paragraphs.length} 段</span>
               </div>
               {slide.title ? (
-                <p className="font-heading text-body font-semibold text-text-1">{slide.title}</p>
+                <p className="font-heading text-body font-semibold text-foreground">{slide.title}</p>
               ) : null}
               {slide.paragraphs.map((paragraph, j) => (
-                <p key={j} className="mt-1.5 text-body-sm leading-relaxed whitespace-pre-wrap text-text-2">
+                <p key={j} className="mt-1.5 text-body-sm leading-relaxed whitespace-pre-wrap text-muted-foreground">
                   {paragraph}
                 </p>
               ))}
@@ -151,13 +153,13 @@ export function SlidesPanel({ code, slides }: { code?: string; slides?: Slide[] 
       <div className="flex flex-col gap-3">
         {slides2.map((slide, i) => (
           <div key={i} className="lite rounded-xl p-4">
-            <div className="mb-2 flex items-center gap-2 text-caption text-text-3">
-              <span className="rounded-md border border-border bg-surface-tint px-1.5 py-0.5 font-medium">
+            <div className="mb-2 flex items-center gap-2 text-caption text-subtle-foreground">
+              <span className="rounded-md border border-border bg-muted px-1.5 py-0.5 font-medium">
                 第 {i + 1} 页
               </span>
               <span>{slide.split("\n").length} 行</span>
             </div>
-            <div className="text-body-sm leading-relaxed whitespace-pre-wrap text-text-1">
+            <div className="text-body-sm leading-relaxed whitespace-pre-wrap text-foreground">
               {slide}
             </div>
           </div>
@@ -179,7 +181,7 @@ export function BlocksView({ blocks }: { blocks: Block[] }) {
             <p
               key={i}
               className={cn(
-                "mt-3 first:mt-0 font-heading font-semibold text-text-1",
+                "mt-3 first:mt-0 font-heading font-semibold text-foreground",
                 size
               )}
             >
@@ -198,7 +200,7 @@ export function BlocksView({ blocks }: { blocks: Block[] }) {
           return (
             <div
               key={i}
-              className="mt-1.5 flex flex-col gap-1.5 text-body-sm text-text-2"
+              className="mt-1.5 flex flex-col gap-1.5 text-body-sm text-muted-foreground"
             >
               {renderListLevel(items, 0, 0, `bv-${i}`).nodes}
             </div>
@@ -208,38 +210,38 @@ export function BlocksView({ blocks }: { blocks: Block[] }) {
           const [header, ...body] = block.rows
           return (
             <div key={i} className="mt-2 overflow-x-auto">
-              <table className="w-full border-collapse text-caption">
+              <Table className="text-caption">
                 {header ? (
-                  <thead>
-                    <tr>
+                  <TableHeader>
+                    <TableRow className="border-border bg-muted hover:bg-muted">
                       {header.map((cell, c) => (
-                        <th
+                        <TableHead
                           key={c}
-                          className="border border-border bg-surface-tint px-2 py-1 text-left font-semibold text-text-1"
+                          className="border border-border bg-muted px-2 py-1 text-left font-semibold text-foreground"
                         >
                           {cell}
-                        </th>
+                        </TableHead>
                       ))}
-                    </tr>
-                  </thead>
+                    </TableRow>
+                  </TableHeader>
                 ) : null}
-                <tbody>
+                <TableBody>
                   {body.map((row, r) => (
-                    <tr key={r} className="odd:bg-surface-tint/40">
+                    <TableRow key={r} className="border-border odd:bg-muted/40">
                       {row.map((cell, c) => (
-                        <td key={c} className="border border-border px-2 py-1 text-text-2">
+                        <TableCell key={c} className="border border-border px-2 py-1 text-muted-foreground">
                           {cell}
-                        </td>
+                        </TableCell>
                       ))}
-                    </tr>
+                    </TableRow>
                   ))}
-                </tbody>
-              </table>
+                </TableBody>
+              </Table>
             </div>
           )
         }
         return (
-          <p key={i} className="mt-1.5 text-body-sm leading-relaxed whitespace-pre-wrap text-text-2">
+          <p key={i} className="mt-1.5 text-body-sm leading-relaxed whitespace-pre-wrap text-muted-foreground">
             {block.text}
           </p>
         )
@@ -254,17 +256,17 @@ export function ImagePanel({ src, name }: { src: string; name: string }) {
   const [actual, setActual] = React.useState(false)
   const toggle = () => setActual((current) => !current)
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col bg-surface-sunken">
-      <button
-        type="button"
+    <div className="relative flex min-h-0 flex-1 flex-col bg-field">
+      <Button
+        variant="bare"
         aria-pressed={actual}
         aria-label={actual ? "适应窗口" : "实际大小"}
         title={actual ? "适应窗口" : "实际大小（1:1）"}
         onClick={toggle}
-        className="absolute top-2 right-2 z-10 grid size-6 cursor-pointer place-items-center rounded-md border border-border bg-surface-1 text-text-2 transition-colors duration-(--duration-instant) ease-glass outline-none hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+        className="absolute top-2 right-2 z-10 size-6 place-items-center rounded-md border border-border bg-sidebar text-muted-foreground transition-colors duration-(--duration-instant) ease-glass hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
       >
         {actual ? <span className="text-caption font-semibold">适应</span> : <span className="text-caption font-semibold">1:1</span>}
-      </button>
+      </Button>
       <div
         role="button"
         tabIndex={0}
@@ -277,7 +279,7 @@ export function ImagePanel({ src, name }: { src: string; name: string }) {
           }
         }}
         className={cn(
-          "min-h-0 flex-1 cursor-zoom-in overflow-auto p-4 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+          "min-h-0 flex-1 cursor-zoom-in overflow-auto p-4 outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
           actual ? "flex items-start justify-start" : "flex items-center justify-center"
         )}
       >

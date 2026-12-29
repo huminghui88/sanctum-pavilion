@@ -3,8 +3,8 @@ import { ChevronRight, Folder, Search } from "lucide-react"
 
 import { cn } from "cn"
 
-import { CheckSquare } from "@/components/check-box"
 import { Button } from "@workspace/ui/components/button"
+import { Checkbox } from "@workspace/ui/components/checkbox"
 import {
   Dialog,
   DialogBody,
@@ -33,7 +33,7 @@ import { DOC_ROOT, type DocFile, type DocNode } from "@/lib/types"
 function DocIcon({ doc }: { doc: DocFile }) {
   return (
     <span
-      className="grid size-4 shrink-0 place-items-center rounded-[0.25rem] text-[0.375rem] font-extrabold text-white"
+      className="grid size-4 shrink-0 place-items-center rounded-[0.25rem] text-[0.375rem] font-semibold text-on-solid"
       style={{ background: DOC_TYPE_META[doc.type].color }}
       aria-hidden="true"
     >
@@ -119,7 +119,7 @@ export function DocTreePickerDialog({
         : "none"
 
   const rowClass =
-    "flex h-8 w-full cursor-pointer items-center gap-2 rounded-md pr-2 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+    "flex h-8 w-full cursor-pointer items-center gap-2 rounded-md pr-2 text-left outline-hidden transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
 
   const renderChildren = (parentId: string, depth: number): ReactNode =>
     childrenOf(nodes, parentId)
@@ -139,9 +139,11 @@ export function DocTreePickerDialog({
               style={{ paddingLeft: `${depth * 0.875}rem` }}
             >
               {folder ? (
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  size="icon-3xs"
                   aria-label={`${open ? "折叠" : "展开"}文件夹 ${node.name}`}
+                  aria-expanded={folder ? open : undefined}
                   onClick={() =>
                     setCollapsed((current) => {
                       const next = new Set(current)
@@ -153,7 +155,7 @@ export function DocTreePickerDialog({
                       return next
                     })
                   }
-                  className="grid size-5 shrink-0 cursor-pointer place-items-center rounded text-text-3 outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
+                  className="shrink-0 rounded text-subtle-foreground"
                 >
                   <ChevronRight
                     className={cn(
@@ -161,19 +163,19 @@ export function DocTreePickerDialog({
                       open && "rotate-90"
                     )}
                   />
-                </button>
+                </Button>
               ) : (
                 <span className="size-5 shrink-0" />
               )}
-              <button
-                type="button"
-                role="checkbox"
-                aria-checked={state === "some" ? "mixed" : state === "all"}
+              <label
                 aria-label={`选择 ${node.name}`}
-                onClick={() => toggleNode(node)}
                 className={rowClass}
               >
-                <CheckSquare state={state} />
+                <Checkbox
+                  checked={state === "all" ? true : state === "some" ? "indeterminate" : false}
+                  onCheckedChange={() => toggleNode(node)}
+                  className="shrink-0"
+                />
                 {folder ? (
                   <Folder
                     className="size-3.5 shrink-0"
@@ -185,18 +187,18 @@ export function DocTreePickerDialog({
                 ) : (
                   <DocIcon doc={node} />
                 )}
-                <span className="min-w-0 flex-1 truncate text-body-sm text-text-1">
+                <span className="min-w-0 flex-1 truncate text-body-sm text-foreground">
                   {node.name}
                 </span>
                 {folder ? (
-                  <span className="shrink-0 text-caption text-text-3">
+                  <span className="shrink-0 text-caption text-subtle-foreground">
                     {collectDescendants(nodes, node.id).filter(
                       (id) => nodes.find((item) => item.id === id)?.kind === "file"
                     ).length}{" "}
                     个文档
                   </span>
                 ) : null}
-              </button>
+              </label>
             </div>
             {open ? renderChildren(node.id, depth + 1) : null}
           </div>
@@ -213,11 +215,11 @@ export function DocTreePickerDialog({
           </DialogClose>
         </DialogHeader>
         <DialogBody className="gap-3">
-          <p className="text-body-sm leading-relaxed text-text-3">
+          <p className="text-body-sm leading-relaxed text-subtle-foreground">
             勾选文件夹会关联其中的全部文档（含子文件夹）。文档可以同时属于多个知识库。
           </p>
           <div className="relative">
-            <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-text-3" />
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-subtle-foreground" />
             <Input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
@@ -228,39 +230,41 @@ export function DocTreePickerDialog({
           </div>
           <div className="lite flex max-h-[min(60dvh,28rem)] flex-col gap-0.5 overflow-y-auto p-1.5">
             {totalDocCount === 0 ? (
-              <p className="px-2 py-6 text-center text-body-sm text-text-3">
+              <p className="px-2 py-6 text-center text-body-sm text-subtle-foreground">
                 还没有知识文档，请先在「知识文档」中导入。
               </p>
             ) : !hasFilteredMatches ? (
-              <p className="px-2 py-6 text-center text-body-sm text-text-3">
+              <p className="px-2 py-6 text-center text-body-sm text-subtle-foreground">
                 没有匹配「{query.trim()}」的文档或文件夹
               </p>
             ) : (
               <>
-                <button
-                  type="button"
-                  role="checkbox"
-                  aria-checked={rootState === "some" ? "mixed" : rootState === "all"}
+                <label
                   aria-label="选择全部知识文档"
-                  onClick={toggleAll}
                   className={rowClass}
                 >
                   <span className="size-5 shrink-0" />
-                  <CheckSquare state={rootState} />
-                  <span className="min-w-0 flex-1 text-body-sm font-semibold text-text-1">
+                  <Checkbox
+                    checked={
+                      rootState === "all" ? true : rootState === "some" ? "indeterminate" : false
+                    }
+                    onCheckedChange={() => toggleAll()}
+                    className="shrink-0"
+                  />
+                  <span className="min-w-0 flex-1 text-body-sm font-semibold text-foreground">
                     全部知识文档
                   </span>
-                  <span className="shrink-0 text-caption text-text-3">
+                  <span className="shrink-0 text-caption text-subtle-foreground">
                     {totalDocCount} 个文档
                   </span>
-                </button>
+                </label>
                 {renderChildren(DOC_ROOT, 1)}
               </>
             )}
           </div>
         </DialogBody>
         <DialogFooter>
-          <span className="mr-auto text-body-sm text-text-3">已选 {selectedDocCount} 个文档</span>
+          <span className="mr-auto text-body-sm text-subtle-foreground">已选 {selectedDocCount} 个文档</span>
           <Button variant="ghost" onClick={onClose}>
             取消
           </Button>

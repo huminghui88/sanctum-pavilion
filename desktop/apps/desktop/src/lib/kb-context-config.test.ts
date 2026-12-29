@@ -83,6 +83,17 @@ describe("normalizeContextStats", () => {
     expect(stats.bases).toEqual([])
     expect(stats.config.mode).toBe("off")
     expect(stats.unassigned.docs).toBe(0)
+    expect(stats.modelIssue).toBeNull()
+  })
+
+  it("生成模型不可用原因按已知键归一，未知值回 null", () => {
+    expect(normalizeContextStats({ modelReady: false, modelIssue: "unset" }).modelIssue).toBe(
+      "unset"
+    )
+    expect(normalizeContextStats({ modelIssue: "disabled" }).modelIssue).toBe("disabled")
+    expect(normalizeContextStats({ modelIssue: "unsupported" }).modelIssue).toBe("unsupported")
+    expect(normalizeContextStats({ modelIssue: "missing" }).modelIssue).toBe("missing")
+    expect(normalizeContextStats({ modelIssue: "bogus" }).modelIssue).toBeNull()
   })
 
   it("按库统计逐项归一（含未关联桶）", () => {

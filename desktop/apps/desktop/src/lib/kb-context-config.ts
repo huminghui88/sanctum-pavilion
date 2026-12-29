@@ -40,10 +40,15 @@ export type ContextBaseStats = ContextCounts & {
   effective: ContextMode
 }
 
+/** 生成模型不可用的原因（与后端 `CardModelStatus::issue` 对齐） */
+export type ContextModelIssue = "unset" | "missing" | "disabled" | "unsupported"
+
 export type ContextStats = {
   config: ContextualConfig
   promptVersion: string
   modelReady: boolean
+  /** 不可用原因；ready 或旧后端缺字段时为 null */
+  modelIssue: ContextModelIssue | null
   paused: boolean
   total: number
   generated: number
@@ -116,6 +121,15 @@ function asRecord(value: unknown): Record<string, unknown> {
 
 function asBool(value: unknown, fallback: boolean): boolean {
   return typeof value === "boolean" ? value : fallback
+}
+
+function asModelIssue(value: unknown): ContextModelIssue | null {
+  return value === "unset" ||
+    value === "missing" ||
+    value === "disabled" ||
+    value === "unsupported"
+    ? value
+    : null
 }
 
 function asInt(value: unknown, fallback: number, min: number, max: number): number {
@@ -219,6 +233,7 @@ export function normalizeContextStats(raw: unknown): ContextStats {
     config: normalizeContextConfig(value.config),
     promptVersion: typeof value.promptVersion === "string" ? value.promptVersion : "v1",
     modelReady: asBool(value.modelReady, false),
+    modelIssue: asModelIssue(value.modelIssue),
     paused: asBool(value.paused, false),
     total: asInt(value.total, 0, 0, Number.MAX_SAFE_INTEGER),
     generated: asInt(value.generated, 0, 0, Number.MAX_SAFE_INTEGER),

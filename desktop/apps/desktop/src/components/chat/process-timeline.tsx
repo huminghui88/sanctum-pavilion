@@ -1,5 +1,7 @@
 import * as React from "react"
 import { cn } from "cn"
+
+import { Button } from "@workspace/ui/components/button"
 import {
   Activity,
   Ban,
@@ -68,7 +70,7 @@ const TASK_STATUS_CLASS: Record<string, string> = {
   running: "text-status-warning",
   completed: "text-status-success",
   failed: "text-status-danger",
-  cancelled: "text-text-3",
+  cancelled: "text-subtle-foreground",
 }
 
 /** 每秒刷新一次，用于运行中步骤 / 工作块的实时耗时 */
@@ -95,11 +97,11 @@ export function WritePatchView({ patch }: { patch: DiffHunk[] }) {
     0
   )
   return (
-    <div className="overflow-hidden rounded-md border border-border bg-surface-sunken">
-      <button
-        type="button"
+    <div className="overflow-hidden rounded-md border border-border bg-field">
+      <Button
+        variant="bare"
         onClick={() => setOpen((current) => !current)}
-        className="flex w-full cursor-pointer items-center gap-1.5 px-2.5 py-1.5 text-caption text-text-3 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-2 focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-caption text-subtle-foreground transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
         aria-expanded={open}
       >
         <ChevronDown
@@ -113,12 +115,12 @@ export function WritePatchView({ patch }: { patch: DiffHunk[] }) {
         {removed > 0 ? (
           <span className="shrink-0 font-medium text-status-danger">-{removed}</span>
         ) : null}
-      </button>
+      </Button>
       {open ? (
         <div className="max-h-[220px] overflow-auto border-t border-border p-2">
           {patch.map((hunk, index) => (
             <div key={index} className={index > 0 ? "mt-2" : ""}>
-              <div className="font-mono text-caption text-text-3">
+              <div className="font-mono text-caption text-subtle-foreground">
                 @@ -{hunk.oldStart},{hunk.oldLines} +{hunk.newStart},{hunk.newLines} @@
               </div>
               {hunk.lines.map((line, lineIndex) => {
@@ -130,7 +132,7 @@ export function WritePatchView({ patch }: { patch: DiffHunk[] }) {
                       "font-mono text-caption leading-relaxed whitespace-pre-wrap",
                       kind === "add" && "bg-status-success/10 text-status-success",
                       kind === "del" && "bg-status-danger/10 text-status-danger",
-                      kind === "ctx" && "text-text-2"
+                      kind === "ctx" && "text-muted-foreground"
                     )}
                   >
                     {line}
@@ -193,12 +195,12 @@ function StepHeader({
   const Icon = KIND_ICON[step.kind]
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 text-caption font-medium text-text-2">
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-muted px-1.5 py-0.5 text-caption font-medium text-muted-foreground">
         <Icon className="size-3" />
         {STEP_KIND_LABEL[step.kind]}
       </span>
       <span
-        className="min-w-0 flex-1 truncate text-body-sm font-medium text-text-1"
+        className="min-w-0 flex-1 truncate text-body-sm font-medium text-foreground"
         title={step.title}
       >
         {step.title}
@@ -224,7 +226,7 @@ function StepHeader({
       ) : null}
       {step.payload.deduplicated ? (
         <span
-          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 text-caption font-medium text-text-2"
+          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-muted px-1.5 py-0.5 text-caption font-medium text-muted-foreground"
           title={`与首个相同调用合并、未重复执行（首个调用：${step.payload.duplicateOf ?? "未知"}）`}
         >
           <CopyCheck className="size-3" />
@@ -250,7 +252,7 @@ function PlanTodoRow({ todo }: { todo: PlanTodo }) {
           <Loader2 className="size-3.5 animate-spin" />
         </span>
       ) : (
-        <span className="grid size-4 shrink-0 place-items-center text-text-3">
+        <span className="grid size-4 shrink-0 place-items-center text-subtle-foreground">
           <Circle className="size-3" />
         </span>
       )}
@@ -258,10 +260,10 @@ function PlanTodoRow({ todo }: { todo: PlanTodo }) {
         className={cn(
           "min-w-0 truncate",
           todo.status === "completed"
-            ? "text-text-2"
+            ? "text-muted-foreground"
             : todo.status === "in_progress"
-              ? "font-medium text-text-1"
-              : "text-text-3"
+              ? "font-medium text-foreground"
+              : "text-subtle-foreground"
         )}
         title={todo.text}
       >
@@ -294,12 +296,12 @@ function StepBody({
               {todos.map((todo, i) => (
                 <PlanTodoRow key={i} todo={todo} />
               ))}
-              <div className="mt-1 text-caption text-text-3 tabular-nums">
+              <div className="mt-1 text-caption text-subtle-foreground tabular-nums">
                 {completed} / {todos.length} 项完成
               </div>
             </>
           ) : streaming ? (
-            <span className="text-caption text-text-3">拟定任务清单中…</span>
+            <span className="text-caption text-subtle-foreground">拟定任务清单中…</span>
           ) : null}
         </div>
       )
@@ -308,20 +310,20 @@ function StepBody({
     case "command": {
       const output = cleanStepText(step.text, streaming)
       return (
-        <div className="mt-2 overflow-hidden rounded-md border border-border bg-surface-sunken">
+        <div className="mt-2 overflow-hidden rounded-md border border-border bg-field">
           {step.payload.command ? (
-            <div className="flex items-center gap-1.5 border-b border-border px-2.5 py-1.5 font-mono text-caption text-text-2">
+            <div className="flex items-center gap-1.5 border-b border-border px-2.5 py-1.5 font-mono text-caption text-muted-foreground">
               <span className="text-status-success">$</span>
               <span className="min-w-0 flex-1 truncate">{step.payload.command}</span>
               {step.payload.background ? (
-                <span className="shrink-0 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 text-caption text-text-3">
+                <span className="shrink-0 rounded-md border border-border bg-muted px-1.5 py-0.5 text-caption text-subtle-foreground">
                   后台
                 </span>
               ) : null}
             </div>
           ) : null}
           {output ? (
-            <pre className="max-h-[180px] overflow-auto p-2.5 font-mono text-caption leading-relaxed whitespace-pre-wrap text-text-1">
+            <pre className="max-h-[180px] overflow-auto p-2.5 font-mono text-caption leading-relaxed whitespace-pre-wrap text-foreground">
               {output}
             </pre>
           ) : null}
@@ -330,7 +332,7 @@ function StepBody({
               className={cn(
                 "border-t border-border px-2.5 py-1 text-caption",
                 step.payload.exitCode === 0
-                  ? "text-text-3"
+                  ? "text-subtle-foreground"
                   : "text-status-danger"
               )}
             >
@@ -345,8 +347,8 @@ function StepBody({
       const output = cleanStepText(step.text, streaming)
       const taskStatus = step.payload.taskStatus
       return (
-        <div className="mt-2 overflow-hidden rounded-md border border-border bg-surface-sunken">
-          <div className="flex items-center gap-1.5 border-b border-border px-2.5 py-1.5 font-mono text-caption text-text-2">
+        <div className="mt-2 overflow-hidden rounded-md border border-border bg-field">
+          <div className="flex items-center gap-1.5 border-b border-border px-2.5 py-1.5 font-mono text-caption text-muted-foreground">
             <span className="min-w-0 flex-1 truncate">
               {step.payload.taskId ?? step.payload.command ?? "后台任务"}
             </span>
@@ -354,7 +356,7 @@ function StepBody({
               <span
                 className={cn(
                   "shrink-0 text-caption font-medium",
-                  TASK_STATUS_CLASS[taskStatus] ?? "text-text-3"
+                  TASK_STATUS_CLASS[taskStatus] ?? "text-subtle-foreground"
                 )}
               >
                 {TASK_STATUS_LABEL[taskStatus] ?? taskStatus}
@@ -362,13 +364,13 @@ function StepBody({
             ) : null}
           </div>
           {output ? (
-            <pre className="max-h-[180px] overflow-auto p-2.5 font-mono text-caption leading-relaxed whitespace-pre-wrap text-text-1">
+            <pre className="max-h-[180px] overflow-auto p-2.5 font-mono text-caption leading-relaxed whitespace-pre-wrap text-foreground">
               {output}
             </pre>
           ) : null}
           {typeof step.payload.outputBytes === "number" ||
           typeof step.payload.exitCode === "number" ? (
-            <div className="flex items-center justify-between gap-2 border-t border-border px-2.5 py-1 text-caption text-text-3">
+            <div className="flex items-center justify-between gap-2 border-t border-border px-2.5 py-1 text-caption text-subtle-foreground">
               <span className="min-w-0 truncate font-mono">
                 {typeof step.payload.outputBytes === "number"
                   ? `${formatBytes(step.payload.outputBytes)} 输出`
@@ -378,7 +380,7 @@ function StepBody({
                 <span
                   className={cn(
                     "shrink-0",
-                    step.payload.exitCode === 0 ? "text-text-3" : "text-status-danger"
+                    step.payload.exitCode === 0 ? "text-subtle-foreground" : "text-status-danger"
                   )}
                 >
                   退出码 {step.payload.exitCode}
@@ -396,16 +398,16 @@ function StepBody({
         <div className="mt-2 flex flex-col gap-1.5">
           <div className="flex flex-wrap items-center gap-2">
             {onOpenFile && step.payload.path ? (
-              <button
-                type="button"
+              <Button
+                variant="bare"
                 title="在侧边栏预览该文件"
                 onClick={() => onOpenFile(step.payload.path as string)}
-                className="min-w-0 max-w-full cursor-pointer truncate rounded-md border border-border bg-surface-tint px-2 py-1 font-mono text-caption text-text-2 transition-colors duration-(--duration-instant) ease-glass outline-none hover:border-border-strong hover:text-text-1 focus-visible:ring-2 focus-visible:ring-ring"
+                className="min-w-0 max-w-full truncate rounded-md border border-border bg-muted px-2 py-1 font-mono text-caption text-muted-foreground transition-colors duration-(--duration-instant) ease-glass hover:border-input hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {step.payload.path}
-              </button>
+              </Button>
             ) : (
-              <span className="min-w-0 truncate rounded-md border border-border bg-surface-tint px-2 py-1 font-mono text-caption text-text-2">
+              <span className="min-w-0 truncate rounded-md border border-border bg-muted px-2 py-1 font-mono text-caption text-muted-foreground">
                 {step.payload.path ?? "—"}
               </span>
             )}
@@ -416,7 +418,7 @@ function StepBody({
             ) : null}
             {step.payload.simulated ? (
               <span
-                className="shrink-0 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 text-caption text-text-3"
+                className="shrink-0 rounded-md border border-border bg-muted px-1.5 py-0.5 text-caption text-subtle-foreground"
                 title="模型不可用时的确定性回退演示，未真实写入文件"
               >
                 模拟
@@ -429,7 +431,7 @@ function StepBody({
             ) : null}
             {step.text ? (
               <span
-                className="min-w-0 flex-1 truncate text-caption text-text-3"
+                className="min-w-0 flex-1 truncate text-caption text-subtle-foreground"
                 title={step.text}
               >
                 {step.text}
@@ -451,7 +453,7 @@ function StepBody({
               "rounded-md border px-2.5 py-1.5 text-caption leading-relaxed",
               step.status === "failed"
                 ? "border-status-danger/40 bg-status-danger/8 text-status-danger"
-                : "border-border bg-surface-tint text-text-2"
+                : "border-border bg-muted text-muted-foreground"
             )}
           >
             {step.payload.error ??
@@ -478,7 +480,7 @@ function StreamCursor({ size = "h-3.5" }: { size?: string }) {
   return (
     <span
       className={cn(
-        "ml-0.5 inline-block w-0.5 animate-pulse rounded-sm bg-text-1 align-middle",
+        "ml-0.5 inline-block w-0.5 animate-pulse rounded-sm bg-foreground align-middle",
         size
       )}
     />
@@ -533,7 +535,7 @@ function ScrollFollowBox({
         stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
       }}
       className={cn(
-        "mt-1 max-h-[220px] overflow-y-auto pr-1 leading-relaxed whitespace-pre-wrap text-text-2",
+        "mt-1 max-h-[220px] overflow-y-auto pr-1 leading-relaxed whitespace-pre-wrap text-muted-foreground",
         className
       )}
     >
@@ -569,10 +571,10 @@ function SpinHalo() {
   )
 }
 
-/** 行式步骤种类：统一「默认收起一行、展开限高内滚」的折叠交互，其余仍为卡片 */
+/** 行式步骤种类：思考 / 说明与工具类步骤统一「默认收起一行、展开限高内滚」的折叠交互 */
 const INLINE_KINDS: readonly StepKind[] = ["thinking", "skill", "tool_call", "retry"]
 
-/** 单个步骤卡：思考 / 技能调用 / 工具调用走行式折叠（对标 ZCode 轻量条目），其余为卡片 */
+/** 单个步骤卡：思考 / 说明 / 技能调用 / 工具调用走行式折叠（对标 ZCode 轻量条目），其余为卡片 */
 const StepCard = React.memo(function StepCard({
   step,
   last,
@@ -582,10 +584,6 @@ const StepCard = React.memo(function StepCard({
   last: boolean
   onOpenFile?: (path: string) => void
 }) {
-  // 说明（answer.retract 折回的模型中间叙述）:连续读物,不折叠、直接以正文展示
-  if (step.kind === "thinking" && step.title === "说明") {
-    return <NarrationText step={step} onOpenFile={onOpenFile} />
-  }
   // 运行中追加（B-04 guide）：按注入时刻嵌在工作过程里，直接展示原文
   if (step.kind === "steer") {
     return <SteerNote step={step} last={last} />
@@ -619,7 +617,7 @@ function StepCardInner({
               ? "border-status-danger/50 bg-status-danger/12 text-status-danger"
               : step.status === "done"
                 ? "border-status-success/50 bg-status-success/12 text-status-success"
-                : "border-border-strong bg-surface-tint text-text-3"
+                : "border-input bg-muted text-subtle-foreground"
           )}
         >
           <Icon className="size-2.5" />
@@ -643,38 +641,6 @@ function StepCardInner({
 }
 
 /**
- * 说明条目（工具循环里模型步折回的中间叙述）：与思考不同，这是给用户读的
- * 连续文本——不以折叠展示，也不挂圆点，保证「我接下来要做什么」这类叙述的
- * 阅读连贯。左侧细线 + 「说明」小标把它与回复正文区分开（B-07 反馈收口：
- * 没有标题时与正文肉眼难辨，用户误以为处理叙述混进了正文输出）。
- */
-function NarrationText({
-  step,
-  onOpenFile,
-}: {
-  step: ProcessStep
-  onOpenFile?: (path: string) => void
-}) {
-  const running = step.status === "streaming" || step.status === "created"
-  const text = cleanStepText(step.text, running)
-  if (!text) {
-    return running ? (
-      <span className="px-1 text-caption text-text-3">说明撰写中…</span>
-    ) : null
-  }
-  return (
-    <div className="flex animate-in min-w-0 flex-col gap-0.5 border-l-2 border-border-strong/50 py-0.5 pl-2.5 text-body-sm leading-relaxed text-text-2 duration-(--duration-fast) ease-glass fade-in slide-in-from-bottom-1">
-      <span className="text-caption font-medium text-text-3">说明</span>
-      <span className="whitespace-pre-wrap">
-        {/* 叙述里的 Markdown 链接 / 文件引用可点击预览，其余排版保持纯文本 */}
-        <MdLinkText text={text} onOpenFile={onOpenFile} />
-        {running ? <StreamCursor /> : null}
-      </span>
-    </div>
-  )
-}
-
-/**
  * 用户追加条目（B-04 guide）：用户在工作过程中途补充的要求，按注入时刻
  * 出现在时间线对应位置；语气上区别于模型叙述，用品牌色 + 虚线块直接展示原文。
  */
@@ -686,19 +652,19 @@ function SteerNote({ step, last }: { step: ProcessStep; last: boolean }) {
   return (
     <div className="flex animate-in gap-2.5 duration-(--duration-fast) ease-glass fade-in slide-in-from-bottom-1">
       <div className="flex w-4 shrink-0 flex-col items-center pt-1">
-        <span className="grid size-4 shrink-0 place-items-center rounded-full border border-[color-mix(in_srgb,var(--accent)_45%,transparent)] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] text-[var(--accent)]">
+        <span className="grid size-4 shrink-0 place-items-center rounded-full border border-brand/45 bg-brand/12 text-brand">
           <CornerDownRight className="size-2.5" />
         </span>
         {!last ? (
           <span className="mt-1 w-px flex-1 bg-border" aria-hidden="true" />
         ) : null}
       </div>
-      <div className="min-w-0 flex-1 rounded-lg border border-dashed border-[color-mix(in_srgb,var(--accent)_38%,transparent)] bg-surface-tint px-3 py-2">
-        <div className="flex items-center gap-1.5 text-caption font-medium text-[var(--accent)]">
+      <div className="min-w-0 flex-1 rounded-lg border border-dashed border-brand/40 bg-muted px-3 py-2">
+        <div className="flex items-center gap-1.5 text-caption font-medium text-brand">
           <CornerDownRight className="size-3" />
           用户追加要求
         </div>
-        <div className="mt-1 text-body-sm leading-relaxed whitespace-pre-wrap break-words text-text-1">
+        <div className="mt-1 text-body-sm leading-relaxed whitespace-pre-wrap break-words text-foreground">
           {text}
         </div>
       </div>
@@ -706,9 +672,15 @@ function SteerNote({ step, last }: { step: ProcessStep; last: boolean }) {
   )
 }
 
-/** 行式标签：运行中 / 完成 / 失败三态文案（思考走专属措辞，其余用步骤标题） */
+/** 行式标签：运行中 / 完成 / 失败三态文案（思考与说明走专属措辞，其余用步骤标题） */
 function inlineLabel(step: ProcessStep, running: boolean): string {
   if (step.kind === "thinking") {
+    // answer.retract 折回的中间叙述沿用 thinking 步骤，但文案独立
+    if (step.title === "说明") {
+      if (running) return "说明撰写中"
+      if (step.status === "failed") return "说明中断"
+      return "说明"
+    }
     if (running) return "思考中"
     if (step.status === "failed") return "思考失败"
     return "思考过程"
@@ -723,7 +695,15 @@ function inlineLabel(step: ProcessStep, running: boolean): string {
   return step.title
 }
 
-/** 行式展开正文：思考 / 技能 / 工具调用均为限高内滚正文 + 可点的参数 chip */
+/** 行式条目的无障碍名称：说明与思考共用 thinking 类型，按 title 区分 */
+function inlineAriaLabel(step: ProcessStep): string {
+  if (step.kind === "thinking" && step.title === "说明") {
+    return "说明"
+  }
+  return STEP_KIND_LABEL[step.kind]
+}
+
+/** 行式展开正文：思考 / 说明 / 技能 / 工具调用均为限高内滚正文 + 可点的参数 chip */
 function InlineStepBody({
   step,
   streaming,
@@ -737,7 +717,9 @@ function InlineStepBody({
     const text = cleanStepText(step.text, streaming)
     if (!text) {
       return streaming ? (
-        <span className="mt-1 text-caption text-text-3">思考中…</span>
+        <span className="mt-1 text-caption text-subtle-foreground">
+          {step.title === "说明" ? "说明撰写中…" : "思考中…"}
+        </span>
       ) : null
     }
     return (
@@ -754,7 +736,7 @@ function InlineStepBody({
         ? null
         : formatRetryDelay(step.payload.delayMs)
     return (
-      <div className="mt-1 flex flex-col gap-1 text-caption text-text-2">
+      <div className="mt-1 flex flex-col gap-1 text-caption text-muted-foreground">
         <span className="break-all">
           {step.payload.reason ?? "请求失败"}
           {delay ? ` · 等待 ${delay}` : ""}
@@ -764,7 +746,7 @@ function InlineStepBody({
             : ""}
         </span>
         {step.payload.error ? (
-          <span className="line-clamp-3 break-all text-text-3">
+          <span className="line-clamp-3 break-all text-subtle-foreground">
             {step.payload.error}
           </span>
         ) : null}
@@ -779,7 +761,7 @@ function InlineStepBody({
       {chip ? (
         <span
           title={chip}
-          className="min-w-0 max-w-full truncate self-start rounded-md border border-border bg-surface-tint px-2 py-0.5 font-mono text-caption text-text-2"
+          className="min-w-0 max-w-full truncate self-start rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-caption text-muted-foreground"
         >
           {chip}
         </span>
@@ -790,7 +772,7 @@ function InlineStepBody({
           {streaming ? <StreamCursor size="h-3" /> : null}
         </ScrollFollowBox>
       ) : streaming ? (
-        <span className="text-caption text-text-3">
+        <span className="text-caption text-subtle-foreground">
           {step.kind === "skill" ? "技能正文读取中…" : "执行中…"}
         </span>
       ) : null}
@@ -799,9 +781,9 @@ function InlineStepBody({
 }
 
 /**
- * 行式步骤卡（思考 / 技能调用 / 工具调用共用，对标 ZCode 轻量条目）：
+ * 行式步骤卡（思考 / 说明 / 技能调用 / 工具调用共用，对标 ZCode 轻量条目）：
  * 工作中与完成后都默认收起为「标题 + 用时 + 箭头」一行，点击展开限高内滚
- * 正文——技能 SKILL.md 原文、工具长输出都不再把条目无限撑高。
+ * 正文——中间叙述、技能 SKILL.md 原文、工具长输出都不再把条目无限撑高。
  */
 function InlineStepCard({
   step,
@@ -824,7 +806,7 @@ function InlineStepCard({
             step.status === "failed"
               ? "border-status-danger/50 bg-status-danger/12 text-status-danger"
               : step.status === "done"
-                ? "border-border-strong bg-surface-tint text-text-3"
+                ? "border-input bg-muted text-subtle-foreground"
                 : "border-status-info/50 bg-status-info/12 text-status-info"
           )}
         >
@@ -836,34 +818,36 @@ function InlineStepCard({
         ) : null}
       </div>
       <div className="min-w-0 flex-1">
-        <button
-          type="button"
+        <Button
+          variant="bare"
           onClick={() => setOpen((current) => !current)}
           aria-expanded={open}
-          aria-label={`${open ? "收起" : "展开"}${STEP_KIND_LABEL[step.kind]}`}
-          className="flex w-full cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1 py-0.5 text-left transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
+          aria-label={`${open ? "收起" : "展开"}${inlineAriaLabel(step)}`}
+          className="flex w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1 py-0.5 text-left transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
         >
           <span
             className={cn(
               "min-w-0 flex-1 truncate text-caption font-medium",
-              running ? "text-status-info" : step.status === "failed" ? "text-status-danger" : "text-text-2"
+              running ? "text-status-info" : step.status === "failed" ? "text-status-danger" : "text-muted-foreground"
             )}
             title={step.title}
           >
             {inlineLabel(step, running)}
           </span>
-          {!running && step.kind !== "retry" ? (
-            <span className="shrink-0 text-caption text-text-3 tabular-nums">
+          {!running &&
+          step.kind !== "retry" &&
+          !(step.kind === "thinking" && step.title === "说明") ? (
+            <span className="shrink-0 text-caption text-subtle-foreground tabular-nums">
               {formatDuration(step.durationMs)}
             </span>
           ) : null}
           <ChevronDown
             className={cn(
-              "size-3 shrink-0 text-text-3 transition-transform duration-(--duration-shift) ease-spring",
+              "size-3 shrink-0 text-subtle-foreground transition-transform duration-(--duration-shift) ease-spring",
               !open && "-rotate-90"
             )}
           />
-        </button>
+        </Button>
         {open ? (
           <InlineStepBody step={step} streaming={running} onOpenFile={onOpenFile} />
         ) : null}
@@ -1063,7 +1047,7 @@ function GroupRow({
               "relative grid size-4 shrink-0 place-items-center rounded-full border",
               failed
                 ? "border-status-danger/50 bg-status-danger/12 text-status-danger"
-                : "border-border-strong bg-surface-tint text-text-3"
+                : "border-input bg-muted text-subtle-foreground"
             )}
           >
             <Icon className="size-2.5" />
@@ -1073,19 +1057,19 @@ function GroupRow({
             <span className="mt-1 w-px flex-1 bg-border" aria-hidden="true" />
           ) : null}
         </div>
-        <button
-          type="button"
+        <Button
+          variant="bare"
           onClick={() => setUserOpen(!open)}
           aria-expanded={open}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-1.5 py-0.5 text-left transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-0.5 text-left transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <span className="text-body-sm font-medium text-text-2">
+          <span className="text-body-sm font-medium text-muted-foreground">
             {meta.label(entry.steps.length)}
           </span>
           {/* B-02：同批只读工具组内并发——组头标记，展开可见各步骤同时运行 */}
           {parallel ? (
             <span
-              className="shrink-0 rounded-md border border-border bg-surface-tint px-1.5 py-0.5 text-caption font-medium text-text-3"
+              className="shrink-0 rounded-md border border-border bg-muted px-1.5 py-0.5 text-caption font-medium text-subtle-foreground"
               title="同批工具并发执行：组内步骤同时运行，耗时按墙钟区间计"
             >
               并行
@@ -1094,7 +1078,7 @@ function GroupRow({
           {/* 重试组：失败原因（去重）随行展示，逐次明细展开可见 */}
           {retryReasons.length > 0 ? (
             <span
-              className="min-w-0 truncate text-caption text-text-3"
+              className="min-w-0 truncate text-caption text-subtle-foreground"
               title={retryReasons.join(" / ")}
             >
               {retryReasons.join(" / ")}
@@ -1118,22 +1102,22 @@ function GroupRow({
             </span>
           ) : entry.kind === "retry" ? (
             retryWaitMs > 0 ? (
-              <span className="shrink-0 text-caption text-text-3 tabular-nums">
+              <span className="shrink-0 text-caption text-subtle-foreground tabular-nums">
                 共等待 {formatRetryDelay(retryWaitMs)}
               </span>
             ) : null
           ) : (
-            <span className="shrink-0 text-caption text-text-3 tabular-nums">
+            <span className="shrink-0 text-caption text-subtle-foreground tabular-nums">
               {formatDuration(duration)}
             </span>
           )}
           <ChevronDown
             className={cn(
-              "ml-auto size-3.5 shrink-0 text-text-3 transition-transform duration-(--duration-shift) ease-spring",
+              "ml-auto size-3.5 shrink-0 text-subtle-foreground transition-transform duration-(--duration-shift) ease-spring",
               !open && "-rotate-90"
             )}
           />
-        </button>
+        </Button>
       </div>
       {open ? (
         <div className="ml-1.5 flex flex-col gap-2 border-l border-border pl-3.5">
@@ -1169,39 +1153,39 @@ function BlockHeader({
   label?: string
 }) {
   return (
-    <button
-      type="button"
+    <Button
+      variant="bare"
       onClick={onToggle}
       aria-expanded={expanded}
       aria-label={expanded ? `收起${label}过程` : `展开${label}过程`}
-      className="flex w-fit cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left text-body-sm transition-colors duration-(--duration-instant) ease-glass outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
+      className="flex w-fit items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left text-body-sm transition-colors duration-(--duration-instant) ease-glass hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
     >
       {running ? (
         <Loader2 className="size-3.5 shrink-0 animate-spin text-status-info" />
       ) : (
-        <Clock className="size-3.5 shrink-0 text-text-3" />
+        <Clock className="size-3.5 shrink-0 text-subtle-foreground" />
       )}
       {/* 双态文案：进行中「工作中 X」，完成「工作完成 X」；不再另挂「进行中」角标 */}
       <span
-        className={cn("font-medium", running ? "text-text-1" : "text-text-2")}
+        className={cn("font-medium", running ? "text-foreground" : "text-muted-foreground")}
       >
         {running ? `${label}中` : `${label}完成`} {formatDuration(elapsedMs)}
       </span>
       <ChevronDown
         className={cn(
-          "size-3.5 shrink-0 text-text-3 transition-transform duration-(--duration-shift) ease-spring",
+          "size-3.5 shrink-0 text-subtle-foreground transition-transform duration-(--duration-shift) ease-spring",
           !expanded && "-rotate-90"
         )}
       />
-    </button>
+    </Button>
   )
 }
 
 /**
  * 工作过程块：把一段工作流的全部步骤按真实顺序渲染，内联在本轮助手消息中。
  * - 收起态只有「工作中 X / 工作完成 X」一行（对标 ZCode 的收起样式），点击展开回看；
- * - 展开态：说明（模型中间叙述）直接以正文平铺；思考 / 技能 / 工具调用内联为
- *   行式条目（默认收起、展开限高内滚）；连续查阅 / 命令 / 写入聚合成组行
+ * - 展开态：说明（模型中间叙述）与思考 / 技能 / 工具调用一样内联为行式条目
+ *   （默认收起、展开限高内滚）；连续查阅 / 命令 / 写入聚合成组行
  *   （写入组头显示文件数与增删行数）；任务清单 / 检查保留卡片；
  * - live 时运行中的分组强制展开、标题走秒计时。
  */

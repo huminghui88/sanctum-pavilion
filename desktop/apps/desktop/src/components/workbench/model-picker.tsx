@@ -14,6 +14,7 @@ import { Button } from "@workspace/ui/components/button"
 import { Badge } from "@workspace/ui/components/badge"
 import { CheckIcon } from "@workspace/ui/components/check-icon"
 import { Input } from "@workspace/ui/components/input"
+import { Slider } from "@workspace/ui/components/slider"
 import {
   Popover,
   PopoverContent,
@@ -60,7 +61,7 @@ export function ModelPicker() {
       }}
     >
       <PopoverTrigger
-        className="group/chip flex h-7 min-w-0 max-w-[min(15rem,100%)] cursor-pointer items-center gap-1.5 rounded-md px-2 text-label font-medium text-text-2 outline-none transition-colors duration-(--duration-instant) ease-glass hover:bg-surface-hover hover:text-text-1 aria-expanded:bg-surface-hover aria-expanded:text-text-1"
+        className="group/chip flex h-7 min-w-0 max-w-[min(15rem,100%)] cursor-pointer items-center gap-1.5 rounded-md px-2 text-label font-medium text-muted-foreground outline-hidden transition-colors duration-(--duration-instant) ease-glass hover:bg-accent hover:text-foreground aria-expanded:bg-accent aria-expanded:text-foreground"
         aria-label="选择模型"
         title={
           model
@@ -73,7 +74,7 @@ export function ModelPicker() {
           style={{
             background:
               providers.find((item) => item.id === composer.providerId)?.color ??
-              "var(--text-3)",
+              "var(--subtle-foreground)",
           }}
         />
         <span className="min-w-0 truncate @max-[36rem]:hidden">
@@ -82,11 +83,11 @@ export function ModelPicker() {
         {/* 窄容器：模型名 / 思考档位收成纯图标（悬浮提示仍给完整信息） */}
         <Box className="hidden size-3.5 shrink-0 @max-[36rem]:block" />
         {activeThinking ? (
-          <span className="shrink-0 text-text-3 @max-[36rem]:hidden">
+          <span className="shrink-0 text-subtle-foreground @max-[36rem]:hidden">
             {thinkingLabel(activeThinking)}
           </span>
         ) : null}
-        <ChevronDown className="size-3.5 shrink-0 text-text-3 transition-transform duration-(--duration-fast) ease-spring group-data-[state=open]/chip:rotate-180 @max-[36rem]:hidden" />
+        <ChevronDown className="size-3.5 shrink-0 text-subtle-foreground transition-transform duration-(--duration-fast) ease-spring group-data-[state=open]/chip:rotate-180 @max-[36rem]:hidden" />
       </PopoverTrigger>
       <PopoverContent className="w-80" side="top" align="end">
         {view.type === "providers" ? (
@@ -143,25 +144,25 @@ function ProviderList({
           return (
             <PopoverItem key={provider.id} active={active} onClick={() => onPick(provider.id)}>
               <span
-                className="size-3 shrink-0 rounded-full ring-1 ring-border-strong"
+                className="size-3 shrink-0 rounded-full ring-1 ring-input"
                 style={{ background: provider.color }}
               />
-              <span className="flex-1 truncate text-text-1">{provider.name}</span>
-              <ChevronRight className="size-3.5 shrink-0 text-text-3" />
+              <span className="flex-1 truncate text-foreground">{provider.name}</span>
+              <ChevronRight className="size-3.5 shrink-0 text-subtle-foreground" />
             </PopoverItem>
           )
         })}
         {usable.length === 0 ? (
-          <p className="px-2.5 py-4 text-center text-label leading-relaxed text-text-3">
+          <p className="px-2.5 py-4 text-center text-label leading-relaxed text-subtle-foreground">
             暂无可用模型。在下方「管理模型…」里添加并启用供应商
           </p>
         ) : null}
       </div>
       <PopoverSeparator className="mx-2 my-1" />
-      <PopoverItem className="text-text-2" onClick={onManage}>
+      <PopoverItem className="text-muted-foreground" onClick={onManage}>
         <Settings2 className="size-4" />
         <span className="flex-1">管理模型…</span>
-        <span className="text-caption font-normal text-text-3">
+        <span className="text-caption font-normal text-subtle-foreground">
           设置 → 模型
         </span>
       </PopoverItem>
@@ -227,8 +228,6 @@ function ModelList({
     provider?.models.find((model) => model.id === draftModel)?.reasoningLevels ?? []
   const levelIndex = levels.indexOf(draftLevel)
   const sliderFilled = levelIndex >= 0 && !isNoThinkLevel(draftLevel)
-  const progress =
-    sliderFilled && levels.length > 1 ? (levelIndex / (levels.length - 1)) * 100 : 0
 
   if (!provider) {
     return null
@@ -245,13 +244,13 @@ function ModelList({
         >
           <ArrowLeft />
         </Button>
-        <span className="text-body-sm font-semibold text-text-1">
+        <span className="text-body-sm font-semibold text-foreground">
           {provider.name}
         </span>
       </div>
 
       <div className="relative px-2 pb-1.5">
-        <Search className="pointer-events-none absolute top-1/2 left-5 size-3.5 -translate-y-1/2 text-text-3" />
+        <Search className="pointer-events-none absolute top-1/2 left-5 size-3.5 -translate-y-1/2 text-subtle-foreground" />
         <Input
           value={keyword}
           onChange={(event) => setKeyword(event.target.value)}
@@ -270,7 +269,7 @@ function ModelList({
               active={active}
               onClick={() => pickModel(model.id)}
             >
-              <span className="min-w-0 flex-1 truncate text-text-1">
+              <span className="min-w-0 flex-1 truncate text-foreground">
                 {model.modelId}
               </span>
               {model.tag ? <Badge variant="brand">{model.tag}</Badge> : null}
@@ -283,7 +282,7 @@ function ModelList({
           )
         })}
         {models.length === 0 ? (
-          <p className="px-2.5 py-4 text-center text-label leading-relaxed text-text-3">
+          <p className="px-2.5 py-4 text-center text-label leading-relaxed text-subtle-foreground">
             未找到匹配「{keyword.trim()}」的模型
           </p>
         ) : null}
@@ -291,42 +290,40 @@ function ModelList({
 
       {levels.length > 0 ? (
         <div className="px-3 pt-2.5 pb-1">
-          <div className="flex items-center justify-between text-label text-text-2">
+          <div className="flex items-center justify-between text-label text-muted-foreground">
             <span className="flex items-center gap-1.5">
-              <Brain className="size-3.5 text-text-3" aria-hidden="true" />
+              <Brain className="size-3.5 text-subtle-foreground" aria-hidden="true" />
               思考强度
             </span>
-            <span className="font-medium text-text-1">
+            <span className="font-medium text-foreground">
               {thinkingLabel(draftLevel)}
             </span>
           </div>
           {levels.length === 1 ? (
             // 单档位没有可调范围：静态展示，避免出现只能停在原地的滑杆
-            <p className="mt-2 text-caption leading-relaxed text-text-3">
+            <p className="mt-2 text-caption leading-relaxed text-subtle-foreground">
               该模型只有「{thinkingLabel(levels[0])}」一档。
             </p>
           ) : (
             <>
               {/* 滑杆：已过轨道与滑块都用中性色，朱砂不参与；无思考档不填充 */}
-              <input
-                type="range"
+              <Slider
+                value={[sliderFilled ? Math.max(0, levelIndex) : 0]}
                 min={0}
                 max={levels.length - 1}
                 step={1}
-                value={Math.max(0, levelIndex)}
-                aria-label="思考强度"
-                aria-valuetext={thinkingLabel(draftLevel)}
-                onChange={(event) =>
-                  setDraftLevel(levels[Number(event.target.value)] ?? draftLevel)
+                onValueChange={([index]) =>
+                  setDraftLevel(levels[index] ?? draftLevel)
                 }
+                thumbLabel="思考强度"
+                thumbValueText={thinkingLabel(draftLevel)}
                 className={cn(
-                  "mt-2 h-1.5 w-full cursor-pointer appearance-none rounded-full outline-none",
-                  "[&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-text-1 [&::-webkit-slider-thumb]:shadow-[0_1px_4px_rgba(0,0,0,.4)]",
-                  "focus-visible:[&::-webkit-slider-thumb]:ring-2 focus-visible:[&::-webkit-slider-thumb]:ring-ring focus-visible:[&::-webkit-slider-thumb]:ring-offset-2 focus-visible:[&::-webkit-slider-thumb]:ring-offset-surface-3"
+                  "mt-2 cursor-pointer",
+                  "[&_[data-slot=slider-track]]:bg-accent-strong-hover",
+                  "[&_[data-slot=slider-range]]:bg-muted-foreground",
+                  "[&_[data-slot=slider-thumb]]:border-0 [&_[data-slot=slider-thumb]]:bg-foreground",
+                  "[&_[data-slot=slider-thumb]]:shadow-(--shadow-thumb)"
                 )}
-                style={{
-                  background: `linear-gradient(90deg, var(--text-2) ${progress}%, var(--surface-selected-hover) ${progress}%)`,
-                }}
               />
               {/* 档位刻度用圆点而非满排中文标签：5–6 档时不会互相挤压 */}
               <div className="mt-1.5 flex items-center justify-between px-0.5">
@@ -338,8 +335,8 @@ function ModelList({
                     className={cn(
                       "size-1.5 shrink-0 rounded-full transition-colors",
                       sliderFilled && index <= levelIndex
-                        ? "bg-text-2"
-                        : "bg-surface-selected-hover"
+                        ? "bg-muted-foreground"
+                        : "bg-accent-strong-hover"
                     )}
                   />
                 ))}
