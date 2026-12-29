@@ -103,11 +103,11 @@ npm run tauri:build    # 打包 NSIS 安装包
 
 ### 2.3 IPC 契约
 
-`desktop/apps/desktop/src/lib/tauri.ts` 是前端唯一 IPC 出口，Rust 侧 101 个 `#[tauri::command]`。按能力分组：
+`desktop/apps/desktop/src/lib/tauri.ts` 是前端唯一 IPC 出口，Rust 侧 102 个 `#[tauri::command]`。按能力分组：
 
 - **持久化与启动**：`db_load_all`、`db_save_projects`、`db_save_sessions`、`db_delete_session`、`db_save_providers`、`kv_get`、`kv_set`、`usage_query`（用量账本聚合）、`usage_prune`（清理 30 天外账本记录）。启动门闩：`boot_state`（不取 `AppState`，数据层就绪前即可轮询）、`boot_exit`（启动层「退出应用」）；原生启动窗：`splash_handoff`（HTML 首帧后交棒、原生窗淡出）、`splash_ready`（回退路径：工作台首帧前触发收束）、`splash_fail`（失败时尽快淡出）、`ui_prefs_save`（下次启动的主题 / 配色预置）。
 - **智能体轮次**：`agent_run`、`agent_confirm`、`agent_abort`、`agent_steer`、`agent_aux_request`、`agent_send_to_subagent`、`agent_stop_subagent`、`subagent_list`、`session_control_reply`。
-- **知识库**：`kb_state`、`kb_save_config`、`kb_import`、`kb_reprocess`、`kb_search`、`kb_chunks`、`kb_process_history`、`kb_context_stats`、`kb_context_configure`、`kb_context_preview`、`kb_context_retry_failed`、`kb_context_reconcile_now`、`kb_retrieval_state`、`kb_retrieval_configure`、`doc_preview_doc`、`doc_preview_raw`。
+- **知识库**：`kb_state`、`kb_save_config`、`kb_import`、`kb_reprocess`、`kb_search`、`kb_chunks`、`kb_process_history`、`kb_context_stats`、`kb_context_configure`、`kb_context_preview`、`kb_context_retry_failed`、`kb_context_reconcile_now`、`kb_retrieval_state`、`kb_retrieval_configure`、`doc_preview_doc`、`doc_preview_raw`、`doc_image_raw`、`doc_images_list`。
 - **文件与附件**：`fs_list_files`、`fs_read_file`、`fs_write_file`、`fs_edit_file`、`fs_delete_file`、`fs_preview_file`、`fs_reveal_file`、`scratch_preview_file`、`pick_files`、`pick_directory`、`pick_attachments`、`attach_import`、`attachment_preview`、`attach_delete`、`checkpoint_preview`、`session_rewind`、`session_fork`。
 - **供应商与模型**：`provider_list_models`、`provider_test_connection`。
 - **扩展**：`mcp_sync_tools`、`pick_skill_zip`、`skill_delete`、`permission_rules`、`permission_rule_delete`、`web_engines`、`subagent_catalog`、`memory_snapshot`、`memory_add`、`memory_delete`、`memory_clear`、`memory_save_settings`、`memory_extract`。
@@ -124,7 +124,8 @@ npm run tauri:build    # 打包 NSIS 安装包
 <R>/
 ├── data/                      # 稳定数据（迁移时复制）
 │   ├── sanctum.db             #   SQLite（WAL）：元数据 + 切片 + 提取文本 + 向量 BLOB
-│   ├── docs/<doc_id>/         #   导入文档的原始副本
+│   ├── docs/<doc_id>/         #   导入文档的原始副本（images/ 子目录存抽取的内嵌图片，
+│   │                          #     随文档删除一并清理；不进入数据库快照）
 │   ├── attachments/<id>/      #   会话附件材料化副本
 │   ├── skills/<id>/           #   zip 技能包全量解包（SKILL.md + scripts / references）
 │   └── backups/               #   数据快照（startup-* / manual-* / pre-restore-* / 空覆盖留档）
@@ -141,7 +142,7 @@ npm run tauri:build    # 打包 NSIS 安装包
 
 ### 2.5 数据库与镜像协议
 
-SQLite 表：`projects`、`sessions`、`messages`、`usage_events`、`providers`、`config_audit`、`kv`、`kb_bases`、`kb_chunk_policies`、`kb_recall_policies`、`doc_nodes`、`doc_chunks`、`doc_segments`、`doc_texts`、`doc_vectors`、`doc_process_runs`、`file_checkpoints`、`meta`。
+SQLite 表：`projects`、`sessions`、`messages`、`usage_events`、`providers`、`config_audit`、`kv`、`kb_bases`、`kb_chunk_policies`、`kb_recall_policies`、`doc_nodes`、`doc_chunks`、`doc_segments`、`doc_texts`、`doc_vectors`、`doc_images`、`doc_process_runs`、`file_checkpoints`、`meta`。
 
 镜像协议：projects / providers 全量镜像（400ms debounce）；sessions 只写脏会话，消息按 payload 增量 upsert + 差异删除；删除会话即时调用 `db_delete_session`。数据守护见 §11.4。
 
@@ -418,14 +419,18 @@ SQLite 表：`projects`、`sessions`、`messages`、`usage_events`、`providers`
 - 每步状态经 Channel 逐帧推送，同时经 `StepSink` 双写 `doc_process_runs`（一轮一行，步骤明细存 data JSON）；running 中间进度只刷内存，finish / failed 收口整轮；每文档保留最近 20 轮，启动清扫遗留 running。
 - `kb_reprocess(docId, fromStep)` 支持手动重处理与节点重跑：`extract` 复用已保存副本、`chunk` 复用 `doc_texts` 提取文本、`index / embed` 复用已落库分段；同一文档处理中拒绝再次触发。
 - 支持格式：md / txt / html / docx / xlsx / pptx / pdf / 图片（png / jpg / jpeg / gif / webp / bmp，≤8MB）。旧版 .doc / .ppt 提示另存为新格式。
-- 落库：`doc_nodes`（文档节点）、`doc_texts`（提取文本缓存）、`doc_segments`（父分段，上下文卡相关列：`context_text / context_hash / context_prompt_version / context_status / context_attempts / context_tokens / context_reused`，索引对齐列：`fts_card_hash / index_dirty`）、`doc_chunks`（子切片）、`doc_vectors`（向量 BLOB）、`doc_process_runs`（处理记录）。`write_doc_segments` 幂等替换（先清旧数据再写入，按受影响模型重建向量索引；删除前按 `context_hash` 收走旧卡，输入未变的分段跨处理版本直接继承卡片，正文 / 章节路径 / 文档名变化的分段自动失效重新生成）。
+- **内嵌图片抽取**（extract 步骤内）：docx（rels + `word/media`，`a:blip` / `v:imagedata`）、pptx（slide rels + `p:pic`，key 带页序）、xlsx（sheet→drawing 锚点映射，失败附录兜底）、有文本层 PDF（`get_page_images`：JPEG 直存，Flate RGB/Gray 8bpc 转 PNG，JPX/CCITT/JBIG2/CMYK 跳过并标注）、md/html（本地相对路径图片，远程 / data URI 保留原样；未下载数量在解析结果页提示，抽取跳过原因按类汇总进 extract 步骤 detail）。抽取在 `spawn_blocking` 中流式落盘到 `data/docs/<doc_id>/images/`（SHA-256 去重，`img-<hash16>.<ext>`），写入 `doc_images`（status 0 未解读 / 1 成功 / 2 失败）；正文插入 `![图 N](kbimg:<docId>/<imageId>)` 占位符。抽取完成后按文档模型配置解读内嵌图片（见 §6.2）：占位符后紧邻「图片解读：…」写入正文与 `doc_images.text`，单图 ≤1200 字、每文档总预算 12000 字；按 `(doc_id, sha256, prompt_version)` 继承缓存，重处理不重复调用；单图失败只在该图块标注，不阻断文档。每文档上限 / 最小边长由「文档模型」配置（`imageEnabled / imageMaxPerDoc / imageMinSide`，默认开 / 40 / 120）；重处理按 `(doc_id, sha256)` 继承行、旧图 stale 清理；md/html 重处理副本目录缺兄弟图时按 `source_key` 复用。EMF/WMF/TIFF 经 Windows GDI+ 转 PNG（失败跳过并标注）。关闭 `imageEnabled` 不抽取内嵌图片（扫描 PDF / 纯图片整页转写不受影响），并按空集合 stale 清理旧 `doc_images` 行与 `images/` 文件，位置 token 静默剥离。
+- 落库：`doc_nodes`（文档节点）、`doc_texts`（提取文本缓存）、`doc_segments`（父分段，上下文卡相关列：`context_text / context_hash / context_prompt_version / context_status / context_attempts / context_tokens / context_reused`，索引对齐列：`fts_card_hash / index_dirty`）、`doc_chunks`（子切片）、`doc_vectors`（向量 BLOB）、`doc_images`（内嵌图片资源：哈希 / 尺寸 / 页位 / 解读状态）、`doc_process_runs`（处理记录）。`write_doc_segments` 幂等替换（先清旧数据再写入，按受影响模型重建向量索引；删除前按 `context_hash` 收走旧卡，输入未变的分段跨处理版本直接继承卡片，正文 / 章节路径 / 文档名变化的分段自动失效重新生成）。
 
 ### 6.2 视觉转写（OCR / VLM）
 
-- 图片与无文本层扫描 PDF 走视觉转写：VLM 优先、OCR 兜底（设置 → 模型 → 文档模型配置 `vlmModelId / ocrModelId`）；未配置或模型停用时给出具体中文原因，不阻断其他文档。
+- 图片、无文本层扫描 PDF 与文档内嵌图片走视觉转写：VLM / OCR 各自独立校验可用性（设置 → 模型 → 文档模型配置 `vlmModelId / ocrModelId`）；只配一个也能工作，双配时先 OCR、把 OCR 文本作为参考注入 VLM 提示词校正（以图片为准），VLM 失败回退 OCR 文本、OCR 失败则 VLM 单独跑；未配置或模型停用时给出具体中文原因，不阻断其他文档。
+- 内嵌图片解读（extract 步骤内、抽取落盘之后）：逐图串行（进度「图片解读 · i/n」），VLM 输出即正文「图片解读：…」；单图 ≤1200 字、每文档 ≤12000 字，超出预算的图片仍落盘但不再写入解读（新图也不再调用模型）并在首张旁标注；`doc_images` 记录 status / engine / prompt_version / ocr_text / vlm_text / text / error / tokens，按 hash + 提示词版本继承缓存，status=2 重处理时重试，成功清零失败计数。
+- 扫描 PDF / 独立图片的整页转写同样支持双配 OCR→VLM；页图 / 原图落盘与占位符逻辑不变，页级失败保留页内说明，全部页失败仍按原逻辑判失败；命中 `doc_images` 缓存（同 hash + 提示词版本）时不再调用模型。
 - 扫描 PDF 用 lopdf 逐页取最大 DCTDecode 整页图（≥300×300 过滤图标印章，上限 30 页），串行转写并汇总为 `## 第 N 页` Markdown；失败页留占位。
 - 图片 ≤8MB 直接转写（chat-completions `image_url` 与 anthropic-messages `image.source` 双协议非流式，180s 超时）。
-- 进度经 extract 步骤 detail「视觉转写 · 第 i/n 页」推进；OCR_PROMPT 要求管道表输出，转写文本同样享受表格语义保护。
+- 转写产物同时落盘：扫描页图 / 独立图片原图登记到 `images/<image_id>` 并在正文挂 `kbimg:` 占位符（页图占位符在 `## 第 N 页` 页末、独立图片在正文开头），供会话渲染回显原图。
+- 进度经 extract 步骤 detail「视觉转写 · 第 i/n 页」/「图片解读 · i/n」推进；extract 收口时并入最近一次图片抽取 / 解读统计（处理记录可回看）；OCR_PROMPT 要求管道表输出，转写文本同样享受表格语义保护。
 
 ### 6.3 切片策略
 
@@ -433,6 +438,7 @@ SQLite 表：`projects`、`sessions`、`messages`、`usage_events`、`providers`
 - **标题**：有章节标题时用父链路径（如「范围与边界 · 覆盖范围」），续段加「（续 N）」且不叠加；无标题兜底段从正文首个实义行提炼短标题（24 字）。分段标题原文优先、提炼兜底。
 - **表格**：`split_table_block` 按行组拆独立装箱单元，每单元重复表头（多级表头整体重复），单行超限整行原子；`split_long_paragraph` 增加数字守卫（`3.14` / `1,234` 不被切开）与表格行边界切分。
 - **列表**：`split_list_block` 按列表项装箱，不在项中间切开。
+- **图片块**：`![alt](kbimg:...)` 占位符与紧邻「图片解读：…」整块原子——不参与表格 / 列表拆分，`split_long_paragraph` 也不按句切分；允许超出 `child_max`（原子性优先），由单图 1200 字上限约束最大尺寸。
 - 切片 / 分段在设置页可逐项启停，停用级联退出召回；启停采用 diff 回写（`kb_save_config`）。
 
 ### 6.4 索引与检索
@@ -447,6 +453,7 @@ SQLite 表：`projects`、`sessions`、`messages`、`usage_events`、`providers`
 - **向量检索**：SQLite BLOB 为事实源，MonaVec（Cosine + 4bit 量化）只做候选召回，排序与得分改用原始向量精确余弦；MonaVec 不支持删除，变更后按模型重建。
 - **融合与重排**：全文 + 向量加权 RRF（k=60，向量 0.7 / 词法 0.3；查询含数字字面时 0.6 / 0.4）→ 可选 Reranker（`/rerank`，失败回退）→「0.7 × 归一召回分 + 0.3 × 重排分」混合（标题整串命中 +0.15；实验开关打开时文档名 / 文件夹短语再 +0.08）→ 候选装配为所属分段全文 → 跨库按 `segmentId ?? chunkId` 去重（重复分段以更高分者代表，诊断记为「重复分段」）→ 按预算装载。重排送审文本在卡片可用时升级为「文档名 + 标题 + 上下文卡 + 正文」。
 - 未配置 Embedding 模型时全文通道照常工作，向量通道静默降级。
+- **图片渲染（阶段 4）**：`doc_segments` / `doc_chunks` 原始 Markdown 保留 `![alt](kbimg:<docId>/<imageId>)`，索引 / 向量 / 上下文卡 / 重排只清洗 URL、保留 alt 与图片解读。检索命中的分段若含图片，证据来源卡展示最多 3 张缩略图（行尾「还有 N 张」，加载失败显示占位；旧会话消息无结构化清单时回退解析分段正文）。分段预览、设置页解析结果 / 切片预览与助手正文里的 `kbimg:` 经 `doc_image_raw` 取原始字节转 blob 内联渲染；点击图片打开大图查看器（复用 `ImagePanel`，适应窗口 / 1:1，Esc 关闭）。文档或图片文件缺失时显示「图片无法预览」，不阻塞阅读。用户消息气泡仍不渲染 Markdown。
 
 ### 6.5 上下文卡（Context Card）
 
@@ -462,8 +469,9 @@ SQLite 表：`projects`、`sessions`、`messages`、`usage_events`、`providers`
 
 ### 6.6 文档管理与处理记录
 
-- 设置 → 知识大脑：知识库（新建 / 编辑 / 关联文档 / 绑定召回策略 / 索引增强覆盖）、知识文档（文件树 / 导入 / 重处理 / 删除 / 切片管理 / 预览 / 模型设置）、切片策略（分段 / 子片大小、重叠、标题处理、Embedding 模型）、召回策略（topK、重排模型、相关性阈值：覆盖率与按向量口径分档的余弦门槛）、索引增强（上下文卡模式与子开关、合批生成开关、回填进度与成本、暂停 / 重试失败 / 立即补齐、按库生效模式、高级参数）、检索调试（单条 / 批量诊断、候选信号与剔除原因、候选行「在切片中定位」、批量导出 JSON、文件夹路径检索与元数据短语加成实验开关）。
+- 设置 → 知识大脑：知识库（新建 / 编辑 / 关联文档 / 绑定召回策略 / 索引增强覆盖）、知识文档（文件树 / 导入 / 重处理 / 删除 / 切片管理 / 图片状态 / 预览 / 模型设置）、切片策略（分段 / 子片大小、重叠、标题处理、Embedding 模型）、召回策略（topK、重排模型、相关性阈值：覆盖率与按向量口径分档的余弦门槛）、索引增强（上下文卡模式与子开关、合批生成开关、回填进度与成本、暂停 / 重试失败 / 立即补齐、按库生效模式、高级参数）、检索调试（单条 / 批量诊断、候选信号与剔除原因、候选行「在切片中定位」、批量导出 JSON、文件夹路径检索与元数据短语加成实验开关）。
 - 文档详情抽屉提供「原文档 / 解析结果」双视图：原件可内嵌渲染（PDF 走 WebView2 内置查看器、图片 dataUrl、HTML 沙箱、文本 pre），Office（docx / xlsx / pptx）用结构化版式渲染（块流 / 多 sheet 表格 / 分页幻灯片）；解析结果优先展示 `doc_texts` 入库正文（与检索命中同源）。
+- 「图片」页签只读展示内嵌图片：数量与解读状态汇总（已解读 / 失败 / 未解读）、逐图缩略图 / 说明 / 页位 / 尺寸 / 估算 tokens / 采用的模型 / 失败原因（数据来自 `doc_images_list`）；历史文档需「重新处理 → 从解析开始」才会产生图片。设置页不接大图查看器，原图在会话与预览链路点击放大。
 - 处理进度 / 处理记录弹窗：本轮实时步骤 + 历史轮次（起止时间、耗时、状态、说明），节点支持「从此步重跑」；错误原因逐轮留档。
 - 规模约束：解析结果 blocks ≤4000、sheet ≤500×50、slides ≤200，超出标记 `meta.truncated`。
 - 预览与摄入共享解析路径（`blocks → blocks_to_markdown` 喂 `chunk_text`）；7MB 级 PDF 的预览为 async + `spawn_blocking`，不占 Tauri 主线程，「原文档」按需加载解析结果。
@@ -476,7 +484,15 @@ SQLite 表：`projects`、`sessions`、`messages`、`usage_events`、`providers`
 
 ### 6.8 文档模型
 
-设置 → 模型 → 文档模型可分别配置：LLM（上下文卡生成，见 §6.5）、VLM（视觉转写优先）、OCR（兜底 / 逐字识别）、Embedding（切片向量化）、Reranker（召回重排）。模型删除或停用后，相关步骤给出明确原因；浏览器面板的视觉识别只认当前会话模型，不使用文档模型。
+设置 → 模型 → 文档模型可分别配置：LLM（上下文卡生成，见 §6.5）、VLM（图片解读与整页转写）、OCR（逐字识别；与 VLM 双配时先 OCR 再交给 VLM 校正）、Embedding（切片向量化）、Reranker（召回重排）。模型删除或停用后，相关步骤给出明确原因；浏览器面板的视觉识别只认当前会话模型，不使用文档模型。
+
+同一弹窗提供内嵌图片选项（存 kv `fangcun-doc-models`，与模型字段整段回写）：
+
+- **解读内嵌图片**（`imageEnabled`，默认开）：关闭后不抽取文档内嵌图片；扫描 PDF / 纯图片文档的整页转写不受影响。已有图片与解读不会立即删除，重新处理（从解析开始）时按 stale 清理移除。
+- **每文档图片上限**（`imageMaxPerDoc`，档位 20 / 40 / 80 / 120 / 200，默认 40）：超出上限的图片不抽取、不落盘。
+- **最小边长**（`imageMinSide`，档位 64 / 120 / 200 / 300 px，默认 120）：小于该值的图标 / 装饰图跳过。
+
+VLM 与 OCR 都配置时结合使用（OCR 文本作为 VLM 的参考）；只配置一个也能工作。
 
 ---
 
@@ -664,7 +680,7 @@ SQLite 表：`projects`、`sessions`、`messages`、`usage_events`、`providers`
 | `providers` | 供应商与模型配置 |
 | `kv` | 扩展配置、偏好、boot-log 等键值 |
 | `kb_bases` / `kb_chunk_policies` / `kb_recall_policies` | 知识库与切片 / 召回策略 |
-| `doc_nodes` / `doc_chunks` / `doc_segments` / `doc_texts` / `doc_vectors` | 文档节点、子切片、分段、提取文本、向量 BLOB |
+| `doc_nodes` / `doc_chunks` / `doc_segments` / `doc_texts` / `doc_vectors` / `doc_images` | 文档节点、子切片、分段、提取文本、向量 BLOB、内嵌图片元数据与解读状态 |
 | `doc_process_runs` | 每轮导入 / 重处理的步骤明细与状态 |
 | `file_checkpoints` | 文件写入前后快照（before / after BLOB + gap） |
 | `config_audit` | 供应商 / 模型配置变更审计（保留 1000 条） |
@@ -685,7 +701,7 @@ SQLite 表：`projects`、`sessions`、`messages`、`usage_events`、`providers`
 - **备份**：启动快照保留 12 份、手动 20 份、恢复前 12 份；恢复前快照只含数据库。
 - **检查点**：每会话 500 条 / 128MB，按 id 倒序裁剪；会话删除 / 镜像孤儿清理 / 启动清扫三处回收。
 - **附件**：会话删除即时清理引用目录；启动 `sweep_stale` 回收无引用附件。
-- **知识库**：文档删除级联清理切片 / 全文索引 / 向量 / 提取文本 / 处理记录；每文档处理记录保留 20 轮；启动清扫遗留 `processing` 节点为 `failed`、收口遗留 running 记录。
+- **知识库**：文档删除级联清理切片 / 全文索引 / 向量 / 提取文本 / 处理记录 / `doc_images` 行与 `docs/<id>/images/` 目录；每文档处理记录保留 20 轮；启动清扫遗留 `processing` 节点为 `failed`、收口遗留 running 记录，并清理 `doc_nodes` 已不存在的 `doc_images` 孤儿行及其图片文件（只触碰孤儿行记录的路径，不扫描其他文档目录）。
 - **技能**：删除技能同步清理 `data/skills/<id>`。
 - **scratch**：会话删除清理；`cache` 迁移不复制。
 - **崩溃日志**：panic 记录保留 10 份；boot-log 20 条。
@@ -793,8 +809,8 @@ cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml   # 后端
 
 ### 12.2 测试构成
 
-- **前端**：Vitest 4.1（Node 环境），覆盖 `src/**/*.test.ts` 纯函数——过程流 reducer、上下文用量与构成、文档树、会话搜索 / 编辑 / 未读 / 列表、用量统计、自动化排程、备份格式、通知文案、终端尺寸、子代理视图、记忆、设置布局、索引增强配置归一、召回阈值归一、检索诊断解析与批量导出、命中定位键与分段回退等。不引入 jsdom / Testing Library / E2E，组件行为由 GUI 验收覆盖。
-- **后端**：`src-tauri/src` 内 52 个文件含 `mod tests`，`cargo test --lib` 当前 **518 passed / 6 ignored**；`#[ignore]` 项为本机真实网络 / 外部进程协议级验收（MCP filesystem、真实网页抓取、扫描 PDF 夹具、诊断导出阈值扫描等）。数据库测试使用真实 SQLite 文件与临时目录。
+- **前端**：Vitest 4.1（Node 环境），覆盖 `src/**/*.test.ts` 纯函数——过程流 reducer、上下文用量与构成、文档树、会话搜索 / 编辑 / 未读 / 列表、用量统计、自动化排程、备份格式、通知文案、终端尺寸、子代理视图、记忆、设置布局、索引增强配置归一、召回阈值归一、检索诊断解析与批量导出、命中定位键与分段回退、`kbimg:` 占位符解析 / 去重与证据卡图片清单回退、文档视图控制字符 token 剥离、远程图片提示计数等。不引入 jsdom / Testing Library / E2E，组件行为由 GUI 验收覆盖。
+- **后端**：`src-tauri/src` 内 54 个文件含测试模块，`cargo test --lib` 当前 **588 passed / 6 ignored**；`#[ignore]` 项为本机真实网络 / 外部进程协议级验收（MCP filesystem、真实网页抓取、扫描 PDF 夹具、诊断导出阈值扫描等）。数据库测试使用真实 SQLite 文件与临时目录；EMF/WMF/TIFF 转换以程序化 TIFF 基线夹具覆盖（非 Windows 校验降级路径），EMF/WMF 真实语料仍待人工抽检。
 - 测试职责互补：前端验证纯函数与协议形状，后端验证存储 / 检索 / 解析 / 工具 / 进程 / 安全守卫。
 
 ### 12.3 CI

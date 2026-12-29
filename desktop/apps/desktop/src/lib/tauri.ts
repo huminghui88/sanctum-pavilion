@@ -12,6 +12,7 @@ import type {
   BackupOverview,
   ConfigAuditEntry,
   DocFile,
+  DocImageSummary,
   DocProcessEvent,
   DocProcessRun,
   ModelConfig,
@@ -766,6 +767,12 @@ export function docPreviewRaw(docId: string): Promise<ArrayBuffer> {
  *  后端按 doc_images 行解析路径并做越界校验，前端按 imageId 扩展名转 blob） */
 export function docImageRaw(docId: string, imageId: string): Promise<ArrayBuffer> {
   return invoke<ArrayBuffer>("doc_image_raw", { docId, imageId })
+}
+
+/** 知识库文档内嵌图片状态清单（设置 → 知识文档 → 文档详情「图片」页签；
+ *  数量 / 解读状态 / 失败原因，只读；不携带图片字节） */
+export function docImagesList(docId: string): Promise<DocImageSummary[]> {
+  return invoke<DocImageSummary[]>("doc_images_list", { docId })
 }
 
 /** HTML 预览发布（A-14）：把待预览 HTML 放进后端进程内存储，返回协议路径 token。

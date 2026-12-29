@@ -176,9 +176,12 @@ fn datetime_text(dt: &ExcelDateTime) -> String {
     float_text(dt.as_f64())
 }
 
-/// Markdown 投影（摄入用）：每 sheet 一节（# 名称 + 管道表）。
+/// Markdown 投影：每 sheet 一节（# 名称 + 管道表）。
 /// 表格投影走全格式共享的 rows_to_markdown_table（A-23：标题拆出、
-/// 多级表头识别、分隔行置于表头块后——xlsx/docx/pptx 单一事实源）
+/// 多级表头识别、分隔行置于表头块后——xlsx/docx/pptx 单一事实源）。
+/// 摄入路径（ingest::extract_text Xlsx）为挂载图片 token 内联了同一投影；
+/// 本函数保留为投影口径的参照与测试基线。
+#[allow(dead_code)]
 pub fn sheets_to_markdown(sheets: &[Sheet]) -> String {
     let mut out = String::new();
     for sheet in sheets {

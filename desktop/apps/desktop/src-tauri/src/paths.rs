@@ -112,8 +112,6 @@ pub fn docs_dir() -> std::io::Result<PathBuf> {
 
 /// 文档图片目录：`data/docs/<doc_id>/images/`（图片处理阶段 0）。
 /// 与原件副本同住文档目录，随文档删除一起被 `remove_dir_all` 清理。
-/// 阶段 1 抽取落盘接入调用点后移除 allow。
-#[allow(dead_code)]
 pub fn doc_images_dir(doc_id: &str) -> std::io::Result<PathBuf> {
     let dir = docs_dir()?.join(doc_id).join("images");
     ensure_dir(&dir)?;
@@ -155,8 +153,7 @@ pub fn validate_doc_image_rel_path(rel_path: &str) -> std::io::Result<PathBuf> {
 /// 解析 `doc_images.path`（相对 `docs/<doc_id>/`）到绝对路径。先查形状，
 /// 再对 base 与目标各自 canonicalize：base 必须仍在 docs/ 内（防 doc_id 穿越），
 /// 目标必须仍在 base 内（防符号链接逃逸）；任何一步越界即拒绝。
-/// 阶段 1 落盘 / 启动清扫接入调用点后移除 allow（doc_image_raw 走 resolve_under_base）。
-#[allow(dead_code)]
+/// 落盘清理与启动孤儿清扫共用（doc_image_raw 走 resolve_under_base）。
 pub fn resolve_doc_image_path(doc_id: &str, rel_path: &str) -> std::io::Result<PathBuf> {
     let docs = docs_dir()?;
     resolve_under_base(&docs, &docs.join(doc_id), rel_path)

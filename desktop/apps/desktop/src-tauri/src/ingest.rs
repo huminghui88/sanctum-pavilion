@@ -6,6 +6,7 @@
 //! net::vision_transcribe，模型在知识库「文档模型」设置中选择）。
 
 use std::path::Path;
+use std::sync::OnceLock;
 
 use regex::Regex;
 
@@ -64,10 +65,9 @@ pub fn estimate_tokens(text: &str) -> usize {
 
 /* ============ 知识库图片占位符（kbimg:，图片处理阶段 0） ============ */
 
-/// `kbimg:` 占位符契约（阶段 0 定死，阶段 1–3 消费：占位符写入 / 切片图片块
-/// 识别 / 索引清洗 / 检索图片清单）。阶段 0 只落契约与双端单测，生产调用点
-/// 尚未接入，dead_code 属预期（与 kb_eval 同模式）；阶段 1 起接入后移除 allow。
-#[allow(dead_code)]
+/// `kbimg:` 占位符契约（阶段 0 定死，阶段 1–4 消费）。阶段 1 已接入占位符
+/// 写入（build_kb_image_ref / kb_image_alt）；阶段 3 接入索引清洗与检索图片
+/// 清单（clean_image_refs / extract_kb_image_refs），阶段 4 前端渲染占位符。
 pub mod kb_image {
     /// `kbimg:` 引用允许的图片扩展名白名单（小写）。
     /// 与 `read_image_for_vision` 的 MIME 白名单一致（svg / emf / wmf / tiff 落盘前
@@ -210,26 +210,30 @@ pub mod kb_image {
         out
     }
 
+    /// alt / 图片说明的 Markdown 安全清洗：`]` `(` `)` 与换行替换为空格并压缩空白。
+    /// 占位符 alt 构造与工具输出里的图片 token 共用同一口径（避免破坏
+    /// `![alt](url)` 词法）。
+    pub fn sanitize_alt_text(text: &str) -> String {
+        text.chars()
+            .map(|ch| match ch {
+                ']' | '(' | ')' | '\n' | '\r' => ' ',
+                _ => ch,
+            })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     /// 占位符 alt 构造：`图 {seq}` + 可选 ` · 第 {page} 页` + 可选说明；
     /// 清洗 `]` `(` `)` 与换行（防止破坏 Markdown 链接词法与切片分段），
     /// 总长 ≤ 40 字。阶段 1 写占位符、阶段 3 取切片标题兜底时共用同一口径。
     pub fn kb_image_alt(seq: usize, page_no: Option<usize>, caption: &str) -> String {
-        let sanitize = |text: &str| {
-            text.chars()
-                .map(|ch| match ch {
-                    ']' | '(' | ')' | '\n' | '\r' => ' ',
-                    _ => ch,
-                })
-                .collect::<String>()
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
         let mut alt = format!("图 {seq}");
         if let Some(page) = page_no {
             alt.push_str(&format!(" · 第 {page} 页"));
         }
-        let caption = sanitize(caption);
+        let caption = sanitize_alt_text(caption);
         if !caption.is_empty() {
             alt.push_str(&format!(" · {caption}"));
         }
@@ -237,6 +241,178 @@ pub mod kb_image {
             alt = alt.chars().take(40).collect::<String>();
         }
         alt.trim_end().to_string()
+    }
+}
+
+/* ============ 图片位置 token 替换（图片处理阶段 1） ============ */
+
+/// 位置 token（`\u{1}IMG:<key>\u{1}`）→ 占位符 / 说明的重写机器。
+/// 解析器写 token（docx/pptx 段内、pdf 页末、xlsx sheet 末；md/html 由
+/// [`image_token::convert_md_image_spans`] 从原文 `![alt](src)` 转出），
+/// kb 层构建 key → [`TokenValue`] 映射，本模块按 Markdown 结构做文本手术：
+/// - 普通段落 / 仅 token 段：占位符块独立成段（切片层按首行 `![` 识别图片块）；
+/// - 标题行：标题保持干净，图片块移到标题行之后；
+/// - 表格行（`|` 开头）：单元格内降级「［图］」，图片块追加到表格之后；
+/// - 无映射的 token（关闭图片 / 抽取失败）：静默剥离，不留控制字符。
+pub mod image_token {
+    /// token 解析值（kb 层 [`build_image_token_values`](crate::kb) 构建映射）
+    #[derive(Debug, Clone)]
+    pub enum TokenValue {
+        /// 行内说明（跳过 / 超上限原因，替换 token 本身）
+        Note(String),
+        /// 单图占位符块（token 从行内剥离，块挂在段后）
+        Block(String),
+        /// 组块（pdf 页 / xlsx sheet token：该组图片按序展开）
+        Blocks(Vec<String>),
+    }
+
+    /// 占位符块：`![alt](kbimg:doc/image)`。
+    pub fn build_image_block(doc_id: &str, image_id: &str, alt: &str) -> Option<String> {
+        build_image_block_with_reading(doc_id, image_id, alt, None)
+    }
+
+    /// 占位符块 + 可选「图片解读」行（阶段 2）：解读紧邻占位符、同段不空行，
+    /// 供切片层按首行 `![` 整块识别。`reading` 先经
+    /// [`clean_image_reading`](super::clean_image_reading) 压缩空行并按单图上限截断；
+    /// 清洗后为空则不写解读行。
+    pub fn build_image_block_with_reading(
+        doc_id: &str,
+        image_id: &str,
+        alt: &str,
+        reading: Option<&str>,
+    ) -> Option<String> {
+        let reference = super::kb_image::build_kb_image_ref(doc_id, image_id)?;
+        let mut block = format!("![{alt}]({reference})");
+        if let Some(reading) = reading {
+            let cleaned = super::clean_image_reading(reading, super::IMAGE_INTERPRETATION_MAX_CHARS);
+            if !cleaned.is_empty() {
+                block.push('\n');
+                block.push_str("图片解读：");
+                block.push_str(&cleaned);
+            }
+        }
+        Some(block)
+    }
+
+    /// md/html 原文替换：把 `![alt](src)`（本地相对路径、已成功抽取）改写为
+    /// 位置 token，之后走统一的 token 替换。`should_convert` 以原始 src 判定。
+    pub fn convert_md_image_spans(text: &str, should_convert: &dyn Fn(&str) -> bool) -> String {
+        let selected: Vec<(usize, usize, String)> = crate::doc::media::find_md_image_spans(text)
+            .into_iter()
+            .filter(|span| should_convert(&span.src))
+            .map(|span| (span.start, span.end, span.src))
+            .collect();
+        if selected.is_empty() {
+            return text.to_string();
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut cursor = 0usize;
+        for (start, end, src) in selected {
+            out.push_str(&text[cursor..start]);
+            out.push_str(&crate::doc::media::build_image_token(&src));
+            cursor = end;
+        }
+        out.push_str(&text[cursor..]);
+        out
+    }
+
+    /// 剥离全部位置 token（imageEnabled=false / 抽取失败时清理，避免控制字符外泄）
+    pub fn strip_all_tokens(text: &str) -> String {
+        crate::doc::media::strip_image_tokens(text)
+    }
+
+    /// 替换全部位置 token。`resolve` 返回 None 的 token 静默剥离。
+    pub fn replace_image_tokens(text: &str, resolve: &dyn Fn(&str) -> Option<TokenValue>) -> String {
+        let spans = crate::doc::media::find_image_token_spans(text);
+        if spans.is_empty() {
+            return text.to_string();
+        }
+        // 行首字节偏移表 + span 按行分组
+        let lines: Vec<&str> = text.split('\n').collect();
+        let mut line_starts = Vec::with_capacity(lines.len());
+        let mut offset = 0usize;
+        for line in &lines {
+            line_starts.push(offset);
+            offset += line.len() + 1; // + '\n'
+        }
+        let mut spans_by_line: Vec<Vec<(usize, usize, String)>> = vec![Vec::new(); lines.len()];
+        for (start, end, key) in spans {
+            let line_idx = line_starts.partition_point(|&s| s <= start).saturating_sub(1);
+            if line_idx < spans_by_line.len() {
+                spans_by_line[line_idx].push((start, end, key));
+            }
+        }
+
+        let mut out: Vec<String> = Vec::new();
+        let mut pending: Vec<String> = Vec::new();
+        for (line_idx, line) in lines.iter().enumerate() {
+            let line_spans = std::mem::take(&mut spans_by_line[line_idx]);
+            if line_spans.is_empty() {
+                // 段边界（空行 / 标题行）：挂起的图片块在此落放
+                if !pending.is_empty() && (line.trim().is_empty() || is_heading_line(line)) {
+                    flush_blocks(&mut out, &mut pending);
+                }
+                push_line(&mut out, line);
+                continue;
+            }
+            let is_table = line.trim_start().starts_with('|');
+            let is_heading = is_heading_line(line);
+            let line_start = line_starts[line_idx];
+            let mut new_line = String::new();
+            let mut blocks: Vec<String> = Vec::new();
+            let mut cursor = line_start;
+            for (start, end, key) in line_spans {
+                new_line.push_str(&text[cursor..start]);
+                cursor = end;
+                match resolve(&key) {
+                    Some(TokenValue::Note(note)) => new_line.push_str(&note),
+                    Some(TokenValue::Block(block)) => {
+                        // 表格单元格内降级「［图］」，图片块追加到表格之后
+                        if is_table {
+                            new_line.push_str("［图］");
+                        }
+                        blocks.push(block);
+                    }
+                    Some(TokenValue::Blocks(many)) => blocks.extend(many),
+                    None => {}
+                }
+            }
+            new_line.push_str(&text[cursor..line_start + line.len()]);
+            if is_heading || is_table || !new_line.trim().is_empty() {
+                push_line(&mut out, &new_line);
+                pending.extend(blocks);
+            } else {
+                // 仅 token 的段落（office 图片常独占一段）：块原位落放
+                flush_blocks(&mut out, &mut pending);
+                flush_blocks(&mut out, &mut blocks);
+            }
+        }
+        flush_blocks(&mut out, &mut pending);
+        out.join("\n")
+    }
+
+    fn is_heading_line(line: &str) -> bool {
+        let trimmed = line.trim_start();
+        let level = trimmed.chars().take_while(|c| *c == '#').count();
+        level > 0 && level <= 6 && trimmed[level..].starts_with(' ')
+    }
+
+    /// 图片块落放：块前确保空行（独立成段）；连续块之间以空行分隔
+    fn flush_blocks(out: &mut Vec<String>, blocks: &mut Vec<String>) {
+        for block in blocks.drain(..) {
+            if !out.is_empty() && out.last().is_some_and(|line| !line.trim().is_empty()) {
+                out.push(String::new());
+            }
+            out.push(block);
+        }
+    }
+
+    fn push_line(out: &mut Vec<String>, line: &str) {
+        // 连续空行合并（替换手术的产物保持紧凑；chunk_text 对空行不敏感）
+        if line.trim().is_empty() && out.last().is_some_and(|pushed| pushed.trim().is_empty()) {
+            return;
+        }
+        out.push(line.to_string());
     }
 }
 
@@ -261,7 +437,23 @@ pub fn extract_text(path: &Path, kind: DocKind) -> AppResult<String> {
         }
         DocKind::Xlsx => {
             let doc = crate::doc::spreadsheet::parse_spreadsheet(path)?;
-            let mut md = crate::doc::spreadsheet::sheets_to_markdown(&doc.sheets);
+            // 每 sheet 一节，节末追加 sheet 组位置 token（`x{n}`，图片处理阶段 1）——
+            // 替换阶段把该 sheet 的 drawing 图片挂到节末；与 sheets_to_markdown
+            // 同投影（标题拆出 / 多级表头 / 分隔行），只是多了 token 行
+            let mut md = String::new();
+            for (index, sheet) in doc.sheets.iter().enumerate() {
+                md.push_str(&format!("# {}\n\n", sheet.name));
+                let table = crate::doc::rows_to_markdown_table(&sheet.rows);
+                if !table.is_empty() {
+                    md.push_str(table.trim_end());
+                    md.push_str("\n\n");
+                }
+                md.push_str(&crate::doc::media::build_image_token(&format!("x{}", index + 1)));
+                md.push_str("\n\n");
+            }
+            while md.ends_with("\n\n") {
+                md.pop();
+            }
             // Excel 模板的设计说明 / 填写说明常在文本框（drawing）里，
             // calamine 只读单元格拿不到——补读文本框文本，否则切出来只有一张空表
             let drawing = crate::doc::spreadsheet::xlsx_drawing_text(path);
@@ -269,6 +461,11 @@ pub fn extract_text(path: &Path, kind: DocKind) -> AppResult<String> {
                 md.push_str("\n\n");
                 md.push_str(&drawing);
             }
+            // 文末恒定挂游离组 token（x0，表单图片附录兜底）：sheet→drawing 映射
+            // 失败的图片以 x0:{i} 键产出，替换阶段挂到这里并标注「未能定位工作表」；
+            // 无游离图片时静默剥离
+            md.push_str("\n\n");
+            md.push_str(&crate::doc::media::build_image_token("x0"));
             Ok(md)
         }
         DocKind::Pptx => {
@@ -295,14 +492,52 @@ fn clean_text(text: &str) -> String {
         .replace('\r', "\n")
 }
 
-/// HTML → 纯文本：表格块先转 Markdown 管道表（A-23——此前剥标签把表格
-/// 拍平成文本流，行列结构全丢），其余去 script/style、去标签、还原常见实体
+/// HTML → 纯文本：`<img>` 先转 Markdown 行内图片（图片处理阶段 1：与 md 共用
+/// 同一条本地图片抽取/替换路径，远程 / data URI 由后续判定保留原样）；
+/// 表格块先转 Markdown 管道表（A-23——此前剥标签把表格拍平成文本流，行列结构
+/// 全丢），其余去 script/style、去标签、还原常见实体
 fn html_to_text(html: &str) -> String {
+    static IMG: OnceLock<Regex> = OnceLock::new();
+    static ATTR: OnceLock<Regex> = OnceLock::new();
     let script = Regex::new(r"(?is)<(script|style)[^>]*>.*?</(script|style)>").expect("正则有效");
     let tags = Regex::new(r"(?s)<[^>]*>").expect("正则有效");
     let table = Regex::new(r"(?is)<table[^>]*>.*?</table>").expect("正则有效");
+    let img = IMG.get_or_init(|| Regex::new(r"(?is)<img\b([^>]*)>").expect("正则有效"));
+    let attr = ATTR.get_or_init(|| {
+        Regex::new(r#"(?is)(src|alt)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#).expect("正则有效")
+    });
+    // <img src alt> → ![alt](src)：在标签剥离前转写（alt 清洗 Markdown 词法字符）
+    let with_images = img.replace_all(html, |caps: &regex::Captures| {
+        let attrs = &caps[1];
+        let mut src = String::new();
+        let mut alt = String::new();
+        for pair in attr.captures_iter(attrs) {
+            let value = pair
+                .get(2)
+                .or_else(|| pair.get(3))
+                .or_else(|| pair.get(4))
+                .map(|m| m.as_str())
+                .unwrap_or("")
+                .to_string();
+            if pair[1].eq_ignore_ascii_case("src") {
+                src = value;
+            } else {
+                alt = value;
+            }
+        }
+        if src.trim().is_empty() {
+            return String::new();
+        }
+        // alt 清洗：] 与换行会破坏 Markdown 链接词法与切片分段；空白压缩
+        let alt = alt
+            .replace([']', '\n', '\r'], " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!("![{alt}]({src})")
+    });
     // 表格块 → rows → 共享投影（标题拆出 / 多级表头 / 分隔行）
-    let replaced = table.replace_all(html, |caps: &regex::Captures| {
+    let replaced = table.replace_all(&with_images, |caps: &regex::Captures| {
         let rows = html_table_rows(&caps[0]);
         let md = crate::doc::rows_to_markdown_table(&rows);
         if md.is_empty() {
@@ -484,10 +719,32 @@ fn clamp_title_tail(title: String) -> String {
     }
 }
 
+/// 图片块判定：块首行是 `kbimg:` 占位符。阶段 1 的替换阶段保证占位符块
+/// 独立成段、首行 `![alt](kbimg:...)`、可选第二行起为「图片解读：…」且块内
+/// 无空行（见 `image_token::build_image_block_with_reading`）。
+fn is_image_block(block: &str) -> bool {
+    block.lines().next().is_some_and(|line| {
+        let t = line.trim_start();
+        t.starts_with("![") && t.contains("](kbimg:")
+    })
+}
+
+/// 图片占位符行的 alt（`![alt](kbimg:...)` → alt）；非占位符行返回 None。
+/// alt 由 `kb_image_alt` 构造（已清洗 `]` `(` `)` 与换行），这里只做提取。
+fn kb_image_line_alt(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    let rest = trimmed.strip_prefix("![")?;
+    let (alt, tail) = rest.split_once("](")?;
+    let url = tail.strip_suffix(')')?;
+    url.starts_with("kbimg:").then_some(alt)
+}
+
 /// 从分段正文提炼标题（原文无章节标题时的兜底）：取首个实义行，
 /// 剥列表 / 引用 / 有序序号标记，截断为短标题；标题行 / 表格行 /
-/// 代码围栏 / 过短行跳过。失败返回 None（调用方回退原节名）。
+/// 代码围栏 / 图片占位符行跳过。整个分段只有图片块时用占位符 alt 兜底；
+/// 失败返回 None（调用方回退原节名）。
 fn derive_title_from_content(content: &str) -> Option<String> {
+    let mut image_alt: Option<&str> = None;
     for line in content.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty()
@@ -495,6 +752,13 @@ fn derive_title_from_content(content: &str) -> Option<String> {
             || trimmed.starts_with('|')
             || trimmed.starts_with("```")
         {
+            continue;
+        }
+        // 图片占位符不是可读标题：跳过，alt 留作「整块只有图片」的兜底
+        if let Some(alt) = kb_image_line_alt(trimmed) {
+            if image_alt.is_none() {
+                image_alt = Some(alt);
+            }
             continue;
         }
         // 剥无序列表 / 引用标记，再剥「1. / 2、 / 3）」类有序序号
@@ -514,7 +778,17 @@ fn derive_title_from_content(content: &str) -> Option<String> {
         }
         return Some(title);
     }
-    None
+    // 整块只有图片行：用首个占位符的 alt 作段标题（空 alt 才回退原节名）
+    image_alt
+        .map(str::trim)
+        .filter(|alt| !alt.is_empty())
+        .map(|alt| {
+            let mut title: String = alt.chars().take(DERIVED_TITLE_MAX_CHARS).collect();
+            if alt.chars().count() > DERIVED_TITLE_MAX_CHARS {
+                title.push('…');
+            }
+            title
+        })
 }
 
 /// 列表块按列表项拆成独立段落（列表项之间无空行时也按项装箱）；
@@ -662,17 +936,22 @@ pub fn chunk_text(
         if body_lines.iter().all(|line| line.trim().is_empty()) {
             continue;
         }
-        // 段落 = 连续非空行；表格块按行组拆单元（每单元自带表头）、列表块按
-        // 列表项拆单元（装箱时在边界切分，避免整块被硬切在行/项中间）；
+        // 段落 = 连续非空行；图片块整块原子（占位符与紧邻解读不得被表格 / 列表
+        // 拆分）；表格块按行组拆单元（每单元自带表头）、列表块按列表项拆单元
+        // （装箱时在边界切分，避免整块被硬切在行/项中间）；
         // 表格粒度用 child_max（小者），保证子切片装箱层也不会再切开行组
         let paragraphs: Vec<String> = body_lines
             .split(|line| line.trim().is_empty())
             .filter(|group| !group.is_empty())
             .flat_map(|group| {
                 let block = group.join("\n");
-                match split_table_block(&block, child_max) {
-                    Some(units) => units,
-                    None => split_list_block(&block),
+                if is_image_block(&block) {
+                    vec![block]
+                } else {
+                    match split_table_block(&block, child_max) {
+                        Some(units) => units,
+                        None => split_list_block(&block),
+                    }
                 }
             })
             .map(|p| p.trim().to_string())
@@ -737,7 +1016,7 @@ pub fn chunk_text(
                         seg_title
                     }
                 };
-            let mut children = pack_children(&part_text, child_max);
+            let mut children = pack_children(&part, child_max);
             for (child_index, child) in children.iter_mut().enumerate() {
                 let first_line_heading = child
                     .content
@@ -776,10 +1055,14 @@ pub fn chunk_text(
 
 /// 超长段落按句边界切成不超过 max_tokens 的片段。
 /// 双兜底（2026-12-17 红线修复）：
+/// - 图片块原子：占位符与「图片解读」不得被句边界拆开，即使超过上限也整块保留；
 /// - 表格段落（首行 `|` 开头）只在行边界切——行原子，绝不切行内；
 /// - 数字守卫——`.` `,` `;` `，` `、` 两侧均为数字时不算句边界
 ///   （保护 3.14 / 1,234 这类小数与千分位不被拦腰切开）。
 fn split_long_paragraph(paragraph: &str, max_tokens: usize) -> Vec<String> {
+    if is_image_block(paragraph) {
+        return vec![paragraph.to_string()];
+    }
     if paragraph.trim_start().starts_with('|') {
         return split_table_lines(paragraph, max_tokens);
     }
@@ -836,13 +1119,15 @@ fn split_table_lines(paragraph: &str, max_tokens: usize) -> Vec<String> {
     pieces
 }
 
-/// 把父片段文本装箱为不超过 child_max 的子切片（按段落 / 句边界）
-fn pack_children(text: &str, child_max: usize) -> Vec<ChildChunk> {
+/// 把父片段装箱为不超过 child_max 的子切片（按段落 / 句边界）。
+/// 入参是父片段已切好的装箱单元（段落 / 表格行组 / 列表项 / 图片块），
+/// 不再对拼接文本做 `\n\n` 二次切分——图片块内部即使出现空行也整体原子。
+fn pack_children(part: &[String], child_max: usize) -> Vec<ChildChunk> {
     let mut children: Vec<ChildChunk> = Vec::new();
     let mut current = String::new();
     let mut current_tokens = 0usize;
-    let paragraphs: Vec<&str> = text.split("\n\n").filter(|p| !p.trim().is_empty()).collect();
-    for paragraph in paragraphs {
+    for paragraph in part {
+        let paragraph = paragraph.as_str();
         let tokens = estimate_tokens(paragraph);
         if tokens > child_max {
             // 段落本身超长：句级切分
@@ -879,14 +1164,53 @@ fn pack_children(text: &str, child_max: usize) -> Vec<ChildChunk> {
     children
 }
 
+/// 图片块子切片标题：alt 优先；alt 为空时取「图片解读：」后的首句；
+/// 截断 DERIVED_TITLE_MAX_CHARS 字。返回 None 表示首行不是图片占位符。
+fn image_block_title(content: &str) -> Option<String> {
+    let first_line = content.lines().next().unwrap_or("").trim();
+    let alt = kb_image_line_alt(first_line)?.trim();
+    let raw = if !alt.is_empty() {
+        alt.to_string()
+    } else {
+        // alt 为空：取「图片解读：」后首句；连解读也没有时用「图片」兜底，
+        // 绝不把占位符 URL 当标题
+        let sentence = content
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("图片解读："))
+            .map(|reading| {
+                reading
+                    .trim()
+                    .split(|ch| matches!(ch, '。' | '；' | '！' | '？' | '.' | '\n'))
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+            })
+            .unwrap_or("");
+        if sentence.is_empty() {
+            "图片".to_string()
+        } else {
+            sentence.to_string()
+        }
+    };
+    let mut title: String = raw.chars().take(DERIVED_TITLE_MAX_CHARS).collect();
+    if raw.chars().count() > DERIVED_TITLE_MAX_CHARS {
+        title.push('…');
+    }
+    Some(title)
+}
+
 fn make_child(content: &str) -> ChildChunk {
     let content = content.trim().to_string();
-    // 标题取首个 Markdown 标题行（去 # 前缀）或首行
-    let first_line = content.lines().next().unwrap_or("").trim();
-    let title = if first_line.starts_with('#') {
-        first_line.trim_start_matches('#').trim().to_string()
+    // 标题：图片块取 alt / 解读首句；其余取首个 Markdown 标题行（去 # 前缀）或首行
+    let title = if let Some(title) = image_block_title(&content) {
+        title
     } else {
-        first_line.to_string()
+        let first_line = content.lines().next().unwrap_or("").trim();
+        if first_line.starts_with('#') {
+            first_line.trim_start_matches('#').trim().to_string()
+        } else {
+            first_line.to_string()
+        }
     };
     let tokens = estimate_tokens(&content);
     ChildChunk {
@@ -925,6 +1249,69 @@ pub fn vision_prompt(kind: &str) -> &'static str {
     } else {
         VLM_PROMPT
     }
+}
+
+/* ============ 文档内嵌图片解读（图片处理阶段 2） ============ */
+
+/// 嵌入式图片的 VLM 提示词：结构化解读，强调图内文字逐字保留与「不编造」。
+/// 独立图片 / 扫描页仍用 [`VLM_PROMPT`]（整页转写）。
+pub const IMAGE_VLM_PROMPT: &str = "你是文档图片解析器。请输出一份结构化的图片解读：\n\
+1) 一句话说明图片主题（图表 / 流程图 / 截图 / 照片 / 表格）；\n\
+2) 图中文字逐字保留，表格用 Markdown 管道表；\n\
+3) 图表说明关键节点、数据与趋势；\n\
+4) 只输出解读内容，不要解释你的过程，不要编造图中不存在的信息。";
+
+/// 图片解读提示词版本：写入 `doc_images.prompt_version`；提示词语义变化时升版本，
+/// 使 `(doc_id, sha256, prompt_version)` 缓存失效。
+pub const IMAGE_PROMPT_VERSION: &str = "1";
+
+/// OCR 参考文本注入 VLM 提示词的最大字数（超出截断并标注）
+pub const IMAGE_OCR_REFERENCE_MAX_CHARS: usize = 4000;
+
+/// 单图解读文本上限（写入正文与 `doc_images.text`；超出截断并标注）
+pub const IMAGE_INTERPRETATION_MAX_CHARS: usize = 1200;
+
+/// 每文档图片解读正文总预算（按图序累计；耗尽后已抽取图片仍落盘，但新图不再
+/// 调用模型、后续解读不再写入正文）
+pub const DOC_IMAGE_TEXT_BUDGET: usize = 12000;
+
+/// 把 OCR 文本作为参考拼到 VLM 基础提示词后（阶段 2「OCR 提示 VLM」）。
+/// OCR 文本先压缩空行并按 [`IMAGE_OCR_REFERENCE_MAX_CHARS`] 截断；为空时原样返回
+/// 基础提示词（VLM 单独跑）。提示词明确「以图片为准修正」，避免 OCR 错漏被放大。
+pub fn wrap_with_ocr_reference(base_prompt: &str, ocr_text: &str) -> String {
+    let reference = clean_image_reading(ocr_text, IMAGE_OCR_REFERENCE_MAX_CHARS);
+    if reference.is_empty() {
+        return base_prompt.to_string();
+    }
+    format!(
+        "{base_prompt}\n\n请结合图片与下方 OCR 参考文本校对并补充：OCR 参考文本可能有错漏，\
+请以图片为准修正；若 OCR 文本与图片冲突，以图片为准。\n\n【OCR 参考文本】\n{reference}"
+    )
+}
+
+/// 解读文本清洗：统一换行、删除纯空行（连续空行压缩为单换行）、去首尾空白；
+/// 超过 `max_chars` 时按字符截断并在末尾标「（截断）」。Markdown 表格 / 列表的
+/// 连续行保留，保证图片块内部没有空行（切片层按空行分段时整块不被切散）。
+pub fn clean_image_reading(text: &str, max_chars: usize) -> String {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines: Vec<&str> = Vec::new();
+    for line in normalized.lines() {
+        let trimmed = line.trim_end();
+        if trimmed.trim().is_empty() {
+            continue;
+        }
+        lines.push(trimmed);
+    }
+    let cleaned = lines.join("\n").trim().to_string();
+    if cleaned.chars().count() <= max_chars {
+        return cleaned;
+    }
+    if max_chars <= 4 {
+        return cleaned.chars().take(max_chars).collect();
+    }
+    let mut out: String = cleaned.chars().take(max_chars - 4).collect();
+    out.push_str("（截断）");
+    out
 }
 
 /// 图片文件 → (mime, 原始字节)。大小超 VISION_IMAGE_MAX_BYTES 拒绝。
@@ -1185,6 +1572,43 @@ mod tests {
     fn vision_prompt_routes_by_kind() {
         assert!(vision_prompt("ocr").contains("识别"));
         assert!(vision_prompt("vlm").contains("Markdown"));
+    }
+
+    #[test]
+    fn ocr_reference_wraps_truncates_and_skips_empty() {
+        let wrapped = wrap_with_ocr_reference(IMAGE_VLM_PROMPT, "第一行\n\n第二行");
+        assert!(wrapped.starts_with(IMAGE_VLM_PROMPT), "{wrapped}");
+        assert!(wrapped.contains("【OCR 参考文本】"), "{wrapped}");
+        assert!(wrapped.contains("第一行\n第二行"), "OCR 空行应压缩：{wrapped}");
+        assert!(wrapped.contains("以图片为准"), "{wrapped}");
+
+        // 空 OCR → 原样返回基础提示词（VLM 单独跑）
+        assert_eq!(wrap_with_ocr_reference(IMAGE_VLM_PROMPT, " \n\n "), IMAGE_VLM_PROMPT);
+
+        // 超长 OCR 截断到上限并标注
+        let long = "甲".repeat(IMAGE_OCR_REFERENCE_MAX_CHARS + 50);
+        let wrapped = wrap_with_ocr_reference(VLM_PROMPT, &long);
+        assert!(wrapped.contains("（截断）"), "应标注截断");
+        let reference = wrapped.split("【OCR 参考文本】\n").nth(1).unwrap();
+        assert_eq!(reference.chars().count(), IMAGE_OCR_REFERENCE_MAX_CHARS);
+    }
+
+    #[test]
+    fn clean_image_reading_compacts_and_clamps() {
+        // 空行压缩、首尾空行删除；表格 / 列表连续行保留
+        let cleaned = clean_image_reading(
+            "\n\n## 图表\n\n| 指标 | 值 |\n| --- | --- |\n| A | 1 |\n\n- 节点一\n- 节点二\n\n",
+            IMAGE_INTERPRETATION_MAX_CHARS,
+        );
+        assert_eq!(cleaned, "## 图表\n| 指标 | 值 |\n| --- | --- |\n| A | 1 |\n- 节点一\n- 节点二");
+        assert!(!cleaned.contains("\n\n"), "块内不得有空行");
+
+        // 超限截断：总字符数不超过上限且带「（截断）」
+        let long = "乙".repeat(IMAGE_INTERPRETATION_MAX_CHARS + 10);
+        let clamped = clean_image_reading(&long, IMAGE_INTERPRETATION_MAX_CHARS);
+        assert_eq!(clamped.chars().count(), IMAGE_INTERPRETATION_MAX_CHARS);
+        assert!(clamped.ends_with("（截断）"), "{clamped}");
+        assert_eq!(clean_image_reading("   \n\n  ", 10), "");
     }
 
     /// JPEG SOF 帧解析 → (width, height)。夹具生成用：PDF 图像字典的宽高必须
@@ -1660,6 +2084,84 @@ mod tests {
     }
 
     #[test]
+    fn derive_title_from_content_skips_image_placeholders() {
+        // 占位符行不是可读标题：整块只有图片时用 alt 兜底
+        assert_eq!(
+            derive_title_from_content("![图 2 · 第 3 页 · 销售趋势](kbimg:doc-1/img-b.png)"),
+            Some("图 2 · 第 3 页 · 销售趋势".to_string())
+        );
+        // 图片 + 解读：图片行跳过，取解读行（不含 kbimg URL）
+        let title = derive_title_from_content(
+            "![图 2](kbimg:doc-1/img-b.png)\n图片解读：本图展示季度销售趋势。后续内容。",
+        )
+        .expect("解读行标题");
+        assert!(title.starts_with("图片解读："), "{title}");
+        assert!(!title.contains("kbimg:"), "{title}");
+        // 空 alt 不产生空标题：回退 None
+        assert_eq!(derive_title_from_content("![](kbimg:doc-1/img-b.png)"), None);
+    }
+
+    /// 图片处理阶段 3：图片块（占位符 + 紧邻解读）原子切片——块内不出现空行，
+    /// 超过 child_max / parent_max 也不按句拆分。
+    #[test]
+    fn chunk_text_keeps_image_block_atomic() {
+        let text = "# 架构\n\n![图 1 · 架构图](kbimg:doc-1/img-a.png)\n图片解读：整体架构说明。\n## 存储\n\n正文";
+        let segments = chunk_text(text, 1024, 32);
+        let child = segments
+            .iter()
+            .flat_map(|segment| &segment.children)
+            .find(|child| child.content.contains("kbimg:"))
+            .expect("图片子切片");
+        assert!(child.content.starts_with("![图 1"), "{}", child.content);
+        assert!(child.content.contains("图片解读：整体架构说明"), "{}", child.content);
+        assert_eq!(child.title, "架构");
+
+        // 超限：长解读含大量句边界，仍必须整块保留
+        let reading = "这是很长的一句话。".repeat(120);
+        let text = format!("# 超限\n\n![图 2](kbimg:doc-1/img-b.png)\n图片解读：{reading}");
+        let segments = chunk_text(&text, 64, 32);
+        let child = segments
+            .iter()
+            .flat_map(|segment| &segment.children)
+            .find(|child| child.content.contains("kbimg:"))
+            .expect("超限图片子切片");
+        assert!(child.content.contains(&reading), "图片块不得按句拆分");
+        assert_eq!(
+            child.content.lines().filter(|line| line.starts_with("图片解读：")).count(),
+            1,
+            "{}",
+            child.content
+        );
+    }
+
+    /// 图片处理阶段 3：仅图片的默认节段标题取 alt；子切片标题同样可读。
+    #[test]
+    fn chunk_text_uses_alt_for_image_only_sections() {
+        let text = "![图 2 · 第 3 页 · 销售趋势](kbimg:doc-1/img-b.png)";
+        let segments = chunk_text(text, 1024, 256);
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].title, "图 2 · 第 3 页 · 销售趋势");
+        assert_eq!(segments[0].children[0].title, "图 2 · 第 3 页 · 销售趋势");
+    }
+
+    #[test]
+    fn make_child_titles_image_blocks() {
+        let child = make_child("![图 2 · 芯片架构](kbimg:doc-1/img-b.png)\n图片解读：本图展示芯片架构。");
+        assert_eq!(child.title, "图 2 · 芯片架构");
+        // alt 为空：取「图片解读：」后首句
+        let child = make_child("![](kbimg:doc-1/img-b.png)\n图片解读：本图展示芯片架构。后续内容。");
+        assert_eq!(child.title, "本图展示芯片架构");
+        // alt 与解读都为空：用「图片」兜底，绝不把占位符 URL 当标题
+        let child = make_child("![](kbimg:doc-1/img-b.png)");
+        assert_eq!(child.title, "图片");
+        // 超长 alt 截断 24 字并加省略号
+        let long_alt = "长".repeat(40);
+        let child = make_child(&format!("![{long_alt}](kbimg:doc-1/img-c.png)"));
+        assert_eq!(child.title.chars().count(), DERIVED_TITLE_MAX_CHARS + 1);
+        assert!(child.title.ends_with('…'));
+    }
+
+    #[test]
     fn untitled_documents_get_derived_segment_titles() {
         // PDF 纯文本形态：无任何标题 → 分段标题从正文提炼（不再笼统「概述」）
         let paragraph = "员工差旅报销管理制度适用于全体正式员工，出差前需提交申请。";
@@ -1933,5 +2435,213 @@ mod tests {
             clamp_title_tail("1.4 范围与边界 · 1.4.1 涵盖范围".to_string()),
             "1.4 范围与边界 · 1.4.1 涵盖范围"
         );
+    }
+
+    /* ============ 图片位置 token 替换（图片处理阶段 1） ============ */
+
+    use crate::doc::media::{build_image_token, find_image_token_spans, strip_image_tokens};
+
+    fn block(doc_id: &str, image_id: &str, alt: &str) -> String {
+        image_token::build_image_block(doc_id, image_id, alt).unwrap()
+    }
+
+    /// token 替换：仅 token 段原位落块；混合段落块挂段后；标题保持干净；
+    /// 表格单元格降级「［图］」块挂表后；无映射 token 静默剥离
+    #[test]
+    fn replace_image_tokens_layouts() {
+        let token = build_image_token("rId4");
+        let resolved = |key: &str| -> Option<image_token::TokenValue> {
+            match key {
+                "rId4" => Some(image_token::TokenValue::Block(block("doc-1", "img-a.png", "图 1"))),
+                "rId5" => Some(image_token::TokenValue::Note("［图片未处理：编码暂不支持］".into())),
+                _ => None,
+            }
+        };
+        // 1) 仅 token 的段落：块原位（前后空行完整）
+        let text = format!("前段\n\n{token}\n\n后段");
+        let out = image_token::replace_image_tokens(&text, &resolved);
+        assert_eq!(out, "前段\n\n![图 1](kbimg:doc-1/img-a.png)\n\n后段", "{out}");
+        // 2) 混合段落：行内 token 剥离，块挂段后
+        let text = format!("见图{token}说明");
+        let out = image_token::replace_image_tokens(&text, &resolved);
+        assert_eq!(out, "见图说明\n\n![图 1](kbimg:doc-1/img-a.png)", "{out}");
+        // 3) 标题行：标题干净、块在标题后独立成段
+        let text = format!("# 概述{token}\n\n正文");
+        let out = image_token::replace_image_tokens(&text, &resolved);
+        assert_eq!(out, "# 概述\n\n![图 1](kbimg:doc-1/img-a.png)\n\n正文", "{out}");
+        // 4) 表格行：单元格降级「［图］」，块挂表后
+        let text = format!("| 名称 | 图 |\n| --- | --- |\n| 甲 | {token} |");
+        let out = image_token::replace_image_tokens(&text, &resolved);
+        assert!(
+            out.starts_with("| 名称 | 图 |\n| --- | --- |\n| 甲 | ［图］ |\n\n![图 1]"),
+            "{out}"
+        );
+        // 5) 行内说明：token 原位替换为原因
+        let note_token = build_image_token("rId5");
+        let out = image_token::replace_image_tokens(&format!("徽标{note_token}"), &|key| {
+            (key == "rId5").then(|| image_token::TokenValue::Note("［图片未处理：编码暂不支持］".into()))
+        });
+        assert_eq!(out, "徽标［图片未处理：编码暂不支持］", "{out}");
+        // 6) 无映射 token：静默剥离（关闭图片 / 抽取失败路径）
+        let text = format!("a{token}b\n\n{token}");
+        let out = image_token::replace_image_tokens(&text, &|_| None);
+        assert_eq!(out.trim(), "ab", "{out}");
+        assert!(!out.contains('\u{1}'), "{out}");
+        // 7) 组块：pdf 页 token → 多图按序展开
+        let text = format!("正文\n\n{p}", p = build_image_token("p3"));
+        let out = image_token::replace_image_tokens(&text, &|key| {
+            (key == "p3").then(|| {
+                image_token::TokenValue::Blocks(vec![
+                    block("doc-1", "img-1.jpg", "图 1 · 第 3 页"),
+                    block("doc-1", "img-2.png", "图 2 · 第 3 页"),
+                ])
+            })
+        });
+        assert!(out.contains("正文\n\n![图 1 · 第 3 页](kbimg:doc-1/img-1.jpg)\n\n![图 2 · 第 3 页](kbimg:doc-1/img-2.png)"), "{out}");
+        // 8) 无 token 文本原样
+        assert_eq!(
+            image_token::replace_image_tokens("纯文本 ![x](https://a/b.png)", &resolved),
+            "纯文本 ![x](https://a/b.png)"
+        );
+    }
+
+    /// token 段落里的多 token 与空行归并；占位符块与切片识别契约（首行 ![）
+    #[test]
+    fn replace_image_tokens_multi_and_block_shape() {
+        let tokens = format!(
+            "{}{}",
+            build_image_token("rId4"),
+            build_image_token("rId9")
+        );
+        let out = image_token::replace_image_tokens(&tokens, &|key| {
+            Some(image_token::TokenValue::Block(block("doc-1", &format!("img-{key}.png"), "图")))
+        });
+        let blocks: Vec<&str> = out.split("\n\n").collect();
+        assert_eq!(blocks.len(), 2, "{out}");
+        assert!(blocks[0].starts_with("![图](kbimg:doc-1/img-rId4.png)"));
+        assert!(blocks[1].starts_with("![图](kbimg:doc-1/img-rId9.png)"));
+        // 图片块首行即占位符（阶段 3 is_image_block 识别契约）
+        let first_line = out.lines().next().unwrap();
+        assert!(first_line.starts_with("!["));
+    }
+
+    /// 图片块 + 解读：占位符首行、解读紧邻、块内无空行、真实链接可解析
+    #[test]
+    fn image_block_with_reading_keeps_shape() {
+        let with_reading = image_token::build_image_block_with_reading(
+            "doc-1",
+            "img-a.png",
+            "图 1 · 架构图",
+            Some("\n\n第一段\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n"),
+        )
+        .expect("块");
+        let lines: Vec<&str> = with_reading.lines().collect();
+        assert_eq!(lines[0], "![图 1 · 架构图](kbimg:doc-1/img-a.png)");
+        assert_eq!(lines[1], "图片解读：第一段");
+        assert!(with_reading.contains("| a | b |"), "{with_reading}");
+        assert!(!with_reading.contains("\n\n"), "解读块内不得有空行：{with_reading}");
+        let parsed = kb_image::parse_kb_image_ref(
+            with_reading
+                .split("](")
+                .nth(1)
+                .and_then(|tail| tail.split(')').next())
+                .expect("链接"),
+        )
+        .expect("kbimg 解析");
+        assert_eq!(parsed.doc_id, "doc-1");
+        assert_eq!(parsed.image_id, "img-a.png");
+
+        // 无解读 / 空解读：块只有占位符一行
+        assert_eq!(
+            image_token::build_image_block_with_reading("doc-1", "img-a.png", "图 1", None),
+            Some("![图 1](kbimg:doc-1/img-a.png)".to_string())
+        );
+        assert_eq!(
+            image_token::build_image_block_with_reading("doc-1", "img-a.png", "图 1", Some("\n\n")),
+            Some("![图 1](kbimg:doc-1/img-a.png)".to_string())
+        );
+    }
+
+    /// md/html 原文转换：只转换命中的 src，远程 / 非本地保留原样
+    #[test]
+    fn convert_md_image_spans_selects_local_resolved() {
+        let text = "![本地](pic.png) 与 ![远程](https://a/b.png) 与 ![缺图](gone.png)";
+        let resolved = ["pic.png", "gone.png"];
+        let out = image_token::convert_md_image_spans(&text, &|src| resolved.contains(&src));
+        // pic.png → token；远程未命中保留原样；gone.png 命中（复用判定由 kb 层做，
+        // 这里只验证转换按 src 命中）
+        assert!(out.contains(&build_image_token("pic.png")), "{out}");
+        assert!(out.contains("![远程](https://a/b.png)"), "{out}");
+        assert!(out.contains(&build_image_token("gone.png")), "{out}");
+        // token 剥离后预览无控制字符
+        assert!(!strip_image_tokens(&out).contains('\u{1}'));
+    }
+
+    /// HTML `<img>` → Markdown 行内图片（与 md 共用抽取路径）
+    #[test]
+    fn html_to_text_converts_img_tags() {
+        let html = "<p>前文</p><img src=\"pic/a.png\" alt=\"架构图\"><p>后文</p>\
+                    <img src='b.jpg'><img src=\"\"><img src=\"https://x/y.png\" alt=\"远程\">";
+        let text = html_to_text(html);
+        assert!(text.contains("![架构图](pic/a.png)"), "{text}");
+        assert!(text.contains("![](b.jpg)"), "{text}"); // 空 alt 保留
+        assert!(text.contains("![远程](https://x/y.png)"), "{text}");
+        assert!(!text.contains("<img"), "{text}");
+        // alt 的 ] 与换行被清洗（不破坏 Markdown 词法）
+        let text = html_to_text("<img src=\"a.png\" alt=\"a]b
+ c\">");
+        assert!(text.contains("![a b c](a.png)"), "{text}");
+    }
+
+    /// XLSX 投影：每 sheet 节末带组 token（x{n}）
+    #[test]
+    fn xlsx_projection_appends_sheet_tokens() {
+        let sheets = vec![
+            crate::doc::Sheet {
+                name: "库存".into(),
+                rows: vec![vec!["名称".into(), "42".into()]],
+                truncated: false,
+            },
+            crate::doc::Sheet {
+                name: "销售".into(),
+                rows: vec![vec!["月份".into()]],
+                truncated: false,
+            },
+        ];
+        let doc = crate::doc::DocContent {
+            kind: "xlsx",
+            blocks: Vec::new(),
+            sheets,
+            slides: Vec::new(),
+            data_url: None,
+            meta: crate::doc::DocMeta { pages: None, truncated: false },
+        };
+        // 投影逻辑与 extract_text 的 Xlsx 分支同构（逐 sheet 一节 + 节末组 token
+        // + 文末游离组 token）
+        let mut md = String::new();
+        for (index, sheet) in doc.sheets.iter().enumerate() {
+            md.push_str(&format!("# {}\n\n", sheet.name));
+            let table = crate::doc::rows_to_markdown_table(&sheet.rows);
+            if !table.is_empty() {
+                md.push_str(table.trim_end());
+                md.push_str("\n\n");
+            }
+            md.push_str(&crate::doc::media::build_image_token(&format!("x{}", index + 1)));
+            md.push_str("\n\n");
+        }
+        md.push_str(&crate::doc::media::build_image_token("x0"));
+        let spans = find_image_token_spans(&md);
+        // 每 sheet 节末一个组 token + 文末游离组 token（x0 附录兜底）
+        assert_eq!(
+            spans.iter().map(|(_, _, key)| key.as_str()).collect::<Vec<_>>(),
+            vec!["x1", "x2", "x0"],
+            "每 sheet 节末一个组 token：{md}"
+        );
+        assert!(md.contains("# 库存"), "{md}");
+        // 无游离图片时 x0 无映射值 → 替换阶段静默剥离
+        let stripped = image_token::replace_image_tokens(&md, &|key| {
+            (key == "x1").then(|| image_token::TokenValue::Blocks(vec!["![图](kbimg:d/i.png)".into()]))
+        });
+        assert!(!stripped.contains('\u{1}'), "{stripped}");
     }
 }

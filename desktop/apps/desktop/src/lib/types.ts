@@ -272,6 +272,19 @@ export type RetrievalPlan = {
   requestedButUnavailable: boolean
 }
 
+/** 命中分段内的图片（检索结果图片清单，图片处理阶段 3；渲染在阶段 4） */
+export type HitImage = {
+  /** doc_images.id（即落盘文件名，形如 img-<sha256 前 16 位>.png） */
+  imageId: string
+  /** 图片说明（alt；可能为空串） */
+  alt: string
+  /** PDF 页码 / PPTX 页序 / XLSX sheet 序（DOCX / MD / HTML 缺省） */
+  pageNo?: number
+  mime: string
+  width?: number
+  height?: number
+}
+
 /** 注入上下文的一个分段命中（检索粒度为子切片，注入单元为所属分段全文） */
 export type RetrievalHit = {
   docId: string
@@ -292,6 +305,8 @@ export type RetrievalHit = {
   title?: string
   /** 分段全文（桌面端后端检索返回；注入模型上下文用） */
   content?: string
+  /** 命中分段内的图片清单（图片处理阶段 3；旧消息无该字段时回退解析 content） */
+  images?: HitImage[]
 }
 
 /* ============ Composer 上下文引用（附件 / 项目文件 / 技能 / 知识库 / 执行指令） ============ */
@@ -969,6 +984,31 @@ export type DocChunk = {
   enabled: boolean
   /** 所属分段 id；分段功能上线前的旧数据为 null（注入回退子切片自身） */
   segmentId?: string | null
+}
+
+/** 知识文档内嵌图片状态（`doc_images_list`；设置 → 知识文档 → 文档详情「图片」页签）。
+ *  只读元数据，不含字节与解读全文；渲染原图走 `kbimg:` / `doc_image_raw` */
+export type DocImageSummary = {
+  /** doc_images.id（落盘文件名，自带扩展名） */
+  id: string
+  /** 抽取时记录的原始图片说明 */
+  alt: string
+  mime: string
+  byteSize: number
+  width?: number
+  height?: number
+  /** 文档内首次出现顺序（1 起） */
+  seq: number
+  /** PDF 页码 / PPTX 页序 / XLSX sheet 序（DOCX / MD / HTML 缺省） */
+  pageNo?: number
+  /** 0 未解读 / 1 成功 / 2 失败 */
+  status: number
+  /** 解读采用的模型：`vlm=<model>;ocr=<model>`（未解读为空串） */
+  engine: string
+  /** 最近一次失败 / 跳过原因 */
+  error?: string
+  /** 解读估算 token */
+  tokens: number
 }
 
 /** 知识文档处理所用的模型与图片选项（模型配置 id；null 表示未设置）。

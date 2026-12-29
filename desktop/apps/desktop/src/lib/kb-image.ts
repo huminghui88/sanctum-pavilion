@@ -1,4 +1,5 @@
 import { docImageRaw } from "./tauri"
+import type { HitImage } from "./types"
 
 /**
  * 知识库文档图片占位符（kbimg:）的解析与取图（图片处理阶段 0）。
@@ -120,6 +121,93 @@ export function extractKbImageTokens(content: string): KbImageRef[] {
 /** resolver 缓存键（会话内同一图片只取一次字节） */
 export function kbImageCacheKey(docId: string, imageId: string): string {
   return `${docId}/${imageId}`
+}
+
+/** 构建正文占位符里的图片源：`kbimg:<docId>/<imageId>`（调用方须保证两段合法） */
+export function kbImageSrc(docId: string, imageId: string): string {
+  return `kbimg:${kbImageCacheKey(docId, imageId)}`
+}
+
+/** 证据卡一条命中里的图片：引用 + 展示用说明 */
+export type KbHitImage = KbImageRef & {
+  /** 图片说明（结构化清单来自 doc_images.alt；旧消息回退时为空串） */
+  alt: string
+  /** PDF 页码 / PPTX 页序 / XLSX sheet 序（DOCX / MD / HTML 缺省） */
+  pageNo?: number
+}
+
+/**
+ * 证据卡图片清单：优先使用后端结构化 `hit.images`（检索清单，图片处理阶段 3）；
+ * 旧会话消息没有该字段（或全部非法）时回退扫描分段正文。
+ * 按出现顺序、同 (docId, imageId) 去重；非法 id 不进入 UI。
+ */
+export function hitKbImages(hit: {
+  docId: string
+  content?: string
+  images?: HitImage[]
+}): KbHitImage[] {
+  const result: KbHitImage[] = []
+  const seen = new Set<string>()
+  const push = (ref: KbImageRef | null, alt: string, pageNo?: number) => {
+    if (!ref) {
+      return
+    }
+    const key = kbImageCacheKey(ref.docId, ref.imageId)
+    if (seen.has(key)) {
+      return
+    }
+    seen.add(key)
+    result.push({ ...ref, alt, pageNo })
+  }
+  if (hit.images?.length) {
+    for (const image of hit.images) {
+      push(parseKbImageToken(kbImageSrc(hit.docId, image.imageId)), image.alt, image.pageNo)
+    }
+    if (result.length > 0) {
+      return result
+    }
+  }
+  for (const ref of extractKbImageTokens(hit.content ?? "")) {
+    push(ref, "")
+  }
+  return result
+}
+
+/**
+ * 正文里未处理的远程 / data URI 图片数量（解析结果页提示用）：
+ * `kbimg:` 占位符与本地相对路径不计；用于告知用户这类图片未下载、
+ * 不进入图片解读与索引。
+ */
+export function countExternalImages(content: string): number {
+  let count = 0
+  let cursor = 0
+  while (cursor + 1 < content.length) {
+    if (content[cursor] !== "!" || content[cursor + 1] !== "[") {
+      cursor += 1
+      continue
+    }
+    const altEnd = content.indexOf("]", cursor + 2)
+    if (altEnd < 0) {
+      break
+    }
+    if (content[altEnd + 1] !== "(") {
+      cursor += 1
+      continue
+    }
+    const urlEnd = content.indexOf(")", altEnd + 2)
+    if (urlEnd < 0) {
+      break
+    }
+    const src = content
+      .slice(altEnd + 2, urlEnd)
+      .trim()
+      .split(/\s+/)[0]
+    if (/^(?:https?:|data:)/i.test(src)) {
+      count += 1
+    }
+    cursor = urlEnd + 1
+  }
+  return count
 }
 
 /** 已解析的 blob URL 缓存：键为 `docId/imageId`；图片数量受每文档上限约束，不做 LRU */

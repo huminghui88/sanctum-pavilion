@@ -180,6 +180,13 @@ pub fn parse_docx(path: &Path) -> AppResult<DocContent> {
     let mut cell_grid_span = 1usize;
     let mut cell_vmerge_continue = false;
     let mut last_table_row: Vec<String> = Vec::new();
+    // 内嵌图片（图片处理阶段 1）：w:drawing 的 a:blip r:embed / w:pict 的
+    // v:imagedata r:id → 当前段落追加位置 token（表格单元格内同样处理，
+    // 替换阶段降级为「［图］」并把图片块移到表后）；AdjacentContent 的
+    // Choice/Fallback 引用同一 rId，相邻同键去重避免同一张图两个 token
+    let mut drawing_depth = 0usize;
+    let mut pict_depth = 0usize;
+    let mut para_last_image_key = String::new();
 
     let mut reader = Reader::from_str(&xml);
     reader.config_mut().check_end_names = false;
@@ -193,7 +200,10 @@ pub fn parse_docx(path: &Path) -> AppResult<DocContent> {
                     para_numpr = false;
                     para_ilvl = 0;
                     para_outline = None;
+                    para_last_image_key.clear();
                 }
+                b"drawing" => drawing_depth += 1,
+                b"pict" => pict_depth += 1,
                 b"pStyle" => para_style = attr_val(&e),
                 b"numPr" => para_numpr = true,
                 // 段落级大纲级别（Empty 标签形态 <w:outlineLvl w:val="0"/>）
@@ -242,6 +252,24 @@ pub fn parse_docx(path: &Path) -> AppResult<DocContent> {
                 b"vMerge" if in_cell => {
                     cell_vmerge_continue = attr_val(&e).map(|v| v != "restart").unwrap_or(true);
                 }
+                // 图片引用（Start 形态）：w:drawing 里的 a:blip（DrawingML）
+                b"blip" if drawing_depth > 0 => {
+                    if let Some(rel_id) = attr_local(&e, b"embed") {
+                        if rel_id != para_last_image_key {
+                            para_last_image_key = rel_id.clone();
+                            para_text.push_str(&super::media::build_image_token(&rel_id));
+                        }
+                    }
+                }
+                // 图片引用（Start 形态）：w:pict 里的 v:imagedata（VML 兼容）
+                b"imagedata" if pict_depth > 0 => {
+                    if let Some(rel_id) = attr_local(&e, b"id") {
+                        if rel_id != para_last_image_key {
+                            para_last_image_key = rel_id.clone();
+                            para_text.push_str(&super::media::build_image_token(&rel_id));
+                        }
+                    }
+                }
                 _ => {}
             },
             Event::Empty(e) => match e.local_name().as_ref() {
@@ -267,6 +295,24 @@ pub fn parse_docx(path: &Path) -> AppResult<DocContent> {
                 b"vMerge" if in_cell => {
                     cell_vmerge_continue = attr_val(&e).map(|v| v != "restart").unwrap_or(true);
                 }
+                // 图片引用（Empty 形态 <a:blip r:embed="rIdN"/>，最常见的自闭合形态）
+                b"blip" if drawing_depth > 0 => {
+                    if let Some(rel_id) = attr_local(&e, b"embed") {
+                        if rel_id != para_last_image_key {
+                            para_last_image_key = rel_id.clone();
+                            para_text.push_str(&super::media::build_image_token(&rel_id));
+                        }
+                    }
+                }
+                // 图片引用（Empty 形态 <v:imagedata r:id="rIdN"/>）
+                b"imagedata" if pict_depth > 0 => {
+                    if let Some(rel_id) = attr_local(&e, b"id") {
+                        if rel_id != para_last_image_key {
+                            para_last_image_key = rel_id.clone();
+                            para_text.push_str(&super::media::build_image_token(&rel_id));
+                        }
+                    }
+                }
                 _ => {}
             },
             Event::Text(e) => {
@@ -288,6 +334,8 @@ pub fn parse_docx(path: &Path) -> AppResult<DocContent> {
             }
             Event::End(e) => match e.local_name().as_ref() {
                 b"t" => in_text_run = false,
+                b"drawing" => drawing_depth = drawing_depth.saturating_sub(1),
+                b"pict" => pict_depth = pict_depth.saturating_sub(1),
                 b"p" => {
                     in_paragraph = false;
                     let text = normalize_para_text(std::mem::take(&mut para_text));
@@ -435,9 +483,9 @@ pub fn parse_pptx(path: &Path) -> AppResult<DocContent> {
     let pages = slide_files.len();
 
     let mut slides: Vec<Slide> = Vec::new();
-    for (_, entry) in slide_files.into_iter().take(MAX_SLIDES) {
+    for (index, entry) in slide_files.into_iter().take(MAX_SLIDES) {
         let xml = read_zip_entry(path, &entry)?;
-        slides.push(parse_slide(&xml));
+        slides.push(parse_slide(&xml, index));
     }
     let truncated = pages > slides.len();
 
@@ -451,8 +499,10 @@ pub fn parse_pptx(path: &Path) -> AppResult<DocContent> {
     })
 }
 
-/// 单页幻灯片：占位符 type=title/ctrTitle 的形状文本作标题，其余段落按出现序收集
-fn parse_slide(xml: &str) -> Slide {
+/// 单页幻灯片：占位符 type=title/ctrTitle 的形状文本作标题，其余段落按出现序收集。
+/// `p:pic` 里的 `a:blip r:embed` 记为位置 token（key 带 slide 序号防串页），
+/// 全部图片 token 在页末合并为一个段落（替换阶段降级为该页的图片块组）。
+fn parse_slide(xml: &str, slide_no: u32) -> Slide {
     let mut title = String::new();
     let mut paragraphs: Vec<String> = Vec::new();
     let mut shape_is_title = false;
@@ -470,6 +520,10 @@ fn parse_slide(xml: &str) -> Slide {
     let mut cell_text = String::new();
     let mut cell_grid_span = 1usize;
     let mut cell_vmerge_continue = false;
+    // 内嵌图片（图片处理阶段 1）：只处理 p:pic 内的 a:blip（母版 / 版式 /
+    // 背景不读，天然排除）；母版背景形状填充不在 p:pic 内，不会误收
+    let mut in_pic = 0usize;
+    let mut slide_image_keys: Vec<String> = Vec::new();
 
     let mut reader = Reader::from_str(xml);
     reader.config_mut().check_end_names = false;
@@ -510,6 +564,13 @@ fn parse_slide(xml: &str) -> Slide {
                         }
                     }
                 }
+                b"pic" => in_pic += 1,
+                // p:pic 内的 a:blip r:embed（Start 形态）——本页图片引用
+                b"blip" if in_pic > 0 => {
+                    if let Some(rel_id) = attr_local(&e, b"embed") {
+                        slide_image_keys.push(format!("s{slide_no}:{rel_id}"));
+                    }
+                }
                 b"p" if in_shape_text => {
                     in_para = true;
                     para.clear();
@@ -528,6 +589,13 @@ fn parse_slide(xml: &str) -> Slide {
                 }
                 b"vMerge" if in_tc => {
                     cell_vmerge_continue = attr_val(&e).map(|v| v != "false").unwrap_or(true);
+                }
+                b"pic" => in_pic += 1,
+                // p:pic 内的 a:blip r:embed（Empty 形态，最常见的自闭合写法）
+                b"blip" if in_pic > 0 => {
+                    if let Some(rel_id) = attr_local(&e, b"embed") {
+                        slide_image_keys.push(format!("s{slide_no}:{rel_id}"));
+                    }
                 }
                 _ => {}
             },
@@ -552,6 +620,7 @@ fn parse_slide(xml: &str) -> Slide {
                     in_shape_text = false;
                     shape_is_title = false;
                 }
+                b"pic" => in_pic = in_pic.saturating_sub(1),
                 b"t" => in_run = false,
                 b"p" if in_para => {
                     in_para = false;
@@ -609,6 +678,14 @@ fn parse_slide(xml: &str) -> Slide {
             paragraphs.remove(0);
         }
     }
+    // 图片 token 段（页内、段落之后）：替换阶段展开为该页的图片块组
+    if !slide_image_keys.is_empty() {
+        let mut tokens = String::new();
+        for key in &slide_image_keys {
+            tokens.push_str(&super::media::build_image_token(key));
+        }
+        paragraphs.push(tokens);
+    }
     Slide { title, paragraphs }
 }
 
@@ -627,8 +704,8 @@ pub(crate) fn read_zip_entry(path: &Path, entry_name: &str) -> AppResult<String>
     Ok(text)
 }
 
-/// 列出 zip 全部文件名
-fn list_zip_entries(path: &Path) -> AppResult<Vec<String>> {
+/// 列出 zip 全部文件名（媒体抽取器 pptx slide 枚举共用）
+pub(crate) fn list_zip_entries(path: &Path) -> AppResult<Vec<String>> {
     let file = std::fs::File::open(path)?;
     let archive =
         zip::ZipArchive::new(file).map_err(|error| AppError::msg(format!("文档解压失败：{error}")))?;

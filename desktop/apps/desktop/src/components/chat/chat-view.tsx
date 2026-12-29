@@ -21,6 +21,7 @@ import {
   GitBranch,
   Globe,
   Image,
+  ImageOff,
   Lightbulb,
   ListChecks,
   LocateFixed,
@@ -99,6 +100,8 @@ import {
   attachmentIdFromToken,
 } from "@/lib/attach-policy"
 import type { DocContent, PreviewPayload } from "@/lib/doc-view"
+import { KbImageViewer, type KbImageView } from "@/components/doc/kb-image-viewer"
+import { hitKbImages, kbImageSrc, parseKbImageToken, resolveKbImage, type KbHitImage } from "@/lib/kb-image"
 import {
   createLocalMessage,
   estimateTokens,
@@ -561,6 +564,80 @@ function RoundNavigator({
   )
 }
 
+/** 证据卡缩略图：blob 解析失败显示占位；点击交给大图查看器（与行内预览互不影响） */
+function KbImageThumb({
+  image,
+  onOpen,
+}: {
+  image: KbHitImage
+  onOpen?: (image: KbHitImage) => void
+}) {
+  const [state, setState] = React.useState<{ url: string | null; failed: boolean }>({
+    url: null,
+    failed: false,
+  })
+  // 缩略图按 imageId 作 key 挂载：同一条命中里图片已去重，切换不会沾旧状态
+  React.useEffect(() => {
+    let disposed = false
+    void resolveKbImage(kbImageSrc(image.docId, image.imageId)).then(
+      (url) => {
+        if (!disposed) {
+          setState({ url, failed: url === null })
+        }
+      },
+      () => {
+        if (!disposed) {
+          setState({ url: null, failed: true })
+        }
+      }
+    )
+    return () => {
+      disposed = true
+    }
+  }, [image.docId, image.imageId])
+  const title = image.alt.trim() || "图片"
+  if (state.failed) {
+    return (
+      <span
+        title="图片无法预览"
+        className="grid size-10 shrink-0 place-items-center rounded-md border border-border bg-card text-subtle-foreground"
+      >
+        <ImageOff className="size-3.5" />
+      </span>
+    )
+  }
+  if (!state.url) {
+    return (
+      <span
+        aria-hidden
+        className="grid size-10 shrink-0 place-items-center rounded-md border border-border bg-card text-subtle-foreground"
+      >
+        <Image className="size-3.5" />
+      </span>
+    )
+  }
+  const content = (
+    <img src={state.url} alt={title} loading="lazy" className="size-full object-cover" />
+  )
+  const className =
+    "size-10 shrink-0 overflow-hidden rounded-md border border-border bg-card focus-visible:ring-2 focus-visible:ring-ring"
+  return onOpen ? (
+    <button
+      type="button"
+      onClick={() => onOpen(image)}
+      title={`查看大图：${title}`}
+      aria-label={`查看大图：${title}`}
+      className={className}
+    >
+      {content}
+    </button>
+  ) : (
+    <span title={title} className={className}>
+      {content}
+    </span>
+  )
+}
+
 /**
  * 知识库证据来源卡：本轮检索命中后展示在回答下方，
  * 粒度为「文档 · 分段」——一行一个去重后的分段，回答里引用的每个出处都能对上号；
@@ -572,10 +649,12 @@ function RetrievalSources({
   record,
   onOpenChunk,
   onLocateChunk,
+  onOpenKbImage,
 }: {
   record: RetrievalRecord
   onOpenChunk?: (hit: RetrievalHit) => void
   onLocateChunk?: (hit: RetrievalHit) => void
+  onOpenKbImage?: (image: KbHitImage) => void
 }) {
   // 折叠态先行声明（hooks 顺序稳定），再按命中数决定是否渲染
   const [open, setOpen] = React.useState(false)
@@ -619,6 +698,7 @@ function RetrievalSources({
         <div className="mt-1 flex flex-col">
           {chunks.map((hit, index) => {
             const position = positionLabel(hit.chunkSeq, hit.segmentSeq)
+            const images = hitKbImages(hit)
             return (
               // 行内两个独立动作（预览 / 定位）：外层用 div，避免 button 嵌套
               <div
@@ -649,6 +729,22 @@ function RetrievalSources({
                     相关度 {Math.round(hit.score * 100)}%
                   </span>
                 </Button>
+                {images.length > 0 ? (
+                  <div className="flex shrink-0 items-center gap-1">
+                    {images.slice(0, 3).map((image) => (
+                      <KbImageThumb
+                        key={image.imageId}
+                        image={image}
+                        onOpen={onOpenKbImage}
+                      />
+                    ))}
+                    {images.length > 3 ? (
+                      <span className="shrink-0 text-label text-subtle-foreground">
+                        还有 {images.length - 3} 张
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
                 <Button
                   variant="ghost"
                   size="icon-2xs"
@@ -692,6 +788,7 @@ function MessageRow({
   onAttachClick,
   onOpenLink,
   resolveImage,
+  onOpenKbImage,
 }: {
   message: ChatMessage
   busy: boolean
@@ -728,8 +825,10 @@ function MessageRow({
   onLocateChunkSource?: (hit: RetrievalHit) => void
   /** 正文外链点击 → 应用内浏览器面板 */
   onOpenLink?: (url: string) => void
-  /** 正文本地行内图片源 → data URL（工作区文件 / 附件） */
+  /** 正文本地行内图片源 → data URL（工作区文件 / 附件 / 知识库图片） */
   resolveImage?: (src: string) => Promise<string | null>
+  /** 点击知识库图片（kbimg:）→ 打开大图查看器 */
+  onOpenKbImage?: (docId: string, imageId: string, alt: string) => void
 }) {
   // A-27：最终回答声称生成了文件、但本轮 write_file 没有对应路径时给出事实提示。
   // 只对已完成且带过程快照的助手消息生效；纯提及（无「已生成」等声明词）不打扰。
@@ -767,10 +866,23 @@ function MessageRow({
     message.role,
     message.status,
   ])
-  // 正文跳转入口（外链 / 附件 / 本地图片）：宿主回调经 context 下发到 MdLite
+  // 正文跳转入口（外链 / 附件 / 本地图片 / 知识库图片）：宿主回调经 context 下发到 MdLite
   const linkHost = React.useMemo(
-    () => ({ openUrl: onOpenLink, openAttachment: onAttachClick, resolveImage }),
-    [onOpenLink, onAttachClick, resolveImage]
+    () => ({
+      openUrl: onOpenLink,
+      openAttachment: onAttachClick,
+      resolveImage,
+      openKbImage: onOpenKbImage,
+    }),
+    [onOpenLink, onAttachClick, resolveImage, onOpenKbImage]
+  )
+  // 证据卡缩略图的点击适配：纯组件只认 KbHitImage，宿主回调要 docId / imageId / alt
+  const openHitImage = React.useMemo(
+    () =>
+      onOpenKbImage
+        ? (image: KbHitImage) => onOpenKbImage(image.docId, image.imageId, image.alt)
+        : undefined,
+    [onOpenKbImage]
   )
 
   if (message.role === "user") {
@@ -908,6 +1020,7 @@ function MessageRow({
           record={message.retrieval}
           onOpenChunk={onOpenChunkSource}
           onLocateChunk={onLocateChunkSource}
+          onOpenKbImage={openHitImage}
         />
       ) : null}
 
@@ -1963,6 +2076,8 @@ export function ChatView({
   })
   /** 抽屉全屏：占掉会话页 */
   const [drawerFull, setDrawerFull] = React.useState(false)
+  /** 知识库图片大图查看器：证据卡缩略图 / 分段预览 / 正文 kbimg: 点击打开 */
+  const [kbImageView, setKbImageView] = React.useState<KbImageView | null>(null)
   /** Ctrl + 反引号 聚焦信号：终端页签已激活时递增，终端面板据此聚焦 xterm */
   const [terminalFocusSeq, setTerminalFocusSeq] = React.useState(0)
   /** 拖拽过程中的最新宽度（pointerup 时持久化） */
@@ -3812,6 +3927,10 @@ export function ChatView({
    */
   const resolveInlineImage = React.useCallback(
     async (src: string): Promise<string | null> => {
+      // 知识库图片（kbimg:）走独立 IPC：doc_image_raw 取原始字节转 blob URL
+      if (parseKbImageToken(src)) {
+        return resolveKbImage(src)
+      }
       const dataUrlOf = (payload: PreviewPayload): string | null => {
         if (payload.mode === "doc") {
           return payload.doc?.kind === "image" ? (payload.doc.dataUrl ?? null) : null
@@ -4444,6 +4563,14 @@ export function ChatView({
   }
 
   /**
+   * 知识库图片点击：打开大图查看器（复用 ImagePanel 的适应 / 1:1）；
+   * 图片字节由查看器按需经 `doc_image_raw` 拉取，点击链路不做 IO。
+   */
+  const openKbImageView = (docId: string, imageId: string, alt: string) => {
+    setKbImageView({ docId, imageId, alt })
+  }
+
+  /**
    * 证据来源分段点击：分段原文（摄入切块即 Markdown 文本）直接装入预览页签，
    * 由 FilePanel 的 markdown 渲染分支（MdLite）呈现「文档 · 分段」视图；
    * 极端情况分段内容缺失时，回退整文档预览（doc_preview_doc 读缓存副本）。
@@ -4684,6 +4811,7 @@ export function ChatView({
             onAttachClick={openAttachmentPreview}
             onOpenLink={openLinkInBrowser}
             resolveImage={resolveInlineImage}
+            onOpenKbImage={openKbImageView}
           />
         ))}
       </div>
@@ -5031,6 +5159,7 @@ export function ChatView({
             onOpenLink={openLinkInBrowser}
             onOpenAttachment={openAttachmentPreview}
             resolveImage={resolveInlineImage}
+            onOpenKbImage={openKbImageView}
             onNavigateFiles={navigateFilesTab}
             onOpenTool={openDrawerTool}
             onCloseTab={closeDrawerTab}
@@ -5099,6 +5228,9 @@ export function ChatView({
           onClose={() => setRememberTarget(null)}
         />
       ) : null}
+
+      {/* 知识库图片大图：证据卡缩略图 / 正文与分段预览里的 kbimg: 点击打开 */}
+      <KbImageViewer view={kbImageView} onClose={() => setKbImageView(null)} />
 
       {/* B-12：重命名任务（手动标题标记 custom，后续自动标题不再覆盖） */}
       <SessionRenameDialog

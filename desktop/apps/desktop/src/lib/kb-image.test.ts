@@ -2,8 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
   clearKbImageCache,
+  countExternalImages,
   extractKbImageTokens,
+  hitKbImages,
   kbImageCacheKey,
+  kbImageSrc,
   mimeForExt,
   parseKbImageToken,
   resolveKbImage,
@@ -103,6 +106,77 @@ describe("extractKbImageTokens", () => {
   it("无引用内容返回空数组", () => {
     expect(extractKbImageTokens("纯文本 ![x](https://a/b.png) 原样")).toEqual([])
     expect(extractKbImageTokens("")).toEqual([])
+  })
+})
+
+describe("kbImageSrc / hitKbImages", () => {
+  it("构建占位符图片源", () => {
+    expect(kbImageSrc("doc-1", "img-a.png")).toBe("kbimg:doc-1/img-a.png")
+  })
+
+  it("优先使用结构化 images：保留顺序、去重与 alt / pageNo", () => {
+    const images = hitKbImages({
+      docId: "doc-1",
+      content: "![正文回退](kbimg:doc-1/img-fallback.png)",
+      images: [
+        { imageId: "img-a.png", alt: "销售趋势", mime: "image/png", pageNo: 3 },
+        { imageId: "img-b.jpg", alt: "", mime: "image/jpeg" },
+        { imageId: "img-a.png", alt: "重复", mime: "image/png" },
+      ],
+    })
+    expect(images).toEqual([
+      { docId: "doc-1", imageId: "img-a.png", ext: "png", alt: "销售趋势", pageNo: 3 },
+      { docId: "doc-1", imageId: "img-b.jpg", ext: "jpg", alt: "" },
+    ])
+  })
+
+  it("旧消息无 images 时回退解析分段正文，并按出现顺序去重", () => {
+    const content = [
+      "![图 1](kbimg:doc-1/img-a.png)",
+      "图片解读：……",
+      "![图 2](kbimg:doc-1/img-b.jpg)",
+      "![重复](kbimg:doc-1/img-a.png)",
+      "![非法](kbimg:doc-1/../evil.png)",
+    ].join("\n")
+    expect(hitKbImages({ docId: "doc-1", content })).toEqual([
+      { docId: "doc-1", imageId: "img-a.png", ext: "png", alt: "" },
+      { docId: "doc-1", imageId: "img-b.jpg", ext: "jpg", alt: "" },
+    ])
+  })
+
+  it("结构化 images 全部非法时回退正文", () => {
+    expect(
+      hitKbImages({
+        docId: "doc-1",
+        content: "![图 1](kbimg:doc-1/img-a.png)",
+        images: [{ imageId: "../evil.png", alt: "坏图", mime: "image/png" }],
+      })
+    ).toEqual([{ docId: "doc-1", imageId: "img-a.png", ext: "png", alt: "" }])
+  })
+
+  it("无图命中返回空数组", () => {
+    expect(hitKbImages({ docId: "doc-1", content: "纯文本" })).toEqual([])
+    expect(hitKbImages({ docId: "doc-1" })).toEqual([])
+  })
+})
+
+describe("countExternalImages", () => {
+  it("只统计远程 / data URI 图片，kbimg 与本地相对路径不计", () => {
+    const content = [
+      "![远程](https://example.com/a.png)",
+      "![协议相对](//cdn.example.com/b.png)",
+      "![data](data:image/png;base64,AAAA)",
+      "![知识库](kbimg:doc-1/img-a.png)",
+      "![本地](images/local.png)",
+      '![带 title](https://example.com/c.png "标题")',
+    ].join("\n")
+    // 协议相对 //cdn 不在 http(s) / data 前缀内：首期只提示明确的远程 / data URI
+    expect(countExternalImages(content)).toBe(3)
+  })
+
+  it("无图片与普通链接不受影响", () => {
+    expect(countExternalImages("纯文本 [链接](https://a/b)")).toBe(0)
+    expect(countExternalImages("")).toBe(0)
   })
 })
 

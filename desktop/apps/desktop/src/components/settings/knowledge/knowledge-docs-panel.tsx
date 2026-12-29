@@ -12,6 +12,8 @@ import {
   FolderInput,
   FolderOpen,
   FolderPlus,
+  Image as ImageIcon,
+  ImageOff,
   Info,
   Loader2,
   Maximize2,
@@ -24,7 +26,7 @@ import {
   X,
 } from "lucide-react"
 
-import { MdLite } from "@/components/chat/md-lite"
+import { MdLite, type MdLinkHost } from "@/components/chat/md-lite"
 import { HtmlPreviewFrame } from "@/components/doc/html-preview-frame"
 import {
   BlocksView,
@@ -66,10 +68,11 @@ import {
 import { formatBytes, formatTokensCompact } from "@/lib/format"
 import { docToMarkdown } from "@/lib/doc-view"
 import { LEGACY_SEGMENT_KEY, resolveSegmentKey, type DocLocateTarget } from "@/lib/kb-locate"
+import { countExternalImages, resolveKbImage, kbImageSrc } from "@/lib/kb-image"
 import { useWorkbench } from "@/lib/store"
 import { SETTINGS_DOC_PANE_HEIGHT_CLASS } from "@/lib/layout"
 import { nextId, nowStamp } from "@/lib/local-store"
-import { docPreviewDoc, docPreviewRaw, kbImport, kbReprocess, kbState, pickFiles } from "@/lib/tauri"
+import { docImagesList, docPreviewDoc, docPreviewRaw, kbImport, kbReprocess, kbState, pickFiles } from "@/lib/tauri"
 import {
   applyDocProcessEvent,
   beginDocProcess,
@@ -93,6 +96,7 @@ import {
   type DocFile,
   type DocFileType,
   type DocFolder,
+  type DocImageSummary,
   type DocModelSettings,
   type DocNode,
   type DocProcessStepId,
@@ -102,6 +106,13 @@ import {
 
 /** 拖拽文档 / 文件夹时写入的数据类型 */
 const DRAG_TYPE = "application/x-sanctum-doc"
+
+/**
+ * 设置页解析结果 / 切片预览的图片入口（图片处理阶段 4）：只解析知识库
+ * `kbimg:` 引用，工作区路径与附件一律返回 null（设置页没有会话级预览能力）。
+ * 页面不接大图查看器，图片按内联展示（MdLite 对无 openKbImage 的宿主不加外链）。
+ */
+const KB_IMAGE_LINK_HOST: MdLinkHost = { resolveImage: resolveKbImage }
 
 type DocsDialog =
   | "new-folder"
@@ -1229,7 +1240,23 @@ function ImportDialog({
   )
 }
 
-/** 模型设置弹窗：选择用于文档处理的 LLM / VLM / OCR 模型 */
+/** 文档图片数值档位选项（沿用项目「固定档位、不做自由输入」口径；
+ *  旧配置里的非档位值补一项回显，保存后仍原样保留，不静默改写用户配置） */
+function imageLevelOptions(
+  values: number[],
+  current: number,
+  unit: string
+): PopoverSelectOption<string>[] {
+  const list = values.includes(current) ? values : [...values, current].sort((a, b) => a - b)
+  return list.map((value) => ({ value: String(value), label: `${value}${unit}` }))
+}
+
+/** 每文档图片上限档位（与后端 imageMaxPerDoc clamp 1–200 同口径） */
+const IMAGE_MAX_OPTIONS = [20, 40, 80, 120, 200]
+/** 图片最小边长档位（与后端 imageMinSide clamp 32–1024 同口径） */
+const IMAGE_MIN_SIDE_OPTIONS = [64, 120, 200, 300]
+
+/** 模型设置弹窗：选择用于文档处理的 LLM / VLM / OCR 模型与内嵌图片选项 */
 function DocModelsDialog({
   settings,
   onSave,
@@ -1242,8 +1269,11 @@ function DocModelsDialog({
   const [llmModelId, setLlmModelId] = useState<string | null>(settings.llmModelId)
   const [vlmModelId, setVlmModelId] = useState<string | null>(settings.vlmModelId)
   const [ocrModelId, setOcrModelId] = useState<string | null>(settings.ocrModelId)
-  // 保存载荷展开保留图片选项字段（imageEnabled 等，阶段 0 先随配置镜像存取；
-  // 本弹窗暂不提供编辑入口，字段透传即可，避免整段回写把新字段冲掉）
+  // 图片选项（图片处理阶段 5）：保存载荷必须带全字段——kb_save_config 对
+  // doc_models 是整段回写，漏字段会被后端按默认值落库
+  const [imageEnabled, setImageEnabled] = useState(settings.imageEnabled)
+  const [imageMaxPerDoc, setImageMaxPerDoc] = useState(settings.imageMaxPerDoc)
+  const [imageMinSide, setImageMinSide] = useState(settings.imageMinSide)
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -1279,12 +1309,14 @@ function DocModelsDialog({
               <p className="mt-1 text-body-sm leading-relaxed text-subtle-foreground">
                 图片可能是实体照片，也可能是文本截图。导入时若文件没有文本层（图片、扫描
                 PDF），将逐页交由视觉模型转写：优先 VLM（输出保留版式的
-                Markdown），未配置时回退 OCR（逐字识别文字）。
+                Markdown），未配置时回退 OCR（逐字识别文字）。VLM 与 OCR
+                都配置时结合使用：先 OCR 识别文字，再交给 VLM 校正并输出结构化解读；只配置一个也可工作。
+                文档内嵌图片的抽取与解读复用同一组模型。
               </p>
             </div>
             <Field
               label="图片理解模型（VLM）"
-              desc="转写图片与扫描 PDF 页面，保留标题、列表与表格结构。"
+              desc="转写图片与扫描 PDF 页面，保留标题、列表与表格结构；也用于文档内嵌图片解读。"
             >
               <ModelSelect
                 categories={["vlm"]}
@@ -1295,7 +1327,7 @@ function DocModelsDialog({
             </Field>
             <Field
               label="文字识别模型（OCR）"
-              desc="VLM 未配置时的兜底：逐字转写图片中的文字，适用于文本截图、扫描件与票据。"
+              desc="VLM 的互补 / 兜底：逐字转写图片中的文字，双配时作为 VLM 的参考文本。"
             >
               <ModelSelect
                 categories={["ocr"]}
@@ -1304,6 +1336,44 @@ function DocModelsDialog({
                 noneLabel="不使用"
               />
             </Field>
+            <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-muted px-3 py-2.5">
+              <div className="min-w-0">
+                <p className="text-body-sm font-semibold text-foreground">解读内嵌图片</p>
+                <p className="mt-1 text-caption leading-relaxed text-subtle-foreground">
+                  抽取文档内嵌图片（Office / PDF / Markdown 等）并解读，结果进入正文与检索索引。
+                  关闭后不抽取内嵌图片；扫描 PDF / 纯图片文档的整页转写仍按原逻辑。
+                </p>
+              </div>
+              <Switch
+                checked={imageEnabled}
+                onCheckedChange={setImageEnabled}
+                aria-label="解读内嵌图片"
+                className="mt-0.5 shrink-0"
+              />
+            </div>
+            {!imageEnabled ? (
+              <p className="-mt-1 text-caption leading-relaxed text-subtle-foreground">
+                关闭只影响之后的处理：已有图片与解读不会立即删除，重新处理（从解析开始）时移除。
+              </p>
+            ) : null}
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="每文档图片上限" desc="超出上限的图片不抽取、不落盘；默认 40。">
+                <PopoverSelect
+                  value={String(imageMaxPerDoc)}
+                  options={imageLevelOptions(IMAGE_MAX_OPTIONS, imageMaxPerDoc, " 张")}
+                  onChange={(value) => setImageMaxPerDoc(Number(value))}
+                  triggerClassName="w-full"
+                />
+              </Field>
+              <Field label="最小边长" desc="小于该值的图标 / 装饰图跳过；默认 120。">
+                <PopoverSelect
+                  value={String(imageMinSide)}
+                  options={imageLevelOptions(IMAGE_MIN_SIDE_OPTIONS, imageMinSide, " px")}
+                  onChange={(value) => setImageMinSide(Number(value))}
+                  triggerClassName="w-full"
+                />
+              </Field>
+            </div>
           </div>
         </DialogBody>
         <DialogFooter>
@@ -1311,7 +1381,17 @@ function DocModelsDialog({
             取消
           </Button>
           <Button
-            onClick={() => onSave({ ...settings, llmModelId, vlmModelId, ocrModelId })}
+            onClick={() =>
+              onSave({
+                ...settings,
+                llmModelId,
+                vlmModelId,
+                ocrModelId,
+                imageEnabled,
+                imageMaxPerDoc,
+                imageMinSide,
+              })
+            }
           >
             保存
           </Button>
@@ -1321,8 +1401,8 @@ function DocModelsDialog({
   )
 }
 
-/** 文档详情抽屉的页签 */
-type DrawerTabId = "preview" | "chunks"
+/** 文档详情抽屉的页签（预览 / 切片 / 内嵌图片状态） */
+type DrawerTabId = "preview" | "chunks" | "images"
 
 /** 预览视图模式：原文档（按类型内嵌渲染）/ 解析结果（入库正文 markdown） */
 type DrawerViewMode = "raw" | "parsed"
@@ -1361,9 +1441,102 @@ type SegmentGroup = {
   chunks: DocChunk[]
 }
 
+/** 图片页签的状态徽标：0 未解读 / 1 成功 / 2 失败（未知值按未解读展示） */
+function docImageStatus(image: DocImageSummary): { text: string; className: string } {
+  if (image.status === 1) {
+    return { text: "已解读", className: "text-status-success" }
+  }
+  if (image.status === 2) {
+    return { text: "解读失败", className: "text-status-danger" }
+  }
+  return { text: "未解读", className: "text-subtle-foreground" }
+}
+
+/** 图片页签的缩略图：blob 解析失败显示占位；只读展示（设置页不接大图查看器） */
+function DocImageThumb({ docId, image }: { docId: string; image: DocImageSummary }) {
+  const [state, setState] = React.useState<{ url: string | null; failed: boolean }>({
+    url: null,
+    failed: false,
+  })
+  React.useEffect(() => {
+    let disposed = false
+    void resolveKbImage(kbImageSrc(docId, image.id)).then(
+      (url) => {
+        if (!disposed) {
+          setState({ url, failed: url === null })
+        }
+      },
+      () => {
+        if (!disposed) {
+          setState({ url: null, failed: true })
+        }
+      }
+    )
+    return () => {
+      disposed = true
+    }
+  }, [docId, image.id])
+  const title = image.alt.trim() || `图 ${image.seq}`
+  if (state.failed) {
+    return (
+      <span
+        title="图片无法预览"
+        className="grid size-14 shrink-0 place-items-center rounded-md border border-border bg-muted text-subtle-foreground"
+      >
+        <ImageOff className="size-4" />
+      </span>
+    )
+  }
+  if (!state.url) {
+    return (
+      <span
+        aria-hidden
+        className="grid size-14 shrink-0 place-items-center rounded-md border border-border bg-muted text-subtle-foreground"
+      >
+        <ImageIcon className="size-4" />
+      </span>
+    )
+  }
+  return (
+    <span className="size-14 shrink-0 overflow-hidden rounded-md border border-border bg-card">
+      <img src={state.url} alt={title} loading="lazy" className="size-full object-cover" />
+    </span>
+  )
+}
+
+/** 图片页签的一行：缩略图 + 说明 / 状态 / 尺寸 / 模型 / 失败原因（只读） */
+function DocImageStatusRow({ docId, image }: { docId: string; image: DocImageSummary }) {
+  const status = docImageStatus(image)
+  const dims = image.width && image.height ? `${image.width}×${image.height}` : "尺寸未知"
+  const page = image.pageNo ? `页 / 表 #${image.pageNo} · ` : ""
+  return (
+    <div className="flex items-start gap-3 rounded-lg border border-border bg-card px-3 py-2.5">
+      <DocImageThumb docId={docId} image={image} />
+      <div className="min-w-0 flex-1">
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-body-sm font-semibold text-foreground">
+          <span className="min-w-0 truncate">{image.alt.trim() || `图 ${image.seq}`}</span>
+          <span className={cn("shrink-0 text-caption", status.className)}>{status.text}</span>
+        </p>
+        <p className="mt-0.5 text-caption text-subtle-foreground">
+          {page}
+          {dims} · {formatBytes(image.byteSize)} · {image.mime}
+          {image.tokens > 0 ? ` · ≈${formatTokensCompact(image.tokens)} tokens` : ""}
+        </p>
+        {image.engine ? (
+          <p className="mt-0.5 text-caption text-subtle-foreground">模型：{image.engine}</p>
+        ) : null}
+        {image.error ? (
+          <p className="mt-1 text-caption leading-relaxed text-status-warning">{image.error}</p>
+        ) : null}
+      </div>
+      <span className="shrink-0 text-caption text-subtle-foreground">#{image.seq}</span>
+    </div>
+  )
+}
+
 /**
  * 文档详情：右侧悬浮抽屉（浮于页面之上，点击遮罩或 Esc 关闭）。
- * 头部可全屏 / 收起全屏；内容为文档预览与切片管理两个页签。
+ * 头部可全屏 / 收起全屏；内容为文档预览、切片管理与内嵌图片状态三个页签。
  * 切片页签为双栏主从：左侧分段卡片（注入上下文的单元，可启停）、
  * 右侧选中分段的分片列表（检索单元，可启停）；分段停用级联其下全部分片。
  */
@@ -1580,6 +1753,12 @@ function DocDetailDrawer({
       ? { loading: false, ...previewState }
       : { loading: true, text: "" as string, dataUrl: undefined, doc: undefined, error: undefined }
     : { loading: false, text: "", dataUrl: undefined, doc: undefined, error: undefined }
+  // 解析结果里的远程 / data URI 图片数量（未下载、不进入图片解读与索引）：
+  // 仅作提示，不修改正文——保留原始 Markdown 供 MdLite 按原地址内联渲染
+  const externalImageCount = React.useMemo(
+    () => (preview.text ? countExternalImages(preview.text) : 0),
+    [preview.text]
+  )
 
   // 原文预览：切到「原文」时懒读原件字节（图片复用解析载荷的 dataUrl，免二次 IPC）；
   // blob URL 在重新加载与组件卸载时回收
@@ -1639,6 +1818,52 @@ function DocDetailDrawer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file.id, file.name, ready, viewMode])
   React.useEffect(() => revokeRawUrl, [])
+
+  // 内嵌图片状态（图片处理阶段 5）：按文档 + 处理状态取一次；处理完成（status
+  // 从 processing 变为 ready）后自动重取，抽屉开着时也能看到新抽取的图片。
+  const [imagesState, setImagesState] = useState<{
+    docId: string
+    ready: boolean
+    images: DocImageSummary[]
+    error?: string
+  } | null>(null)
+  React.useEffect(() => {
+    if (imagesState?.docId === file.id && imagesState.ready === ready) {
+      return
+    }
+    let cancelled = false
+    const targetId = file.id
+    void docImagesList(targetId)
+      .then((images) => {
+        if (!cancelled) {
+          setImagesState({ docId: targetId, ready, images })
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setImagesState({
+            docId: targetId,
+            ready,
+            images: [],
+            error: error instanceof Error ? error.message : "图片状态读取失败",
+          })
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+    // imagesState 仅作缓存判定：命中同文档同状态即跳过，不触发二次请求
+  }, [file.id, ready, imagesState?.docId, imagesState?.ready])
+  const imagesCurrent =
+    imagesState?.docId === file.id && imagesState.ready === ready ? imagesState : null
+  const imagesReady = imagesCurrent !== null
+  const images = imagesCurrent?.images ?? []
+  const imagesFailed = imagesCurrent?.error
+  const imageStats = {
+    interpreted: images.filter((image) => image.status === 1).length,
+    failed: images.filter((image) => image.status === 2).length,
+    pending: images.filter((image) => image.status !== 1 && image.status !== 2).length,
+  }
 
   const infoChipClass =
     "flex min-w-0 items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-caption font-semibold text-muted-foreground"
@@ -1773,6 +1998,11 @@ function DocDetailDrawer({
             onClick={() => setTab("chunks")}
             label={`切片管理 · ${chunks.length}`}
           />
+          <DrawerTabButton
+            active={tab === "images"}
+            onClick={() => setTab("images")}
+            label={imagesReady ? `图片 · ${images.length}` : "图片"}
+          />
           {/* 原文 / 解析结果切换（仅预览页签且原件可内嵌渲染时出现） */}
           {tab === "preview" && ready && supportsRawPreview(file.name) ? (
             <div
@@ -1895,7 +2125,15 @@ function DocDetailDrawer({
                 <p className="text-body-sm">正在解析预览内容…</p>
               </div>
             ) : preview.text ? (
-              <MdLite text={preview.text} />
+              <div>
+                {externalImageCount > 0 ? (
+                  <p className="mb-2 rounded-md border border-border bg-muted px-2.5 py-1.5 text-caption leading-relaxed text-subtle-foreground">
+                    解析结果含 {externalImageCount} 张远程 / data URI
+                    图片：未下载，按原地址内联渲染，不进入图片解读与索引。
+                  </p>
+                ) : null}
+                <MdLite text={preview.text} linkHost={KB_IMAGE_LINK_HOST} />
+              </div>
             ) : preview.dataUrl ? (
               <img
                 src={preview.dataUrl}
@@ -1911,7 +2149,7 @@ function DocDetailDrawer({
               </div>
             )}
           </div>
-        ) : (
+        ) : tab === "chunks" ? (
           <div className="flex min-h-0 flex-1 flex-col">
             {/* 切片工具条：总统计 + 批量启用 */}
             {ready ? (
@@ -2026,6 +2264,51 @@ function DocDetailDrawer({
                   )}
                 </div>
               </div>
+            </div>
+          </div>
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col">
+            {/* 图片工具条：数量 + 解读状态汇总（只读） */}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2 text-body-sm text-subtle-foreground">
+              <span className="flex items-center gap-1.5 font-semibold text-muted-foreground">
+                <ImageIcon className="size-3" />
+                共 {images.length} 张
+              </span>
+              <span>
+                已解读 {imageStats.interpreted} · 失败 {imageStats.failed} · 未解读{" "}
+                {imageStats.pending}
+              </span>
+              <span className="ml-auto">图片文件位于 data/docs/&lt;文档&gt;/images/</span>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-3">
+              {imagesFailed ? (
+                <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
+                  <Info className="size-5 text-subtle-foreground" />
+                  <p className="max-w-[24rem] text-body-sm text-muted-foreground">{imagesFailed}</p>
+                </div>
+              ) : !imagesReady ? (
+                <div className="flex h-full flex-col items-center justify-center gap-2 text-subtle-foreground">
+                  <Loader2 className="size-5 animate-spin" />
+                  <p className="text-body-sm">正在读取图片状态…</p>
+                </div>
+              ) : images.length === 0 ? (
+                <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
+                  <Info className="size-5 text-subtle-foreground" />
+                  <p className="max-w-[26rem] text-body-sm text-muted-foreground">
+                    {!ready
+                      ? file.status === "processing"
+                        ? "文档解析中，抽取到的内嵌图片会在处理完成后展示。"
+                        : "文档解析失败，没有可展示的内嵌图片。"
+                      : "该文档没有内嵌图片；历史文档需「重新处理 → 从解析开始」后才会抽取。"}
+                  </p>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  {images.map((image) => (
+                    <DocImageStatusRow key={image.id} docId={file.id} image={image} />
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -2231,7 +2514,7 @@ function ChunkRow({
             </Button>
           </div>
           <div className="max-h-[min(50dvh,28rem)] overflow-y-auto">
-            <MdLite text={chunk.content} />
+            <MdLite text={chunk.content} linkHost={KB_IMAGE_LINK_HOST} />
           </div>
         </div>
       ) : null}

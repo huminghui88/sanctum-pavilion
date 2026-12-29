@@ -4142,6 +4142,7 @@ dependencies = [
  "monavec-core",
  "parking_lot",
  "pdf-extract",
+ "png",
  "portable-pty",
  "quick-xml 0.41.0",
  "regex",

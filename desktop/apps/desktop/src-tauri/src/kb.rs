@@ -367,11 +367,15 @@ fn assemble_fts_doc(
     context_card: Option<String>,
     use_cards: bool,
 ) -> FtsDoc {
+    // 索引侧清掉 `kbimg:` URL（图片处理阶段 3）：占位符只保留 alt，图片解读
+    // 正文照常参与检索；doc_segments / doc_chunks 的原始 Markdown 不动。
+    let title = ingest::kb_image::clean_image_refs(title);
+    let content = ingest::kb_image::clean_image_refs(content);
     FtsDoc {
         chunk_id: chunk_id.to_string(),
         doc_id: doc_id.to_string(),
-        title: title.to_string(),
-        content: content.to_string(),
+        title,
+        content,
         doc_name: doc_name.to_string(),
         folder_path: folder_path.to_string(),
         context: match (context_card, use_cards) {
@@ -630,6 +634,9 @@ pub fn build_embedding_text(
     context: Option<&str>,
     content: &str,
 ) -> String {
+    // 向量侧清掉 `kbimg:` URL（图片处理阶段 3）：alt 与图片解读保留，
+    // 图片内容仍可通过语义检索命中；doc_chunks 原始内容不动。
+    let content = ingest::kb_image::clean_image_refs(content);
     match context.map(str::trim).filter(|card| !card.is_empty()) {
         Some(card) => format!("{doc_name}\n{title}\n{card}\n{content}"),
         None => format!("{title}\n{content}"),
@@ -760,6 +767,23 @@ fn default_top_n() -> usize {
     6
 }
 
+/// 命中分段内的图片（检索结果图片清单，图片处理阶段 3）。只携带元数据与
+/// `doc_images.id`，不携带字节；前端按 `kbimg:<doc_id>/<image_id>` 调用
+/// `doc_image_raw` 取图（阶段 4）。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HitImage {
+    pub image_id: String,
+    pub alt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_no: Option<usize>,
+    pub mime: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<i64>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit {
@@ -779,6 +803,10 @@ pub struct SearchHit {
     pub content: String,
     pub tokens: usize,
     pub score: f32,
+    /// 命中分段正文中的图片清单（按出现顺序；`search_finalize` 纯内存装配时
+    /// 为空，`attach_hit_images` 在读库阶段回填）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<HitImage>,
 }
 
 /// 候选被剔除的原因（诊断模式）
@@ -1474,14 +1502,17 @@ pub fn search_execute(
             // 相关性信号：文档名 + 分段标题 + 正文（小写归一）中的有效词覆盖率、
             // 标题 / 文档名 / 文件夹路径整串短语命中。红线只认原文与用户自己的
             // 元数据（文档名、文件夹路径），卡片是模型生成物，不进 haystack
-            //（卡片短语命中仅作诊断统计）
-            let haystack = format!("{}\n{}\n{}", doc_name, title, content).to_lowercase();
+            //（卡片短语命中仅作诊断统计）。标题 / 正文先清掉 `kbimg:` URL：
+            // 文档 id 与图片 id 不得参与覆盖率 / 短语命中（alt 与解读保留）
+            let clean_title = ingest::kb_image::clean_image_refs(&title);
+            let clean_content = ingest::kb_image::clean_image_refs(&content);
+            let haystack = format!("{}\n{}\n{}", doc_name, clean_title, clean_content).to_lowercase();
             let matched = relevance_terms
                 .iter()
                 .filter(|term| haystack.contains(term.as_str()))
                 .count();
             let coverage = (matched as f32 / term_count).min(1.0);
-            let title_lower = title.to_lowercase();
+            let title_lower = clean_title.to_lowercase();
             let title_phrase_hit = phrase_runs.iter().any(|run| title_lower.contains(run.as_str()));
             // 查询意图片段整串命中文档名（「XX 报告说了什么」）：与标题短语同级的放行信号
             let doc_name_lower = doc_name.to_lowercase();
@@ -1675,10 +1706,13 @@ pub async fn search_rerank(
             .items
             .iter()
             .map(|c| {
+                // 送审正文清掉 `kbimg:` URL（图片处理阶段 3）；alt 与解读保留，
+                // 避免文档 id / 图片 id 干扰重排模型
+                let content = ingest::kb_image::clean_image_refs(&c.content);
                 if c.context.is_empty() {
-                    format!("{}\n{}", c.title, c.content)
+                    format!("{}\n{}", c.title, content)
                 } else {
-                    format!("{}\n{}\n{}\n{}", c.doc_name, c.title, c.context, c.content)
+                    format!("{}\n{}\n{}\n{}", c.doc_name, c.title, c.context, content)
                 }
             })
             .collect();
@@ -1803,6 +1837,7 @@ pub fn search_finalize(
                 content: candidate.content.clone(),
                 tokens: candidate.tokens,
                 score: (score * 100.0).round() / 100.0,
+                images: Vec::new(),
             });
         } else {
             dropped += 1;
@@ -1836,6 +1871,70 @@ pub fn search_finalize(
         skipped_bases: skipped,
         diagnosis,
     }
+}
+
+/* ============ 检索图片清单（图片处理阶段 3） ============ */
+
+/// 按命中分段正文中的 `kbimg:` 标记回查 `doc_images`，填充 `SearchHit.images`。
+/// 只处理含标记的命中（纯文本检索零额外查询）；按引用出现顺序、同图去重，
+/// 库中缺失的行跳过。纯 DB 短查询，不做文件 IO。
+pub fn attach_hit_images(conn: &Connection, outcome: &mut SearchOutcome) -> AppResult<()> {
+    let refs_by_hit: Vec<Vec<ingest::kb_image::KbImageRef>> = outcome
+        .hits
+        .iter()
+        .map(|hit| ingest::kb_image::extract_kb_image_refs(&hit.content))
+        .collect();
+    if refs_by_hit.iter().all(Vec::is_empty) {
+        return Ok(());
+    }
+    // 按文档聚合 id：每篇文档一次 IN 查询；命中内顺序由各 hit 的 refs 回填保证
+    let mut ids_by_doc: HashMap<String, HashSet<String>> = HashMap::new();
+    for refs in &refs_by_hit {
+        for reference in refs {
+            ids_by_doc
+                .entry(reference.doc_id.clone())
+                .or_default()
+                .insert(reference.image_id.clone());
+        }
+    }
+    let mut rows: HashMap<(String, String), HitImage> = HashMap::new();
+    for (doc_id, ids) in ids_by_doc {
+        let ids: Vec<String> = ids.into_iter().collect();
+        let sql = format!(
+            "SELECT id, alt, page_no, mime, width, height FROM doc_images
+             WHERE doc_id = ?1 AND id IN ({})",
+            placeholders(ids.len())
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(ids.len() + 1);
+        params.push(&doc_id as &dyn rusqlite::ToSql);
+        for id in &ids {
+            params.push(id as &dyn rusqlite::ToSql);
+        }
+        let mapped = stmt.query_map(params.as_slice(), |row| {
+            Ok(HitImage {
+                image_id: row.get(0)?,
+                alt: row.get(1)?,
+                page_no: row.get::<_, Option<i64>>(2)?.map(|n| n.max(0) as usize),
+                mime: row.get(3)?,
+                width: row.get(4)?,
+                height: row.get(5)?,
+            })
+        })?;
+        for row in mapped {
+            let image = row?;
+            rows.insert((doc_id.clone(), image.image_id.clone()), image);
+        }
+    }
+    for (hit, refs) in outcome.hits.iter_mut().zip(refs_by_hit) {
+        let mut seen: HashSet<String> = HashSet::new();
+        hit.images = refs
+            .into_iter()
+            .filter(|reference| seen.insert(reference.image_id.clone()))
+            .filter_map(|reference| rows.get(&(reference.doc_id, reference.image_id)).cloned())
+            .collect();
+    }
+    Ok(())
 }
 
 /* ============ 镜像同步（diff 驱动） ============ */
@@ -2137,6 +2236,7 @@ fn delete_docs_cascade(
         conn.execute("DELETE FROM doc_chunks WHERE doc_id = ?1", params![doc_id])?;
         conn.execute("DELETE FROM doc_segments WHERE doc_id = ?1", params![doc_id])?;
         conn.execute("DELETE FROM doc_texts WHERE doc_id = ?1", params![doc_id])?;
+        conn.execute("DELETE FROM doc_images WHERE doc_id = ?1", params![doc_id])?;
         conn.execute("DELETE FROM doc_process_runs WHERE doc_id = ?1", params![doc_id])?;
         conn.execute("DELETE FROM doc_nodes WHERE id = ?1", params![doc_id])?;
         let doc_dir = crate::paths::docs_dir()?.join(doc_id);
@@ -2625,10 +2725,54 @@ pub fn sweep_stale_runs(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
+/// 启动孤儿清扫（图片处理阶段 5）：`doc_nodes` 已不存在的 `doc_images` 行
+/// （文档删除断尾、仅数据库快照恢复后的残留）连同其图片文件一并清理。
+/// 只触碰孤儿行记录的已知路径，不扫描其他文档目录；文件缺失 / 路径异常
+/// 静默跳过（行是渲染事实源，文件缺失本就按占位降级）。
+pub fn sweep_orphan_doc_images(conn: &Connection) -> AppResult<()> {
+    let orphans: Vec<(String, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT i.doc_id, i.path FROM doc_images i
+             WHERE NOT EXISTS (SELECT 1 FROM doc_nodes n WHERE n.id = i.doc_id)",
+        )?;
+        let mapped = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        mapped.filter_map(Result::ok).collect()
+    };
+    if orphans.is_empty() {
+        return Ok(());
+    }
+    conn.execute(
+        "DELETE FROM doc_images
+         WHERE NOT EXISTS (SELECT 1 FROM doc_nodes n WHERE n.id = doc_images.doc_id)",
+        [],
+    )?;
+    let docs_root = crate::paths::docs_dir().ok();
+    let mut touched: HashSet<&str> = HashSet::new();
+    for (doc_id, rel_path) in &orphans {
+        // 路径按与取图相同的越界校验解析；文档目录缺失 / 文件已不在都跳过
+        if let Ok(path) = crate::paths::resolve_doc_image_path(doc_id, rel_path) {
+            let _ = std::fs::remove_file(path);
+        }
+        touched.insert(doc_id.as_str());
+    }
+    // 图片目录已空（恰为这些孤儿行）：顺手移除空目录，保留文档原件副本目录
+    if let Some(root) = docs_root {
+        for doc_id in touched {
+            let dir = root.join(doc_id).join("images");
+            if std::fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
+                let _ = std::fs::remove_dir(&dir);
+            }
+        }
+    }
+    Ok(())
+}
+
 /* ============ 文档处理管线（导入 / 重新处理 / 从任意步骤重跑共用） ============ */
 
 /// 单个文档的处理任务：原件定位、切片策略参数与 embedding 配置
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DocJob {
     pub doc_id: String,
     pub kind: ingest::DocKind,
@@ -2896,8 +3040,7 @@ pub fn extract_doc_text(job: &DocJob) -> Result<String, String> {
 /// 文档图片处理配置（kv `fangcun-doc-models` 的扩展字段，图片处理阶段 0）。
 /// 与 llmModelId / vlmModelId / ocrModelId 同存一个 JSON：后端按缺字段取默认、
 /// 字段类型不符取默认、越界 clamp；前端 DocModelSettings / DEFAULT_DOC_MODELS
-/// 同步维护同一组默认值。阶段 1 抽取编排接入调用点后移除 allow。
-#[allow(dead_code)]
+/// 同步维护同一组默认值。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocImageConfig {
     /// 图片解读开关：关闭后不抽取文档内嵌图片；不影响扫描 PDF / 纯图片整页转写
@@ -2918,7 +3061,6 @@ impl Default for DocImageConfig {
     }
 }
 
-#[allow(dead_code)]
 impl DocImageConfig {
     /// 从 kv 读取（缺键 / JSON 损坏 → 全默认；缺字段 / 类型不符 → 该字段默认；
     /// 数值越界 → clamp 到合法区间）
@@ -2997,9 +3139,71 @@ pub fn vision_failure(plan: &VisionPlan, message: &str) -> String {
     }
 }
 
-/// 从「文档模型」配置解析可用的视觉模型：VLM 优先，OCR 兜底。
-/// 未配置 / 所配模型已删除或停用时给出可直接展示的中文原因。
-pub fn resolve_vision_model(conn: &Connection) -> Result<VisionPlan, String> {
+/// 文档模型的视觉能力解析结果（图片处理阶段 2）：VLM / OCR 各自独立校验，
+/// 任一可用即可工作；配置了但不可用的原因进 `issues`（供步骤 detail 展示），
+/// 不再因 VLM 失效而整体失败。
+#[derive(Debug, Clone, Default)]
+pub struct VisionPlans {
+    pub vlm: Option<VisionPlan>,
+    pub ocr: Option<VisionPlan>,
+    /// 已配置但不可用的原因（已删除 / 停用 / 类别不符 / 读取失败）
+    pub issues: Vec<String>,
+}
+
+impl VisionPlans {
+    pub fn any(&self) -> bool {
+        self.vlm.is_some() || self.ocr.is_some()
+    }
+
+    /// `doc_images.engine` 口径：`vlm=<model>;ocr=<model>`（只记可用模型）
+    pub fn engine(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(vlm) = &self.vlm {
+            parts.push(format!("vlm={}", vlm.model_id()));
+        }
+        if let Some(ocr) = &self.ocr {
+            parts.push(format!("ocr={}", ocr.model_id()));
+        }
+        parts.join(";")
+    }
+
+    /// 步骤进度展示：「OCR→VLM」/「VLM」/「OCR」/「未配置」
+    pub fn mode_label(&self) -> &'static str {
+        match (self.vlm.is_some(), self.ocr.is_some()) {
+            (true, true) => "OCR→VLM",
+            (true, false) => "VLM",
+            (false, true) => "OCR",
+            (false, false) => "未配置",
+        }
+    }
+
+    /// 扫描 PDF / 独立图片无可用模型时的错误文案（配置失效带具体原因，
+    /// 未配置给设置指引）。
+    pub fn unavailable_error(&self) -> String {
+        if self.issues.is_empty() {
+            "图片与扫描 PDF 需要视觉转写：请先在知识库「文档模型」设置 VLM 或 OCR 模型".to_string()
+        } else {
+            self.issues.join("；")
+        }
+    }
+
+    /// 内嵌图片无可用模型时的跳过原因（None = 有可用模型）
+    pub fn skip_reason(&self) -> Option<String> {
+        if self.any() {
+            return None;
+        }
+        if self.issues.is_empty() {
+            Some("未配置 VLM / OCR 模型".to_string())
+        } else {
+            Some(self.issues.join("；"))
+        }
+    }
+}
+
+/// 分别解析 `vlmModelId` / `ocrModelId`：各自用 `find_model(..., Some(kind))`
+/// 校验存在、供应商与模型启用、类别匹配。`issues` 只记录「配置了但不可用」，
+/// 未配置不算错误（图片仍落盘、status=0）。
+pub fn resolve_vision_plans(conn: &Connection) -> Result<VisionPlans, String> {
     let models = crate::db::kv_get(conn, "fangcun-doc-models")
         .map_err(|e| e.to_string())?
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -3010,22 +3214,199 @@ pub fn resolve_vision_model(conn: &Connection) -> Result<VisionPlan, String> {
         params![],
     )
     .map_err(|e| e.to_string())?;
-    for (field, kind) in [("vlmModelId", "vlm"), ("ocrModelId", "ocr")] {
+    let mut plans = VisionPlans::default();
+    for (field, kind, label) in [
+        ("vlmModelId", "vlm", "视觉（VLM）"),
+        ("ocrModelId", "ocr", "OCR"),
+    ] {
         let Some(model_id) = models.get(field).and_then(Value::as_str) else {
             continue;
         };
         if model_id.trim().is_empty() {
             continue;
         }
-        if let Some((provider, model)) = find_model(&providers, model_id, true, Some(kind)) {
-            return Ok(VisionPlan { provider: provider.clone(), model: model.clone(), kind });
+        match find_model(&providers, model_id, true, Some(kind)) {
+            Some((provider, model)) => {
+                let plan = VisionPlan {
+                    provider: provider.clone(),
+                    model: model.clone(),
+                    kind: if kind == "vlm" { "vlm" } else { "ocr" },
+                };
+                if kind == "vlm" {
+                    plans.vlm = Some(plan);
+                } else {
+                    plans.ocr = Some(plan);
+                }
+            }
+            None => plans.issues.push(format!(
+                "文档模型里配置的{label}模型已删除、停用或类别不符，请在知识库「文档模型」重新选择"
+            )),
         }
-        return Err(format!(
-            "文档模型里配置的{}模型已删除或停用，请在知识库「文档模型」重新选择",
-            if kind == "vlm" { "视觉（VLM）" } else { "OCR" }
-        ));
     }
-    Err("图片与扫描 PDF 需要视觉转写：请先在知识库「文档模型」设置 VLM 或 OCR 模型".to_string())
+    Ok(plans)
+}
+
+/// 单张图片的视觉解读结果（阶段 2）：`status` 1 成功 / 2 失败；
+/// `ocr_text` / `vlm_text` 原样保留（诊断与后续换模型重合并），`text` 是当前采用
+/// 的合并结果；`tokens` 按 OCR + VLM 原文估算。
+#[derive(Debug, Clone)]
+pub struct VisionReading {
+    pub status: i64,
+    pub ocr_text: Option<String>,
+    pub vlm_text: Option<String>,
+    pub text: Option<String>,
+    pub error: Option<String>,
+    pub engine: String,
+    pub tokens: i64,
+}
+
+impl VisionReading {
+    fn failure(message: String, engine: String) -> Self {
+        Self {
+            status: 2,
+            ocr_text: None,
+            vlm_text: None,
+            text: None,
+            error: Some(message),
+            engine,
+            tokens: 0,
+        }
+    }
+
+    /// 解读结果 → doc_images 回写结构（不截断；调用方决定单图上限）
+    pub fn into_interpretation(self) -> ImageInterpretation {
+        ImageInterpretation {
+            status: self.status,
+            engine: self.engine,
+            prompt_version: ingest::IMAGE_PROMPT_VERSION.to_string(),
+            ocr_text: self.ocr_text,
+            vlm_text: self.vlm_text,
+            text: self.text,
+            error: self.error,
+            tokens: self.tokens,
+        }
+    }
+}
+
+/// 视觉输出规范化：trim 后为空按失败记（与现有扫描页「模型未返回文字内容」同口径）
+fn normalized_vision_output(
+    output: Option<Result<String, String>>,
+) -> Option<Result<String, String>> {
+    output.map(|result| match result {
+        Ok(text) => {
+            let text = text.trim().to_string();
+            if text.is_empty() {
+                Err("模型未返回文字内容".to_string())
+            } else {
+                Ok(text)
+            }
+        }
+        Err(error) => Err(error),
+    })
+}
+
+/// OCR / VLM 输出的合并规则（阶段 2 §3.5.2）：
+/// - VLM 成功：`text = vlm_text`，OCR 失败只在 error 留因；
+/// - VLM 失败、OCR 成功：`text = ocr_text`，status=1；
+/// - 两者都失败：status=2，error 汇总；只配一个时单跑。
+pub fn merge_vision_outputs(
+    plans: &VisionPlans,
+    ocr: Option<Result<String, String>>,
+    vlm: Option<Result<String, String>>,
+) -> VisionReading {
+    let ocr = normalized_vision_output(ocr).filter(|_| plans.ocr.is_some());
+    let vlm = normalized_vision_output(vlm).filter(|_| plans.vlm.is_some());
+    let ocr_text = ocr.as_ref().and_then(|result| result.as_ref().ok()).cloned();
+    let vlm_text = vlm.as_ref().and_then(|result| result.as_ref().ok()).cloned();
+    let ocr_error = match (&ocr, &plans.ocr) {
+        (Some(Err(error)), Some(plan)) => Some(vision_failure(plan, error)),
+        _ => None,
+    };
+    let vlm_error = match (&vlm, &plans.vlm) {
+        (Some(Err(error)), Some(plan)) => Some(vision_failure(plan, error)),
+        _ => None,
+    };
+    let text = vlm_text.clone().or_else(|| ocr_text.clone());
+    let status = if text.is_some() { 1 } else { 2 };
+    let mut error = match (ocr_error, vlm_error) {
+        (None, None) => None,
+        (Some(ocr), None) => Some(ocr),
+        (None, Some(vlm)) => Some(vlm),
+        (Some(ocr), Some(vlm)) => Some(format!("{ocr}；{vlm}")),
+    };
+    if status == 2 && error.is_none() {
+        error = Some("视觉模型未返回文字内容".to_string());
+    }
+    let mut combined = String::new();
+    if let Some(text) = &ocr_text {
+        combined.push_str(text);
+        combined.push('\n');
+    }
+    if let Some(text) = &vlm_text {
+        combined.push_str(text);
+    }
+    let tokens = if combined.is_empty() {
+        0
+    } else {
+        ingest::estimate_tokens(&combined) as i64
+    };
+    VisionReading {
+        status,
+        ocr_text,
+        vlm_text,
+        text,
+        error,
+        engine: plans.engine(),
+        tokens,
+    }
+}
+
+/// 单图视觉调用：双配时先 OCR（`OCR_PROMPT`），把 OCR 文本截断后注入 VLM 提示词，
+/// 再跑 VLM；只配一个时各自单跑。网络错误转字符串，合并语义见
+/// [`merge_vision_outputs`]。
+async fn read_image_with_plans(
+    client: &reqwest::Client,
+    plans: &VisionPlans,
+    mime: &str,
+    bytes: &[u8],
+    vlm_base_prompt: &str,
+) -> VisionReading {
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let image = [(mime, b64)];
+    let ocr = match &plans.ocr {
+        Some(plan) => Some(
+            crate::net::vision_transcribe(
+                client,
+                &plan.provider,
+                &plan.model,
+                ingest::OCR_PROMPT,
+                &image,
+            )
+            .await
+            .map_err(|error| error.to_string()),
+        ),
+        None => None,
+    };
+    let ocr_reference = ocr
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .map(String::as_str)
+        .unwrap_or("");
+    let vlm_prompt = if ocr_reference.trim().is_empty() {
+        vlm_base_prompt.to_string()
+    } else {
+        ingest::wrap_with_ocr_reference(vlm_base_prompt, ocr_reference)
+    };
+    let vlm = match &plans.vlm {
+        Some(plan) => Some(
+            crate::net::vision_transcribe(client, &plan.provider, &plan.model, &vlm_prompt, &image)
+                .await
+                .map_err(|error| error.to_string()),
+        ),
+        None => None,
+    };
+    merge_vision_outputs(plans, ocr, vlm)
 }
 
 /// 聊天侧视觉（浏览器截图识别 / read_file 读图）只认当前会话模型，不回退
@@ -3061,45 +3442,133 @@ pub fn needs_visual(job: &DocJob, extract_error: &str) -> bool {
     matches!(job.kind, ingest::DocKind::Image | ingest::DocKind::Pdf)
 }
 
+/// 视觉转写产物（阶段 2 起携带逐图解读结果供落盘 / 缓存回写）
+pub struct VisualTranscription {
+    pub text: String,
+    /// 参与转写的图片（扫描页 / 独立图片），落盘为 `images/<image_id>` 并挂占位符
+    pub pages: Vec<VisualPage>,
+}
+
+/// 一张已转写图片：字节 + 解读结果（缓存命中时为继承结果）
+#[derive(Debug, Clone)]
+pub struct VisualPage {
+    pub page_no: Option<usize>,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+    pub reading: VisionReading,
+}
+
+/// 视觉缓存条目（`doc_images` 中 status=1 且提示词版本一致的行）
+#[derive(Debug, Clone)]
+pub struct CachedVisualReading {
+    text: String,
+    ocr_text: Option<String>,
+    vlm_text: Option<String>,
+    error: Option<String>,
+    engine: String,
+    tokens: i64,
+}
+
+impl CachedVisualReading {
+    fn to_reading(&self) -> VisionReading {
+        VisionReading {
+            status: 1,
+            ocr_text: self.ocr_text.clone(),
+            vlm_text: self.vlm_text.clone(),
+            text: Some(self.text.clone()),
+            error: self.error.clone(),
+            engine: self.engine.clone(),
+            tokens: self.tokens,
+        }
+    }
+}
+
+/// 读取扫描页 / 独立图片的可用缓存：同文档、status=1、提示词版本一致、文本非空，
+/// 以 sha256 为键。失败行不进缓存（重处理会重试）。
+pub fn load_visual_cache(
+    conn: &Connection,
+    doc_id: &str,
+) -> AppResult<HashMap<String, CachedVisualReading>> {
+    let mut stmt = conn.prepare(
+        "SELECT sha256, text, ocr_text, vlm_text, error, engine, tokens
+         FROM doc_images
+         WHERE doc_id = ?1 AND status = 1 AND prompt_version = ?2
+           AND text IS NOT NULL AND TRIM(text) != ''",
+    )?;
+    let rows = stmt.query_map(params![doc_id, ingest::IMAGE_PROMPT_VERSION], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            CachedVisualReading {
+                text: row.get(1)?,
+                ocr_text: row.get(2)?,
+                vlm_text: row.get(3)?,
+                error: row.get(4)?,
+                engine: row.get(5)?,
+                tokens: row.get(6)?,
+            },
+        ))
+    })?;
+    let mut cache = HashMap::new();
+    for (hash, entry) in rows.flatten() {
+        cache.insert(hash, entry);
+    }
+    Ok(cache)
+}
+
+fn mode_suffix(plans: &VisionPlans) -> String {
+    format!(" · {}", plans.mode_label())
+}
+
 /// 视觉转写主流程：图片单张 / 扫描 PDF 逐页（串行，防打爆端点）。
-/// on_progress 回调用于把「转写中 · 第 i/n 页」推进步骤条 detail。
+/// 双配时每图先 OCR 再 VLM（OCR 文本作参考）；命中 `cache`（sha256）时直接继承，
+/// 不再调用模型。on_progress 回调用于推进步骤条 detail。
 pub async fn transcribe_visual(
     client: &reqwest::Client,
     job: &DocJob,
-    plan: &VisionPlan,
+    plans: &VisionPlans,
+    cache: &HashMap<String, CachedVisualReading>,
     on_progress: &mut (dyn FnMut(String) + Send),
-) -> Result<String, String> {
-    use base64::Engine as _;
-    let prompt = ingest::vision_prompt(plan.kind);
+) -> Result<VisualTranscription, String> {
+    if !plans.any() {
+        return Err(plans.unavailable_error());
+    }
     if job.kind == ingest::DocKind::Image {
         let (mime, bytes) =
             ingest::read_image_for_vision(&job.source_path).map_err(|e| e.to_string())?;
-        on_progress(format!(
-            "视觉转写中（{}）…",
-            if plan.kind == "ocr" { "OCR" } else { "VLM" }
-        ));
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        let text = crate::net::vision_transcribe(
-            client,
-            &plan.provider,
-            &plan.model,
-            prompt,
-            &[(&mime, b64)],
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        if text.trim().is_empty() {
-            return Err("视觉模型未识别出任何文字内容".to_string());
+        let hash = crate::doc::media::sha256_hex(&bytes);
+        let reading = match cache.get(&hash) {
+            Some(cached) => {
+                on_progress("视觉转写中（缓存）…".to_string());
+                cached.to_reading()
+            }
+            None => {
+                on_progress(format!("视觉转写中（{}）…", plans.mode_label()));
+                read_image_with_plans(client, plans, &mime, &bytes, ingest::VLM_PROMPT).await
+            }
+        };
+        if reading.status != 1 {
+            return Err(reading
+                .error
+                .clone()
+                .unwrap_or_else(|| "视觉模型未识别出任何文字内容".to_string()));
         }
-        return Ok(text);
+        let text = reading.text.clone().unwrap_or_default();
+        return Ok(VisualTranscription {
+            text,
+            pages: vec![VisualPage {
+                page_no: None,
+                mime,
+                bytes,
+                reading,
+            }],
+        });
     }
-    // 扫描 PDF：逐页取内嵌 JPEG → 转写 → Markdown 汇总
+    // 扫描 PDF：逐页取内嵌 JPEG → 转写 / 缓存 → Markdown 汇总
     let pages = ingest::pdf_page_jpegs(&job.source_path)?;
+    let page_count = pages.len();
     let scannable: Vec<(usize, String, Vec<u8>)> = pages
-        .iter()
-        .filter_map(|(number, image)| {
-            image.as_ref().map(|(mime, bytes)| (*number, mime.clone(), bytes.clone()))
-        })
+        .into_iter()
+        .filter_map(|(number, image)| image.map(|(mime, bytes)| (number, mime, bytes)))
         .collect();
     if scannable.is_empty() {
         return Err(
@@ -3108,38 +3577,880 @@ pub async fn transcribe_visual(
     }
     let total = scannable.len();
     let mut results: Vec<(usize, Result<String, String>)> = Vec::with_capacity(total);
-    for (done, (number, _mime, bytes)) in scannable.iter().enumerate() {
-        on_progress(format!("视觉转写 · 第 {}/{total} 页（页 {}）", done + 1, number));
-        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-        let outcome = crate::net::vision_transcribe(
-            client,
-            &plan.provider,
-            &plan.model,
-            prompt,
-            &[("image/jpeg", b64)],
-        )
-        .await
-        .map(|text| text.trim().to_string())
-        .map_err(|e| e.to_string());
-        // 空文本按失败记（失败页在正文留占位，不阻断其他页）
-        let outcome = match outcome {
-            Ok(text) if text.is_empty() => Err("模型未返回文字内容".to_string()),
-            other => other,
+    let mut visual_pages: Vec<VisualPage> = Vec::with_capacity(total);
+    for (done, (number, mime, bytes)) in scannable.into_iter().enumerate() {
+        let hash = crate::doc::media::sha256_hex(&bytes);
+        let reading = match cache.get(&hash) {
+            Some(cached) => {
+                on_progress(format!(
+                    "视觉转写 · 第 {}/{total} 页（页 {number} · 缓存）",
+                    done + 1
+                ));
+                cached.to_reading()
+            }
+            None => {
+                on_progress(format!(
+                    "视觉转写 · 第 {}/{total} 页（页 {number}{}）",
+                    done + 1,
+                    mode_suffix(plans)
+                ));
+                read_image_with_plans(client, plans, &mime, &bytes, ingest::VLM_PROMPT).await
+            }
         };
-        results.push((*number, outcome));
+        let result = match (&reading.status, &reading.text, &reading.error) {
+            (1, Some(text), _) => Ok(text.clone()),
+            (_, _, Some(error)) => Err(error.clone()),
+            _ => Err("视觉模型未返回文字内容".to_string()),
+        };
+        results.push((number, result));
+        visual_pages.push(VisualPage {
+            page_no: Some(number),
+            mime,
+            bytes,
+            reading,
+        });
     }
     if let Some(summary) = ingest::all_pages_failed(&results) {
         return Err(summary);
     }
     let mut md = ingest::pages_to_markdown(&results);
-    let page_count = pages.len();
     if page_count >= ingest::VISION_PDF_MAX_PAGES {
         md.push_str(&format!(
             "\n> ［页数上限 {} 页，超出部分未转写］\n",
             ingest::VISION_PDF_MAX_PAGES
         ));
     }
-    Ok(md)
+    Ok(VisualTranscription {
+        text: md,
+        pages: visual_pages,
+    })
+}
+
+/* ============ 文档图片抽取与落盘（图片处理阶段 1） ============ */
+
+pub use crate::doc::media::MediaFormat;
+
+/// DocKind → 抽取器格式分派（依赖方向：media 不认 DocKind，映射留在 kb 层）。
+/// DocLegacy / File / Txt 无图片路径。
+pub fn media_format_for(kind: ingest::DocKind) -> Option<MediaFormat> {
+    use crate::doc::media::MediaFormat;
+    Some(match kind {
+        ingest::DocKind::Docx => MediaFormat::Docx,
+        ingest::DocKind::Pptx => MediaFormat::Pptx,
+        ingest::DocKind::Xlsx => MediaFormat::Xlsx,
+        ingest::DocKind::Pdf => MediaFormat::Pdf,
+        ingest::DocKind::Md => MediaFormat::Md,
+        ingest::DocKind::Html => MediaFormat::Html,
+        ingest::DocKind::Image => MediaFormat::Image,
+        ingest::DocKind::Txt => MediaFormat::Txt,
+        ingest::DocKind::DocLegacy | ingest::DocKind::File => return None,
+    })
+}
+
+/// DocImageConfig → 抽取参数（单图字节上限沿用送模上限）
+pub fn image_extract_options(config: &DocImageConfig) -> crate::doc::media::ExtractOptions {
+    crate::doc::media::ExtractOptions {
+        min_side: config.image_min_side,
+        max_per_doc: config.image_max_per_doc.max(1) as usize,
+        max_bytes: ingest::VISION_IMAGE_MAX_BYTES,
+        convert_vectors: true,
+        page_text_chars: Vec::new(),
+    }
+}
+
+/// 有文本层 PDF 的页文本字符数（按页组 token 切分）——近整页背景判定用。
+/// token 挂在每页正文末尾，token 之间的文本即该页正文（首段还含页标题）。
+pub fn pdf_page_text_chars(text: &str) -> Vec<(usize, usize)> {
+    let spans = crate::doc::media::find_image_token_spans(text);
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    for (index, (start, end, key)) in spans.iter().enumerate() {
+        let page = key
+            .strip_prefix('p')
+            .and_then(|number| number.parse::<usize>().ok())
+            .unwrap_or(index + 1);
+        let segment = &text[cursor..*start];
+        out.push((page, segment.trim().chars().count()));
+        cursor = *end;
+    }
+    out
+}
+
+/// 抽取后写入 doc_images 的一行（去重后；文件已落盘）
+#[derive(Debug, Clone)]
+pub struct ImageRow {
+    pub image_id: String,
+    pub sha256: String,
+    pub mime: String,
+    pub byte_size: i64,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    /// 文档内首次出现顺序（1 起）
+    pub seq: usize,
+    pub source_key: String,
+    pub page_no: Option<usize>,
+    /// 原始说明（docPr / cNvPr / 锚点 / md alt；占位符 alt 由替换阶段合成）
+    pub alt_caption: String,
+}
+
+/// 抽取跳过记录（key 供复用匹配，reason 供步骤 detail 汇总与正文标注；
+/// page_no 供组 token 归属诊断）
+#[derive(Debug, Clone)]
+pub struct SkippedImageEntry {
+    pub key: String,
+    #[allow(dead_code)]
+    pub page_no: Option<usize>,
+    pub reason: String,
+    pub annotate: bool,
+}
+
+/// 抽取产出：落盘行 + 键表（含同哈希重复键）+ 跳过记录
+#[derive(Debug, Default)]
+pub struct ImageExtractOutcome {
+    pub rows: Vec<ImageRow>,
+    /// 源键 → 占位符数据（同哈希多键共享 image_id / seq）
+    pub keys: HashMap<String, KeyImage>,
+    pub skipped: Vec<SkippedImageEntry>,
+}
+
+/// 源键对应的占位符数据（替换阶段按 seq / page_no / caption 合成 alt）
+#[derive(Debug, Clone)]
+pub struct KeyImage {
+    pub image_id: String,
+    pub seq: usize,
+    pub page_no: Option<usize>,
+    pub alt_caption: String,
+}
+
+/// 抽取并落盘（spawn_blocking 内调用）：逐张哈希去重 → 原子写文件 → 收集行。
+/// 只碰文件系统与字节，不碰 DB / 网络；文件写入失败按跳过记录（不阻断文档）。
+pub fn extract_and_store_images(
+    job: &DocJob,
+    text: &str,
+    options: &crate::doc::media::ExtractOptions,
+) -> AppResult<ImageExtractOutcome> {
+    use crate::doc::media::{ExtractedImage, SkippedImage};
+    use std::collections::HashMap as StdHashMap;
+
+    let format = media_format_for(job.kind)
+        .ok_or_else(|| AppError::msg("该格式没有图片抽取路径"))?;
+    let images_dir = crate::paths::doc_images_dir(&job.doc_id)?;
+
+    struct Collector<'a> {
+        outcome: ImageExtractOutcome,
+        by_hash: StdHashMap<String, (String, usize)>,
+        images_dir: &'a std::path::Path,
+    }
+    impl crate::doc::media::MediaSink for Collector<'_> {
+        fn on_image(&mut self, image: ExtractedImage) {
+            let hash = crate::doc::media::sha256_hex(&image.bytes);
+            let (image_id, seq) = match self.by_hash.get(&hash) {
+                Some((id, seq)) => (id.clone(), *seq),
+                None => {
+                    let image_id = crate::doc::media::image_id_for(&hash, &image.mime);
+                    if let Err(error) =
+                        crate::doc::media::write_image_file(self.images_dir, &image_id, &image.bytes)
+                    {
+                        self.outcome.skipped.push(SkippedImageEntry {
+                            key: image.key.clone(),
+                            page_no: image.page_no,
+                            reason: format!("图片文件写入失败：{error}"),
+                            annotate: false,
+                        });
+                        return;
+                    }
+                    let seq = self.outcome.rows.len() + 1;
+                    self.outcome.rows.push(ImageRow {
+                        image_id: image_id.clone(),
+                        sha256: hash,
+                        mime: image.mime.clone(),
+                        byte_size: image.bytes.len() as i64,
+                        width: image.width,
+                        height: image.height,
+                        seq,
+                        source_key: image.key.clone(),
+                        page_no: image.page_no,
+                        alt_caption: image.alt.clone(),
+                    });
+                    (image_id, seq)
+                }
+            };
+            self.outcome.keys.insert(
+                image.key.clone(),
+                KeyImage {
+                    image_id,
+                    seq,
+                    page_no: image.page_no,
+                    alt_caption: image.alt.clone(),
+                },
+            );
+        }
+
+        fn on_skip(&mut self, skip: SkippedImage) {
+            self.outcome.skipped.push(SkippedImageEntry {
+                key: skip.key,
+                page_no: skip.page_no,
+                reason: skip.reason,
+                annotate: skip.annotate,
+            });
+        }
+    }
+
+    let mut collector = Collector {
+        outcome: ImageExtractOutcome::default(),
+        by_hash: StdHashMap::new(),
+        images_dir: &images_dir,
+    };
+    // md/html 循环共享的「已接受计数」（offer_image 内做每文档上限判定）
+    let mut accepted = 0usize;
+    match format {
+        crate::doc::media::MediaFormat::Md | crate::doc::media::MediaFormat::Html => {
+            // md/html：按原文 `![alt](src)` span 逐张读取（远程 / data URI 保留原样）；
+            // base_dir 取源文件目录（重处理 = 副本目录，兄弟图片缺失按 (doc_id,
+            // source_key) 复用——在 build_image_token_values 里对齐现有行）
+            let base_dir = job
+                .source_path
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
+            for span in crate::doc::media::find_md_image_spans(text) {
+                crate::doc::media::offer_text_image(
+                    &base_dir,
+                    &span.src,
+                    span.alt,
+                    options,
+                    &mut accepted,
+                    &mut collector,
+                );
+            }
+        }
+        _ => {
+            crate::doc::media::for_each_media(&job.source_path, format, options, &mut collector)?;
+        }
+    }
+    Ok(collector.outcome)
+}
+
+/// 已落库的 doc_images 行（md/html 复用、缓存判定与正文注解用）
+#[derive(Debug, Clone)]
+pub struct DocImageRow {
+    pub id: String,
+    pub source_key: String,
+    pub mime: String,
+    pub seq: usize,
+    pub page_no: Option<usize>,
+    pub alt: String,
+    pub status: i64,
+    pub prompt_version: String,
+    pub text: Option<String>,
+    pub error: Option<String>,
+}
+
+impl DocImageRow {
+    /// 缓存可继承：成功、提示词版本一致、解读文本非空
+    pub fn cache_valid(&self) -> bool {
+        self.status == 1
+            && self.prompt_version == ingest::IMAGE_PROMPT_VERSION
+            && self
+                .text
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty())
+    }
+}
+
+/// 读取文档的图片行（seq 升序）
+pub fn load_doc_image_rows(conn: &Connection, doc_id: &str) -> AppResult<Vec<DocImageRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, source_key, mime, seq, page_no, alt, status, prompt_version, text, error
+         FROM doc_images
+         WHERE doc_id = ?1 ORDER BY seq",
+    )?;
+    let rows = stmt.query_map(params![doc_id], |row| {
+        Ok(DocImageRow {
+            id: row.get(0)?,
+            source_key: row.get(1)?,
+            mime: row.get(2)?,
+            seq: row.get::<_, i64>(3)?.max(0) as usize,
+            page_no: row.get::<_, Option<i64>>(4)?.map(|n| n.max(0) as usize),
+            alt: row.get(5)?,
+            status: row.get(6)?,
+            prompt_version: row.get(7)?,
+            text: row.get(8)?,
+            error: row.get(9)?,
+        })
+    })?;
+    Ok(rows.flatten().collect())
+}
+
+/// 短事务写入抽取行：按 (doc_id, sha256) upsert（冲突保留既有 status / 解读
+/// 文本等缓存字段，只更新位置与来源字段）。stale 清理由 [`cleanup_stale_doc_images`]
+/// 在同一锁内随后执行。
+pub fn persist_doc_images(conn: &Connection, doc_id: &str, rows: &[ImageRow]) -> AppResult<()> {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    for row in rows {
+        conn.execute(
+            "INSERT INTO doc_images (id, doc_id, path, mime, byte_size, width, height, sha256,
+                                     seq, source_key, page_no, alt, status, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?13)
+             ON CONFLICT(doc_id, sha256) DO UPDATE SET
+               path = excluded.path, mime = excluded.mime, byte_size = excluded.byte_size,
+               width = excluded.width, height = excluded.height, seq = excluded.seq,
+               source_key = excluded.source_key, page_no = excluded.page_no, alt = excluded.alt,
+               updated_at = excluded.updated_at",
+            params![
+                row.image_id,
+                doc_id,
+                format!("images/{}", row.image_id),
+                row.mime,
+                row.byte_size,
+                row.width,
+                row.height,
+                row.sha256,
+                row.seq as i64,
+                row.source_key,
+                row.page_no.map(|n| n as i64),
+                row.alt_caption,
+                now_ms,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// 跳过记录是否可复用（md/html 副本目录缺图；与 build_image_token_values
+/// 的复用判定同口径：非标注、非超上限）
+fn is_reusable_skip(skip: &SkippedImageEntry) -> bool {
+    !skip.annotate && !skip.reason.contains("已达每文档图片上限")
+}
+
+/// stale 清理的保留集合：本轮新行 + 复用行（按 source_key 与现有行对齐——
+/// 抽取成功键与可复用跳过键都会在替换阶段引用现有资源）
+pub fn stale_keep_ids(outcome: &ImageExtractOutcome, existing: &[DocImageRow]) -> HashSet<String> {
+    let mut keep: HashSet<String> = outcome.rows.iter().map(|row| row.image_id.clone()).collect();
+    for row in existing {
+        // 同一 source_key 只有内容未变（image_id 相同）才由新集合覆盖保留；
+        // 内容变化（哈希变 → 新 image_id）时旧行不再引用，交给 stale 清理。
+        let reused = outcome
+            .keys
+            .get(&row.source_key)
+            .is_some_and(|key| key.image_id == row.id)
+            || outcome
+                .skipped
+                .iter()
+                .any(|skip| skip.key == row.source_key && is_reusable_skip(skip));
+        if reused {
+            keep.insert(row.id.clone());
+        }
+    }
+    keep
+}
+
+/// stale 清理：删除保留集合之外的 doc_images 行与 images/ 目录里的孤儿文件。
+/// 行删除先于文件删除（行是渲染事实源）；文件缺失不影响文本。
+pub fn cleanup_stale_doc_images(
+    conn: &Connection,
+    doc_id: &str,
+    keep_ids: &HashSet<String>,
+) -> AppResult<()> {
+    conn.execute(
+        "DELETE FROM doc_images WHERE doc_id = ?1 AND id NOT IN (SELECT value FROM json_each(?2))",
+        params![doc_id, serde_json::to_string(keep_ids)?],
+    )?;
+    // 孤儿文件：images/ 目录内不在保留集合的文件（含已删行的文件与 .part 残片）。
+    // 直接拼路径而不经 doc_images_dir：关闭图片解读的文档可能从未有过 images/，
+    // 清理不应顺手创建空目录；read_dir 失败（目录缺失）直接跳过。
+    if let Ok(root) = crate::paths::docs_dir() {
+        if let Ok(entries) = std::fs::read_dir(root.join(doc_id).join("images")) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if !keep_ids.contains(&name) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 正文图片块旁的注解（阶段 2）：成功解读或失败 / 预算说明
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImageAnnotation {
+    /// 成功解读（已清洗、按单图上限截断）
+    Reading(String),
+    /// 失败 / 预算说明（正文写作「图片解读：［…］」）
+    Note(String),
+}
+
+impl ImageAnnotation {
+    pub fn as_line(&self) -> &str {
+        match self {
+            Self::Reading(text) | Self::Note(text) => text,
+        }
+    }
+}
+
+/// 解读回写结构：`doc_images` 的 status / engine / prompt_version / ocr_text /
+/// vlm_text / text / error / tokens；`attempts` 由 SQL 按成功清零、失败 +1 维护。
+#[derive(Debug, Clone, Default)]
+pub struct ImageInterpretation {
+    pub status: i64,
+    pub engine: String,
+    pub prompt_version: String,
+    pub ocr_text: Option<String>,
+    pub vlm_text: Option<String>,
+    pub text: Option<String>,
+    pub error: Option<String>,
+    pub tokens: i64,
+}
+
+/// 嵌入式图片解读产出：待回写行 + 正文注解 + 步骤汇总计数
+#[derive(Debug, Default)]
+pub struct ImageInterpretationOutcome {
+    pub updates: Vec<(String, ImageInterpretation)>,
+    pub annotations: HashMap<String, ImageAnnotation>,
+    /// 本轮成功解读的图片数（不含缓存继承）
+    pub interpreted: usize,
+    /// 本轮失败的图片数
+    pub failed: usize,
+    /// 命中缓存并写入正文的图片数
+    pub cached: usize,
+    /// 因每文档解读预算耗尽而未解读的图片数
+    pub budget_skipped: usize,
+}
+
+/// 单张读写下限（预算剩余低于此值不再发起模型调用；剩余不足时按剩余截断）
+const IMAGE_READING_MIN_BUDGET: usize = 16;
+
+/// 按预算取一段解读正文（供单测与编排共用）：
+/// 清洗 + 截断到「单图上限」与「剩余预算」的较小值；返回注解与消耗字符数。
+fn take_reading_with_budget(text: &str, spent: usize) -> Option<(ImageAnnotation, usize)> {
+    let remaining = ingest::DOC_IMAGE_TEXT_BUDGET.saturating_sub(spent);
+    if remaining < IMAGE_READING_MIN_BUDGET {
+        return None;
+    }
+    let max = remaining.min(ingest::IMAGE_INTERPRETATION_MAX_CHARS);
+    let cleaned = ingest::clean_image_reading(text, max);
+    if cleaned.is_empty() {
+        return None;
+    }
+    let consumed = cleaned.chars().count();
+    Some((ImageAnnotation::Reading(cleaned), consumed))
+}
+
+fn failure_annotation(error: &str) -> ImageAnnotation {
+    let text = error.replace(['\n', '\r'], " ");
+    let text = ingest::clean_image_reading(&text, 300);
+    let text = if text.is_empty() { "未知原因" } else { &text };
+    ImageAnnotation::Note(format!("［解读失败：{text}］"))
+}
+
+fn budget_annotation() -> ImageAnnotation {
+    ImageAnnotation::Note("［已达图片解读预算，未写入解读］".to_string())
+}
+
+/// 嵌入式图片解读编排（阶段 2）：按 seq 串行；缓存命中直接继承，status=0/2 或
+/// 提示词版本失配在模型可用时重跑；预算按图序累计，耗尽后保留占位符并在首张
+/// 未解读图旁留说明。单图失败只影响该图，不返回错误。
+pub async fn interpret_doc_images(
+    client: &reqwest::Client,
+    job: &DocJob,
+    plans: &VisionPlans,
+    rows: &[DocImageRow],
+    on_progress: &mut (dyn FnMut(String) + Send),
+) -> ImageInterpretationOutcome {
+    let mut outcome = ImageInterpretationOutcome::default();
+    let work_total = if plans.any() {
+        rows.iter().filter(|row| !row.cache_valid()).count()
+    } else {
+        0
+    };
+    let mut work_done = 0usize;
+    let mut spent = 0usize;
+    let mut budget_noted = false;
+    let images_dir = crate::paths::doc_images_dir(&job.doc_id).ok();
+
+    for row in rows {
+        // 1) 有效缓存：直接进正文（仍计入总预算）
+        if row.cache_valid() {
+            let text = row.text.as_deref().unwrap_or("");
+            match take_reading_with_budget(text, spent) {
+                Some((annotation, consumed)) => {
+                    spent += consumed;
+                    outcome.cached += 1;
+                    outcome.annotations.insert(row.id.clone(), annotation);
+                }
+                None => {
+                    outcome.budget_skipped += 1;
+                    if !budget_noted {
+                        budget_noted = true;
+                        outcome.annotations.insert(row.id.clone(), budget_annotation());
+                    }
+                }
+            }
+            continue;
+        }
+        // 2) 没有可用模型：不调用、不覆盖旧状态；旧失败仍给正文说明
+        if !plans.any() {
+            if row.status == 2 && row.prompt_version == ingest::IMAGE_PROMPT_VERSION {
+                if let Some(error) = &row.error {
+                    outcome.annotations.insert(row.id.clone(), failure_annotation(error));
+                }
+            }
+            continue;
+        }
+        // 3) 预算耗尽：停止新调用，首张留说明
+        if spent + IMAGE_READING_MIN_BUDGET > ingest::DOC_IMAGE_TEXT_BUDGET {
+            outcome.budget_skipped += 1;
+            if !budget_noted {
+                budget_noted = true;
+                outcome.annotations.insert(row.id.clone(), budget_annotation());
+            }
+            continue;
+        }
+
+        work_done += 1;
+        on_progress(format!(
+            "图片解读 · {work_done}/{work_total}（图 {}{}）",
+            row.seq,
+            mode_suffix(plans)
+        ));
+        let reading = match &images_dir {
+            Some(dir) => match tokio::fs::read(dir.join(&row.id)).await {
+                Ok(bytes) => {
+                    read_image_with_plans(client, plans, &row.mime, &bytes, ingest::IMAGE_VLM_PROMPT)
+                        .await
+                }
+                Err(error) => VisionReading::failure(
+                    format!("读取图片文件失败：{error}"),
+                    plans.engine(),
+                ),
+            },
+            None => VisionReading::failure("图片目录不可用".to_string(), plans.engine()),
+        };
+        let mut interpretation = reading.clone().into_interpretation();
+        let status = interpretation.status;
+        if status == 1 {
+            // 单图上限：入库与正文同一口径；ocr_text / vlm_text 保持原文
+            interpretation.text = interpretation
+                .text
+                .map(|text| {
+                    ingest::clean_image_reading(&text, ingest::IMAGE_INTERPRETATION_MAX_CHARS)
+                })
+                .filter(|text| !text.is_empty());
+        }
+        if status == 1 {
+            outcome.interpreted += 1;
+            if let Some(text) = interpretation.text.as_deref() {
+                match take_reading_with_budget(text, spent) {
+                    Some((annotation, consumed)) => {
+                        spent += consumed;
+                        outcome.annotations.insert(row.id.clone(), annotation);
+                    }
+                    None => outcome.budget_skipped += 1,
+                }
+            }
+        } else {
+            outcome.failed += 1;
+            if let Some(error) = &interpretation.error {
+                outcome
+                    .annotations
+                    .insert(row.id.clone(), failure_annotation(error));
+            }
+        }
+        outcome.updates.push((row.id.clone(), interpretation));
+    }
+    outcome
+}
+
+/// 短事务回写解读结果：成功清零失败计数，失败 +1（与上下文卡重试语义一致）。
+pub fn persist_doc_image_interpretations(
+    conn: &Connection,
+    doc_id: &str,
+    updates: &[(String, ImageInterpretation)],
+) -> AppResult<()> {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    for (image_id, update) in updates {
+        conn.execute(
+            "UPDATE doc_images
+             SET status = ?3, engine = ?4, prompt_version = ?5, ocr_text = ?6, vlm_text = ?7,
+                 text = ?8, error = ?9, tokens = ?10,
+                 attempts = CASE WHEN ?3 = 1 THEN 0 ELSE attempts + 1 END,
+                 updated_at = ?11
+             WHERE doc_id = ?1 AND id = ?2",
+            params![
+                doc_id,
+                image_id,
+                update.status,
+                update.engine,
+                update.prompt_version,
+                update.ocr_text,
+                update.vlm_text,
+                update.text,
+                update.error,
+                update.tokens,
+                now_ms,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// 构建替换映射：key → TokenValue。规则：
+/// - 抽取成功的键（含同哈希重复键）→ 占位符块（alt = 图 N · 第 P 页 · 说明）+
+///   可选「图片解读」行（`annotations` 按 image_id 命中）；
+/// - 标注型跳过（格式不支持 / 解码失败）→ 行内说明；
+/// - 超上限：首个键给「已达上限」说明，其余静默剥离；
+/// - pdf 页组 token `p{n}` / xlsx sheet 组 token `x{n}` → 该组占位符块（按序）+
+///   该组标注型跳过的说明块；
+/// - md/html 跳过键：现有行 source_key 命中 → 按原行复用（重处理副本目录缺图）。
+pub fn build_image_token_values(
+    doc_id: &str,
+    outcome: &ImageExtractOutcome,
+    existing: &[DocImageRow],
+    annotations: &HashMap<String, ImageAnnotation>,
+) -> HashMap<String, ingest::image_token::TokenValue> {
+    use ingest::image_token::TokenValue;
+    let block_for = |image_id: &str, seq: usize, page_no: Option<usize>, caption: &str| {
+        let alt = ingest::kb_image::kb_image_alt(seq, page_no, caption);
+        let reading = annotations.get(image_id).map(ImageAnnotation::as_line);
+        ingest::image_token::build_image_block_with_reading(doc_id, image_id, &alt, reading)
+    };
+    let mut values: HashMap<String, TokenValue> = HashMap::new();
+    // 1) 抽取成功的键 → 占位符块
+    for (key, entry) in &outcome.keys {
+        if let Some(block) = block_for(&entry.image_id, entry.seq, entry.page_no, &entry.alt_caption)
+        {
+            values.insert(key.clone(), TokenValue::Block(block));
+        }
+    }
+    // 2) pdf 页组 `p{n}` / xlsx sheet 组 `x{n}`：按 page_no 聚合键表中的块
+    // （键形如 p3:0 / x2:1；pptx 的 s{n}:rId 与 docx rId / md src 不入组。
+    //   xlsx 游离键 x0:{i}（sheet→drawing 映射失败）page_no=None → 归入 0 号组，
+    //   挂文档末尾的 x0 组 token（表单图片附录兜底））
+    let mut pdf_groups: HashMap<usize, Vec<(usize, String)>> = HashMap::new();
+    let mut xlsx_groups: HashMap<usize, Vec<(usize, String)>> = HashMap::new();
+    for (key, entry) in &outcome.keys {
+        let is_xlsx = key.starts_with('x') && key.contains(':');
+        let is_pdf = key.starts_with('p') && key.contains(':');
+        if !is_xlsx && !is_pdf {
+            continue;
+        }
+        let page = match entry.page_no {
+            Some(page) => page,
+            None if is_xlsx => 0, // 游离：x0 附录组
+            None => continue,
+        };
+        let group = if is_xlsx { &mut xlsx_groups } else { &mut pdf_groups };
+        if let Some(block) = block_for(&entry.image_id, entry.seq, entry.page_no, &entry.alt_caption)
+        {
+            group.entry(page).or_default().push((entry.seq, block));
+        }
+    }
+    // 只有标注型跳过（无抽取图）的页 / 表也要产出组值，说明才能进入正文
+    for skip in &outcome.skipped {
+        if !skip.annotate {
+            continue;
+        }
+        let Some((kind, number)) = parse_group_key(&skip.key) else {
+            continue;
+        };
+        let group = match kind {
+            'p' => &mut pdf_groups,
+            _ => &mut xlsx_groups,
+        };
+        group.entry(number).or_default();
+    }
+    for (page, blocks) in pdf_groups {
+        // HashMap 迭代无序：按 seq 排序保证占位符顺序稳定（与文档序一致）
+        let mut ordered = blocks;
+        ordered.sort_by_key(|(seq, _)| *seq);
+        let mut ordered: Vec<String> = ordered.into_iter().map(|(_, block)| block).collect();
+        append_group_notes(&mut ordered, &outcome.skipped, &format!("p{page}:"));
+        values.insert(format!("p{page}"), TokenValue::Blocks(ordered));
+    }
+    for (sheet, blocks) in xlsx_groups {
+        let mut ordered = blocks;
+        ordered.sort_by_key(|(seq, _)| *seq);
+        let mut ordered: Vec<String> = ordered.into_iter().map(|(_, block)| block).collect();
+        append_group_notes(&mut ordered, &outcome.skipped, &format!("x{sheet}:"));
+        values.insert(format!("x{sheet}"), TokenValue::Blocks(ordered));
+    }
+    // 3) 跳过键处理：标注型 → 说明；超上限 → 首键说明；md/html → source_key 复用
+    let mut over_limit_noted = false;
+    for skip in &outcome.skipped {
+        if skip.annotate {
+            values.insert(
+                skip.key.clone(),
+                TokenValue::Note(format!("［图片未处理：{}］", skip.reason)),
+            );
+            continue;
+        }
+        if skip.reason.contains("已达每文档图片上限") {
+            if !over_limit_noted {
+                over_limit_noted = true;
+                values.insert(
+                    skip.key.clone(),
+                    TokenValue::Note("［已达每文档图片上限，其余图片未抽取］".to_string()),
+                );
+            }
+            continue;
+        }
+        // md/html 复用：跳过原因多为「本地图片文件不存在」（副本目录缺兄弟图）
+        if let Some(row) = existing.iter().find(|row| row.source_key == skip.key) {
+            if let Some(block) = block_for(&row.id, row.seq, row.page_no, &row.alt) {
+                values.insert(skip.key.clone(), TokenValue::Block(block));
+            }
+        }
+    }
+    values
+}
+
+/// 组键解析：`p3:0` / `x2:1` → ('p' | 'x', 组号)；docx rId / pptx `s{n}:` /
+/// md src 不匹配（返回 None）
+fn parse_group_key(key: &str) -> Option<(char, usize)> {
+    let (prefix, tail) = key.split_once(':')?;
+    let _ = tail;
+    let mut chars = prefix.chars();
+    let kind = chars.next()?;
+    if !matches!(kind, 'p' | 'x') {
+        return None;
+    }
+    // 组号 = 首字符之后的数字（p3:0 → 3）
+    let number = chars.as_str().parse::<usize>().ok()?;
+    Some((kind, number))
+}
+
+/// 组 token 的标注型跳过说明（页 / sheet 组尾部追加，独立块）
+fn append_group_notes(
+    blocks: &mut Vec<String>,
+    skipped: &[SkippedImageEntry],
+    key_prefix: &str,
+) {
+    for skip in skipped {
+        if skip.annotate && skip.key.starts_with(key_prefix) {
+            blocks.push(format!("［图片未处理：{}］", skip.reason));
+        }
+    }
+}
+
+/// 视觉转写产物落盘（扫描页图 / 独立图片原图）：哈希去重 → 原子写文件 →
+/// 收集行与逐图解读（source_key `p{n}` / 空）。spawn_blocking 内调用（只碰文件系统）。
+pub fn persist_visual_images(
+    job: &DocJob,
+    pages: &[VisualPage],
+) -> Vec<(ImageRow, VisionReading)> {
+    let Ok(images_dir) = crate::paths::doc_images_dir(&job.doc_id) else {
+        return Vec::new();
+    };
+    let mut rows: Vec<(ImageRow, VisionReading)> = Vec::new();
+    let mut by_hash: HashMap<String, ()> = HashMap::new();
+    for page in pages {
+        let hash = crate::doc::media::sha256_hex(&page.bytes);
+        if by_hash.contains_key(&hash) {
+            continue;
+        }
+        by_hash.insert(hash.clone(), ());
+        // MIME 优先字节嗅探（独立图片可能扩展名与内容不符），回退转写用的 mime
+        let mime = crate::doc::media::sniff_mime(&page.bytes).unwrap_or(page.mime.as_str());
+        if !crate::doc::media::STORE_MIMES.contains(&mime) {
+            continue;
+        }
+        let image_id = crate::doc::media::image_id_for(&hash, mime);
+        if crate::doc::media::write_image_file(&images_dir, &image_id, &page.bytes).is_err() {
+            continue;
+        }
+        let dims = crate::doc::media::image_dimensions(mime, &page.bytes);
+        rows.push((
+            ImageRow {
+                image_id,
+                sha256: hash,
+                mime: mime.to_string(),
+                byte_size: page.bytes.len() as i64,
+                width: dims.map(|(w, _)| w),
+                height: dims.map(|(_, h)| h),
+                seq: rows.len() + 1,
+                source_key: page
+                    .page_no
+                    .map(|number| format!("p{number}"))
+                    .unwrap_or_default(),
+                page_no: page.page_no,
+                alt_caption: String::new(),
+            },
+            page.reading.clone(),
+        ));
+    }
+    rows
+}
+
+/// 扫描 PDF / 独立图片的占位符插入：页图占位符放在「## 第 N 页」页末
+/// （下一页标题之前），独立图片占位符放在正文开头。
+pub fn insert_visual_placeholders(
+    text: &str,
+    blocks_per_page: &[(Option<usize>, Vec<String>)],
+) -> String {
+    if blocks_per_page.is_empty() {
+        return text.to_string();
+    }
+    let push_blocks = |out: &mut String, blocks: &[String]| {
+        for block in blocks {
+            // 末页文本后可能没有空行（EOF）：补一个空行保证占位符独立成段
+            if !out.is_empty() && !out.ends_with("\n\n") {
+                out.push('\n');
+            }
+            out.push_str(block);
+            out.push_str("\n\n");
+        }
+    };
+    let per_page: HashMap<usize, Vec<&Vec<String>>> = blocks_per_page
+        .iter()
+        .filter_map(|(page, blocks)| page.map(|number| (number, blocks)))
+        .fold(HashMap::new(), |mut map, (number, blocks)| {
+            map.entry(number).or_insert_with(Vec::new).push(blocks);
+            map
+        });
+    let mut out = String::new();
+    // 独立图片：占位符在最前
+    for (_, blocks) in blocks_per_page.iter().filter(|(page, _)| page.is_none()) {
+        push_blocks(&mut out, blocks);
+    }
+    let mut current_page = 0usize;
+    for line in text.lines() {
+        if let Some(number) = scan_page_heading(line) {
+            // 下一页标题前：先落前页的占位符（页末）
+            if let Some(groups) = per_page.get(&current_page) {
+                for group in groups {
+                    push_blocks(&mut out, group);
+                }
+            }
+            current_page = number;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    // 末页占位符
+    if let Some(groups) = per_page.get(&current_page) {
+        for group in groups {
+            push_blocks(&mut out, group);
+        }
+    }
+    while out.ends_with("\n\n") {
+        out.pop();
+    }
+    out
+}
+
+fn scan_page_heading(line: &str) -> Option<usize> {
+    let trimmed = line.trim();
+    let rest = trimmed.strip_prefix("## ")?.trim();
+    rest.strip_prefix("第 ")
+        .and_then(|tail| tail.split_once(" 页"))
+        .and_then(|(number, _)| number.parse::<usize>().ok())
 }
 
 /// 读取已持久化的提取文本（供从切片步骤重跑）
@@ -3891,11 +5202,14 @@ mod tests {
     }
 
     #[test]
-    fn resolve_vision_model_prefers_vlm_then_ocr() {
+    fn resolve_vision_plans_validates_vlm_and_ocr_independently() {
         let conn = test_db();
-        // 空配置：给出可展示的中文指引
-        let missing = resolve_vision_model(&conn).unwrap_err();
-        assert!(missing.contains("文档模型"), "{missing}");
+        // 空配置：无可用模型、无 issue；扫描页错误文案给设置指引
+        let plans = resolve_vision_plans(&conn).unwrap();
+        assert!(!plans.any());
+        assert!(plans.issues.is_empty());
+        assert!(plans.unavailable_error().contains("文档模型"));
+        assert!(plans.skip_reason().unwrap().contains("未配置"));
 
         // 种子供应商：一个 vlm + 一个 ocr（均启用）
         let provider = json!({
@@ -3917,29 +5231,52 @@ mod tests {
             Some(&json!({ "vlmModelId": "m-vlm", "ocrModelId": "m-ocr" }).to_string()),
         )
         .unwrap();
-        let plan = resolve_vision_model(&conn).expect("应命中 VLM");
-        assert_eq!(plan.kind, "vlm");
-        assert_eq!(plan.model["id"], "m-vlm");
+        let plans = resolve_vision_plans(&conn).unwrap();
+        assert_eq!(plans.vlm.as_ref().unwrap().kind, "vlm");
+        assert_eq!(plans.ocr.as_ref().unwrap().kind, "ocr");
+        assert!(plans.issues.is_empty());
+        assert_eq!(plans.mode_label(), "OCR→VLM");
+        assert_eq!(plans.engine(), "vlm=qwen-vl;ocr=paddle-ocr");
+        assert!(plans.skip_reason().is_none());
 
-        // VLM 未配置 → OCR 兜底
+        // 只配 OCR：VLM 缺失不算错误，OCR 独立可用
         crate::db::kv_set(
             &conn,
             "fangcun-doc-models",
             Some(&json!({ "vlmModelId": null, "ocrModelId": "m-ocr" }).to_string()),
         )
         .unwrap();
-        let plan = resolve_vision_model(&conn).expect("应回退 OCR");
-        assert_eq!(plan.kind, "ocr");
+        let plans = resolve_vision_plans(&conn).unwrap();
+        assert!(plans.vlm.is_none());
+        assert_eq!(plans.ocr.as_ref().unwrap().kind, "ocr");
+        assert!(plans.issues.is_empty());
+        assert_eq!(plans.mode_label(), "OCR");
 
-        // 配置指向已删除模型 → 明确原因
+        // VLM 指向已删除模型 + OCR 可用：VLM 失效不拖垮 OCR（阶段 2 核心回归）
         crate::db::kv_set(
             &conn,
             "fangcun-doc-models",
-            Some(&json!({ "vlmModelId": "gone" }).to_string()),
+            Some(&json!({ "vlmModelId": "gone", "ocrModelId": "m-ocr" }).to_string()),
         )
         .unwrap();
-        let err = resolve_vision_model(&conn).unwrap_err();
-        assert!(err.contains("已删除或停用"), "{err}");
+        let plans = resolve_vision_plans(&conn).unwrap();
+        assert!(plans.vlm.is_none());
+        assert!(plans.ocr.is_some());
+        assert!(plans.any());
+        assert_eq!(plans.issues.len(), 1);
+        assert!(plans.issues[0].contains("已删除"), "{:?}", plans.issues);
+
+        // VLM 指向 OCR 类别：类别不符 → issue，不误用
+        crate::db::kv_set(
+            &conn,
+            "fangcun-doc-models",
+            Some(&json!({ "vlmModelId": "m-ocr" }).to_string()),
+        )
+        .unwrap();
+        let plans = resolve_vision_plans(&conn).unwrap();
+        assert!(!plans.any());
+        assert!(plans.issues[0].contains("类别不符"), "{:?}", plans.issues);
+        assert!(plans.unavailable_error().contains("已删除"));
     }
 
     #[test]
@@ -3974,6 +5311,236 @@ mod tests {
         assert!(session_vision_plan(None, Some(&vlm)).is_err());
         assert!(session_vision_plan(Some(&provider), None).is_err());
     }
+
+    fn vision_plan(provider: &Value, kind: &'static str, model_id: &str) -> VisionPlan {
+        VisionPlan {
+            provider: provider.clone(),
+            model: json!({ "id": model_id, "modelId": model_id, "category": kind }),
+            kind,
+        }
+    }
+
+    fn vision_http_ok(text: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{}",
+            json!({ "choices": [{ "message": { "content": text } }] })
+        )
+    }
+
+    const VISION_HTTP_500: &str =
+        "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n{}";
+
+    /// OCR / VLM 合并规则：VLM 优先、失败回退 OCR、都失败汇总
+    #[test]
+    fn merge_vision_outputs_prefers_vlm_and_falls_back() {
+        let provider = json!({ "id": "p1", "name": "P" });
+        let both = VisionPlans {
+            vlm: Some(vision_plan(&provider, "vlm", "vlm-1")),
+            ocr: Some(vision_plan(&provider, "ocr", "ocr-1")),
+            issues: Vec::new(),
+        };
+
+        // 双成功：text = VLM，OCR 原文保留
+        let reading = merge_vision_outputs(
+            &both,
+            Some(Ok("识别文字".into())),
+            Some(Ok("结构化解读".into())),
+        );
+        assert_eq!(reading.status, 1);
+        assert_eq!(reading.text.as_deref(), Some("结构化解读"));
+        assert_eq!(reading.ocr_text.as_deref(), Some("识别文字"));
+        assert_eq!(reading.vlm_text.as_deref(), Some("结构化解读"));
+        assert!(reading.error.is_none(), "{:?}", reading.error);
+        assert!(reading.engine.contains("vlm=vlm-1") && reading.engine.contains("ocr=ocr-1"));
+        assert!(reading.tokens > 0);
+
+        // VLM 失败：text 回退 OCR，status 仍 1，error 记 VLM 失败
+        let reading =
+            merge_vision_outputs(&both, Some(Ok("识别文字".into())), Some(Err("超时".into())));
+        assert_eq!(reading.status, 1);
+        assert_eq!(reading.text.as_deref(), Some("识别文字"));
+        assert!(reading.error.as_deref().unwrap().contains("vlm-1"), "{:?}", reading.error);
+
+        // OCR 失败：VLM 单独成功，error 记 OCR 失败
+        let reading =
+            merge_vision_outputs(&both, Some(Err("HTTP 500".into())), Some(Ok("解读".into())));
+        assert_eq!(reading.status, 1);
+        assert_eq!(reading.text.as_deref(), Some("解读"));
+        assert!(reading.error.as_deref().unwrap().contains("ocr-1"), "{:?}", reading.error);
+
+        // 双失败：status=2，error 汇总两者；空输出按失败记
+        let reading = merge_vision_outputs(
+            &both,
+            Some(Err("OCR 超时".into())),
+            Some(Err("VLM 400".into())),
+        );
+        assert_eq!(reading.status, 2);
+        assert!(reading.text.is_none());
+        let error = reading.error.unwrap();
+        assert!(error.contains("ocr-1") && error.contains("vlm-1"), "{error}");
+
+        let reading =
+            merge_vision_outputs(&both, Some(Ok("  ".into())), Some(Ok("".into())));
+        assert_eq!(reading.status, 2);
+        assert!(reading.error.unwrap().contains("未返回文字内容"));
+
+        // 单配：OCR / VLM 各自单跑
+        let ocr_only = VisionPlans {
+            vlm: None,
+            ocr: Some(vision_plan(&provider, "ocr", "ocr-1")),
+            issues: Vec::new(),
+        };
+        let reading = merge_vision_outputs(&ocr_only, Some(Ok("逐字".into())), None);
+        assert_eq!(reading.status, 1);
+        assert_eq!(reading.text.as_deref(), Some("逐字"));
+        assert_eq!(reading.engine, "ocr=ocr-1");
+
+        let vlm_only = VisionPlans {
+            vlm: Some(vision_plan(&provider, "vlm", "vlm-1")),
+            ocr: None,
+            issues: Vec::new(),
+        };
+        let reading = merge_vision_outputs(&vlm_only, None, Some(Err("失败".into())));
+        assert_eq!(reading.status, 2);
+        assert!(reading.error.unwrap().contains("vlm-1"));
+    }
+
+    /// 单图调用：双配先 OCR 再 VLM（2 次请求），失败回退与单配请求次数
+    #[tokio::test]
+    async fn read_image_with_plans_runs_ocr_then_vlm_and_falls_back() {
+        use crate::net::tests::{MockServer, mock_provider};
+
+        // 双配成功：2 次请求，text 取 VLM
+        let server = MockServer::new(vec![
+            vision_http_ok("OCR 文字"),
+            vision_http_ok("VLM 解读"),
+        ]);
+        let provider = mock_provider(&server);
+        let plans = VisionPlans {
+            vlm: Some(vision_plan(&provider, "vlm", "vlm-1")),
+            ocr: Some(vision_plan(&provider, "ocr", "ocr-1")),
+            issues: Vec::new(),
+        };
+        let reading = read_image_with_plans(
+            &reqwest::Client::new(),
+            &plans,
+            "image/png",
+            b"png-bytes",
+            ingest::IMAGE_VLM_PROMPT,
+        )
+        .await;
+        assert_eq!(
+            server.requests.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "双配应发起 OCR + VLM 两次请求"
+        );
+        assert_eq!(reading.status, 1);
+        assert_eq!(reading.text.as_deref(), Some("VLM 解读"));
+        assert_eq!(reading.ocr_text.as_deref(), Some("OCR 文字"));
+
+        // VLM 失败、OCR 成功：仍 status=1，text=OCR
+        let server = MockServer::new(vec![vision_http_ok("OCR 文字"), VISION_HTTP_500.into()]);
+        let provider = mock_provider(&server);
+        let plans = VisionPlans {
+            vlm: Some(vision_plan(&provider, "vlm", "vlm-1")),
+            ocr: Some(vision_plan(&provider, "ocr", "ocr-1")),
+            issues: Vec::new(),
+        };
+        let reading = read_image_with_plans(
+            &reqwest::Client::new(),
+            &plans,
+            "image/png",
+            b"png-bytes",
+            ingest::IMAGE_VLM_PROMPT,
+        )
+        .await;
+        assert_eq!(reading.status, 1);
+        assert_eq!(reading.text.as_deref(), Some("OCR 文字"));
+        assert!(reading.error.as_deref().unwrap().contains("vlm-1"));
+
+        // 双失败：status=2
+        let server = MockServer::new(vec![VISION_HTTP_500.into(), VISION_HTTP_500.into()]);
+        let provider = mock_provider(&server);
+        let plans = VisionPlans {
+            vlm: Some(vision_plan(&provider, "vlm", "vlm-1")),
+            ocr: Some(vision_plan(&provider, "ocr", "ocr-1")),
+            issues: Vec::new(),
+        };
+        let reading = read_image_with_plans(
+            &reqwest::Client::new(),
+            &plans,
+            "image/png",
+            b"png-bytes",
+            ingest::IMAGE_VLM_PROMPT,
+        )
+        .await;
+        assert_eq!(
+            server.requests.load(std::sync::atomic::Ordering::SeqCst),
+            2
+        );
+        assert_eq!(reading.status, 2);
+        assert!(reading.text.is_none());
+
+        // 只配 OCR / 只配 VLM：各 1 次请求
+        let server = MockServer::new(vec![vision_http_ok("逐字")]);
+        let provider = mock_provider(&server);
+        let plans = VisionPlans {
+            vlm: None,
+            ocr: Some(vision_plan(&provider, "ocr", "ocr-1")),
+            issues: Vec::new(),
+        };
+        let reading = read_image_with_plans(
+            &reqwest::Client::new(),
+            &plans,
+            "image/png",
+            b"png-bytes",
+            ingest::IMAGE_VLM_PROMPT,
+        )
+        .await;
+        assert_eq!(server.requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(reading.text.as_deref(), Some("逐字"));
+
+        let server = MockServer::new(vec![vision_http_ok("解读")]);
+        let provider = mock_provider(&server);
+        let plans = VisionPlans {
+            vlm: Some(vision_plan(&provider, "vlm", "vlm-1")),
+            ocr: None,
+            issues: Vec::new(),
+        };
+        let reading = read_image_with_plans(
+            &reqwest::Client::new(),
+            &plans,
+            "image/png",
+            b"png-bytes",
+            ingest::IMAGE_VLM_PROMPT,
+        )
+        .await;
+        assert_eq!(server.requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(reading.text.as_deref(), Some("解读"));
+    }
+
+    /// 预算：单图 1200 截断、每文档 12000 封顶
+    #[test]
+    fn image_reading_budget_truncates_and_stops() {
+        let long = "甲".repeat(ingest::IMAGE_INTERPRETATION_MAX_CHARS + 100);
+        let (annotation, consumed) = take_reading_with_budget(&long, 0).expect("注解");
+        assert_eq!(consumed, ingest::IMAGE_INTERPRETATION_MAX_CHARS);
+        match annotation {
+            ImageAnnotation::Reading(text) => {
+                assert!(text.ends_with("（截断）"), "{text}");
+            }
+            other => panic!("应为解读文本：{other:?}"),
+        }
+
+        // 剩余预算不足时按剩余截断
+        let (_, consumed) =
+            take_reading_with_budget(&long, ingest::DOC_IMAGE_TEXT_BUDGET - 100).expect("剩余");
+        assert_eq!(consumed, 100);
+
+        // 预算耗尽：不再产生注解
+        assert!(take_reading_with_budget("文本", ingest::DOC_IMAGE_TEXT_BUDGET).is_none());
+    }
+
 
     /// 插入 file 节点（白名单 JOIN / 删除级联依赖 doc_nodes；data 带完整 JSON，
     /// 知识库归属判定读的是 data 列）
@@ -4753,7 +6320,7 @@ mod tests {
         let fts_dir = temp_dir("doc-name-fts");
         let vectors_dir = temp_dir("doc-name-vecs");
         let mut fts = FtsIndex::open(&fts_dir).expect("打开 FTS");
-        let vectors = VectorStore::new(vectors_dir.clone());
+        let mut vectors = VectorStore::new(vectors_dir.clone());
         let doc_ids: Vec<&str> = docs.iter().map(|doc| doc.doc_id).collect();
         conn.execute(
             "INSERT INTO kb_bases (id, name, data) VALUES ('b1', '制度库', ?1)",
@@ -5535,6 +7102,36 @@ mod tests {
             build_embedding_text("样本.md", "安装", Some("出自《样本.md》第一章，描述安装步骤。"), "下载后解压"),
             "样本.md\n安装\n出自《样本.md》第一章，描述安装步骤。\n下载后解压"
         );
+    }
+
+    /// 图片处理阶段 3：FTS / 向量 / 卡片输入清洗 `kbimg:` URL，alt 与解读保留。
+    #[test]
+    fn index_texts_clean_kbimg_refs_but_keep_alt_and_reading() {
+        let content = "![图 1 · 第 3 页 · 架构图](kbimg:doc-1/img-a.png)\n图片解读：网关与存储两层。";
+        let clean = crate::ingest::kb_image::clean_image_refs(content);
+        assert!(!clean.contains("kbimg:"), "{clean}");
+        assert!(clean.contains("图 1 · 第 3 页 · 架构图"), "{clean}");
+        assert!(clean.contains("图片解读：网关与存储两层。"), "{clean}");
+        // FTS 装配（全部 FTS 写入的唯一入口）
+        let doc = assemble_fts_doc(
+            "c1",
+            "doc-1",
+            "![图 1](kbimg:doc-1/img-a.png)",
+            content,
+            "手册.md",
+            "",
+            None,
+            false,
+        );
+        assert!(!doc.title.contains("kbimg:"), "{}", doc.title);
+        assert!(!doc.content.contains("kbimg:"), "{}", doc.content);
+        assert!(doc.content.contains("网关与存储两层"), "{}", doc.content);
+        // 嵌入文本
+        let text = build_embedding_text("手册.md", "架构", None, content);
+        assert!(!text.contains("kbimg:"), "{text}");
+        assert!(text.contains("图 1 · 第 3 页 · 架构图"), "{text}");
+        // 纯文本逐字节不变
+        assert_eq!(build_embedding_text("手册.md", "安装", None, "下载后解压"), "安装\n下载后解压");
     }
 
     #[test]
@@ -6554,5 +8151,1050 @@ mod doc_image_config_tests {
         assert_eq!(loaded.image_max_per_doc, 200);
         assert!(loaded.image_enabled);
         assert_eq!(loaded.image_min_side, 120);
+    }
+}
+
+#[cfg(test)]
+/// 图片处理阶段 1：抽取落盘 / stale 清理 / 替换映射 / 视觉占位符。
+/// 验收口径：重处理不重复文件；旧图清理；每文档上限生效；
+/// 文件缺失不影响文本；组 token 顺序稳定。
+mod doc_image_tests {
+    use super::*;
+
+    fn test_db() -> Connection {
+        let conn = Connection::open_in_memory().expect("内存库");
+        crate::db::init_schema(&conn).expect("建表");
+        conn
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("sanctum-kbimg-{tag}-{stamp}"));
+        std::fs::create_dir_all(&dir).expect("临时目录");
+        dir
+    }
+
+    /// 把存储根指到临时目录（环境变量口径与 paths::storage_root 一致时才生效——
+    /// 进程内只解析一次，这里直接在 docs_dir 下建夹具目录并清理）
+    fn doc_images_dir_for(doc_id: &str) -> std::path::PathBuf {
+        let dir = crate::paths::doc_images_dir(doc_id).expect("图片目录");
+        dir
+    }
+
+    fn tiny_png(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, width, height);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().expect("PNG 头");
+            writer.write_image_data(&vec![9u8, 8, 7].repeat((width * height) as usize)).expect("PNG 数据");
+        }
+        out
+    }
+
+    /// 写 zip 夹具（media 条目二进制）
+    fn write_zip_files(path: &std::path::Path, files: &[(&str, Vec<u8>)]) {
+        use std::io::Write as IoWrite;
+        let cursor = std::io::Cursor::new(Vec::new());
+        let mut writer = zip::ZipWriter::new(cursor);
+        let options =
+            zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for (entry, content) in files {
+            writer.start_file(*entry, options).expect("写入条目");
+            writer.write_all(content).expect("写入内容");
+        }
+        std::fs::write(path, writer.finish().unwrap().into_inner()).unwrap();
+    }
+
+    /// 插入 file 型文档节点（级联删除夹具）
+    fn insert_doc_node_fixture(conn: &Connection, doc_id: &str) {
+        let node = json!({
+            "kind": "file", "id": doc_id, "name": "夹具.docx",
+            "parentId": "root", "status": "ready", "createdAt": 0,
+        });
+        conn.execute(
+            "INSERT INTO doc_nodes (id, kind, name, parent_id, status, created_at, data)
+             VALUES (?1, 'file', ?2, 'root', 'ready', 0, ?3)",
+            params![doc_id, "夹具.docx", serde_json::to_string(&node).unwrap()],
+        )
+        .unwrap();
+    }
+
+    fn job(doc_id: &str, kind: ingest::DocKind, source: std::path::PathBuf) -> DocJob {
+        DocJob {
+            doc_id: doc_id.into(),
+            kind,
+            source_path: source.clone(),
+            copy_path: source,
+            store_copy: false,
+            parent_max: 1024,
+            child_max: 256,
+            embedding: None,
+        }
+    }
+
+    /// 抽取 + 落盘 + 键表：同哈希只留一份文件、一个 seq；同键表覆盖重复键
+    #[test]
+    fn extract_and_store_images_dedups_and_persists_files() {
+        let dir = temp_dir("extract");
+        let doc_path = dir.join("sample.docx");
+        let doc_id = format!("doc-extract-{}", dir.file_name().unwrap().to_string_lossy());
+        // 夹具：两个 rId 指向同一内容（同哈希）+ 一个独立内容
+        let png = tiny_png(160, 160);
+        write_zip_files(
+            &doc_path,
+            &[
+                ("word/document.xml", br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><w:body><w:p><w:r><w:drawing><wp:inline><a:graphic><a:graphicData><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip r:embed="rIdA"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p><w:p><w:r><w:drawing><wp:inline><a:graphic><a:graphicData><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip r:embed="rIdB"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:body></w:document>"#.to_vec()),
+                ("word/_rels/document.xml.rels", br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdA" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/a.png"/><Relationship Id="rIdB" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/b.png"/></Relationships>"#.to_vec()),
+                ("word/media/a.png", png.clone()),
+                ("word/media/b.png", tiny_png(170, 160)),
+            ],
+        );
+        let job = job(&doc_id, ingest::DocKind::Docx, doc_path.clone());
+        let outcome = extract_and_store_images(&job, "", &image_extract_options(&DocImageConfig::default()))
+            .expect("抽取成功");
+        // 两个键、两行（不同哈希）
+        assert_eq!(outcome.keys.len(), 2, "{:?}", outcome.keys);
+        assert_eq!(outcome.rows.len(), 2);
+        // 文件落盘且 image_id 与键表一致
+        let images_dir = doc_images_dir_for(&doc_id);
+        for row in &outcome.rows {
+            assert!(images_dir.join(&row.image_id).is_file(), "{} 缺失", row.image_id);
+            assert_eq!(row.mime, "image/png");
+            assert!(row.width.is_some());
+        }
+        // 重抽取（同内容）：同哈希同 image_id，文件不重复写
+        let outcome2 = extract_and_store_images(&job, "", &image_extract_options(&DocImageConfig::default()))
+            .expect("重抽取");
+        let ids1: Vec<&str> = outcome.rows.iter().map(|row| row.image_id.as_str()).collect();
+        let ids2: Vec<&str> = outcome2.rows.iter().map(|row| row.image_id.as_str()).collect();
+        assert_eq!(ids1, ids2, "同内容重处理 image_id 稳定（hash+mime）");
+        let files = std::fs::read_dir(&images_dir).unwrap().flatten().count();
+        assert_eq!(files, 2, "文件数不因重处理翻倍");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(crate::paths::docs_dir().unwrap().join(&doc_id));
+    }
+
+    /// md/html：本地相对图片抽取、远程保留、越界拒绝；重处理按 source_key 复用
+    #[test]
+    fn extract_md_images_reuses_by_source_key_on_reprocess() {
+        let dir = temp_dir("md");
+        let doc_id = format!("doc-md-{}", dir.file_name().unwrap().to_string_lossy());
+        let images_dir = doc_images_dir_for(&doc_id);
+        std::fs::write(dir.join("pic.png"), tiny_png(160, 160)).unwrap();
+        let text = "![图一](pic.png)\n\n![远程](https://a/b.png)\n";
+        let job_first = job(&doc_id, ingest::DocKind::Md, dir.join("doc.md"));
+        let outcome = extract_and_store_images(&job_first, text, &image_extract_options(&DocImageConfig::default()))
+            .expect("首次抽取");
+        assert_eq!(outcome.rows.len(), 1, "{:?}", outcome.skipped);
+        assert!(outcome.keys.contains_key("pic.png"));
+        assert!(outcome.skipped.iter().any(|skip| skip.key == "https://a/b.png" && !skip.annotate));
+
+        // 首次落库
+        let conn = test_db();
+        persist_doc_images(&conn, &doc_id, &outcome.rows).unwrap();
+
+        // 重处理：副本目录没有兄弟图片 → 跳过；source_key 对齐现有行复用
+        let copy_dir = crate::paths::docs_dir().unwrap().join(&doc_id);
+        std::fs::create_dir_all(&copy_dir).unwrap();
+        std::fs::write(copy_dir.join("doc.md"), text).unwrap();
+        let job_re = job(&doc_id, ingest::DocKind::Md, copy_dir.join("doc.md"));
+        let outcome_re = extract_and_store_images(&job_re, text, &image_extract_options(&DocImageConfig::default()))
+            .expect("重处理抽取");
+        assert!(outcome_re.rows.is_empty(), "副本目录缺图不重抽：{:?}", outcome_re.rows);
+        let existing = load_doc_image_rows(&conn, &doc_id).unwrap();
+        let values = build_image_token_values(&doc_id, &outcome_re, &existing, &HashMap::new());
+        let value = values.get("pic.png").expect("复用键应可解析");
+        match value {
+            ingest::image_token::TokenValue::Block(block) => {
+                assert!(block.contains("kbimg:"), "{block}");
+                assert!(block.contains(&format!("kbimg:{doc_id}/")), "{block}");
+            }
+            other => panic!("应解析为占位符块：{other:?}"),
+        }
+        // stale 保留集合包含复用行
+        let keep = stale_keep_ids(&outcome_re, &existing);
+        assert!(keep.contains(&existing[0].id), "{keep:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&copy_dir);
+        let _ = images_dir;
+    }
+
+    /// 同一 source_key 内容变化：旧 image_id 不保留（哈希变 → 新行，旧图 stale 清理）
+    #[test]
+    fn stale_keep_ids_drops_changed_source_key() {
+        let outcome = ImageExtractOutcome {
+            rows: vec![ImageRow {
+                image_id: "img-new.png".into(),
+                sha256: "h2".into(),
+                mime: "image/png".into(),
+                byte_size: 1,
+                width: Some(120),
+                height: Some(120),
+                seq: 1,
+                source_key: "rIdA".into(),
+                page_no: None,
+                alt_caption: "新图".into(),
+            }],
+            keys: [(
+                "rIdA".to_string(),
+                KeyImage {
+                    image_id: "img-new.png".into(),
+                    seq: 1,
+                    page_no: None,
+                    alt_caption: "新图".into(),
+                },
+            )]
+            .into_iter()
+            .collect(),
+            skipped: Vec::new(),
+        };
+        let existing = vec![DocImageRow {
+            id: "img-old.png".into(),
+            source_key: "rIdA".into(),
+            mime: "image/png".into(),
+            seq: 1,
+            page_no: None,
+            alt: "旧图".into(),
+            status: 1,
+            prompt_version: ingest::IMAGE_PROMPT_VERSION.into(),
+            text: Some("旧解读".into()),
+            error: None,
+        }];
+        let keep = stale_keep_ids(&outcome, &existing);
+        assert!(keep.contains("img-new.png"));
+        assert!(!keep.contains("img-old.png"), "内容变化后旧图应被清理：{keep:?}");
+    }
+
+    /// 短事务 upsert + stale 清理：既有 status/解读字段保留；旧行旧文件删除
+    #[test]
+    fn persist_and_cleanup_stale_images() {
+        let conn = test_db();
+        let doc_id = format!("doc-stale-{}", temp_dir("stale").file_name().unwrap().to_string_lossy());
+        let images_dir = doc_images_dir_for(&doc_id);
+        std::fs::write(images_dir.join("img-old.png"), b"old").unwrap();
+
+        // 旧行带解读缓存字段（模拟阶段 2 产物）
+        conn.execute(
+            "INSERT INTO doc_images (id, doc_id, path, mime, byte_size, sha256, seq, source_key, status, text, created_at)
+             VALUES ('img-old.png', ?1, 'images/img-old.png', 'image/png', 3, 'oldhash', 1, 'rIdOld', 1, '旧解读', 1)",
+            params![doc_id],
+        ).unwrap();
+
+        // 本轮新集合：一张新图
+        let rows = vec![ImageRow {
+            image_id: "img-new.png".into(),
+            sha256: "newhash".into(),
+            mime: "image/png".into(),
+            byte_size: 10,
+            width: Some(10),
+            height: Some(10),
+            seq: 1,
+            source_key: "rIdNew".into(),
+            page_no: None,
+            alt_caption: String::new(),
+        }];
+        persist_doc_images(&conn, &doc_id, &rows).unwrap();
+        let keep: HashSet<String> = ["img-new.png".to_string()].into_iter().collect();
+        cleanup_stale_doc_images(&conn, &doc_id, &keep).unwrap();
+
+        // 旧行删除、新行存在、旧文件删除
+        let old: Option<String> = conn
+            .query_row("SELECT text FROM doc_images WHERE id = 'img-old.png'", params![], |r| r.get(0))
+            .ok();
+        assert!(old.is_none(), "旧行应被 stale 清理");
+        let (status, source_key): (i64, String) = conn
+            .query_row(
+                "SELECT status, source_key FROM doc_images WHERE id = 'img-new.png'",
+                params![],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((status, source_key), (0, "rIdNew".to_string()));
+        assert!(!images_dir.join("img-old.png").exists(), "旧文件应被清理");
+        assert!(!images_dir.join("img-new.png").exists(), "新行文件由抽取阶段落盘（此处只验证清理不误删逻辑）");
+
+        // upsert 冲突保留缓存字段（模拟阶段 2 后重处理）
+        conn.execute(
+            "UPDATE doc_images SET status = 1, text = '已解读' WHERE id = 'img-new.png'",
+            params![],
+        ).unwrap();
+        persist_doc_images(&conn, &doc_id, &rows).unwrap();
+        let (status, text): (i64, Option<String>) = conn
+            .query_row(
+                "SELECT status, text FROM doc_images WHERE id = 'img-new.png'",
+                params![],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, 1, "upsert 不得冲掉解读状态");
+        assert_eq!(text.as_deref(), Some("已解读"), "upsert 不得冲掉解读文本");
+        let _ = std::fs::remove_dir_all(crate::paths::docs_dir().unwrap().join(&doc_id));
+    }
+
+    /// 空保留集合（关闭图片解读后重新处理）：整文档图片行与文件全部清理
+    #[test]
+    fn cleanup_stale_doc_images_empty_keep_removes_all() {
+        let conn = test_db();
+        let doc_id = format!("doc-off-{}", temp_dir("off").file_name().unwrap().to_string_lossy());
+        let images_dir = doc_images_dir_for(&doc_id);
+        for name in ["img-a.png", "img-b.jpg"] {
+            std::fs::write(images_dir.join(name), b"bytes").unwrap();
+            conn.execute(
+                "INSERT INTO doc_images (id, doc_id, path, mime, byte_size, sha256, seq, source_key, status, text, created_at)
+                 VALUES (?1, ?2, ?3, 'image/png', 5, ?1, 1, 'k', 1, '解读', 1)",
+                params![name, doc_id, format!("images/{name}")],
+            )
+            .unwrap();
+        }
+        cleanup_stale_doc_images(&conn, &doc_id, &HashSet::new()).unwrap();
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM doc_images WHERE doc_id = ?1", params![doc_id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "关闭图片后重新处理应清空 doc_images 行");
+        for name in ["img-a.png", "img-b.jpg"] {
+            assert!(!images_dir.join(name).exists(), "旧图片文件应被清理：{name}");
+        }
+        let _ = std::fs::remove_dir_all(crate::paths::docs_dir().unwrap().join(&doc_id));
+    }
+
+    /// 替换映射：抽取键 → 占位符；组 token 聚合有序；超上限首键标注；
+    /// 标注型跳过 → 行内说明
+    #[test]
+    fn build_image_token_values_groups_and_notes() {
+        let outcome = ImageExtractOutcome {
+            rows: vec![
+                ImageRow {
+                    image_id: "img-1.jpg".into(),
+                    sha256: "h1".into(),
+                    mime: "image/jpeg".into(),
+                    byte_size: 1,
+                    width: Some(300),
+                    height: Some(200),
+                    seq: 1,
+                    source_key: "p3:0".into(),
+                    page_no: Some(3),
+                    alt_caption: "走势图".into(),
+                },
+                ImageRow {
+                    image_id: "img-2.png".into(),
+                    sha256: "h2".into(),
+                    mime: "image/png".into(),
+                    byte_size: 1,
+                    width: Some(300),
+                    height: Some(200),
+                    seq: 2,
+                    source_key: "p3:1".into(),
+                    page_no: Some(3),
+                    alt_caption: String::new(),
+                },
+            ],
+            keys: [
+                (
+                    "p3:0".to_string(),
+                    KeyImage { image_id: "img-1.jpg".into(), seq: 1, page_no: Some(3), alt_caption: "走势图".into() },
+                ),
+                (
+                    "p3:1".to_string(),
+                    KeyImage { image_id: "img-2.png".into(), seq: 2, page_no: Some(3), alt_caption: String::new() },
+                ),
+                (
+                    "rId4".to_string(),
+                    KeyImage { image_id: "img-1.jpg".into(), seq: 1, page_no: None, alt_caption: "徽标".into() },
+                ),
+            ].into_iter().collect(),
+            skipped: vec![
+                SkippedImageEntry { key: "p4:0".into(), page_no: Some(4), reason: "图片编码暂不支持（JPX）".into(), annotate: true },
+                SkippedImageEntry { key: "rId9".into(), page_no: None, reason: "已达每文档图片上限（40 张）".into(), annotate: false },
+                SkippedImageEntry { key: "rId10".into(), page_no: None, reason: "已达每文档图片上限（40 张）".into(), annotate: false },
+            ],
+        };
+        let values = build_image_token_values("doc-1", &outcome, &[], &HashMap::new());
+        // 组 token：p3 → 两块按 seq 排序
+        match values.get("p3") {
+            Some(ingest::image_token::TokenValue::Blocks(blocks)) => {
+                assert_eq!(blocks.len(), 2);
+                assert!(blocks[0].contains("img-1.jpg") && blocks[0].contains("图 1 · 第 3 页 · 走势图"), "{}", blocks[0]);
+                assert!(blocks[1].contains("img-2.png") && blocks[1].contains("图 2 · 第 3 页"), "{}", blocks[1]);
+            }
+            other => panic!("p3 组 token 缺失：{other:?}"),
+        }
+        // 页 4 只有标注型跳过 → 组块含说明
+        match values.get("p4") {
+            Some(ingest::image_token::TokenValue::Blocks(blocks)) => {
+                assert_eq!(blocks.len(), 1);
+                assert!(blocks[0].contains("图片编码暂不支持（JPX）"), "{}", blocks[0]);
+            }
+            other => panic!("p4 组 token 缺失：{other:?}"),
+        }
+        // docx 单键 → 占位符块（无页号）
+        match values.get("rId4") {
+            Some(ingest::image_token::TokenValue::Block(block)) => {
+                assert_eq!(block, "![图 1 · 徽标](kbimg:doc-1/img-1.jpg)");
+            }
+            other => panic!("rId4 缺失：{other:?}"),
+        }
+        // xlsx 游离键（sheet→drawing 映射失败）→ x0 附录组（page_no=None 归 0 号组）
+        let mut with_orphan = ImageExtractOutcome {
+            rows: vec![ImageRow {
+                image_id: "img-3.png".into(),
+                sha256: "h3".into(),
+                mime: "image/png".into(),
+                byte_size: 1,
+                width: Some(150),
+                height: Some(150),
+                seq: 1,
+                source_key: "x0:0".into(),
+                page_no: None,
+                alt_caption: "表单图片（未能定位工作表）".into(),
+            }],
+            keys: [(
+                "x0:0".to_string(),
+                KeyImage {
+                    image_id: "img-3.png".into(),
+                    seq: 1,
+                    page_no: None,
+                    alt_caption: "表单图片（未能定位工作表）".into(),
+                },
+            )]
+            .into_iter()
+            .collect(),
+            skipped: Vec::new(),
+        };
+        with_orphan.rows[0].source_key = "x0:0".into();
+        let orphan_values = build_image_token_values("doc-1", &with_orphan, &[], &HashMap::new());
+        match orphan_values.get("x0") {
+            Some(ingest::image_token::TokenValue::Blocks(blocks)) => {
+                assert_eq!(blocks.len(), 1);
+                assert!(blocks[0].contains("kbimg:doc-1/img-3.png"), "{}", blocks[0]);
+                assert!(blocks[0].contains("未能定位工作表"), "{}", blocks[0]);
+            }
+            other => panic!("x0 附录组缺失：{other:?}"),
+        }
+        // 超上限：首键说明、后续键剥离
+        match values.get("rId9") {
+            Some(ingest::image_token::TokenValue::Note(note)) => {
+                assert!(note.contains("已达每文档图片上限"), "{note}");
+            }
+            other => panic!("rId9 缺失：{other:?}"),
+        }
+        assert!(!values.contains_key("rId10"), "后续超上限键应剥离：{:?}", values.keys().collect::<Vec<_>>());
+    }
+
+    /// 视觉占位符：扫描页图挂页末、独立图片挂正文开头
+    #[test]
+    fn insert_visual_placeholders_page_and_standalone() {
+        let text = "## 第 1 页\n\n第一页转写\n\n## 第 2 页\n\n第二页转写\n";
+        let blocks = vec![
+            (Some(1usize), vec!["![图 1 · 第 1 页](kbimg:doc-1/img-a.jpg)".to_string()]),
+            (Some(2usize), vec![
+                "![图 2 · 第 2 页](kbimg:doc-1/img-b.jpg)".to_string(),
+                "![图 3 · 第 2 页](kbimg:doc-1/img-c.jpg)".to_string(),
+            ]),
+        ];
+        let out = insert_visual_placeholders(text, &blocks);
+        assert!(
+            out.contains("第一页转写\n\n![图 1 · 第 1 页](kbimg:doc-1/img-a.jpg)\n\n## 第 2 页"),
+            "{out}"
+        );
+        assert!(
+            out.contains("第二页转写\n\n![图 2 · 第 2 页](kbimg:doc-1/img-b.jpg)\n\n![图 3 · 第 2 页](kbimg:doc-1/img-c.jpg)"),
+            "{out}"
+        );
+        // 独立图片：占位符在正文开头
+        let standalone = vec![(None, vec!["![图 1](kbimg:doc-1/img.png)".to_string()])];
+        let out = insert_visual_placeholders("转写文本", &standalone);
+        assert!(out.starts_with("![图 1](kbimg:doc-1/img.png)\n\n转写文本"), "{out}");
+    }
+
+    /// pdf 页文本字符数（近整页背景判定输入）
+    #[test]
+    fn pdf_page_text_chars_counts_segments() {
+        use crate::doc::media::build_image_token;
+        let text = format!(
+            "## 第 1 页\n\n{}字。\n\n{}\n\n## 第 2 页\n\n{}{}\n\n{}",
+            "一".repeat(210),
+            build_image_token("p1"),
+            "短",
+            build_image_token("p2"),
+            build_image_token("p3"),
+        );
+        let chars = pdf_page_text_chars(&text);
+        assert_eq!(chars.len(), 3, "{chars:?}");
+        assert_eq!(chars[0].0, 1);
+        assert!(chars[0].1 > 200, "页 1 文本字符数：{:?}", chars[0]);
+        assert!(chars[1].1 < 200, "页 2 文本字符数：{:?}", chars[1]);
+        assert_eq!(chars[2].0, 3);
+        assert_eq!(chars[2].1, 0, "页 3 无正文");
+    }
+
+    /// 级联删除：doc_images 行随文档删除
+    #[test]
+    fn delete_docs_cascade_removes_image_rows() {
+        let conn = test_db();
+        let doc_id = "doc-cascade-img";
+        insert_doc_node_fixture(&conn, doc_id);
+        conn.execute(
+            "INSERT INTO doc_images (id, doc_id, path, mime, byte_size, sha256, seq) VALUES ('img-x.png', ?1, 'images/img-x.png', 'image/png', 1, 'x', 1)",
+            params![doc_id],
+        ).unwrap();
+        let dir = crate::paths::docs_dir().unwrap().join(doc_id);
+        std::fs::create_dir_all(dir.join("images")).unwrap();
+        std::fs::write(dir.join("images/img-x.png"), b"x").unwrap();
+        let fts_dir = temp_dir("cascade-fts");
+        let mut fts = FtsIndex::open(&fts_dir).expect("FTS");
+        let vectors_dir = temp_dir("cascade-vecs");
+        let mut vectors = VectorStore::new(vectors_dir.clone());
+        delete_docs_cascade(&conn, &mut fts, &mut vectors, &[doc_id.to_string()]).expect("级联删除");
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM doc_images WHERE doc_id = ?1", params![doc_id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "doc_images 行应随文档删除");
+        assert!(!dir.exists(), "文档目录（含 images/）应被删除");
+        let _ = std::fs::remove_dir_all(&fts_dir);
+        let _ = std::fs::remove_dir_all(&vectors_dir);
+    }
+
+    /// 启动孤儿清扫（阶段 5）：doc_nodes 不存在的行与文件被清；存活文档不受影响
+    #[test]
+    fn sweep_orphan_doc_images_removes_rows_and_files() {
+        let conn = test_db();
+        let alive = format!("doc-sweep-alive-{}", std::process::id());
+        let gone = format!("doc-sweep-gone-{}", std::process::id());
+        insert_doc_node_fixture(&conn, &alive);
+        for (doc_id, image_id) in [(&alive, "img-alive.png"), (&gone, "img-gone.png")] {
+            conn.execute(
+                "INSERT INTO doc_images (id, doc_id, path, mime, byte_size, sha256, seq)
+                 VALUES (?1, ?2, ?3, 'image/png', 1, ?1, 1)",
+                params![image_id, doc_id, format!("images/{image_id}")],
+            )
+            .unwrap();
+            let dir = crate::paths::docs_dir().unwrap().join(doc_id).join("images");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(image_id), b"x").unwrap();
+        }
+        let alive_file = crate::paths::docs_dir().unwrap().join(&alive).join("images/img-alive.png");
+        let gone_dir = crate::paths::docs_dir().unwrap().join(&gone).join("images");
+
+        sweep_orphan_doc_images(&conn).expect("孤儿清扫");
+
+        let alive_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM doc_images WHERE doc_id = ?1",
+                params![alive],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(alive_rows, 1, "存活文档的图片行不得被清");
+        assert!(alive_file.is_file(), "存活文档的图片文件不得被删");
+        let gone_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM doc_images WHERE doc_id = ?1",
+                params![gone],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(gone_rows, 0, "孤儿行应被清理");
+        assert!(!gone_dir.exists(), "孤儿行的图片文件与空目录应被清理");
+
+        // 幂等：再次启动清扫不报错、不误删存活行
+        sweep_orphan_doc_images(&conn).expect("重复清扫");
+        let alive_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM doc_images WHERE doc_id = ?1",
+                params![alive],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(alive_rows, 1);
+
+        let _ = std::fs::remove_dir_all(crate::paths::docs_dir().unwrap().join(&alive));
+        let _ = std::fs::remove_dir_all(crate::paths::docs_dir().unwrap().join(&gone));
+    }
+
+    /* ============ 阶段 2：解读编排 / 缓存 / 回写 ============ */
+
+    fn vision_ok_response(text: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{}",
+            json!({ "choices": [{ "message": { "content": text } }] })
+        )
+    }
+
+    fn vlm_only_plans(provider: &Value) -> VisionPlans {
+        VisionPlans {
+            vlm: Some(VisionPlan {
+                provider: provider.clone(),
+                model: json!({ "id": "vlm-1", "modelId": "vlm-1", "category": "vlm" }),
+                kind: "vlm",
+            }),
+            ocr: None,
+            issues: Vec::new(),
+        }
+    }
+
+    /// 图片夹具：写入 images/<image_id>，返回 (dir, image_id, hash, bytes)
+    fn image_fixture(doc_id: &str) -> (std::path::PathBuf, String, String, Vec<u8>) {
+        let images_dir = doc_images_dir_for(doc_id);
+        let png = tiny_png(8, 8);
+        let hash = crate::doc::media::sha256_hex(&png);
+        let image_id = crate::doc::media::image_id_for(&hash, "image/png");
+        std::fs::write(images_dir.join(&image_id), &png).unwrap();
+        (images_dir, image_id, hash, png)
+    }
+
+    /// 有效缓存：不发起任何网络请求，直接产出正文注解
+    #[tokio::test]
+    async fn interpret_doc_images_reuses_cache_without_network() {
+        use crate::net::tests::{MockServer, mock_provider};
+        let conn = test_db();
+        let doc_id = format!(
+            "doc-img-cache-{}",
+            temp_dir("cache").file_name().unwrap().to_string_lossy()
+        );
+        insert_doc_node_fixture(&conn, &doc_id);
+        let (images_dir, image_id, hash, png) = image_fixture(&doc_id);
+        conn.execute(
+            "INSERT INTO doc_images (id, doc_id, path, mime, byte_size, sha256, seq, status,
+                                     prompt_version, text, tokens)
+             VALUES (?1, ?2, ?3, 'image/png', ?4, ?5, 1, 1, ?6, '缓存解读', 12)",
+            params![
+                image_id,
+                doc_id,
+                format!("images/{image_id}"),
+                png.len() as i64,
+                hash,
+                ingest::IMAGE_PROMPT_VERSION
+            ],
+        )
+        .unwrap();
+        let server = MockServer::new(Vec::new());
+        let plans = vlm_only_plans(&mock_provider(&server));
+        let rows = load_doc_image_rows(&conn, &doc_id).expect("读行");
+        assert!(rows[0].cache_valid());
+        let mut progress = |_detail: String| {};
+        let outcome = interpret_doc_images(
+            &reqwest::Client::new(),
+            &job(&doc_id, ingest::DocKind::Docx, images_dir.join("x.docx")),
+            &plans,
+            &rows,
+            &mut progress,
+        )
+        .await;
+        assert_eq!(
+            server.requests.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "缓存命中不得调用模型"
+        );
+        assert!(outcome.updates.is_empty());
+        assert_eq!(outcome.cached, 1);
+        assert_eq!(
+            outcome.annotations.get(&image_id),
+            Some(&ImageAnnotation::Reading("缓存解读".into()))
+        );
+        let _ = std::fs::remove_dir_all(crate::paths::docs_dir().unwrap().join(&doc_id));
+    }
+
+    /// status=2：重处理重试成功并回写文本 / 状态 / tokens / engine / attempts
+    #[tokio::test]
+    async fn interpret_doc_images_retries_failed_and_writes_back() {
+        use crate::net::tests::{MockServer, mock_provider};
+        let conn = test_db();
+        let doc_id = format!(
+            "doc-img-retry-{}",
+            temp_dir("retry").file_name().unwrap().to_string_lossy()
+        );
+        insert_doc_node_fixture(&conn, &doc_id);
+        let (images_dir, image_id, hash, png) = image_fixture(&doc_id);
+        conn.execute(
+            "INSERT INTO doc_images (id, doc_id, path, mime, byte_size, sha256, seq, status,
+                                     prompt_version, error, attempts)
+             VALUES (?1, ?2, ?3, 'image/png', ?4, ?5, 1, 2, ?6, '旧失败', 1)",
+            params![
+                image_id,
+                doc_id,
+                format!("images/{image_id}"),
+                png.len() as i64,
+                hash,
+                ingest::IMAGE_PROMPT_VERSION
+            ],
+        )
+        .unwrap();
+        let server = MockServer::new(vec![vision_ok_response("新解读")]);
+        let plans = vlm_only_plans(&mock_provider(&server));
+        let rows = load_doc_image_rows(&conn, &doc_id).expect("读行");
+        assert!(!rows[0].cache_valid());
+        let mut progress = |_detail: String| {};
+        let outcome = interpret_doc_images(
+            &reqwest::Client::new(),
+            &job(&doc_id, ingest::DocKind::Docx, images_dir.join("x.docx")),
+            &plans,
+            &rows,
+            &mut progress,
+        )
+        .await;
+        assert_eq!(server.requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(outcome.interpreted, 1);
+        assert_eq!(
+            outcome.annotations.get(&image_id),
+            Some(&ImageAnnotation::Reading("新解读".into()))
+        );
+        persist_doc_image_interpretations(&conn, &doc_id, &outcome.updates).expect("回写");
+        let (status, text, error, attempts, tokens, engine): (
+            i64,
+            Option<String>,
+            Option<String>,
+            i64,
+            i64,
+            String,
+        ) = conn
+            .query_row(
+                "SELECT status, text, error, attempts, tokens, engine FROM doc_images WHERE id = ?1",
+                params![image_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(status, 1);
+        assert_eq!(text.as_deref(), Some("新解读"));
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(attempts, 0, "成功应清零失败计数");
+        assert!(tokens > 0);
+        assert!(engine.contains("vlm=vlm-1"), "{engine}");
+        let _ = std::fs::remove_dir_all(crate::paths::docs_dir().unwrap().join(&doc_id));
+    }
+
+    /// attempts 语义：失败累计 +1，成功清零（与上下文卡一致）
+    #[test]
+    fn persist_image_interpretations_tracks_attempts() {
+        let conn = test_db();
+        let doc_id = "doc-img-attempts";
+        conn.execute(
+            "INSERT INTO doc_images (id, doc_id, path, mime, byte_size, sha256, seq, status)
+             VALUES ('img-a.png', ?1, 'images/img-a.png', 'image/png', 1, 'h', 1, 0)",
+            params![doc_id],
+        )
+        .unwrap();
+        let failure = ImageInterpretation {
+            status: 2,
+            engine: "vlm=vlm-1".into(),
+            prompt_version: ingest::IMAGE_PROMPT_VERSION.into(),
+            error: Some("失败".into()),
+            ..Default::default()
+        };
+        let updates = vec![("img-a.png".to_string(), failure.clone())];
+        persist_doc_image_interpretations(&conn, doc_id, &updates).unwrap();
+        persist_doc_image_interpretations(&conn, doc_id, &updates).unwrap();
+        let attempts: i64 = conn
+            .query_row(
+                "SELECT attempts FROM doc_images WHERE id = 'img-a.png'",
+                params![],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(attempts, 2, "连续失败累计");
+        let success = ImageInterpretation {
+            status: 1,
+            text: Some("成功".into()),
+            error: None,
+            ..failure
+        };
+        persist_doc_image_interpretations(
+            &conn,
+            doc_id,
+            &[("img-a.png".to_string(), success)],
+        )
+        .unwrap();
+        let (attempts, status, text, error): (i64, i64, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT attempts, status, text, error FROM doc_images WHERE id = 'img-a.png'",
+                params![],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(attempts, 0, "成功清零失败计数");
+        assert_eq!(status, 1);
+        assert_eq!(text.as_deref(), Some("成功"));
+        assert!(error.is_none());
+    }
+
+    /// 独立图片视觉转写：首次调用落盘 + 回写；二次按 sha256 缓存命中 0 请求
+    #[tokio::test]
+    async fn transcribe_visual_standalone_reuses_hash_cache() {
+        use crate::net::tests::{MockServer, mock_provider};
+        let conn = test_db();
+        let doc_id = format!(
+            "doc-img-standalone-{}",
+            temp_dir("standalone").file_name().unwrap().to_string_lossy()
+        );
+        insert_doc_node_fixture(&conn, &doc_id);
+        let source_dir = temp_dir("standalone-src");
+        let source = source_dir.join("source.png");
+        std::fs::write(&source, tiny_png(32, 32)).unwrap();
+        let doc_job = job(&doc_id, ingest::DocKind::Image, source);
+
+        let server = MockServer::new(vec![vision_ok_response("整图转写")]);
+        let plans = vlm_only_plans(&mock_provider(&server));
+        let mut progress = |_detail: String| {};
+        let transcription = transcribe_visual(
+            &reqwest::Client::new(),
+            &doc_job,
+            &plans,
+            &HashMap::new(),
+            &mut progress,
+        )
+        .await
+        .expect("独立图片转写");
+        assert_eq!(server.requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(transcription.text, "整图转写");
+        assert_eq!(transcription.pages.len(), 1);
+        assert_eq!(transcription.pages[0].reading.status, 1);
+
+        // 落盘 + 写行 + 写解读 → 缓存可读
+        let stored = persist_visual_images(&doc_job, &transcription.pages);
+        assert_eq!(stored.len(), 1);
+        let rows: Vec<ImageRow> = stored.iter().map(|(row, _)| row.clone()).collect();
+        persist_doc_images(&conn, &doc_id, &rows).unwrap();
+        let updates: Vec<(String, ImageInterpretation)> = stored
+            .iter()
+            .map(|(row, reading)| {
+                (row.image_id.clone(), reading.clone().into_interpretation())
+            })
+            .collect();
+        persist_doc_image_interpretations(&conn, &doc_id, &updates).unwrap();
+        let cache = load_visual_cache(&conn, &doc_id).unwrap();
+        assert_eq!(cache.len(), 1, "成功行应进入视觉缓存");
+
+        // 二次转写：空 mock 端点（0 预期请求），缓存命中复用文本
+        let empty_server = MockServer::new(Vec::new());
+        let cached_plans = vlm_only_plans(&mock_provider(&empty_server));
+        let again = transcribe_visual(
+            &reqwest::Client::new(),
+            &doc_job,
+            &cached_plans,
+            &cache,
+            &mut progress,
+        )
+        .await
+        .expect("缓存转写");
+        assert_eq!(
+            empty_server.requests.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "缓存命中不得调用模型"
+        );
+        assert_eq!(again.text, "整图转写");
+
+        let _ = std::fs::remove_dir_all(crate::paths::docs_dir().unwrap().join(&doc_id));
+        let _ = std::fs::remove_dir_all(&source_dir);
+    }
+
+    /// 未配置模型：不发起网络、不改状态；已抽取图仅占位，旧失败仍显示说明
+    #[tokio::test]
+    async fn interpret_doc_images_without_models_does_not_call() {
+        use crate::net::tests::MockServer;
+        let conn = test_db();
+        let doc_id = format!(
+            "doc-img-nomodel-{}",
+            temp_dir("nomodel").file_name().unwrap().to_string_lossy()
+        );
+        insert_doc_node_fixture(&conn, &doc_id);
+        let (images_dir, image_id, hash, png) = image_fixture(&doc_id);
+        // 第二张：不同内容，模拟上次失败
+        let png2 = tiny_png(9, 9);
+        let hash2 = crate::doc::media::sha256_hex(&png2);
+        let image_id2 = crate::doc::media::image_id_for(&hash2, "image/png");
+        std::fs::write(images_dir.join(&image_id2), &png2).unwrap();
+        conn.execute(
+            "INSERT INTO doc_images (id, doc_id, path, mime, byte_size, sha256, seq, status,
+                                     prompt_version, error, attempts)
+             VALUES (?1, ?2, ?3, 'image/png', ?4, ?5, 1, 0, '', NULL, 0),
+                    (?6, ?2, ?7, 'image/png', ?8, ?9, 2, 2, ?10, '旧失败', 2)",
+            params![
+                image_id,
+                doc_id,
+                format!("images/{image_id}"),
+                png.len() as i64,
+                hash,
+                image_id2,
+                format!("images/{image_id2}"),
+                png2.len() as i64,
+                hash2,
+                ingest::IMAGE_PROMPT_VERSION,
+            ],
+        )
+        .unwrap();
+        let server = MockServer::new(Vec::new());
+        let rows = load_doc_image_rows(&conn, &doc_id).expect("读行");
+        let mut progress = |_detail: String| {};
+        let outcome = interpret_doc_images(
+            &reqwest::Client::new(),
+            &job(&doc_id, ingest::DocKind::Docx, images_dir.join("x.docx")),
+            &VisionPlans::default(),
+            &rows,
+            &mut progress,
+        )
+        .await;
+        assert_eq!(
+            server.requests.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "无模型不得发起请求"
+        );
+        assert!(outcome.updates.is_empty());
+        assert!(outcome.annotations.get(&image_id).is_none(), "status=0 不应有解读行");
+        assert_eq!(
+            outcome.annotations.get(&image_id2),
+            Some(&ImageAnnotation::Note("［解读失败：旧失败］".into()))
+        );
+        let (status, text): (i64, Option<String>) = conn
+            .query_row(
+                "SELECT status, text FROM doc_images WHERE id = ?1",
+                params![image_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, 0);
+        assert!(text.is_none());
+        let _ = std::fs::remove_dir_all(crate::paths::docs_dir().unwrap().join(&doc_id));
+    }
+
+    /// 正文块注入解读：占位符首行、解读第二行、无空行
+    #[test]
+    fn build_image_token_values_attaches_reading() {        let outcome = ImageExtractOutcome {
+            rows: vec![ImageRow {
+                image_id: "img-a.png".into(),
+                sha256: "h".into(),
+                mime: "image/png".into(),
+                byte_size: 1,
+                width: Some(160),
+                height: Some(120),
+                seq: 1,
+                source_key: "rIdA".into(),
+                page_no: None,
+                alt_caption: "趋势图".into(),
+            }],
+            keys: [(
+                "rIdA".to_string(),
+                KeyImage {
+                    image_id: "img-a.png".into(),
+                    seq: 1,
+                    page_no: None,
+                    alt_caption: "趋势图".into(),
+                },
+            )]
+            .into_iter()
+            .collect(),
+            skipped: Vec::new(),
+        };
+        let annotations = HashMap::from([(
+            "img-a.png".to_string(),
+            ImageAnnotation::Reading("销售额逐月上升".into()),
+        )]);
+        let values = build_image_token_values("doc-1", &outcome, &[], &annotations);
+        match values.get("rIdA") {
+            Some(ingest::image_token::TokenValue::Block(block)) => {
+                assert_eq!(
+                    block,
+                    "![图 1 · 趋势图](kbimg:doc-1/img-a.png)\n图片解读：销售额逐月上升"
+                );
+            }
+            other => panic!("rIdA 缺失：{other:?}"),
+        }
+    }
+
+    /// 图片处理阶段 3：命中分段按 `kbimg:` 标记回查 doc_images——按出现顺序、
+    /// 同图去重、缺失跳过、跨文档不串、纯文本命中不查图。
+    #[test]
+    fn attach_hit_images_fills_ordered_and_deduped_lists() {
+        let conn = test_db();
+        let rows = [
+            ("img-a.png", "doc-1", "image/png", Some(3i64), Some(1280i64), Some(720i64)),
+            ("img-b.jpg", "doc-1", "image/jpeg", None, None, None),
+            ("img-c.png", "doc-2", "image/png", None, Some(64i64), None),
+        ];
+        for (id, doc_id, mime, page, width, height) in rows {
+            conn.execute(
+                "INSERT INTO doc_images
+                   (id, doc_id, path, mime, byte_size, width, height, sha256, seq, source_key, page_no, alt, status)
+                 VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, 1, '', ?8, ?9, 0)",
+                params![
+                    id,
+                    doc_id,
+                    format!("images/{id}"),
+                    mime,
+                    width,
+                    height,
+                    id,
+                    page,
+                    format!("图 {}", id)
+                ],
+            )
+            .expect("插入图片行");
+        }
+        let hit = |doc_id: &str, chunk_id: &str, content: &str| SearchHit {
+            doc_id: doc_id.into(),
+            doc_name: "手册.md".into(),
+            chunk_id: chunk_id.into(),
+            segment_id: None,
+            chunk_seq: 1,
+            segment_seq: None,
+            title: "架构".into(),
+            content: content.into(),
+            tokens: 10,
+            score: 1.0,
+            images: Vec::new(),
+        };
+        let mut outcome = SearchOutcome {
+            mode: "auto".into(),
+            bases: vec!["库".into()],
+            top_n: 6,
+            budget_tokens: 8000,
+            budget_approx: false,
+            hits: vec![
+                hit(
+                    "doc-1",
+                    "c1",
+                    "![图 1](kbimg:doc-1/img-a.png)\n\
+                     ![图 2](kbimg:doc-1/img-b.jpg)\n\
+                     ![图 1 重复](kbimg:doc-1/img-a.png)",
+                ),
+                hit("doc-1", "c2", "![缺失](kbimg:doc-1/img-missing.png)"),
+                hit("doc-2", "c3", "![图 1](kbimg:doc-2/img-c.png)"),
+                hit("doc-2", "c4", "纯文本分段"),
+            ],
+            dropped: 0,
+            skipped_bases: Vec::new(),
+            diagnosis: None,
+        };
+        attach_hit_images(&conn, &mut outcome).expect("回查图片");
+
+        let ids: Vec<&str> = outcome.hits[0].images.iter().map(|i| i.image_id.as_str()).collect();
+        assert_eq!(ids, vec!["img-a.png", "img-b.jpg"], "按出现顺序且去重");
+        assert_eq!(
+            outcome.hits[0].images[0],
+            HitImage {
+                image_id: "img-a.png".into(),
+                alt: "图 img-a.png".into(),
+                page_no: Some(3),
+                mime: "image/png".into(),
+                width: Some(1280),
+                height: Some(720),
+            }
+        );
+        assert!(outcome.hits[1].images.is_empty(), "库中缺失的行跳过");
+        assert_eq!(outcome.hits[2].images.len(), 1, "跨文档不串");
+        assert_eq!(outcome.hits[2].images[0].image_id, "img-c.png");
+        assert!(outcome.hits[3].images.is_empty(), "纯文本命中不产生图片");
     }
 }

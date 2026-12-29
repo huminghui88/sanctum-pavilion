@@ -3315,6 +3315,7 @@ mod tests {
             segment_seq: None,
             title: String::new(),
             content: String::new(),
+            images: Vec::new(),
         };
         let record = |hits: Vec<RetrievalHit>| RetrievalRecord {
             mode: "auto".into(),
@@ -3343,6 +3344,7 @@ mod tests {
             segment_seq: Some(2),
             title: "段".into(),
             content: "正文".into(),
+            images: Vec::new(),
         };
         let merged = merge_retrieval(&[
             record(vec![seg_hit("c1", "s1", 0.6)]),

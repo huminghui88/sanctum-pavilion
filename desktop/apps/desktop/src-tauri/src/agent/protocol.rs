@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::kb::HitImage;
 use crate::permissions::PermissionRuleHint;
 
 /* ============ 事件信封 ============ */
@@ -161,6 +162,10 @@ pub struct RetrievalHit {
     pub segment_seq: Option<usize>,
     pub title: String,
     pub content: String,
+    /// 命中分段内的图片清单（图片处理阶段 3；旧消息无该字段，前端回退解析
+    /// content 中的 `kbimg:` 标记）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<HitImage>,
 }
 
 /// 一轮检索记录（随消息持久化）
@@ -617,6 +622,7 @@ mod tests {
                 segment_seq: Some(2),
                 title: "权限模型".into(),
                 content: "……".into(),
+                images: Vec::new(),
             }],
             dropped: 2,
         };
@@ -643,10 +649,55 @@ mod tests {
             segment_seq: None,
             title: "权限模型".into(),
             content: "……".into(),
+            images: Vec::new(),
         };
         let legacy_value = serde_json::to_value(&legacy).unwrap();
         assert!(legacy_value.get("segmentId").is_none());
         assert!(legacy_value.get("chunkSeq").is_none());
         assert!(legacy_value.get("segmentSeq").is_none());
+        assert!(legacy_value.get("images").is_none(), "空图片清单不产生键");
+    }
+
+    #[test]
+    fn retrieval_hit_images_wire_shape() {
+        let hit = RetrievalHit {
+            doc_id: "d1".into(),
+            doc_name: "白皮书.md".into(),
+            tokens: 320,
+            score: 0.87,
+            chunk_id: "c1".into(),
+            segment_id: None,
+            chunk_seq: None,
+            segment_seq: None,
+            title: "架构".into(),
+            content: "![图 1](kbimg:d1/img-a.png)".into(),
+            images: vec![HitImage {
+                image_id: "img-a.png".into(),
+                alt: "图 1 · 第 3 页 · 架构图".into(),
+                page_no: Some(3),
+                mime: "image/png".into(),
+                width: Some(1280),
+                height: Some(720),
+            }],
+        };
+        let value = serde_json::to_value(&hit).unwrap();
+        assert_eq!(
+            value["images"][0],
+            json!({
+                "imageId": "img-a.png", "alt": "图 1 · 第 3 页 · 架构图",
+                "pageNo": 3, "mime": "image/png", "width": 1280, "height": 720,
+            })
+        );
+        // 可空字段缺省时不出键
+        let image = serde_json::to_value(HitImage {
+            image_id: "img-b.jpg".into(),
+            alt: "图 2".into(),
+            page_no: None,
+            mime: "image/jpeg".into(),
+            width: None,
+            height: None,
+        })
+        .unwrap();
+        assert_eq!(image, json!({ "imageId": "img-b.jpg", "alt": "图 2", "mime": "image/jpeg" }));
     }
 }

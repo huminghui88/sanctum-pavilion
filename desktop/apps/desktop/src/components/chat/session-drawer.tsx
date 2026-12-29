@@ -1276,6 +1276,7 @@ export function SessionDrawer({
   onOpenLink,
   onOpenAttachment,
   resolveImage,
+  onOpenKbImage,
   onNavigateFiles,
   onOpenTool,
   onCloseTab,
@@ -1310,8 +1311,10 @@ export function SessionDrawer({
   onOpenLink?: (url: string) => void
   /** 文件预览里的 `attach:` 引用 → 附件预览 */
   onOpenAttachment?: (id: string, name: string) => void
-  /** 文件预览里的本地图片 → data URL */
+  /** 文件预览里的本地图片 → data URL / blob URL */
   resolveImage?: (src: string) => Promise<string | null>
+  /** 文件 / 分段预览里的知识库图片（kbimg:）→ 大图查看器 */
+  onOpenKbImage?: (docId: string, imageId: string, alt: string) => void
   /** 文件页签树点击：原地更新该页签的预览（对标 ZCode navigateFileManagerSidePane） */
   onNavigateFiles?: (tabId: string, relPath: string, roots: string[]) => void
   onOpenTool: (tool: DrawerTool) => void
@@ -1329,10 +1332,16 @@ export function SessionDrawer({
     null
   const asideRef = React.useRef<HTMLElement>(null)
   const barMode = useResponsiveMode(asideRef, BAR_COMPACT_WIDTH, BAR_GROUPED_WIDTH)
-  // 文件预览（Markdown / 文档块）里的行内跳转入口：外链走浏览器页签、附件走附件预览
+  // 文件预览（Markdown / 文档块）里的行内跳转入口：外链走浏览器页签、附件走附件预览、
+  // 知识库图片（kbimg:）走大图查看器
   const fileLinkHost = React.useMemo<MdLinkHost>(
-    () => ({ openUrl: onOpenLink, openAttachment: onOpenAttachment, resolveImage }),
-    [onOpenLink, onOpenAttachment, resolveImage]
+    () => ({
+      openUrl: onOpenLink,
+      openAttachment: onOpenAttachment,
+      resolveImage,
+      openKbImage: onOpenKbImage,
+    }),
+    [onOpenLink, onOpenAttachment, resolveImage, onOpenKbImage]
   )
 
   return (

@@ -8,6 +8,7 @@
 //! 规模上限在解析侧钳制（blocks / 行列 / 图片字节），超限置 `meta.truncated`，
 //! 保证单条 IPC 消息体量可控。serde 形状由文件末单测守护（协议.rs 先例）。
 
+pub mod media;
 pub mod ooxml;
 pub mod pdf;
 pub mod spreadsheet;

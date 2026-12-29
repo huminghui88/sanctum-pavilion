@@ -56,6 +56,35 @@ export type PreviewPayload =
 
 /* ============ 展示投影助手 ============ */
 
+/**
+ * 剥离知识库图片位置 token（`\u{1}IMG:<key>\u{1}`，图片处理阶段 1）。
+ * Rust 解析器把 token 写进块文本供摄入阶段替换（Rust blocks_to_markdown 保留）；
+ * 工作区预览 / 知识库预览不经过替换，渲染前剥离避免控制字符外泄。
+ * 与后端 `doc::media::strip_image_tokens` 同规则：成对 IMG 标记剥离，
+ * 未闭合 / 非 IMG 标记原样保留（手写扫描，不用正则——控制字符在词法上合法）。
+ */
+export function stripImageTokens(text: string): string {
+  if (!text.includes("\u0001")) return text
+  let out = ""
+  let cursor = 0
+  while (cursor < text.length) {
+    const start = text.indexOf("\u0001", cursor)
+    if (start === -1) break
+    const end = text.indexOf("\u0001", start + 1)
+    if (end === -1) break
+    if (text.startsWith("IMG:", start + 1) && end > start + 5) {
+      out += text.slice(cursor, start)
+      cursor = end + 1
+    } else {
+      // 非 IMG 标记（不应出现）：保留原文，从标记后继续扫
+      out += text.slice(cursor, start + 1)
+      cursor = start + 1
+    }
+  }
+  out += text.slice(cursor)
+  return out
+}
+
 /** DocContent → Markdown 文本（知识库预览用 MdLite 渲染；与 Rust blocks_to_markdown 同型） */
 export function docToMarkdown(doc: DocContent): string {
   const out: string[] = []
@@ -104,7 +133,7 @@ export function docToMarkdown(doc: DocContent): string {
   })
   let text = out.join("\n")
   while (text.endsWith("\n\n")) text = text.slice(0, -1)
-  return text
+  return stripImageTokens(text)
 }
 
 /** 预览载荷 → 摘要行（知识库抽屉预览页脚：规模与截断提示） */

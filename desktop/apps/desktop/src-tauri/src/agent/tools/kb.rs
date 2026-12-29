@@ -162,6 +162,31 @@ pub fn kb_list(state: &TurnRuntime, roots_unused: &[String]) -> ToolOutcome {
     ))
 }
 
+/// 命中分段的图片清单（模型可见）：独立于正文 4000 字截断之后输出，避免
+/// 长分段把清单截掉。token 用清洗后的 alt 原样拼出，模型引用时直接复制。
+fn segment_image_list(doc_id: &str, images: &[kb::HitImage]) -> String {
+    let mut lines = String::new();
+    for image in images {
+        let mut alt = crate::ingest::kb_image::sanitize_alt_text(&image.alt);
+        if alt.is_empty() {
+            alt = "图片".to_string();
+        }
+        if alt.chars().count() > 40 {
+            alt = alt.chars().take(40).collect();
+        }
+        let page = image
+            .page_no
+            .filter(|page| !alt.contains(&format!("第 {page} 页")))
+            .map(|page| format!("（第 {page} 页）"))
+            .unwrap_or_default();
+        lines.push_str(&format!(
+            "- {alt}{page}：![{alt}](kbimg:{doc_id}/{})\n",
+            image.image_id
+        ));
+    }
+    lines
+}
+
 /// kb_search：执行检索（受上下文余量约束），命中装配分段全文并附作答纪律
 pub async fn kb_search(
     state: &TurnRuntime,
@@ -237,6 +262,7 @@ pub async fn kb_search(
             segment_seq: hit.segment_seq,
             title: hit.title,
             content: hit.content,
+            images: hit.images,
         })
         .collect();
 
@@ -299,11 +325,17 @@ pub async fn kb_search(
                     (Some(chunk), None) => format!(" · 分片 #{chunk}"),
                     _ => String::new(),
                 };
+                let image_note = if hit.images.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · 含图片 {} 张", hit.images.len())
+                };
                 format!(
-                    "- 「{}」{}{}（相关度 {}%，{} tokens）",
+                    "- 「{}」{}{}{}（相关度 {}%，{} tokens）",
                     hit.doc_name,
                     title,
                     position,
+                    image_note,
                     (hit.score * 100.0).round() as i64,
                     hit.tokens
                 )
@@ -325,14 +357,25 @@ pub async fn kb_search(
                 content.to_string()
             };
             bodies.push_str(&format!("\n【{} · {}】\n{}\n", hit.doc_name, title, body));
+            // 图片清单独立于正文截断：长分段被截到 4000 字也不影响清单
+            if !hit.images.is_empty() {
+                bodies.push_str("【本分段图片】\n");
+                bodies.push_str(&segment_image_list(&hit.doc_id, &hit.images));
+                bodies.push('\n');
+            }
         }
         let dropped_note = if record.dropped > 0 {
             format!("\n（另有 {} 条相关分段因上下文余量不足未注入）", record.dropped)
         } else {
             String::new()
         };
+        let image_discipline = if hits.iter().any(|hit| !hit.images.is_empty()) {
+            "若回答需要展示图片，请原样复制上面「本分段图片」中的 `![...](kbimg:...)` 标记，不要改写文档 id / 图片 id；前端会渲染原图。"
+        } else {
+            ""
+        };
         text.push_str(&format!(
-            "检索完成：命中 {} 条分段（相关度从高到低）：\n{hit_lines}{dropped_note}{skipped_note}\n\n以下是命中分段的全文：{bodies}\n作答纪律：引用以上内容时，来源一律按「知识库 · 文档名 · 分段标题」标注；未命中的内容不得写成知识库来源。",
+            "检索完成：命中 {} 条分段（相关度从高到低）：\n{hit_lines}{dropped_note}{skipped_note}\n\n以下是命中分段的全文：{bodies}\n作答纪律：引用以上内容时，来源一律按「知识库 · 文档名 · 分段标题」标注；未命中的内容不得写成知识库来源。{image_discipline}",
             hits.len()
         ));
     }
@@ -377,6 +420,37 @@ mod tests {
             budget.recall,
             32_000 - 4_000 - ((32_000f64 * STEP_RESERVE_RATIO).ceil() as usize)
         );
+    }
+
+    #[test]
+    fn segment_image_list_sanitizes_and_builds_tokens() {
+        let images = vec![
+            kb::HitImage {
+                image_id: "img-a.png".into(),
+                alt: "图 1 · 第 3 页 · 架构]图".into(),
+                page_no: Some(3),
+                mime: "image/png".into(),
+                width: Some(1280),
+                height: Some(720),
+            },
+            kb::HitImage {
+                image_id: "img-b.jpg".into(),
+                alt: "  ".into(),
+                page_no: None,
+                mime: "image/jpeg".into(),
+                width: None,
+                height: None,
+            },
+        ];
+        let text = segment_image_list("doc-1", &images);
+        // alt 清洗 `]`；alt 已含页码时不重复追加页后缀
+        assert!(
+            text.contains("- 图 1 · 第 3 页 · 架构 图：![图 1 · 第 3 页 · 架构 图](kbimg:doc-1/img-a.png)"),
+            "{text}"
+        );
+        // 空 alt 回退「图片」
+        assert!(text.contains("- 图片：![图片](kbimg:doc-1/img-b.jpg)"), "{text}");
+        assert_eq!(text.lines().count(), 2, "{text}");
     }
 
     #[test]

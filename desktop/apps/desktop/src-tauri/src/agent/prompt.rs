@@ -269,7 +269,7 @@ pub fn build_system_prompt(ctx: &PromptContext<'_>) -> SystemPrompt {
         ));
         // 知识库纪律（仅本轮可检索时下发）
         dynamic.push(
-            "# 知识库作答纪律\n- 引用检索到的内容时，来源一律按「知识库 · 文档名 · 分段标题」标注；未命中的内容不得写成知识库出处。\n- 检索零命中时，明确告知用户知识库中没有找到相关信息；回答来自你的推理与通用知识，并如实标注。\n- 检索命中但上下文预算不足未注入时，如实告知「检索到相关内容但上下文已满」，不要谎称知识库没有该内容。"
+            "# 知识库作答纪律\n- 引用检索到的内容时，来源一律按「知识库 · 文档名 · 分段标题」标注；未命中的内容不得写成知识库出处。\n- 检索零命中时，明确告知用户知识库中没有找到相关信息；回答来自你的推理与通用知识，并如实标注。\n- 检索命中但上下文预算不足未注入时，如实告知「检索到相关内容但上下文已满」，不要谎称知识库没有该内容。\n- 回答中需要展示检索到的图片时，原样复制工具结果里的 `![...](kbimg:...)` 标记，不要改写文档 id / 图片 id；前端会渲染原图。"
                 .to_string(),
         );
     } else if ctx.kb_unavailable {
@@ -721,6 +721,9 @@ mod tests {
         assert!(text.contains("exit_plan_mode"));
         assert!(text.contains("产品资料库"));
         assert!(text.contains("# 知识库作答纪律"));
+        // 图片引用纪律（图片处理阶段 3）：要求原样复制 kbimg 标记
+        assert!(text.contains("kbimg:"), "{text}");
+        assert!(text.contains("前端会渲染原图"), "{text}");
         assert!(text.contains("load_skill"));
         // 技能行含「名称：描述」，供模型自主判断是否装载
         assert!(text.contains("commit: 按规范生成提交信息"));

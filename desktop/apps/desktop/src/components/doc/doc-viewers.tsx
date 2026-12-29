@@ -9,7 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import * as React from "react"
 import { cn } from "cn"
 import { renderListLevel, type MdListItem } from "@/components/chat/md-lite"
-import type { Block, Sheet, Slide } from "@/lib/doc-view"
+import { stripImageTokens, type Block, type Sheet, type Slide } from "@/lib/doc-view"
 
 /** 表格视图：有后端解析的 sheets 时按真实行列渲染（多 sheet 切换）；
  *  无则回退文本约定（首行表头，每行按制表符或逗号切分——产出物 csv/tsv 文本路径） */
@@ -160,7 +160,7 @@ export function SlidesPanel({ code, slides }: { code?: string; slides?: Slide[] 
               <span>{slide.split("\n").length} 行</span>
             </div>
             <div className="text-body-sm leading-relaxed whitespace-pre-wrap text-foreground">
-              {slide}
+              {stripImageTokens(slide)}
             </div>
           </div>
         ))}
@@ -185,7 +185,7 @@ export function BlocksView({ blocks }: { blocks: Block[] }) {
                 size
               )}
             >
-              {block.text}
+              {stripImageTokens(block.text)}
             </p>
           )
         }
@@ -194,7 +194,7 @@ export function BlocksView({ blocks }: { blocks: Block[] }) {
           // （此前整表拍平到同一层，多级列表不可读）
           const items: MdListItem[] = block.items.map((item) => ({
             kind: block.ordered ? "ol" : "ul",
-            text: item.text,
+            text: stripImageTokens(item.text),
             depth: item.depth,
           }))
           return (
@@ -219,7 +219,7 @@ export function BlocksView({ blocks }: { blocks: Block[] }) {
                           key={c}
                           className="border border-border bg-muted px-2 py-1 text-left font-semibold text-foreground"
                         >
-                          {cell}
+                          {stripImageTokens(cell)}
                         </TableHead>
                       ))}
                     </TableRow>
@@ -230,7 +230,7 @@ export function BlocksView({ blocks }: { blocks: Block[] }) {
                     <TableRow key={r} className="border-border odd:bg-muted/40">
                       {row.map((cell, c) => (
                         <TableCell key={c} className="border border-border px-2 py-1 text-muted-foreground">
-                          {cell}
+                          {stripImageTokens(cell)}
                         </TableCell>
                       ))}
                     </TableRow>
@@ -242,7 +242,7 @@ export function BlocksView({ blocks }: { blocks: Block[] }) {
         }
         return (
           <p key={i} className="mt-1.5 text-body-sm leading-relaxed whitespace-pre-wrap text-muted-foreground">
-            {block.text}
+            {stripImageTokens(block.text)}
           </p>
         )
       })}
