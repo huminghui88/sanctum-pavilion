@@ -27,10 +27,6 @@ pub const RESERVED_REQUEST_FIELDS: &[&str] = &[
     "max_completion_tokens",
 ];
 
-/// 映射留空时的默认表达式：按档位下发 OpenAI 兼容推理强度字段。
-/// 与前端 `DEFAULT_REASONING_MAP`（lib/reasoning-map.ts）保持同口径。
-pub const DEFAULT_REASONING_MAP: &str = r#"{ "reasoning_effort": reasoningLevel }"#;
-
 /// 「无思考」语义档位判定（与前端口径一致）。仅用于辅助调用选档与旧模板兼容，
 /// 不再直接决定是否注入——新映射可以给 disabled 档显式关闭字段。
 pub fn is_no_think_level(level: &str) -> bool {
@@ -177,7 +173,9 @@ impl ReasoningInjection {
     }
 }
 
-/// 计算推理注入体（OpenAI 兼容口径：映射留空时默认 `reasoning_effort`）。
+/// 计算推理注入体（测试辅助：OpenAI 兼容口径，映射留空时默认 reasoning_effort）。
+/// 生产路径走协议感知的 [`build_injection_for_format`]。
+#[cfg(test)]
 pub fn build_injection(model: &Value, requested: &str) -> ReasoningInjection {
     build_injection_with_default(model, requested, true)
 }
