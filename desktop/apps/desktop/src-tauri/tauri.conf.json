@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Sanctum Pavilion",
+  "productName": "方寸阁",
   "version": "1.0.0",
   "identifier": "com.sanctum.pavilion",
   "build": {
