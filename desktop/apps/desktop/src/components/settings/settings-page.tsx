@@ -99,6 +99,7 @@ import { ReasoningLevelEditor } from "@/components/settings/reasoning-level-edit
 import { validateReasoningConfig } from "@/lib/model-reasoning"
 import {
   compileReasoningMap,
+  DEFAULT_REASONING_MAP,
   reservedReasoningFields,
   type ReasoningMapObject,
 } from "@/lib/reasoning-map"
@@ -1933,13 +1934,19 @@ function ModelEditor({
 
   const isGenerative = category === "llm" || category === "vlm"
 
-  /** 逐档预览：表达式编译 + 每档求值（编译失败时只展示错误，不再回退旧模板） */
+  /** 逐档预览：表达式编译 + 每档求值（编译失败时只展示错误，不再回退旧模板）。
+   *  映射留空时按保存口径展示默认 reasoning_effort（Anthropic 除外）。 */
   const reasoningPreview = useMemo(() => {
-    if (!reasoningMap.trim() || reasoningLevels.length === 0) {
+    const source =
+      reasoningMap.trim() ||
+      (reasoningLevels.length > 0 && provider.apiFormat !== "anthropic-messages"
+        ? DEFAULT_REASONING_MAP
+        : "")
+    if (!source || reasoningLevels.length === 0) {
       return { error: null as string | null, entries: [] as { level: string; text: string; error: string | null }[] }
     }
     try {
-      const program = compileReasoningMap(reasoningMap)
+      const program = compileReasoningMap(source)
       const entries = reasoningLevels.map((level) => {
         try {
           const mapping: ReasoningMapObject = program.evaluate(level)
@@ -1967,7 +1974,7 @@ function ModelEditor({
         entries: [] as { level: string; text: string; error: string | null }[],
       }
     }
-  }, [reasoningMap, reasoningLevels])
+  }, [reasoningMap, reasoningLevels, provider.apiFormat])
 
   /** 智能配置：从端点 /models 尽力补全上下文、输出与输入模态 */
   const probeCapabilities = async () => {
@@ -2076,7 +2083,11 @@ function ModelEditor({
     // 推理配置统一校验（仅生成类）：档位与表达式必须同时存在、档位唯一、
     // 每档求值为 JSON 对象、不包含请求体保留字段；失败时自动展开高级区。
     const reasoning = isGenerative
-      ? validateReasoningConfig(reasoningLevels, reasoningMap)
+      ? validateReasoningConfig(
+          reasoningLevels,
+          reasoningMap,
+          provider.apiFormat ?? "chat-completions"
+        )
       : null
     if (reasoning && !reasoning.ok) {
       setAdvancedOpen(true)
@@ -2456,7 +2467,11 @@ function ModelEditor({
                   className="h-32 resize-none overflow-y-auto p-3 font-mono"
                 />
                 <p className="text-label leading-relaxed text-subtle-foreground">
-                  一份映射覆盖所有档位；保存时逐档求值并落库。档位为空 = 不发送思考参数，聊天中不显示思考强度。
+                  一份映射覆盖所有档位；保存时逐档求值并落库。留空时默认使用{" "}
+                  <code className="font-mono">
+                    {'{ "reasoning_effort": reasoningLevel }'}
+                  </code>
+                  （Anthropic 协议需显式填写 thinking 映射）。档位为空 = 不发送思考参数，聊天中不显示思考强度。
                 </p>
                 <div className="flex flex-col gap-2 rounded-lg bg-field px-3 py-2">
                   <span className="text-caption text-subtle-foreground">

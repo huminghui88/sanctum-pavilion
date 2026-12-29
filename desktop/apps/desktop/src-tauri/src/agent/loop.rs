@@ -849,6 +849,9 @@ async fn execute_batch(
                 break;
             }
             CallFlow::PlanRejected => {
+                // 同批其余调用也要落结果：assistant(tool_calls) 与 Tool 消息必须
+                // 一一对应，否则严格端点（vLLM / ModelScope / Anthropic）回放历史时 400
+                fill_uncompleted(ctx, calls, &completed);
                 outcome.plan_rejected = true;
                 break;
             }
@@ -2407,7 +2410,11 @@ pub(crate) async fn run_turn_with_sink(
                     } else {
                         crate::net::turn_text(turn)
                     };
-                    ctx.history.push(ModelMessage::User { content: text });
+                    // 空 user 消息无信息量，部分 OpenAI 兼容端点（含 Anthropic）
+                    // 会直接拒绝空 content；历史里的空轮次在这里丢弃
+                    if !text.trim().is_empty() {
+                        ctx.history.push(ModelMessage::User { content: text });
+                    }
                 }
             }
         }

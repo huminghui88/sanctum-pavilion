@@ -12,6 +12,7 @@
 
 import {
   compileReasoningMap,
+  DEFAULT_REASONING_MAP,
   formatReasoningMap,
   isJsonObject,
   reservedReasoningFields,
@@ -323,15 +324,21 @@ export type ReasoningConfigValidation =
     };
 
 /**
- * 保存前校验：档位与表达式必须同时存在；档位非空/唯一；表达式可编译；
- * 每个档位求值必须是 JSON 对象且不含请求体保留字段。
+ * 保存前校验：档位非空/唯一；表达式可编译；每个档位求值必须是 JSON 对象且
+ * 不含请求体保留字段。表达式留空时，OpenAI 兼容协议默认使用
+ * `DEFAULT_REASONING_MAP`；Anthropic 不接受 reasoning_effort，仍需显式填写
+ * （thinking 映射）。
  */
 export function validateReasoningConfig(
   rawLevels: readonly string[],
   rawMap: string,
+  apiFormat: string = "chat-completions",
 ): ReasoningConfigValidation {
   const levels = normalizeReasoningLevels(rawLevels);
-  const map = rawMap.trim();
+  const supportsDefault = apiFormat !== "anthropic-messages";
+  const typed = rawMap.trim();
+  const map =
+    typed || (levels.length > 0 && supportsDefault ? DEFAULT_REASONING_MAP : "");
 
   if (levels.length === 0 && !map) {
     return { ok: true, levels: [], map: "", maps: {} };
@@ -354,7 +361,10 @@ export function validateReasoningConfig(
     return {
       ok: false,
       field: "map",
-      message: "请填写推理参数映射表达式",
+      message:
+        apiFormat === "anthropic-messages"
+          ? "Anthropic 协议不支持默认的 reasoning_effort，请显式填写映射（如 thinking）"
+          : "请填写推理参数映射表达式",
     };
   }
 

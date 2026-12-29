@@ -31,6 +31,14 @@ export type ReasoningMapObject = { [key: string]: ReasoningJsonValue };
 export const REASONING_LEVEL_VARIABLE = "reasoningLevel";
 
 /**
+ * 映射留空时的默认表达式：按档位下发 OpenAI 兼容推理强度字段。
+ * 与后端 `DEFAULT_REASONING_MAP`（reasoning.rs）保持同口径；
+ * Anthropic messages 不接受该字段，需要用户显式配置 thinking 映射。
+ */
+export const DEFAULT_REASONING_MAP =
+  '{ "reasoning_effort": reasoningLevel }';
+
+/**
  * 请求体保留字段：映射只能追加模型参数，不能改写消息 / 工具 / 流式等框架字段。
  * 前端保存时阻断，后端注入前再做一次防御性过滤。
  */

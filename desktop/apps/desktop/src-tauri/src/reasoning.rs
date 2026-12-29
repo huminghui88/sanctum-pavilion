@@ -27,6 +27,10 @@ pub const RESERVED_REQUEST_FIELDS: &[&str] = &[
     "max_completion_tokens",
 ];
 
+/// 映射留空时的默认表达式：按档位下发 OpenAI 兼容推理强度字段。
+/// 与前端 `DEFAULT_REASONING_MAP`（lib/reasoning-map.ts）保持同口径。
+pub const DEFAULT_REASONING_MAP: &str = r#"{ "reasoning_effort": reasoningLevel }"#;
+
 /// 「无思考」语义档位判定（与前端口径一致）。仅用于辅助调用选档与旧模板兼容，
 /// 不再直接决定是否注入——新映射可以给 disabled 档显式关闭字段。
 pub fn is_no_think_level(level: &str) -> bool {
@@ -173,8 +177,42 @@ impl ReasoningInjection {
     }
 }
 
-/// 计算推理注入体。
+/// 计算推理注入体（OpenAI 兼容口径：映射留空时默认 `reasoning_effort`）。
 pub fn build_injection(model: &Value, requested: &str) -> ReasoningInjection {
+    build_injection_with_default(model, requested, true)
+}
+
+/// 协议感知版本：Anthropic messages 不接受 `reasoning_effort`，
+/// 映射留空时不注入（需用户显式配置 `thinking` 映射）。
+pub fn build_injection_for_format(
+    model: &Value,
+    requested: &str,
+    api_format: &str,
+) -> ReasoningInjection {
+    build_injection_with_default(model, requested, api_format != "anthropic-messages")
+}
+
+/// 默认注入：映射留空时按档位下发 `reasoning_effort`。
+/// 「无思考」语义档位（disabled / none / 关闭…）不下发——该字段没有
+/// 这些取值，下发必被端点 400；这与旧模板对 disabled 档的处理一致。
+fn default_injection(level: String, warnings: Vec<String>) -> ReasoningInjection {
+    if is_no_think_level(&level) {
+        return ReasoningInjection::empty(level, warnings);
+    }
+    let mut fields = Map::new();
+    fields.insert("reasoning_effort".to_string(), Value::String(level.clone()));
+    ReasoningInjection {
+        level,
+        fields,
+        warnings,
+    }
+}
+
+fn build_injection_with_default(
+    model: &Value,
+    requested: &str,
+    allow_default: bool,
+) -> ReasoningInjection {
     let mut warnings: Vec<String> = Vec::new();
     let (level, level_warning) = normalize_level(model, requested);
     if let Some(warning) = level_warning {
@@ -184,10 +222,18 @@ pub fn build_injection(model: &Value, requested: &str) -> ReasoningInjection {
         return ReasoningInjection::empty(level, warnings);
     }
     let Some((text, source)) = mapping_for(model, &level) else {
-        return ReasoningInjection::empty(level, warnings);
+        return if allow_default {
+            default_injection(level, warnings)
+        } else {
+            ReasoningInjection::empty(level, warnings)
+        };
     };
     if text.trim().is_empty() {
-        return ReasoningInjection::empty(level, warnings);
+        return if allow_default {
+            default_injection(level, warnings)
+        } else {
+            ReasoningInjection::empty(level, warnings)
+        };
     }
     // 旧单模板无法按档改字段：保留旧行为，无思考档不注入（需要显式关断请迁移到新表达式）
     if source == MappingSource::LegacyTemplate && is_no_think_level(&level) {
@@ -326,6 +372,32 @@ mod tests {
         assert!(injection.level.is_empty());
         assert!(injection.fields.is_empty());
         assert!(injection.warnings.is_empty());
+    }
+
+    /// 映射留空：OpenAI 兼容默认按档下发 reasoning_effort；
+    /// 无思考档位不下发（该字段没有这些取值）；Anthropic 不注入。
+    #[test]
+    fn empty_mapping_defaults_to_reasoning_effort() {
+        let model = model_with_levels(&["low", "high"]);
+        let high = build_injection(&model, "high");
+        assert_eq!(high.fields.get("reasoning_effort").unwrap(), "high");
+        assert!(high.warnings.is_empty());
+
+        let off = build_injection(&model_with_levels(&["disabled", "high"]), "disabled");
+        assert!(off.fields.is_empty(), "无思考档位不应下发 reasoning_effort");
+
+        let anthropic = build_injection_for_format(&model, "high", "anthropic-messages");
+        assert_eq!(anthropic.level, "high");
+        assert!(anthropic.fields.is_empty(), "Anthropic 不接受 reasoning_effort");
+
+        // 显式映射优先于默认
+        let explicit = map_model(
+            &["high"],
+            json!({ "high": "{\"thinking\":{\"type\":\"enabled\"}}" }),
+        );
+        let injected = build_injection(&explicit, "high");
+        assert!(injected.fields.get("reasoning_effort").is_none());
+        assert!(injected.fields.get("thinking").is_some());
     }
 
     #[test]

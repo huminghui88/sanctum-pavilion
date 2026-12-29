@@ -10,7 +10,7 @@ import {
   normalizeReasoningLevels,
   validateReasoningConfig,
 } from "./model-reasoning";
-import { evaluateReasoningMap } from "./reasoning-map";
+import { DEFAULT_REASONING_MAP, evaluateReasoningMap } from "./reasoning-map";
 
 describe("档位基础函数", () => {
   it("识别无思考语义档位", () => {
@@ -192,8 +192,15 @@ describe("validateReasoningConfig", () => {
     });
   });
 
-  it("档位与映射必须同时存在", () => {
-    expect(validateReasoningConfig(["high"], "").ok).toBe(false);
+  it("映射留空时 OpenAI 兼容默认 reasoning_effort，Anthropic 必须显式填写", () => {
+    const auto = validateReasoningConfig(["high"], "");
+    expect(auto).toMatchObject({ ok: true, map: DEFAULT_REASONING_MAP });
+    if (auto.ok) {
+      expect(JSON.parse(auto.maps.high!)).toEqual({ reasoning_effort: "high" });
+    }
+    expect(validateReasoningConfig(["high"], "", "anthropic-messages").ok).toBe(
+      false,
+    );
     expect(validateReasoningConfig([], '{ "a": 1 }').ok).toBe(false);
   });
 

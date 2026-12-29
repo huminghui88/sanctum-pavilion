@@ -756,9 +756,14 @@ enum AttemptError {
     Final(StepError),
 }
 
-/// 计算推理注入决策（按档读取 model.reasoningMaps，见 reasoning.rs）
-fn reasoning_injection(model: &Value, thinking: &str) -> crate::reasoning::ReasoningInjection {
-    let injection = crate::reasoning::build_injection(model, thinking);
+/// 计算推理注入决策（按档读取 model.reasoningMaps，见 reasoning.rs；
+/// 映射留空时 OpenAI 兼容协议默认下发 reasoning_effort，Anthropic 不注入）
+fn reasoning_injection(
+    model: &Value,
+    thinking: &str,
+    api_format: &str,
+) -> crate::reasoning::ReasoningInjection {
+    let injection = crate::reasoning::build_injection_for_format(model, thinking, api_format);
     for warning in &injection.warnings {
         eprintln!("[reasoning] {warning}");
     }
@@ -1049,7 +1054,7 @@ async fn stream_attempt(
         .unwrap_or("")
         .to_string();
 
-    let injection = reasoning_injection(&request.model, &request.thinking);
+    let injection = reasoning_injection(&request.model, &request.thinking, &format);
     // 输出上限：未配置时按 64K 兜底（智能配置默认口径）；
     // Anthropic 硬约束：budget_tokens 必须 < max_tokens，偏小时抬到预算 + 1024
     let max_tokens = crate::reasoning::anthropic_max_tokens_with_budget(
@@ -1146,20 +1151,27 @@ async fn stream_attempt(
     if !status.is_success() {
         let code = status.as_u16();
         let detail = error_detail(response).await;
-        // 端点不支持 tools：4xx 且报文指向工具字段（本地不支持工具的模型常见
-        // "does not support tool calls" / "tools is not supported" 类报错）
         let lowered = detail.to_lowercase();
-        let mentions_tools =
-            lowered.contains("tool") || detail.contains("工具") || lowered.contains("function");
-        if (400..500).contains(&code) && !request.tools.is_empty() && mentions_tools {
+        // 端点不支持 tools：4xx 且报文明确指向「工具调用不被支持」。这里不能用
+        // 宽松的 contains("tool")——消息形状错误（Empty tool_calls / tool_call_id /
+        // tool_calls must be followed…）同样含 tool，会被误判为不支持工具并触发
+        // 静默的纯对话降级，把真实 400 掩盖成「模型不会用工具」。
+        if (400..500).contains(&code)
+            && !request.tools.is_empty()
+            && tool_unsupported_error(&detail)
+        {
             return Err(AttemptError::Final(StepError::ToolsUnsupported));
         }
         // Anthropic 思考签名被拒：去掉思考块重试一次
-        if lowered.contains("signature") && crate::agent::history::has_thinking_blocks(&messages) {
+        if lowered.contains("signature")
+            && crate::agent::history::has_thinking_blocks(&messages)
+        {
             return Err(AttemptError::SignatureRejected);
         }
         let auth_hint = if code == 401 || code == 403 {
             "\n请检查 API Key 是否已配置且有效"
+        } else if lowered.contains("max_tokens") || lowered.contains("max_completion_tokens") {
+            "\n端点拒绝了本次输出上限，请在模型设置中调低「最大输出」"
         } else {
             ""
         };
@@ -1194,6 +1206,52 @@ fn retryable_or_final(failure: retry::Failure) -> AttemptError {
     } else {
         AttemptError::Final(StepError::Failed(failure.message))
     }
+}
+
+/// 4xx 报文是否明确表示「端点 / 模型不支持工具调用」。
+///
+/// 只认否定词紧邻工具语义的短语：消息形状类错误（`Empty tool_calls …` /
+/// `tool_call_id` / `tool_calls must be followed by …`）也含 tool 字样，
+/// 必须交回普通失败路径，让用户看到真实原因，而不是静默降级为纯对话。
+fn tool_unsupported_error(detail: &str) -> bool {
+    let lowered = detail.to_lowercase();
+    // 消息形状 / 配对错误优先排除：这类报错即使字面包含「unsupported tool」
+    // 也是请求构造问题，不是端点能力缺失。
+    const SHAPE_ERRORS: &[&str] = &[
+        "empty tool_calls",
+        "tool_call_id",
+        "tool_calls must be followed",
+        "tool_calls is not supported in message",
+        "messages with role 'tool'",
+        "messages with role \"tool\"",
+        "invalid tool_calls",
+        "invalid tool call",
+    ];
+    if SHAPE_ERRORS.iter().any(|marker| lowered.contains(marker)) {
+        return false;
+    }
+    const MARKERS: &[&str] = &[
+        "does not support tool",
+        "does not support function",
+        "doesn't support tool",
+        "doesn't support function",
+        "tool calls are not supported",
+        "tool calls not supported",
+        "tool calling is not supported",
+        "tool use is not supported",
+        "tools are not supported",
+        "tools not supported",
+        "tools is not supported",
+        "function calling is not supported",
+        "functions are not supported",
+        "unsupported tool",
+    ];
+    MARKERS.iter().any(|marker| lowered.contains(marker))
+        || detail.contains("不支持工具")
+        || detail.contains("不支持函数调用")
+        || detail.contains("不支持 tool")
+        || detail.contains("不支持tool")
+        || detail.contains("不支持函数")
 }
 
 /// 流内 error 的 code / type 可能是字符串或数字，统一为字符串交给分类器
@@ -1616,9 +1674,19 @@ async fn parse_sse_stream(
     // 聚合 tool_calls（部分 JSON 拼接完成后的解析；解析失败保留 _unparsed 原文，
     // 由工具层回 <tool_use_error> 让模型自行修正，不丢整步）
     if format == "anthropic-messages" {
-        for (_, acc) in anthropic_tools {
+        // 上游理论上必给 tool_use id / name；缺失时补兜底值，空 id / 空函数名
+        // 回放进严格端点会被直接 400（防御性处理，正常路径不触发）
+        let mut synth_seq: u64 = 0;
+        for (_, mut acc) in anthropic_tools {
             if acc.name.is_empty() && acc.partial_json.trim().is_empty() {
                 continue;
+            }
+            if acc.id.trim().is_empty() {
+                synth_seq += 1;
+                acc.id = format!("call_synth_{synth_seq}");
+            }
+            if acc.name.trim().is_empty() {
+                acc.name = "unknown_tool".to_string();
             }
             let arguments = if acc.partial_json.trim().is_empty() {
                 json!({})
@@ -1652,9 +1720,30 @@ async fn parse_sse_stream(
             _ => "stop".to_string(),
         });
     } else {
-        for acc in open_tools {
+        // 部分 OpenAI 兼容端点首帧不带 id（或整段空 id）：回放历史时严格端点
+        // （vLLM / ModelScope）会拒绝空 tool_call_id 与空函数名，这里补兜底值。
+        let existing_ids: Vec<String> = open_tools
+            .iter()
+            .filter(|acc| !acc.id.trim().is_empty())
+            .map(|acc| acc.id.clone())
+            .collect();
+        let mut synth_seq: u64 = 0;
+        for mut acc in open_tools {
             if acc.name.is_empty() && acc.arguments.trim().is_empty() {
                 continue;
+            }
+            if acc.id.trim().is_empty() {
+                loop {
+                    synth_seq += 1;
+                    let candidate = format!("call_synth_{synth_seq}");
+                    if !existing_ids.iter().any(|id| id == &candidate) {
+                        acc.id = candidate;
+                        break;
+                    }
+                }
+            }
+            if acc.name.trim().is_empty() {
+                acc.name = "unknown_tool".to_string();
             }
             let arguments = if acc.arguments.trim().is_empty() {
                 json!({})
@@ -2590,6 +2679,74 @@ pub(crate) mod tests {
         }
         assert_eq!(server.requests.load(Ordering::SeqCst), 1);
         assert!(events.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn tool_unsupported_classification_ignores_message_shape_errors() {
+        // 消息形状 / 参数错误：必须交回普通失败路径（用户要看到真实原因）
+        for detail in [
+            "Empty tool_calls is not supported in message.",
+            "tool_calls must be followed by tool messages responding to each tool_call_id",
+            "Invalid tool_call_id in message",
+            "Messages with role 'tool' must be a response to a preceding message with 'tool_calls'",
+            "unsupported tool_call_id in message",
+            "invalid api key",
+        ] {
+            assert!(
+                !tool_unsupported_error(detail),
+                "{detail} 不应判为「不支持工具」"
+            );
+        }
+        // 明确的「不支持工具 / 函数调用」语义：走纯对话降级
+        for detail in [
+            "This model does not support tool calls",
+            "tools are not supported for this endpoint",
+            "Function calling is not supported",
+            "unsupported tool type",
+            "该端点不支持工具调用",
+            "当前模型不支持函数调用",
+        ] {
+            assert!(
+                tool_unsupported_error(detail),
+                "{detail} 应判为「不支持工具」"
+            );
+        }
+    }
+
+    /// ModelScope / vLLM 的 400「Empty tool_calls is not supported in message」
+    /// 曾被宽松的 contains("tool") 误判为不支持工具，触发静默的纯对话降级；
+    /// 修复后应原样上抛 400，让用户看到真实原因。
+    #[tokio::test]
+    async fn empty_tool_calls_400_is_not_tool_unsupported() {
+        let server = MockServer::new(vec![
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"Empty tool_calls is not supported in message.\",\"code\":\"invalid_parameter_error\"}}".to_string(),
+        ]);
+        let provider = mock_provider(&server);
+        let mut request = mock_request(&provider);
+        request.tools = vec![ToolSpec {
+            name: "read_file".into(),
+            description: "读取文件".into(),
+            input_schema: json!({ "type": "object" }),
+        }];
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let error = stream_model_step_with_policy(
+            &reqwest::Client::new(),
+            &request,
+            &|_event| {},
+            &cancelled,
+            None,
+            &zero_delay_policy(),
+        )
+        .await
+        .expect_err("400 应上抛");
+        match error {
+            StepError::Failed(message) => {
+                assert!(message.contains("Empty tool_calls"), "{message}");
+                assert!(message.contains("HTTP 400"), "{message}");
+            }
+            StepError::ToolsUnsupported => panic!("消息形状错误不应降级为工具不支持"),
+        }
+        assert_eq!(server.requests.load(Ordering::SeqCst), 1, "不应自动重试");
     }
 
     #[tokio::test]
